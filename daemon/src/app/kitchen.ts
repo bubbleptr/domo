@@ -2,7 +2,9 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AgentRuntime, AgentSpec, Rule, RunResult, ToolDef } from "@aoa-dev/sdk";
 import { codingRules, codingTools, outsideWorktree } from "@aoa-dev/sdk/tools/coding";
-import { canVerify, isOpen, type RecordedCheck, type VerificationReceipt } from "../domain/task.ts";
+import { DEFAULTS, type CheckConfig } from "../config.ts";
+import { canVerify, isOpen, type CheckItem, type RecordedCheck, type VerificationReceipt } from "../domain/task.ts";
+import { runShell } from "../infra/shell.ts";
 import { collectArtifacts } from "./artifacts.ts";
 import {
   addDetachedWorktree,
@@ -162,16 +164,28 @@ export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): Agen
   });
 }
 
+/** The longest a verifier may let one of its own commands run. */
+const MAX_CHECK_TIMEOUT_MS = 30 * 60_000;
+
+const seconds = (ms: number) => `${Number((ms / 1000).toFixed(1))} s`;
+
+/** Runs one check's command in `workdir`: passed on exit 0, its output's last lines as the summary. */
+async function execCheck(check: CheckConfig, workdir: string, signal: AbortSignal): Promise<CheckItem> {
+  const started = performance.now();
+  const timeoutMs = check.timeoutMs ?? DEFAULTS.checkTimeoutMs;
+  const r = await runShell(check.cmd, workdir, { timeoutMs, signal });
+  const output = `${r.out}${r.err}`.trim().split("\n").slice(-12).join("\n");
+  const summary = r.timedOut ? `timed out after ${seconds(timeoutMs)}\n${output}`.trim() : output || `exit ${r.code}`;
+  return { name: check.name, passed: r.code === 0 && !r.timedOut, summary, durationMs: Math.round(performance.now() - started) };
+}
+
 async function runCheck(
   ctx: Ctx,
   at: { taskId: string; commit: string; workdir: string },
-  check: { name: string; cmd: string; artifacts?: string[] | undefined },
+  check: CheckConfig,
   signal: AbortSignal,
 ): Promise<RecordedCheck> {
-  const started = performance.now();
-  const r = await sh(["sh", "-c", check.cmd], at.workdir, signal);
-  const output = `${r.out}${r.err}`.trim().split("\n").slice(-12).join("\n");
-  const item: RecordedCheck = { name: check.name, passed: r.code === 0, summary: output || `exit ${r.code}`, durationMs: Math.round(performance.now() - started) };
+  const item = await execCheck(check, at.workdir, signal);
   if (!check.artifacts?.length) return item;
   const { artifacts, problem } = collectArtifacts({ home: ctx.config.home, ...at, check: check.name }, check.artifacts);
   if (problem) return { ...item, passed: false, summary: `${problem}\n${item.summary}`.trim() };
@@ -218,17 +232,18 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
         cmd: { type: "string" },
         expect: { type: "string", enum: ["pass", "fail"] },
         artifacts: { type: "array", items: { type: "string" }, description: "Files the command writes, relative to the worktree." },
+        timeoutMs: { type: "integer", description: `Kill it and fail the check after this long; default ${DEFAULTS.checkTimeoutMs}, at most ${MAX_CHECK_TIMEOUT_MS}.` },
       },
       ["name", "cmd"],
     ),
     risk: "medium",
     async execute(raw, c) {
-      const a = raw as { name: string; cmd: string; expect?: "pass" | "fail"; artifacts?: string[] };
+      const a = raw as { name: string; cmd: string; expect?: "pass" | "fail"; artifacts?: string[]; timeoutMs?: number };
       const { task } = requireTask(ctx, VERIFIER_INBOX, c.sessionId);
       const commit = ctx.kv.get<string>(candidateKey(task.id));
       if (!commit || !c.workdir) throw new Error("Nothing to verify.");
       const want = a.expect ?? "pass";
-      const ran = await runCheck(ctx, { taskId: task.id, commit, workdir: c.workdir }, { name: a.name, cmd: a.cmd }, c.signal);
+      const ran = await runCheck(ctx, { taskId: task.id, commit, workdir: c.workdir }, { name: a.name, cmd: a.cmd, timeoutMs: Math.min(a.timeoutMs ?? DEFAULTS.checkTimeoutMs, MAX_CHECK_TIMEOUT_MS) }, c.signal);
       let result: RecordedCheck = { ...ran, passed: want === "pass" ? ran.passed : !ran.passed };
       // Artifacts after the expectation: a missing screenshot fails the check either way.
       if (a.artifacts?.length) {

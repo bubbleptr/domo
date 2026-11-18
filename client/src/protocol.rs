@@ -336,6 +336,9 @@ pub struct CheckConfig {
     pub cmd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artifacts: Option<Vec<String>>,
+    /// Set only in config.json by hand; Settings keeps it as it is.
+    #[serde(default, rename = "timeoutMs", skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

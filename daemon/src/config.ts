@@ -7,6 +7,8 @@ export type CheckConfig = {
   cmd: string;
   /** Files the command leaves in the worktree (screenshots, reports), relative to it; they go on the receipt. */
   artifacts?: string[];
+  /** How long the command may run before it and everything it started are killed; `DEFAULTS.checkTimeoutMs` when unset. */
+  timeoutMs?: number;
 };
 
 export type RepoConfig = {
@@ -47,6 +49,7 @@ export const DEFAULTS = {
   coders: 2,
   debounceMs: { domo: 200, coder: 800, verifier: 500 },
   rollover: { maxMessages: 400, idleMs: 12 * 3_600_000, carry: 10 },
+  checkTimeoutMs: 5 * 60_000,
 } as const;
 
 export const defaultHome = () => process.env.DOMO_HOME ?? join(homedir(), ".domo");

@@ -73,6 +73,7 @@ export function validate(c: EditableConfig): SettingsError[] {
       else if (seen.has(k.name)) err(`${ck}.name`, "already used in this repo");
       seen.add(k.name);
       if (!k.cmd?.trim()) err(`${ck}.cmd`, "required");
+      if (k.timeoutMs !== undefined && (!Number.isInteger(k.timeoutMs) || k.timeoutMs < 1)) err(`${ck}.timeoutMs`, "a whole number of milliseconds");
       (k.artifacts ?? []).forEach((a, j) => {
         if (!a || isAbsolute(a) || a.startsWith("~") || a.split(/[\\/]/).includes("..")) err(`${ck}.artifacts.${j}`, "a path inside the repo");
       });

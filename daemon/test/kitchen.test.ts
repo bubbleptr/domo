@@ -156,3 +156,22 @@ test("a repo without configured checks is verified once the verifier records a c
   expect(task!.status).toBe("ready_to_merge");
   expect(task!.receipt!.checks.map((c) => c.name)).toEqual(["has feature"]);
 });
+
+test("a hung check is killed with everything it started and fails with a timeout, so the verifier goes on", async () => {
+  const w = await world({
+    // `wait` holds the output pipe open through its child: only killing the whole group ends it.
+    repos: { app: { checks: [{ name: "hang", cmd: "echo starting; sleep 30 & wait", timeoutMs: 300 }] } },
+    domo: [dispatch],
+    coders: [[implement()]],
+    verifier: [verifyScript("rejected")],
+  });
+  const started = performance.now();
+  w.d.send("go");
+  await w.settle();
+  expect(performance.now() - started).toBeLessThan(4000);
+  const [task] = w.d.ctx.ledger.list();
+  const [check] = task!.receipt!.checks;
+  expect(check).toMatchObject({ name: "hang", passed: false });
+  expect(check!.summary).toContain("timed out after 0.3 s");
+  expect(check!.summary).toContain("starting");
+});

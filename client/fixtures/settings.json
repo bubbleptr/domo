@@ -7,7 +7,8 @@
         "checks": [
           {
             "name": "tests",
-            "cmd": "bun test"
+            "cmd": "bun test",
+            "timeoutMs": 600000
           },
           {
             "name": "ui",
