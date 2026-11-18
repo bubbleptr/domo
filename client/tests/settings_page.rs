@@ -240,3 +240,21 @@ fn a_restart_while_tasks_run_waits_for_the_user() {
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
     assert!(texts(&rt).iter().any(|t| t == "Saved. Restart domod to apply; the running tasks stop with it."));
 }
+
+#[test]
+fn a_restart_still_owed_stays_offered_after_a_change_that_applied_at_once() {
+    let (mut rt, api) = opened();
+    rt.update(|s, _| s.settings.draft.as_mut().unwrap().coders = 3);
+    common::settle(&mut rt);
+    click(&mut rt, "settings-save");
+    api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
+    assert!(rt.state.settings.restart_pending);
+
+    let field = rt.elements().into_iter().find(|e| e.path.contains("key-value:0") && e.role == "textbox").unwrap();
+    click(&mut rt, &field.path);
+    press(&mut rt, Key::Text("sk-1".into()));
+    click(&mut rt, "save-key:0");
+    api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": false }))));
+    assert!(rt.state.settings.restart_pending, "the coder count still waits for domod to restart");
+    assert!(texts(&rt).iter().any(|t| t.starts_with("ANTHROPIC_API_KEY saved. Restart domod to apply")));
+}

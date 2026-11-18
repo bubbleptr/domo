@@ -69,17 +69,19 @@ export function liveSettings(ctx: Ctx, files: ReturnType<typeof settings>, model
     }
   };
 
-  /** A repo whose open tasks would lose their checkout or base. */
+  /** A repo whose open tasks, or closed ones still waiting to remove their worktree, would lose their checkout or base. */
   const inUse = (next: DomoConfig["repos"]): SettingsError[] => {
     const open = new Map<string, number>();
-    for (const t of ctx.ledger.list()) open.set(t.repo, (open.get(t.repo) ?? 0) + 1);
+    for (const t of ctx.ledger.list({ includeClosed: true })) {
+      if (t.closePending || !["merged", "closed", "dead"].includes(t.status)) open.set(t.repo, (open.get(t.repo) ?? 0) + 1);
+    }
     return [...open]
       .filter(([name]) => {
         const was = ctx.config.repos[name];
         const now = next[name];
         return was && (!now || now.path !== was.path || now.base !== was.base);
       })
-      .map(([name, n]) => ({ path: `repos.${name}`, message: `${n} open task${n === 1 ? "" : "s"} use this repo; merge or discard them first` }));
+      .map(([name, n]) => ({ path: `repos.${name}`, message: `${n} open task${n === 1 ? "" : "s"} use this repo; merge or discard them first, and let their runs end` }));
   };
 
   return {
@@ -90,7 +92,11 @@ export function liveSettings(ctx: Ctx, files: ReturnType<typeof settings>, model
       if (errors.length) return { errors, restartRequired: false };
       const next = loadConfig(ctx.config.home);
       if (!Bun.deepEquals(hot(next), hot(ctx.config))) return { errors, restartRequired: true };
-      if (!Bun.deepEquals(next.models, ctx.config.models) && !swapTo(next)) return { errors, restartRequired: true };
+      if (!Bun.deepEquals(next.models, ctx.config.models)) {
+        // A role naming no variable reads its provider's own from the environment, which only a restart refills.
+        const unnamed = Object.values(next.models).some((m) => m != null && !m.apiKeyEnv);
+        if (unnamed || !swapTo(next)) return { errors, restartRequired: true };
+      }
       ctx.config.models = next.models;
       ctx.config.repos = next.repos;
       return { errors, restartRequired: false };

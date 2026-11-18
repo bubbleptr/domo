@@ -117,3 +117,41 @@ test("a key a role uses rebuilds the models at once; the Telegram token waits fo
   expect(builds).toBe(1);
   expect(w.d.settings.setKey("DOMO_TELEGRAM_TOKEN", "123:abc")).toEqual({ restartRequired: true });
 });
+
+test("a repo stays while a discarded task still waits for its run to end and its worktree to go", async () => {
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  const w = await world({ config: { models }, domo: [dispatch("d1")], coders: [[{ gate: held }]] });
+  w.d.send("add a feature");
+  await w.d.domo.step.worker();
+  const task = w.d.ctx.ledger.list()[0]!;
+  const coder = w.d.coders.find((c) => c.name === task.worker)!;
+  const running = coder.step.worker();
+  await w.runtimes.coders[w.d.coders.indexOf(coder)]!.started(1);
+  expect(((await w.d.act(task.id, { action: "discard" })) as { busy: boolean }).busy).toBe(true);
+
+  const gone = { ...editable(w.config), repos: {} };
+  expect(w.d.settings.save(gone).errors.map((e) => e.path)).toEqual(["repos.app"]);
+
+  release();
+  await running;
+  await w.d.sync();
+  expect(w.d.ctx.ledger.get(task.id)!.closePending).toBe(false);
+  expect(w.d.settings.save(gone)).toEqual({ errors: [], restartRequired: false });
+});
+
+test("a role that stops naming its key variable waits for a restart, which reads the provider's own", async () => {
+  let builds = 0;
+  const w = await world({
+    config: { models },
+    rebuild: () => {
+      builds++;
+      return { runtimes: { domo: new Scripted(), coder: () => new Scripted(), verifier: new Scripted() } };
+    },
+  });
+  const c = editable(w.config);
+  delete c.models.domo.apiKeyEnv;
+  expect(w.d.settings.save(c)).toEqual({ errors: [], restartRequired: true });
+  expect(builds).toBe(0);
+  expect(w.d.ctx.config.models.domo.apiKeyEnv).toBe("DEEPSEEK_API_KEY");
+});

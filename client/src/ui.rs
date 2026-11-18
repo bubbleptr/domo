@@ -98,6 +98,7 @@ impl Ui {
         let Some(Daemon { managed: Some(m), sock, home, report }) = &self.daemon else { return false };
         let (m, sock, home, report) = (m.clone(), sock.clone(), home.clone(), report.clone());
         self.error = None;
+        self.settings.restart_pending = false;
         std::thread::spawn(move || {
             if let Err(e) = crate::domod::restart(&m, &sock, &home) {
                 report(e);

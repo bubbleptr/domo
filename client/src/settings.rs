@@ -265,6 +265,8 @@ pub struct Settings {
     pub errors: HashMap<String, Vec<String>>,
     pub banner: Vec<String>,
     pub notice: Option<String>,
+    /// A saved change waits for domod to restart; later changes that apply at once don't settle it.
+    pub restart_pending: bool,
     /// Why domod is in setup mode, from `/state`; none once it runs its agents.
     pub setup: Option<String>,
     pub saving: bool,
@@ -442,8 +444,9 @@ impl Ui {
     /// Says how a write took effect. domod applies most changes as it runs; one it can't (more coders, say) needs a
     /// restart, which this window does itself on Save (`auto`) unless tasks are running and would stop with it.
     fn written(&mut self, done: &str, body: &Value, auto: bool) {
-        let restart = body.get("restartRequired").and_then(Value::as_bool).unwrap_or(true);
+        let restart = body.get("restartRequired").and_then(Value::as_bool).unwrap_or(true) || self.settings.restart_pending;
         let busy = self.model.status_line().is_some();
+        self.settings.restart_pending = restart;
         self.settings.notice = Some(if !restart {
             format!("{done}.")
         } else if busy {
