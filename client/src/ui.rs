@@ -54,6 +54,11 @@ pub struct Ui {
     pub images: Images,
     pub page: Page,
     pub sidebar: rune_kit::shell::PaneState,
+    /// The sidebar as last saved to `prefs`.
+    pub saved_sidebar: crate::prefs::Sidebar,
+    /// The window's own preferences; in memory only for headless runs and tests.
+    pub prefs: rune::prefs::Prefs,
+    pub summon: crate::summon::Summon,
     /// The key of the one open select (Settings), if any.
     pub open_select: Option<String>,
     /// Each role's searchable model list (Settings).
@@ -71,6 +76,12 @@ pub struct Daemon {
 
 impl Ui {
     pub fn new(api: Arc<dyn Api>, sock: String) -> Ui {
+        Ui::with_prefs(api, sock, rune::prefs::Prefs::memory())
+    }
+
+    /// A window that starts as `prefs` says: the sidebar as it was left, the summon shortcut as set.
+    pub fn with_prefs(api: Arc<dyn Api>, sock: String, prefs: rune::prefs::Prefs) -> Ui {
+        let sidebar = crate::prefs::sidebar(&prefs);
         Ui {
             model: Model::default(),
             conn: Conn::Connecting,
@@ -86,7 +97,10 @@ impl Ui {
             frame_remembered: false,
             images: Images::default(),
             page: Page::Chat,
-            sidebar: rune_kit::shell::PaneState::new(200.0).range(160.0, 320.0),
+            sidebar,
+            saved_sidebar: crate::prefs::Sidebar::of(&sidebar),
+            summon: crate::summon::Summon::new(crate::prefs::summon(&prefs)),
+            prefs,
             open_select: None,
             model_pickers: Default::default(),
             settings: Default::default(),

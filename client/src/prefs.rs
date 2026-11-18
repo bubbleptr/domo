@@ -1,0 +1,180 @@
+//! The window's own preferences, kept on this Mac rather than in domod's config: the sidebar's width and whether it
+//! shows, and the shortcut that summons the window from any app. A `rune::prefs` file,
+//! `~/Library/Application Support/dev.domo.app/prefs.json`.
+
+use rune::Shortcut;
+use rune::prefs::Prefs;
+use rune_kit::shell::PaneState;
+use serde::{Deserialize, Serialize};
+
+/// Domo.app's bundle id (`scripts/build-app.sh`).
+pub const APP_ID: &str = "dev.domo.app";
+
+/// ⌃⌥⌘D: three modifiers keep it clear of the input-source switches (⌃Space, ⌃⌥Space), launchers on ⌥Space and
+/// ⌘Space, and the Dock's ⌥⌘D.
+pub const DEFAULT_SUMMON: &str = "ctrl+alt+super+d";
+
+const SIDEBAR: &str = "sidebar";
+const SUMMON: &str = "summon";
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sidebar {
+    pub open: bool,
+    pub width: f32,
+}
+
+impl Sidebar {
+    pub fn of(pane: &PaneState) -> Sidebar {
+        Sidebar { open: pane.is_open(), width: pane.width() }
+    }
+}
+
+/// The sidebar as it was left, else open at its default width.
+pub fn sidebar(prefs: &Prefs) -> PaneState {
+    let pane = PaneState::new(200.0).range(160.0, 320.0);
+    match prefs.get::<Sidebar>(SIDEBAR) {
+        Some(Sidebar { open: true, width }) => pane.with_width(width),
+        Some(Sidebar { open: false, width }) => pane.with_width(width).collapsed(),
+        None => pane,
+    }
+}
+
+pub fn save_sidebar(prefs: &mut Prefs, sidebar: Sidebar) -> Result<(), rune::prefs::PrefsError> {
+    prefs.set(SIDEBAR, &sidebar)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Summon {
+    pub enabled: bool,
+    /// None once the user cleared it in the recorder.
+    pub shortcut: Option<Shortcut>,
+}
+
+/// The summon shortcut as set, else on at the default.
+pub fn summon(prefs: &Prefs) -> Summon {
+    let default = || DEFAULT_SUMMON.parse().ok();
+    match prefs.get::<Stored>(SUMMON) {
+        Some(s) => Summon { enabled: s.enabled, shortcut: s.shortcut.and_then(|chord| chord.parse().ok().or_else(default)) },
+        None => Summon { enabled: true, shortcut: default() },
+    }
+}
+
+pub fn save_summon(prefs: &mut Prefs, summon: &Summon) -> Result<(), rune::prefs::PrefsError> {
+    prefs.set(SUMMON, &Stored { enabled: summon.enabled, shortcut: summon.shortcut.as_ref().map(Shortcut::to_string) })
+}
+
+/// The chord as its canonical name (`ctrl+alt+super+d`), not the keycaps of the layout it was recorded on.
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    enabled: bool,
+    shortcut: Option<String>,
+}
+
+impl crate::ui::Ui {
+    /// Saves the sidebar once it settles after a change, so a drag writes once, as it ends. From `poll`.
+    pub fn remember_sidebar(&mut self) {
+        let now = Sidebar::of(&self.sidebar);
+        if self.sidebar.is_resizing() || now == self.saved_sidebar {
+            return;
+        }
+        self.saved_sidebar = now;
+        if let Err(e) = save_sidebar(&mut self.prefs, now) {
+            self.error = Some(e.to_string());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A prefs file of its own under the temp dir, gone when the test ends.
+    struct File(std::path::PathBuf);
+    impl File {
+        fn new(name: &str) -> File {
+            let dir = std::env::temp_dir().join(format!("domo-prefs-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            File(dir)
+        }
+        fn path(&self) -> std::path::PathBuf {
+            self.0.join("prefs.json")
+        }
+        fn write(&self, json: &str) {
+            std::fs::create_dir_all(&self.0).unwrap();
+            std::fs::write(self.path(), json).unwrap();
+        }
+    }
+    impl Drop for File {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_collapsed_resized_sidebar_survives_a_relaunch() {
+        let file = File::new("sidebar");
+        let mut pane = sidebar(&Prefs::at(file.path()));
+        pane.set_width(250.0);
+        pane.toggle();
+        save_sidebar(&mut Prefs::at(file.path()), Sidebar::of(&pane)).unwrap();
+
+        let again = sidebar(&Prefs::at(file.path()));
+        assert!(!again.is_open());
+        assert_eq!(again.width(), 250.0);
+        assert_eq!(again.default_width(), sidebar(&Prefs::memory()).default_width(), "double-clicking the edge still resets to the default");
+    }
+
+    #[test]
+    fn the_window_saves_its_sidebar_when_it_changes() {
+        let file = File::new("window");
+        let mut ui = crate::ui::Ui::with_prefs(std::sync::Arc::new(crate::api::NoApi), "/tmp/domo-test.sock".into(), Prefs::at(file.path()));
+        ui.remember_sidebar();
+        assert!(!file.path().exists(), "nothing changed, nothing written");
+        ui.sidebar.toggle();
+        ui.remember_sidebar();
+        assert!(!sidebar(&Prefs::at(file.path())).is_open());
+    }
+
+    #[test]
+    fn a_missing_odd_or_corrupt_sidebar_pref_opens_the_default_and_widths_stay_in_range() {
+        let fresh = sidebar(&Prefs::memory());
+        assert!(fresh.is_open());
+
+        let file = File::new("sidebar-odd");
+        file.write(r#"{ "sidebar": "wide" }"#);
+        assert_eq!(Sidebar::of(&sidebar(&Prefs::at(file.path()))), Sidebar::of(&fresh), "another version's value");
+        file.write("{ not json");
+        assert_eq!(Sidebar::of(&sidebar(&Prefs::at(file.path()))), Sidebar::of(&fresh), "a corrupt file");
+
+        file.write(r#"{ "sidebar": { "open": true, "width": 5000 } }"#);
+        assert_eq!(sidebar(&Prefs::at(file.path())).width(), fresh.max_width());
+        file.write(r#"{ "sidebar": { "open": true, "width": 3 } }"#);
+        assert_eq!(sidebar(&Prefs::at(file.path())).width(), fresh.min_width());
+    }
+
+    #[test]
+    fn the_summon_shortcut_defaults_on_and_round_trips_off_cleared_or_rebound() {
+        let default = summon(&Prefs::memory());
+        assert!(default.enabled);
+        assert_eq!(default.shortcut, Some(DEFAULT_SUMMON.parse().unwrap()));
+
+        let file = File::new("summon");
+        for set in [
+            Summon { enabled: false, shortcut: Some("ctrl+shift+k".parse().unwrap()) },
+            Summon { enabled: true, shortcut: None },
+        ] {
+            save_summon(&mut Prefs::at(file.path()), &set).unwrap();
+            assert_eq!(summon(&Prefs::at(file.path())), set);
+        }
+    }
+
+    #[test]
+    fn an_unreadable_summon_pref_falls_back_to_the_default_chord() {
+        let file = File::new("summon-odd");
+        file.write(r#"{ "summon": { "enabled": false, "shortcut": "hyper+nonsense" } }"#);
+        let s = summon(&Prefs::at(file.path()));
+        assert_eq!(s, Summon { enabled: false, shortcut: Some(DEFAULT_SUMMON.parse().unwrap()) }, "the switch is kept, the chord isn't");
+        file.write(r#"{ "summon": 7 }"#);
+        assert_eq!(summon(&Prefs::at(file.path())), summon(&Prefs::memory()));
+    }
+}

@@ -4,6 +4,7 @@ use domo::api::SocketApi;
 use domo::domod;
 use domo::link::Link;
 use domo::ui::{Daemon, Ui};
+use rune::prefs::Prefs;
 use rune::{MenuItem, Tx};
 
 const FRAME: &str = "main";
@@ -18,7 +19,7 @@ fn main() {
     let size = rune_mac::saved_size(FRAME).map_or(domo::SIZE, |(w, h)| (w.max(domo::MIN_SIZE.0), h.max(domo::MIN_SIZE.1)));
     let spec = rune::AppSpec {
         size,
-        poll: Some(remember_frame),
+        poll: Some(poll),
         ..domo::spec()
     };
     // The toolbar's traffic lights sit inside the inset panel, as in rune-kit's shell example.
@@ -26,6 +27,7 @@ fn main() {
     let mut app = rune::App::new(spec)
         .chrome(chrome)
         .on_focus(|s: &mut Ui, focused, _| {
+            s.summon.focused = focused;
             if let Some(link) = &s.link {
                 link.set_focused(focused);
             }
@@ -53,20 +55,24 @@ fn main() {
             let updates = handle.clone();
             let update: domo::api::Update = Arc::new(move |f| updates.update(move |s: &mut Ui, _| f(s)));
             let api = SocketApi::new(sock.clone(), move |e| api_report(e), update);
-            let mut ui = Ui::new(Arc::new(api), sock.display().to_string());
+            let mut ui = Ui::with_prefs(Arc::new(api), sock.display().to_string(), Prefs::open(domo::prefs::APP_ID));
             ui.daemon = Some(Daemon { managed, sock: sock.clone(), home, report });
             ui.link = Some(Link::spawn(sock, handle));
             ui
         });
+        // Registering needs the running app; a queued update runs once it is.
+        let summon = app.handle();
+        app.handle().update(move |s: &mut Ui, _| s.start_summon(summon));
     }
     app.run();
 }
 
-/// Has AppKit save the window frame and restore it next launch, once the window exists.
-fn remember_frame(s: &mut Ui, _: f64, _: &mut Tx) -> bool {
+/// Has AppKit save the window frame and restore it next launch, once the window exists, and keeps the sidebar.
+fn poll(s: &mut Ui, _: f64, _: &mut Tx) -> bool {
     if !s.frame_remembered {
         s.frame_remembered = rune_mac::remember_frame(FRAME);
     }
+    s.remember_sidebar();
     false
 }
 

@@ -3,7 +3,10 @@
 
 use rune::{Cx, El, Icon, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarToggle, SplitView, Toolbar};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, Kit, SegmentedControl, Select, SelectAppearance, Switch, TextInput};
+use rune_kit::{
+    Badge, BadgeVariant, Button, ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, Kit, SegmentedControl, Select, SelectAppearance, ShortcutRecorder,
+    Switch, TextInput,
+};
 
 use crate::protocol::{KeyStatus, TaskStatus, TaskView};
 use crate::settings::{FieldRef, Load, ROLES};
@@ -536,10 +539,53 @@ fn settings(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         coders_group = coders_group.child(errors);
     }
     page = page.child(section(k, "coders", "Coders", "How many tasks run side by side.", vec![coders_group]));
+    page = page.child(section(k, "window", "Window", "This Mac's own settings for the window, not part of domod's config.", vec![summon(s, k)]));
 
     col().key("settings").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(
         col().w_full().px(24.0).pt(20.0).pb(40.0).items_center().child(page),
     )
+}
+
+/// The summon shortcut: a switch, the chord (recorded in place), and why it isn't registered if it couldn't be.
+fn summon(s: &Ui, k: &Kit) -> El {
+    let c = &k.c;
+    let on = s.summon.enabled;
+    let mut block = group(k)
+        .key("summon")
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .gap(1.0)
+                        .child(text("Summon shortcut").font(k.ty.ui_medium).color(c.text_base))
+                        .child(text("From any app, brings Domo forward with the composer focused. Pressed in Domo, it hides the window.").font(k.ty.small).color(c.text_muted).wrap()),
+                )
+                .child(
+                    Switch::new(on)
+                        .label("Use a summon shortcut")
+                        .hide_label()
+                        .standard()
+                        .on_toggle(|s: &mut Ui| s.toggle_summon())
+                        .build(k)
+                        .key("summon-switch"),
+                ),
+        )
+        .child(
+            ShortcutRecorder::new("summon-shortcut", &s.summon.recorder, |s: &mut Ui| &mut s.summon.recorder)
+                .label("Summon shortcut")
+                .disabled(!on)
+                .on_change(|s: &mut Ui, next, _: &mut Tx| s.change_summon(next))
+                .build(k),
+        );
+    if let Some(why) = &s.summon.problem {
+        block = block.child(text(why.clone()).key("summon-problem").font(k.ty.small).color(c.danger.fg).wrap());
+    }
+    block
 }
 
 impl Ui {

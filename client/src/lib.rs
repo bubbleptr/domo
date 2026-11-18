@@ -7,9 +7,11 @@ pub mod images;
 pub mod link;
 pub mod markdown;
 pub mod model;
+pub mod prefs;
 pub mod protocol;
 pub mod settings;
 pub mod shell;
+pub mod summon;
 pub mod ui;
 
 use std::path::PathBuf;
