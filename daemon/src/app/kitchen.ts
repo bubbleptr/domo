@@ -1,0 +1,296 @@
+import { homedir } from "node:os";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { AgentRuntime, AgentSpec, Rule, ToolDef } from "@aoa-dev/sdk";
+import { codingRules, codingTools, outsideWorktree } from "@aoa-dev/sdk/tools/coding";
+import { canVerify, type CheckItem, type VerificationReceipt } from "../domain/task.ts";
+import {
+  addDetachedWorktree,
+  addWorktree,
+  checkout,
+  commitsAhead,
+  head,
+  isClean,
+  mergesCleanly,
+  removeWorktree,
+  sh,
+} from "../infra/git.ts";
+import {
+  VERIFIER_INBOX,
+  candidateKey,
+  coderInbox,
+  mergeKey,
+  sessionTainted,
+  taskOfSession,
+  verifyThread,
+  workerOf,
+  type Ctx,
+} from "./context.ts";
+import { Canvas } from "./canvas.ts";
+
+const obj = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false });
+
+/**
+ * Nothing in the kitchen touches domo's own data (database, socket, config, memory): from there a coder could answer
+ * its own approvals or rewrite the ledger. The worktree directories inside the home are the exception.
+ */
+export function protectHome(home: string): Rule {
+  const root = resolve(home);
+  const userHome = homedir();
+  const forbidden = (p: string) => {
+    const rel = relative(root, p);
+    if (rel === "") return true;
+    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
+    return !["worktrees", "verify"].includes(rel.split(sep)[0]!);
+  };
+  /** Paths named in free text (a shell command): every absolute or `~` path. */
+  const named = (text: string) =>
+    [...text.matchAll(/(?:~|\$HOME)?\/[^\s'"`;|&<>()]*/g)].map((m) => resolve(m[0].replace(/^(~|\$HOME)/, userHome)));
+  return {
+    name: "domo-home",
+    match(call, c) {
+      const args = (call.args ?? {}) as Record<string, unknown>;
+      for (const [key, v] of Object.entries(args)) {
+        if (typeof v !== "string") continue;
+        const paths = named(v);
+        if (key === "path" && c.workdir) paths.push(resolve(c.workdir, v.replace(/^~(?=\/|$)/, userHome)));
+        if (paths.some(forbidden)) return "block";
+      }
+      return null;
+    },
+  };
+}
+
+function requireTask(ctx: Ctx, agentName: string, sessionId: string) {
+  const agent = [...ctx.coders, ctx.verifier].find((a) => a.name === agentName)!;
+  const task = taskOfSession(ctx, agent, sessionId);
+  if (!task) throw new Error("This session serves no task.");
+  return { agent, task, repo: ctx.config.repos[task.repo]! };
+}
+
+const hexOf = (taskId: string) => taskId.slice("task:".length);
+
+/** The coder pool: each its own inbox, so tasks in different coders run side by side (spec §4.2). */
+export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): AgentSpec[] {
+  return Array.from({ length: ctx.config.coders }, (_, i) => {
+    const name = coderInbox(i + 1);
+    const commit: ToolDef = {
+      name: "commit",
+      description: "Stage everything in the worktree and commit it on the task's branch.",
+      schema: obj({ message: { type: "string" } }, ["message"]),
+      risk: "low",
+      async execute(raw, c) {
+        if (!c.workdir) throw new Error("No worktree.");
+        await sh(["git", "add", "-A"], c.workdir);
+        const r = await sh(["git", "commit", "--quiet", "-m", (raw as { message: string }).message], c.workdir);
+        if (r.code !== 0) throw new Error(r.out.trim() || r.err.trim() || "nothing to commit");
+        return { commit: await head(c.workdir) };
+      },
+    };
+    const submit: ToolDef = {
+      name: "submit_for_review",
+      description:
+        "When the change is committed and you have checked it yourself, hand the branch to the verifier. It runs the " +
+        "repo's checks on your commit and either sends it to the user or back to you with what failed.",
+      schema: obj({ summary: { type: "string", description: "What changed and how you checked it." } }, ["summary"]),
+      risk: "low",
+      async execute(raw, c) {
+        const { task, repo } = requireTask(ctx, name, c.sessionId);
+        if (!c.workdir) throw new Error("No worktree.");
+        if (!(await isClean(c.workdir))) throw new Error("Uncommitted changes in the worktree; commit them first.");
+        if ((await commitsAhead(c.workdir, repo.base)) === 0) throw new Error(`No commits on ${task.branch} beyond ${repo.base}.`);
+        const commit = await head(c.workdir);
+        ctx.kv.set(candidateKey(task.id), commit);
+        ctx.ledger.update(task.id, { status: "verifying", receipt: null });
+        ctx.verifier.append({
+          source: "agent_message",
+          dedupeKey: `verify:${task.id}:${commit}`,
+          thread: verifyThread(task.id),
+          payload: { type: "verify", taskId: task.id, repo: task.repo, title: task.title, commit, summary: (raw as { summary: string }).summary },
+          // Taint follows the work across the hop (A4).
+          trusted: !sessionTainted(workerOf(ctx, task), c.sessionId),
+        });
+        return { commit, status: "verifying" };
+      },
+    };
+    return {
+      name,
+      description: "Implements a task in its own worktree.",
+      inbox: name,
+      runtime: runtime(i + 1),
+      debounceMs: ctx.config.debounceMs.coder,
+      tools: (builtins) => [...builtins, ...codingTools(), commit, submit],
+      policy: { rules: [protectHome(ctx.config.home), ...codingRules, outsideWorktree] },
+      session: {
+        async prepare(s) {
+          const agent = ctx.coders.find((c) => c.name === name)!;
+          const task = taskOfSession(ctx, agent, s.id);
+          if (!task) throw new Error(`Session ${s.id} of ${name} serves no task.`);
+          const repo = ctx.config.repos[task.repo]!;
+          const dir = join(ctx.config.home, "worktrees", task.repo, hexOf(task.id));
+          await addWorktree(repo.path, dir, task.branch, repo.base);
+          ctx.ledger.update(task.id, { sessionId: s.id });
+          return { workdir: dir };
+        },
+        async cleanup(s, workdir) {
+          const task = taskOfSession(ctx, ctx.coders.find((c) => c.name === name)!, s.id);
+          const repo = task ? ctx.config.repos[task.repo] : undefined;
+          if (repo) await removeWorktree(repo.path, workdir);
+        },
+      },
+    } satisfies AgentSpec;
+  });
+}
+
+async function runCheck(name: string, cmd: string, cwd: string, signal: AbortSignal): Promise<CheckItem> {
+  const started = performance.now();
+  const r = await sh(["sh", "-c", cmd], cwd, signal);
+  const output = `${r.out}${r.err}`.trim().split("\n").slice(-12).join("\n");
+  return { name, passed: r.code === 0, summary: output || `exit ${r.code}`, durationMs: Math.round(performance.now() - started) };
+}
+
+/** The verifier: reads the candidate, runs the repo's checks, and issues the receipt (spec §2). */
+export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
+  const readOnly = codingTools().filter((t) => ["read", "grep", "find", "ls"].includes(t.name));
+  const canvas = new Canvas(ctx);
+
+  const runChecks: ToolDef = {
+    name: "run_checks",
+    description: "Check out the candidate commit and run the repo's configured checks, plus a clean-merge preflight against its base. Results are recorded for the receipt.",
+    schema: obj({}, []),
+    risk: "low",
+    idempotent: true,
+    async execute(_raw, c) {
+      const { task, repo } = requireTask(ctx, VERIFIER_INBOX, c.sessionId);
+      const commit = ctx.kv.get<string>(candidateKey(task.id));
+      if (!commit || !c.workdir) throw new Error("Nothing to verify.");
+      await checkout(c.workdir, commit);
+      const cleanMerge = await mergesCleanly(repo.path, repo.base, commit);
+      ctx.kv.set(mergeKey(task.id, commit), cleanMerge);
+      const results: CheckItem[] = [];
+      for (const check of repo.checks) {
+        const item = await runCheck(check.name, check.cmd, c.workdir, c.signal);
+        ctx.ledger.recordCheck(task.id, commit, item);
+        results.push(item);
+      }
+      return { commit, cleanMerge, checks: results };
+    },
+  };
+
+  const checkCommand: ToolDef = {
+    name: "check_command",
+    description:
+      "Run one more check of your own in the candidate's worktree and record it for the receipt, e.g. that a new test " +
+      "fails without the fix (expect: fail). The user may be asked to approve the command.",
+    schema: obj(
+      { name: { type: "string" }, cmd: { type: "string" }, expect: { type: "string", enum: ["pass", "fail"] } },
+      ["name", "cmd"],
+    ),
+    risk: "medium",
+    async execute(raw, c) {
+      const a = raw as { name: string; cmd: string; expect?: "pass" | "fail" };
+      const { task } = requireTask(ctx, VERIFIER_INBOX, c.sessionId);
+      const commit = ctx.kv.get<string>(candidateKey(task.id));
+      if (!commit || !c.workdir) throw new Error("Nothing to verify.");
+      const item = await runCheck(a.name, a.cmd, c.workdir, c.signal);
+      const want = a.expect ?? "pass";
+      const result = { ...item, passed: want === "pass" ? item.passed : !item.passed };
+      ctx.ledger.recordCheck(task.id, commit, result);
+      // Back to the candidate, whatever the command did to the worktree.
+      await sh(["git", "checkout", "--quiet", "--force", "--detach", commit], c.workdir);
+      return result;
+    },
+  };
+
+  const issue: ToolDef = {
+    name: "issue_receipt",
+    description:
+      "Issue the verification receipt for the candidate commit. 'verified' is only accepted when every recorded check " +
+      "passed and it merges cleanly; otherwise 'rejected' sends it back to the coder with your summary of what to fix.",
+    schema: obj(
+      {
+        verdict: { type: "string", enum: ["verified", "rejected"] },
+        summary: { type: "string", description: "One or two sentences for the user (verified) or the coder (rejected)." },
+        artifacts: { type: "array", items: obj({ label: { type: "string" }, path: { type: "string" } }, ["label", "path"]) },
+      },
+      ["verdict", "summary"],
+    ),
+    risk: "low",
+    idempotent: true,
+    async execute(raw, c) {
+      const a = raw as { verdict: "verified" | "rejected"; summary: string; artifacts?: { label: string; path: string }[] };
+      const { task } = requireTask(ctx, VERIFIER_INBOX, c.sessionId);
+      const commit = ctx.kv.get<string>(candidateKey(task.id));
+      if (!commit) throw new Error("Nothing to verify.");
+      if (task.status !== "verifying") return { stale: true, note: `Task is ${task.status}; this verification is no longer wanted.` };
+      const cleanMerge = ctx.kv.get<boolean>(mergeKey(task.id, commit));
+      if (cleanMerge === null) throw new Error("Call run_checks first.");
+      const checks = ctx.ledger.checks(task.id, commit);
+      if (a.verdict === "verified" && !canVerify(cleanMerge, checks)) {
+        const failed = checks.filter((x) => !x.passed).map((x) => x.name);
+        throw new Error(
+          `Cannot verify: ${!cleanMerge ? "it does not merge cleanly" : checks.length === 0 ? "no checks ran" : `failed: ${failed.join(", ")}`}. Issue 'rejected'.`,
+        );
+      }
+      const receipt: VerificationReceipt = { commit, cleanMerge, checks, artifacts: a.artifacts ?? [], verdict: a.verdict, summary: a.summary };
+      const trusted = !sessionTainted(ctx.verifier, c.sessionId) && task.trusted;
+      if (a.verdict === "verified") {
+        ctx.ledger.update(task.id, { status: "ready_to_merge", receipt });
+        await ctx.router.card(
+          `receipt:${task.id}`,
+          "receipt",
+          `${task.title}: ${a.summary}`,
+          { taskId: task.id, title: task.title, repo: task.repo, branch: task.branch, receipt },
+          task.origin,
+        );
+        canvas.append({
+          source: "agent_message",
+          dedupeKey: `report:${task.id}:${commit}`,
+          payload: { type: "task_report", taskId: task.id, title: task.title, repo: task.repo, verdict: "verified", summary: a.summary, origin: task.origin },
+          trusted,
+        });
+      } else {
+        ctx.ledger.update(task.id, { status: "active", receipt });
+        const failed = checks.filter((x) => !x.passed).map((x) => `${x.name}: ${x.summary}`);
+        workerOf(ctx, task).append({
+          source: "agent_message",
+          dedupeKey: `rework:${task.id}:${commit}`,
+          thread: task.id,
+          payload: { type: "rework", text: a.summary, cleanMerge, failed },
+          trusted,
+        });
+      }
+      return { verdict: a.verdict, commit };
+    },
+  };
+
+  return {
+    name: VERIFIER_INBOX,
+    description: "Verifies a task's commit and issues its receipt.",
+    inbox: VERIFIER_INBOX,
+    runtime,
+    debounceMs: ctx.config.debounceMs.verifier,
+    tools: (builtins) => [...builtins.filter((t) => t.name !== "ask_user"), ...readOnly, runChecks, checkCommand, issue],
+    policy: { rules: [protectHome(ctx.config.home), outsideWorktree] },
+    session: {
+      async prepare(s) {
+        const task = taskOfSession(ctx, ctx.verifier, s.id);
+        if (!task) throw new Error(`Verifier session ${s.id} serves no task.`);
+        const repo = ctx.config.repos[task.repo]!;
+        const dir = join(ctx.config.home, "verify", task.repo, hexOf(task.id));
+        await addDetachedWorktree(repo.path, dir, ctx.kv.get<string>(candidateKey(task.id)) ?? repo.base);
+        return { workdir: dir };
+      },
+      async cleanup(s, workdir) {
+        const task = taskOfSession(ctx, ctx.verifier, s.id);
+        const repo = task ? ctx.config.repos[task.repo] : undefined;
+        if (repo) await removeWorktree(repo.path, workdir);
+      },
+    },
+  };
+}
+
+export const CODER_PROMPT = `You implement one task in your own git worktree. Work in small steps, commit with the commit tool, run the tests yourself, then submit_for_review.
+If the verifier sends the work back, fix what failed and submit again. Ask the user (ask_user) only when you cannot proceed without them.`;
+
+export const VERIFIER_PROMPT = `You verify one candidate commit. Call run_checks, read the change if needed, optionally add check_command proofs (e.g. the new test fails on the base), then issue_receipt.
+You cannot mark a commit verified unless every check passed and it merges cleanly; summarize what was proved in one or two sentences.`;

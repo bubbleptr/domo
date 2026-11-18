@@ -1,0 +1,65 @@
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+
+export type CheckConfig = { name: string; cmd: string };
+
+export type RepoConfig = {
+  /** Absolute path of the main checkout. */
+  path: string;
+  /** The branch tasks start from and merge into. */
+  base: string;
+  /** What the verifier runs on every candidate commit, in the commit's worktree (shell commands). */
+  checks: CheckConfig[];
+};
+
+export type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string };
+
+export type DomoConfig = {
+  /** Data directory: database, memory, worktrees, socket. */
+  home: string;
+  repos: Record<string, RepoConfig>;
+  /** How many coders run tasks side by side; one inbox runs one task at a time. */
+  coders: number;
+  debounceMs: { domo: number; coder: number; verifier: number };
+  rollover: {
+    /** Messages in one canvas epoch before it rolls over (`ROLLOVER_THRESHOLD`). */
+    maxMessages: number;
+    /** Quiet time after which the canvas rolls over (`IDLE_ROLLOVER_MS`). */
+    idleMs: number;
+    /** Messages carried into the new epoch's first run. */
+    carry: number;
+  };
+  models: { domo: ModelConfig; coder: ModelConfig; verifier: ModelConfig };
+  telegram?: { tokenEnv: string; chatId: string };
+};
+
+export const DEFAULTS = {
+  coders: 2,
+  debounceMs: { domo: 200, coder: 800, verifier: 500 },
+  rollover: { maxMessages: 400, idleMs: 12 * 3_600_000, carry: 10 },
+} as const;
+
+export const defaultHome = () => process.env.DOMO_HOME ?? join(homedir(), ".domo");
+
+/** Reads `<home>/config.json`, filling in defaults. */
+export function loadConfig(home = defaultHome()): DomoConfig {
+  const file = join(home, "config.json");
+  if (!existsSync(file)) throw new Error(`No config at ${file}; see docs/config.md.`);
+  const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<DomoConfig> & { models?: DomoConfig["models"] };
+  if (!raw.models) throw new Error(`${file} needs "models" (domo, coder, verifier).`);
+  const repos: Record<string, RepoConfig> = {};
+  for (const [name, r] of Object.entries(raw.repos ?? {})) {
+    if (!/^[\w.-]+$/.test(name)) throw new Error(`Repo name ${JSON.stringify(name)} must be a plain word.`);
+    repos[name] = { path: resolve(r.path), base: r.base ?? "main", checks: r.checks ?? [] };
+  }
+  return {
+    home,
+    repos,
+    coders: raw.coders ?? DEFAULTS.coders,
+    debounceMs: { ...DEFAULTS.debounceMs, ...raw.debounceMs },
+    rollover: { ...DEFAULTS.rollover, ...raw.rollover },
+    models: raw.models,
+    ...(raw.telegram ? { telegram: raw.telegram } : {}),
+  };
+}

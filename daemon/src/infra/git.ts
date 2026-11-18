@@ -1,0 +1,62 @@
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { dirname } from "node:path";
+
+export type Run = { code: number; out: string; err: string };
+
+export async function sh(cmd: string[], cwd: string, signal?: AbortSignal): Promise<Run> {
+  const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", ...(signal ? { signal } : {}) });
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return { code, out, err };
+}
+
+async function git(args: string[], cwd: string): Promise<string> {
+  const r = await sh(["git", ...args], cwd);
+  if (r.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.err.trim() || r.out.trim()}`);
+  return r.out.trim();
+}
+
+/** A worktree at `dir` on a new branch `branch` from `base`; reused as it is when the directory exists. */
+export async function addWorktree(repo: string, dir: string, branch: string, base: string): Promise<void> {
+  if (existsSync(dir)) return;
+  mkdirSync(dirname(dir), { recursive: true });
+  const exists = (await sh(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], repo)).code === 0;
+  await git(exists ? ["worktree", "add", dir, branch] : ["worktree", "add", "-b", branch, dir, base], repo);
+}
+
+/** A detached worktree at `dir` checked out at `rev`; reused when it exists. */
+export async function addDetachedWorktree(repo: string, dir: string, rev: string): Promise<void> {
+  if (existsSync(dir)) return;
+  mkdirSync(dirname(dir), { recursive: true });
+  await git(["worktree", "add", "--detach", dir, rev], repo);
+}
+
+/** Removes the worktree directory; the branch stays (spec §4.4). */
+export async function removeWorktree(repo: string, dir: string): Promise<void> {
+  if (existsSync(dir)) {
+    const r = await sh(["git", "worktree", "remove", "--force", dir], repo);
+    if (r.code !== 0) rmSync(dir, { recursive: true, force: true });
+  }
+  await sh(["git", "worktree", "prune"], repo);
+}
+
+export const head = (cwd: string) => git(["rev-parse", "HEAD"], cwd);
+export const isClean = async (cwd: string) => (await git(["status", "--porcelain"], cwd)) === "";
+export const currentBranch = (cwd: string) => git(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
+export const checkout = (cwd: string, rev: string) => git(["checkout", "--quiet", "--detach", rev], cwd);
+export const revParse = (cwd: string, rev: string) => git(["rev-parse", rev], cwd);
+
+export async function commitsAhead(cwd: string, base: string, rev = "HEAD"): Promise<number> {
+  return Number(await git(["rev-list", "--count", `${base}..${rev}`], cwd));
+}
+
+/** Whether `rev` merges into `base` without conflicts, without touching any checkout (`git merge-tree --write-tree`). */
+export async function mergesCleanly(repo: string, base: string, rev: string): Promise<boolean> {
+  const r = await sh(["git", "merge-tree", "--write-tree", "--name-only", base, rev], repo);
+  if (r.code > 1) throw new Error(`git merge-tree failed: ${r.err.trim()}`);
+  return r.code === 0;
+}
+
+export async function mergeInto(repo: string, rev: string, message: string): Promise<string> {
+  await git(["merge", "--no-ff", "--quiet", "-m", message, rev], repo);
+  return head(repo);
+}
