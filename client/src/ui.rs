@@ -1,4 +1,4 @@
-//! The window: one stream of bubbles and cards over a composer, with a status line on top (spec §5.2, §5.3).
+//! The window: one stream of bubbles and cards over a composer, with a warning on top while domod is down (spec §5.2, §5.3).
 //! Every control has a stable key (`approve:<callId>`, `merge:<taskId>`, `composer`, …) for the headless tree.
 
 use std::collections::HashMap;
@@ -327,7 +327,7 @@ pub(crate) fn palette(dark: bool) -> Palette {
 /// How wide the chat column gets; a wider window centers it instead of stretching lines across.
 const CHAT_MAX_W: f32 = 760.0;
 
-/// The chat page: status line, the stream of bubbles and cards, the composer.
+/// The chat page: the domod-down warning, the stream of bubbles and cards, the composer.
 pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
     let mut stream = col().key("stream").w_full().max_w(CHAT_MAX_W).self_center().px(space::S3).py(space::S3).gap(space::S3);
     // Reaching the item a few from the oldest fetches the page before it, so it is usually there before the top is. The

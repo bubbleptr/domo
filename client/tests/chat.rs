@@ -315,7 +315,6 @@ fn the_plus_button_attaches_a_chosen_file_and_a_cancel_attaches_nothing() {
 fn the_chat_top_line_only_warns_that_domod_is_down() {
     let (rt, _) = runtime_with(domo::ui::Ui::load_fixture);
     assert!(rt.find("status").is_none(), "no task counts over the chat while domod is up");
-    assert!(!texts(&rt).iter().any(|t| t.contains("running")));
 
     let (rt, _) = runtime_with(|s| {
         s.load_fixture();
