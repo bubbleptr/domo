@@ -30,7 +30,7 @@ class HttpError extends Error {
   }
 }
 
-// Under the default idle timeout of a connection (10 s), so an idle stream stays open.
+/** Lets a client notice a dead daemon: it fails a read that sees nothing for three of these. */
 const KEEPALIVE_MS = 8_000;
 
 /**
@@ -72,7 +72,9 @@ export function serve(d: Domod, o: ServeOptions) {
     // sun_path holds 104 bytes on macOS, 108 on Linux; a longer path binds somewhere no client can reach.
     if (Buffer.byteLength(o.unix) > 103) throw new Error(`Socket path too long for a Unix socket (${Buffer.byteLength(o.unix)} bytes): ${o.unix}; use a shorter DOMO_HOME or DOMO_PORT.`);
     if (existsSync(o.unix)) rmSync(o.unix);
-    const server = Bun.serve({ unix: o.unix, fetch: handle });
+    // Bun closes a request idle for 10 s by default, writes or not, which would cut every event stream. Its types leave
+    // idleTimeout out for Unix sockets, but the runtime applies it there too.
+    const server = Bun.serve({ unix: o.unix, fetch: handle, idleTimeout: 0 } as unknown as Parameters<typeof Bun.serve>[0]);
     chmodSync(o.unix, 0o600);
     return server;
   }
