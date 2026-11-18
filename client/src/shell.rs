@@ -779,7 +779,7 @@ fn expand_home(path: &str) -> String {
 }
 
 fn workspaces(s: &Ui, k: &Kit) -> El {
-    let field = input(s, k, "Workspaces folder", FieldRef::WorkspacesDir, "workspacesDir", None, "~/.domo/workspaces");
+    let field = input(s, k, "Workspaces folder", FieldRef::WorkspacesDir, "workspacesDir", None, "~/.domo-workspaces");
     let open = Button::new("Open in Finder")
         .variant(ButtonVariant::Outline)
         .on_press(|s: &mut Ui| {
@@ -792,7 +792,7 @@ fn workspaces(s: &Ui, k: &Kit) -> El {
         .mt(24.0);
     group(k)
         .key("workspaces")
-        .child(card_head(k, "Workspaces", "Where the agents work: domo's own folder, and a worktree for each task's coder and verifier. Changing it restarts domod, once no task is open."))
+        .child(card_head(k, "Workspaces", "Where the agents work, outside ~/.domo: domo's own folder, and a worktree for each task's coder and verifier. Changing it restarts domod, once no task is open."))
         .child(row().w_full().gap(8.0).items_start().child(field).child(open))
 }
 
