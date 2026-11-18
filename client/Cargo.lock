@@ -739,6 +739,7 @@ name = "domo"
 version = "0.1.0"
 dependencies = [
  "rune",
+ "rune-kit",
  "rune-mac",
  "serde",
  "serde_json",
@@ -2663,6 +2664,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-highlights"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=307b2cd72bbd38ea778b7e8596e21dc90b064d84#307b2cd72bbd38ea778b7e8596e21dc90b064d84"
+dependencies = [
+ "unicode-ident",
+ "wasmparser",
+]
+
+[[package]]
+name = "rune-kit"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=307b2cd72bbd38ea778b7e8596e21dc90b064d84#307b2cd72bbd38ea778b7e8596e21dc90b064d84"
+dependencies = [
+ "icu_normalizer",
+ "rune",
+ "rune-highlights",
+ "rune-motion",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "rune-mac"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=307b2cd72bbd38ea778b7e8596e21dc90b064d84#307b2cd72bbd38ea778b7e8596e21dc90b064d84"
@@ -3562,6 +3584,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23f0c9c52aa7cd7d77769a4cfe2a9adb1b331f489a41d912ce14513d5ab995c6"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "wasmparser"
+version = "0.245.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f08c9adee0428b7bddf3890fc27e015ac4b761cc608c822667102b8bfd6995e"
+dependencies = [
+ "bitflags 2.13.2",
+ "indexmap",
 ]
 
 [[package]]

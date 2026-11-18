@@ -146,6 +146,18 @@ pub struct TaskView {
     pub status: TaskStatus,
     #[serde(default)]
     pub branch: Option<String>,
+    /// A `VerificationReceipt`, kept as JSON and read with [`TaskView::receipt`], so one that doesn't fit
+    /// can't fail the whole snapshot.
+    #[serde(default)]
+    pub receipt: Value,
+    #[serde(default)]
+    pub updated_at: f64,
+}
+
+impl TaskView {
+    pub fn receipt(&self) -> Option<VerificationReceipt> {
+        serde_json::from_value(self.receipt.clone()).ok()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -217,6 +229,122 @@ impl Request {
     }
 }
 
+// Settings (docs/protocol.md §设置). Every role is optional on the wire: a first run's config.json has no models.
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModelConfig {
+    pub provider: String,
+    #[serde(rename = "modelId")]
+    pub model_id: String,
+    #[serde(rename = "apiKeyEnv", default, skip_serializing_if = "Option::is_none")]
+    pub api_key_env: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Models {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domo: Option<ModelConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coder: Option<ModelConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier: Option<ModelConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classifier: Option<ModelConfig>,
+}
+
+impl Models {
+    pub const ROLES: [&str; 4] = ["domo", "coder", "verifier", "classifier"];
+
+    pub fn get(&self, role: &str) -> Option<&ModelConfig> {
+        match role {
+            "domo" => self.domo.as_ref(),
+            "coder" => self.coder.as_ref(),
+            "verifier" => self.verifier.as_ref(),
+            "classifier" => self.classifier.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn set(&mut self, role: &str, m: Option<ModelConfig>) {
+        match role {
+            "domo" => self.domo = m,
+            "coder" => self.coder = m,
+            "verifier" => self.verifier = m,
+            "classifier" => self.classifier = m,
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CheckConfig {
+    pub name: String,
+    pub cmd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifacts: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RepoConfig {
+    pub path: String,
+    #[serde(default = "main_branch")]
+    pub base: String,
+    #[serde(default)]
+    pub checks: Vec<CheckConfig>,
+}
+
+fn main_branch() -> String {
+    "main".into()
+}
+
+fn two() -> i64 {
+    2
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EditableConfig {
+    #[serde(default)]
+    pub repos: std::collections::BTreeMap<String, RepoConfig>,
+    #[serde(default = "two")]
+    pub coders: i64,
+    #[serde(default)]
+    pub models: Models,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyStatus {
+    Saved,
+    Environment,
+    Missing,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Provider {
+    pub id: String,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(rename = "keyEnv", default)]
+    pub key_env: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct SettingsView {
+    pub config: EditableConfig,
+    #[serde(default)]
+    pub keys: std::collections::BTreeMap<String, KeyStatus>,
+    #[serde(default)]
+    pub providers: Vec<Provider>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct SettingsError {
+    pub path: String,
+    pub message: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,6 +357,35 @@ mod tests {
         let receipt = s.feed.iter().find_map(FeedItem::receipt).expect("a receipt card");
         assert!(receipt.receipt.checks.iter().all(|c| c.passed));
         assert_eq!(s.tasks.iter().filter(|t| t.status == TaskStatus::AwaitingUser).count(), 1);
+    }
+
+    #[test]
+    fn settings_round_trip_keeps_the_config_domod_sent() {
+        let raw: Value = serde_json::from_str(include_str!("../fixtures/settings.json")).unwrap();
+        let view: SettingsView = serde_json::from_value(raw.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&view.config).unwrap(), raw["config"], "what goes back out is what came in");
+        assert!(view.providers.iter().any(|p| p.models.len() > 20), "the fixture has a long model list");
+        assert_eq!(view.keys.get("ANTHROPIC_API_KEY"), Some(&KeyStatus::Saved));
+    }
+
+    #[test]
+    fn a_first_run_with_no_models_and_a_null_classifier_still_decodes() {
+        let view: SettingsView = serde_json::from_str(
+            r#"{"config":{"repos":{},"coders":2,"models":{"classifier":null}},"keys":{},"providers":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(view.config.models, Models::default());
+        // Nothing is invented on the way back: absent roles stay absent.
+        assert_eq!(serde_json::to_value(&view.config.models).unwrap(), serde_json::json!({}));
+    }
+
+    #[test]
+    fn a_task_whose_receipt_doesnt_fit_still_decodes() {
+        let t: TaskView =
+            serde_json::from_str(r#"{"id":"task:1","repo":"r","title":"t","status":"merged","receipt":{"weird":true},"updatedAt":5}"#)
+                .unwrap();
+        assert_eq!(t.receipt(), None);
+        assert_eq!(t.updated_at, 5.0);
     }
 
     #[test]

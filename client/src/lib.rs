@@ -8,6 +8,8 @@ pub mod link;
 pub mod markdown;
 pub mod model;
 pub mod protocol;
+pub mod settings;
+pub mod shell;
 pub mod ui;
 
 use std::path::PathBuf;
@@ -17,14 +19,32 @@ pub fn socket_path() -> PathBuf {
     domod::home().join("domo.sock")
 }
 
-pub const SIZE: (f32, f32) = (460.0, 760.0);
+/// The window's default size, and the smallest it can be made (a remembered frame from before the sidebar is narrower).
+pub const SIZE: (f32, f32) = (900.0, 720.0);
+pub const MIN_SIZE: (f32, f32) = (640.0, 480.0);
 
 pub fn spec() -> rune::AppSpec<ui::Ui> {
     rune::AppSpec {
-        scenes: &[("fixture", |s| s.load_fixture()), ("busy", busy), ("receipt-image", receipt_image)],
+        scenes: &[
+            ("fixture", |s| s.load_fixture()),
+            ("busy", busy),
+            ("receipt-image", receipt_image),
+            ("tasks", |s| {
+                s.load_fixture();
+                s.page = ui::Page::Tasks;
+            }),
+            ("settings", settings_scene),
+            ("settings-errors", settings_errors),
+            ("settings-select", |s| {
+                settings_scene(s);
+                s.open_select = Some("model-1".into());
+            }),
+        ],
         setup: Some(|s, waker| s.images.set_waker(waker)),
         families: ("Inter", "ui-monospace"),
-        ..rune::AppSpec::new("Domo", SIZE, offline, ui::view)
+        min_size: Some(MIN_SIZE),
+        on_key: Some(shell::on_key),
+        ..rune::AppSpec::new("Domo", SIZE, offline, shell::view)
     }
 }
 
@@ -34,7 +54,7 @@ pub fn offline() -> ui::Ui {
 }
 
 /// The fixture plus what it lacks: a question card, domo mid-reply and a receipt's "Send back…" note open.
-fn busy(s: &mut ui::Ui) {
+pub fn busy(s: &mut ui::Ui) {
     s.load_fixture();
     let question = serde_json::json!({
         "seq": 6, "at": 0, "kind": "approval", "body": "Should the feature file be **Markdown** or plain text?", "origin": null, "resolved": false,
@@ -78,4 +98,31 @@ pub fn with_artifacts(s: &mut ui::Ui) {
 fn receipt_image(s: &mut ui::Ui) {
     with_artifacts(s);
     s.images.wait();
+}
+
+pub const SETTINGS_FIXTURE: &str = include_str!("../fixtures/settings.json");
+
+/// The Settings page over the hand-written `/settings` reply in `fixtures/settings.json`.
+pub fn settings_scene(s: &mut ui::Ui) {
+    s.load_fixture();
+    s.settings.loaded(serde_json::from_str(SETTINGS_FIXTURE).expect("settings fixture decodes"));
+    s.page = ui::Page::Settings;
+}
+
+/// An edited draft that domod refused: errors under their fields, one in the banner.
+fn settings_errors(s: &mut ui::Ui) {
+    settings_scene(s);
+    let Some(d) = s.settings.draft.as_mut() else { return };
+    let site = d.repos[1].id;
+    if let Some(e) = d.field(settings::FieldRef::RepoBase(site)) {
+        e.replace_text("trunk");
+    }
+    let errors = vec![
+        protocol::SettingsError { path: "repos.site.base".into(), message: "no branch trunk in this repo".into() },
+        protocol::SettingsError { path: "repos.app.checks.1.artifacts.0".into(), message: "a path inside the repo".into() },
+        protocol::SettingsError { path: "telegram.chatId".into(), message: "not editable here".into() },
+    ];
+    let (fields, banner) = settings::place(&errors, &d.wire_paths());
+    s.settings.errors = fields;
+    s.settings.banner = banner;
 }

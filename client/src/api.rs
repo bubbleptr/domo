@@ -3,8 +3,20 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use serde_json::Value;
+
 use crate::http;
 use crate::protocol::Request;
+use crate::ui::Ui;
+
+/// What a request that wants its answer gets back: the status and the JSON body, or why there was none.
+pub type Answer = Result<(u16, Value), String>;
+
+/// Runs on the UI thread with the answer.
+pub type Reply = Box<dyn FnOnce(&mut Ui, Answer) + Send>;
+
+/// Hands a change to the UI thread (`AppHandle::update` in the window).
+pub type Update = Arc<dyn Fn(Box<dyn FnOnce(&mut Ui) + Send>) + Send + Sync>;
 
 pub trait Api: Send + Sync {
     /// Fire and forget: a failure comes back through whatever the implementation reports errors to.
@@ -12,6 +24,9 @@ pub trait Api: Send + Sync {
 
     /// Opens a local file (an artifact) in its default app.
     fn open_path(&self, path: &str);
+
+    /// A request whose answer matters (the settings endpoints): `reply` runs on the UI thread with it.
+    fn call(&self, method: &'static str, path: &str, body: Option<Value>, reply: Reply);
 }
 
 /// Posts nowhere: scenes and headless snapshots, which have no daemon.
@@ -20,6 +35,7 @@ pub struct NoApi;
 impl Api for NoApi {
     fn post(&self, _: Request) {}
     fn open_path(&self, _: &str) {}
+    fn call(&self, _: &'static str, _: &str, _: Option<Value>, _: Reply) {}
 }
 
 type OnError = Arc<dyn Fn(String) + Send + Sync>;
@@ -28,11 +44,12 @@ type OnError = Arc<dyn Fn(String) + Send + Sync>;
 pub struct SocketApi {
     sock: PathBuf,
     on_error: OnError,
+    update: Update,
 }
 
 impl SocketApi {
-    pub fn new(sock: PathBuf, on_error: impl Fn(String) + Send + Sync + 'static) -> Self {
-        SocketApi { sock, on_error: Arc::new(on_error) }
+    pub fn new(sock: PathBuf, on_error: impl Fn(String) + Send + Sync + 'static, update: Update) -> Self {
+        SocketApi { sock, on_error: Arc::new(on_error), update }
     }
 }
 
@@ -62,6 +79,15 @@ impl Api for SocketApi {
             Ok(status) if status.success() => {}
             Ok(_) => on_error(format!("couldn't open {path}")),
             Err(e) => on_error(format!("open {path}: {e}")),
+        });
+    }
+
+    fn call(&self, method: &'static str, path: &str, body: Option<Value>, reply: Reply) {
+        let (sock, path, update) = (self.sock.clone(), path.to_owned(), self.update.clone());
+        std::thread::spawn(move || {
+            // The body may hold a key's value: it goes on the wire and nowhere else, errors included.
+            let answer = http::json(&sock, method, &path, body.as_ref()).map_err(|e| format!("{method} {path}: {e}"));
+            update(Box::new(move |ui| reply(ui, answer)));
         });
     }
 }

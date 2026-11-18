@@ -14,12 +14,17 @@ fn main() {
     let home = domod::home();
     // From `--domod-root`/`--bun` or the build (scripts/build-app.sh): the app starts domod when none answers.
     let managed = domod::managed(rune::tooling::extra_args(), domod::BAKED);
+    // A frame remembered from the narrower one-column window would squeeze the sidebar; keep at least the minimum.
+    let size = rune_mac::saved_size(FRAME).map_or(domo::SIZE, |(w, h)| (w.max(domo::MIN_SIZE.0), h.max(domo::MIN_SIZE.1)));
     let spec = rune::AppSpec {
-        size: rune_mac::saved_size(FRAME).unwrap_or(domo::SIZE),
+        size,
         poll: Some(remember_frame),
         ..domo::spec()
     };
+    // The toolbar's traffic lights sit inside the inset panel, as in rune-kit's shell example.
+    let chrome = rune::Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let mut app = rune::App::new(spec)
+        .chrome(chrome)
         .on_focus(|s: &mut Ui, focused, _| {
             if let Some(link) = &s.link {
                 link.set_focused(focused);
@@ -45,7 +50,9 @@ fn main() {
                 });
             }
             let api_report = report.clone();
-            let api = SocketApi::new(sock.clone(), move |e| api_report(e));
+            let updates = handle.clone();
+            let update: domo::api::Update = Arc::new(move |f| updates.update(move |s: &mut Ui, _| f(s)));
+            let api = SocketApi::new(sock.clone(), move |e| api_report(e), update);
             let mut ui = Ui::new(Arc::new(api), sock.display().to_string());
             ui.daemon = Some(Daemon { managed, sock: sock.clone(), home, report });
             ui.link = Some(Link::spawn(sock, handle));
@@ -72,12 +79,5 @@ fn open_log(s: &mut Ui, _: &mut Tx) {
 }
 
 fn restart(s: &mut Ui, _: &mut Tx) {
-    let Some(Daemon { managed: Some(m), sock, home, report }) = &s.daemon else { return };
-    let (m, sock, home, report) = (m.clone(), sock.clone(), home.clone(), report.clone());
-    s.error = None;
-    std::thread::spawn(move || {
-        if let Err(e) = domod::restart(&m, &sock, &home) {
-            report(e);
-        }
-    });
+    s.restart_domod();
 }
