@@ -29,6 +29,7 @@ pub enum Page {
     #[default]
     Chat,
     Tasks,
+    Agents,
     Settings,
 }
 
@@ -145,7 +146,7 @@ impl Ui {
         match (self.settings.setup.is_some(), setup.is_some()) {
             (false, true) => {
                 self.settings.setup = setup;
-                self.open_settings();
+                self.open_agents();
             }
             (true, false) => {
                 self.settings.setup = None;

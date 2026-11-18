@@ -252,6 +252,17 @@ pub fn place(errors: &[SettingsError], paths: &[(String, String)]) -> (HashMap<S
     (fields, banner)
 }
 
+/// Where a field is edited: the three agents' models and the coder pool on Agents, the rest in Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Surface {
+    Agents,
+    Settings,
+}
+
+pub fn surface(field: &str) -> Surface {
+    if field == "coders" || ["role:0:", "role:1:", "role:2:"].iter().any(|p| field.starts_with(p)) { Surface::Agents } else { Surface::Settings }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Load {
     #[default]
@@ -326,13 +337,22 @@ impl Settings {
         found.cloned().unwrap_or_else(|| TextEdit::new(""))
     }
 
-    /// A line at the top for errors under fields, which may be scrolled out of sight.
-    fn announce_field_errors(&mut self) {
-        match self.errors.len() {
-            0 => {}
-            1 => self.banner.insert(0, "1 field needs attention below.".into()),
-            n => self.banner.insert(0, format!("{n} fields need attention below.")),
+    /// Lines at the top for errors under fields, which may be scrolled out of sight or on the other surface.
+    pub fn attention(&self, here: Surface) -> Vec<String> {
+        let fields = |n: usize| if n == 1 { "1 field needs".to_owned() } else { format!("{n} fields need") };
+        let mut out = Vec::new();
+        for there in [Surface::Agents, Surface::Settings] {
+            let n = self.errors.keys().filter(|f| surface(f) == there).count();
+            if n == 0 {
+                continue;
+            }
+            out.push(match (there == here, there) {
+                (true, _) => format!("{} attention below.", fields(n)),
+                (false, Surface::Agents) => format!("{} attention on Agents.", fields(n)),
+                (false, Surface::Settings) => format!("{} attention in Settings.", fields(n)),
+            });
         }
+        out
     }
 
     pub fn errors_for(&self, field: &str) -> &[String] {
@@ -385,6 +405,16 @@ impl Ui {
     /// Shows the Settings page and fetches what domod has (once per visit; a draft with edits survives).
     pub fn open_settings(&mut self) {
         self.page = crate::ui::Page::Settings;
+        self.refresh_settings();
+    }
+
+    /// Shows the Agents page, which edits the same draft.
+    pub fn open_agents(&mut self) {
+        self.page = crate::ui::Page::Agents;
+        self.refresh_settings();
+    }
+
+    fn refresh_settings(&mut self) {
         if self.settings.load != Load::Loading {
             self.load_settings();
         }
@@ -418,7 +448,6 @@ impl Ui {
             for (field, message) in local {
                 s.errors.entry(field).or_default().push(message);
             }
-            s.announce_field_errors();
             return;
         }
         let sent = draft.to_config();
@@ -441,8 +470,7 @@ impl Ui {
                     let (fields, banner) = place(&errors, &paths);
                     s.errors = fields;
                     s.banner = banner;
-                    s.announce_field_errors();
-                }
+                        }
                 Ok((status, body)) => s.banner = vec![reason(status, &body)],
                 Err(e) => s.banner = vec![e],
             }

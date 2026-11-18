@@ -46,8 +46,9 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             ("browsing", browsing),
             ("settings", settings_scene),
             ("settings-errors", settings_errors),
+            ("agents", agents_scene),
             ("setup", |s| {
-                settings_scene(s);
+                agents_scene(s);
                 s.settings.setup = Some("No config at /Users/me/.domo/config.json".into());
             }),
             ("settings-select", |s| {
@@ -138,10 +139,10 @@ pub fn live_tasks(s: &mut ui::Ui) {
     let mut tasks = s.model.tasks.clone();
     let at_work = serde_json::json!([
         { "id": "task:9b1c04aa", "repo": "app", "title": "Speed up the feed query", "status": "active", "branch": "domo/9b1c04aa", "receipt": null,
-          "createdAt": now - 600_000.0, "updatedAt": now - 30_000.0,
+          "worker": "coder-1", "createdAt": now - 600_000.0, "updatedAt": now - 30_000.0,
           "pulse": { "runs": 3, "commits": 2, "runStartedAt": now - 150_000.0, "doing": "Editing daemon/src/infra/feed.ts", "lastError": null } },
         { "id": "task:3f2e7d10", "repo": "app", "title": "Retry the Telegram poll", "status": "verifying", "branch": "domo/3f2e7d10", "receipt": null,
-          "createdAt": now - 900_000.0, "updatedAt": now - 40_000.0,
+          "worker": "coder-2", "createdAt": now - 900_000.0, "updatedAt": now - 40_000.0,
           "pulse": { "runs": 4, "commits": 1, "runStartedAt": now - 40_000.0, "doing": "Running the checks", "lastError": "provider returned 429: rate limited" } },
     ]);
     tasks.extend(serde_json::from_value::<Vec<protocol::TaskView>>(at_work).expect("tasks at work"));
@@ -218,6 +219,16 @@ pub fn settings_scene(s: &mut ui::Ui) {
     s.load_fixture();
     s.settings.loaded(serde_json::from_str(SETTINGS_FIXTURE).expect("settings fixture decodes"));
     s.page = ui::Page::Settings;
+}
+
+/// The Agents page over the same reply, with the pool busy: [`live_tasks`] on three coders.
+pub fn agents_scene(s: &mut ui::Ui) {
+    live_tasks(s);
+    s.settings.loaded(serde_json::from_str(SETTINGS_FIXTURE).expect("settings fixture decodes"));
+    if let Some(d) = s.settings.draft.as_mut() {
+        d.coders = 3;
+    }
+    s.page = ui::Page::Agents;
 }
 
 /// An edited draft that domod refused: errors under their fields, one in the banner.
