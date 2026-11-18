@@ -37,6 +37,18 @@ pub struct Ui {
     pub notes: HashMap<String, TextEdit>,
     /// The last request domod refused or that couldn't reach it.
     pub error: Option<String>,
+    /// The app's hold on domod itself (its log, and restarting it when the app manages it); none headless.
+    pub daemon: Option<Daemon>,
+    /// Whether AppKit took the window frame to remember (`rune_mac::remember_frame`).
+    pub frame_remembered: bool,
+}
+
+pub struct Daemon {
+    pub managed: Option<crate::domod::Managed>,
+    pub sock: std::path::PathBuf,
+    pub home: std::path::PathBuf,
+    /// Shows a failure in the window, from any thread.
+    pub report: Arc<dyn Fn(String) + Send + Sync>,
 }
 
 impl Ui {
@@ -52,6 +64,8 @@ impl Ui {
             rework: None,
             notes: HashMap::new(),
             error: None,
+            daemon: None,
+            frame_remembered: false,
         }
     }
 
