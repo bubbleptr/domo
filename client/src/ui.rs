@@ -324,9 +324,12 @@ pub(crate) fn palette(dark: bool) -> Palette {
     }
 }
 
+/// How wide the chat column gets; a wider window centers it instead of stretching lines across.
+const CHAT_MAX_W: f32 = 760.0;
+
 /// The chat page: status line, the stream of bubbles and cards, the composer.
 pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
-    let mut stream = col().key("stream").w_full().px(space::S3).py(space::S3).gap(space::S3);
+    let mut stream = col().key("stream").w_full().max_w(CHAT_MAX_W).self_center().px(space::S3).py(space::S3).gap(space::S3);
     // Reaching the item a few from the oldest fetches the page before it, so it is usually there before the top is. The
     // oldest itself asks too: one flick past tall messages can carry the other by unseen.
     let ahead = OLDER_AHEAD.min(s.model.feed.len().saturating_sub(1));
@@ -365,7 +368,7 @@ pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
         col().key("viewport").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream),
     );
     if let Some(err) = &s.error {
-        root = root.child(row().key("error").w_full().px(space::S3).py(space::S1).child(text(err.clone()).font(type_::LABEL).color(p.fail).wrap()));
+        root = root.child(row().key("error").w_full().max_w(CHAT_MAX_W).self_center().px(space::S3).py(space::S1).child(text(err.clone()).font(type_::LABEL).color(p.fail).wrap()));
     }
     root.child(composer(s, p, scale))
 }
@@ -412,7 +415,7 @@ fn composer(s: &Ui, p: Palette, scale: f32) -> El {
         .child(attach)
         .child(el().grow(1.0).min_h(32.0).py(6.0).center_y().child(rune::auto_grow(input, 1, 8)))
         .child(send);
-    let mut dock = col().key("composer-row").w_full().px(16.0).pt(space::S2).pb(16.0).gap(space::S2);
+    let mut dock = col().key("composer-row").w_full().max_w(CHAT_MAX_W).self_center().px(space::S3).pt(space::S2).pb(16.0).gap(space::S2);
     if !s.staging.files.is_empty() {
         let mut chips = row().key("staged").w_full().gap(space::S2).flex_wrap();
         for f in &s.staging.files {
@@ -549,7 +552,7 @@ fn markdown_text(src: &str, at: &str, color: Color, p: Palette) -> El {
 
 /// A bubble on its side of the stream: the user's on the right in the accent colour, domo's on the left.
 fn bubble_row(mine: bool, content: El, p: Palette) -> El {
-    let bubble = col().max_w(340.0).shrink().px(space::S3).py(space::S2).radius(radius::LG).fill(if mine { p.accent } else { p.bubble })
+    let bubble = col().max_w(560.0).shrink().px(space::S3).py(space::S2).radius(radius::LG).fill(if mine { p.accent } else { p.bubble })
         .child(content.shrink());
     let r = row().w_full();
     if mine { r.justify_end() } else { r.justify_start() }.child(bubble)
