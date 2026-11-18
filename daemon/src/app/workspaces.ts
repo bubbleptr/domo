@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import type { DomoConfig } from "../config.ts";
 import { sh } from "../infra/git.ts";
@@ -9,7 +9,23 @@ import { sh } from "../infra/git.ts";
  * where the kitchen may now reach them, and points their sessions there. Runs before the agents start; a session keeps
  * its working directory for life, so without this an open task would work in a directory `protectHome` blocks.
  */
+/**
+ * Creates the workspaces folder and domo's own in it, readable by the user alone: outside the home they no longer
+ * inherit its 0700, and they hold checkouts of private repos.
+ */
+export function ensureWorkspaces(workspacesDir: string): void {
+  for (const dir of [workspacesDir, join(workspacesDir, "domo")]) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+  }
+}
+
+/**
+ * Throws, naming each, when a worktree could not move (another file system, submodules): its session would work in a
+ * folder `protectHome` now blocks, so domod does not start on it.
+ */
 export async function migrateWorktrees(db: Database, config: DomoConfig, log: (line: string) => void): Promise<void> {
+  const failed: string[] = [];
   const layout = [
     ["worktrees", "tasks"],
     ["verify", "verify"],
@@ -30,10 +46,15 @@ export async function migrateWorktrees(db: Database, config: DomoConfig, log: (l
     mkdirSync(dirname(to), { recursive: true });
     const r = await sh(["git", "worktree", "move", workdir, to], repo.path);
     if (r.code !== 0) {
-      log(`workspaces: could not move ${workdir} to ${to}: ${r.err.trim()}`);
+      failed.push(`${workdir} -> ${to}: ${r.err.trim()}`);
       continue;
     }
     db.query("UPDATE sessions SET workdir = ? WHERE id = ?").run(to, id);
     log(`workspaces: moved ${workdir} to ${to}`);
+  }
+  if (failed.length) {
+    throw new Error(
+      `Could not move these worktrees out of ${config.home}; move each by hand (git worktree move) or merge or discard its task, then start domod again:\n${failed.join("\n")}`,
+    );
   }
 }
