@@ -60,10 +60,11 @@ export function toolLabel(tool: string, args: unknown): string | null {
 const stopped = (error: string) => /^(interrupted|stopped):/.test(error);
 
 /**
- * The live side of the task list: the step each kitchen session is on (activity is not stored), and each open task's
+ * The live side of the task list: the step each kitchen run is on (activity is not stored), and each open task's
  * commit count, counted again only after a commit or a run ends, not on every pass.
  */
 export class Pulse {
+  /** The tool in flight, by run. */
   private doing = new Map<string, { callId: string; tool: string; label: string }>();
   /** Commit tool calls finished per session, so a pass knows a count is stale. */
   private commitsMade = new Map<string, number>();
@@ -72,14 +73,14 @@ export class Pulse {
   constructor(private readonly ctx: Ctx) {}
 
   /** Takes a kitchen agent's activity; true when the task list changed. */
-  take(a: RunActivity, sessionId: string): boolean {
+  take(a: RunActivity, run: { runId: string; sessionId: string }): boolean {
     if (a.kind === "tool_start") {
-      this.doing.set(sessionId, { callId: a.callId, tool: a.tool, label: toolLabel(a.tool, a.args) ?? a.tool });
+      this.doing.set(run.runId, { callId: a.callId, tool: a.tool, label: toolLabel(a.tool, a.args) ?? a.tool });
       return true;
     }
-    if (a.kind !== "tool_end" || this.doing.get(sessionId)?.callId !== a.callId) return false;
-    if (this.doing.get(sessionId)!.tool === "commit") this.commitsMade.set(sessionId, (this.commitsMade.get(sessionId) ?? 0) + 1);
-    this.doing.delete(sessionId);
+    if (a.kind !== "tool_end" || this.doing.get(run.runId)?.callId !== a.callId) return false;
+    if (this.doing.get(run.runId)!.tool === "commit") this.commitsMade.set(run.sessionId, (this.commitsMade.get(run.sessionId) ?? 0) + 1);
+    this.doing.delete(run.runId);
     return true;
   }
 
@@ -115,9 +116,9 @@ export class Pulse {
       const n = repo ? await commitsAhead(repo.path, repo.base, t.branch).catch(() => null) : null;
       this.counted.set(t.id, { at, n });
     }
-    // Sessions with no run in flight have no step in flight: a stopped run never ends its tool call.
-    const live = new Set(this.runs().filter((r) => r.endedAt === null).map((r) => r.sessionId));
-    for (const s of this.doing.keys()) if (!live.has(s)) this.doing.delete(s);
+    // A stopped run never ends its tool call.
+    const live = new Set(this.runs().filter((r) => r.endedAt === null).map((r) => r.id));
+    for (const id of this.doing.keys()) if (!live.has(id)) this.doing.delete(id);
   }
 
   /** The task list as clients see it: the last 50 tasks, open ones with their pulse. Reads the store, never git. */
@@ -137,7 +138,7 @@ export class Pulse {
           runs: mine.length,
           commits: this.counted.get(t.id)?.n ?? null,
           runStartedAt: live?.startedAt ?? null,
-          doing: live ? (this.doing.get(live.sessionId)?.label ?? null) : null,
+          doing: live ? (this.doing.get(live.id)?.label ?? null) : null,
           lastError: last?.error && !stopped(last.error) ? (last.error.length > 200 ? `${last.error.slice(0, 199)}…` : last.error) : null,
         };
         return { ...view, pulse };

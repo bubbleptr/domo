@@ -40,7 +40,7 @@ export class Sync {
     this.pulse = new Pulse(ctx);
     for (const agent of this.kitchen()) {
       agent.activity((a, run) => {
-        if (this.pulse.take(a, run.sessionId)) this.publish();
+        if (this.pulse.take(a, run)) this.publish();
       });
     }
   }

@@ -145,3 +145,18 @@ test("discarding a task mid-verification stops the verifier too", async () => {
   expect(w.d.ctx.ledger.get(task!.id)).toMatchObject({ status: "closed", closePending: false });
   expect(existsSync(join(w.config.home, "verify", "app", task!.id.slice(5)))).toBe(false);
 });
+
+test("a task discarded before its coder starts never runs, and the worktree its queued event opens goes again", async () => {
+  const w = await world({ domo: [dispatch], coders: [[implement()]] });
+  w.d.send("go");
+  await w.d.domo.step.worker();
+  const [task] = w.d.ctx.ledger.list();
+  const coder = w.d.coders.find((c) => c.name === task!.worker)!;
+  await w.d.act(task!.id, { action: "discard" });
+  await w.settle();
+
+  expect(w.runtimes.coders[w.d.coders.indexOf(coder)]!.runs).toHaveLength(0);
+  expect(coder.read.events({ status: "dead" })).toEqual([]);
+  expect(w.d.ctx.ledger.get(task!.id)).toMatchObject({ status: "closed", closePending: false });
+  expect(existsSync(join(w.config.home, "worktrees", "app", task!.id.slice(5)))).toBe(false);
+});
