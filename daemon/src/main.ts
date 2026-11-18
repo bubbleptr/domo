@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { piClassifier, piRuntime } from "@aoa-dev/sdk/pi";
 import { sqliteStore } from "@aoa-dev/store-sqlite";
-import { loadConfig, type DomoConfig, type ModelConfig } from "./config.ts";
+import { defaultHome, loadConfig, loadEnvFile, type DomoConfig, type ModelConfig } from "./config.ts";
 import { createDomod } from "./app/domod.ts";
 import { DOMO_PROMPT } from "./app/domo-tools.ts";
 import { CODER_PROMPT, VERIFIER_PROMPT } from "./app/kitchen.ts";
@@ -41,6 +41,7 @@ function token(home: string): string {
 }
 
 async function main() {
+  loadEnvFile(join(defaultHome(), "env"));
   const config = loadConfig();
   mkdirSync(config.home, { recursive: true, mode: 0o700 });
   const keys = takeKeys({

@@ -14,6 +14,16 @@ bun run domod
 cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo test` 含 A9，`-- --snap out.png --scene fixture` 不连 domod 渲染夹具
 ```
 
+开机常驻（macOS LaunchAgent，登录时启动、退出自动拉起，日志在 `~/.domo/domod.log`）：
+
+```bash
+scripts/launchd.sh save-keys   # 把 config.json 引用的 key 从当前 shell 存进 ~/.domo/env（0600）；launchd 不读你的 shell 配置
+scripts/launchd.sh install     # 先停掉手动启动的 domod
+scripts/launchd.sh status
+```
+
+`restart`、`uninstall` 同理。`install --dry-run` 只打印并校验 plist。
+
 配置在 `~/.domo/config.json`（`DOMO_HOME` 可改目录）：
 
 ```json
@@ -62,7 +72,6 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码对接一个脚�
 ## 还没做
 
 - IM 输入用单独的防抖（规范给 800–1200ms）：前厅只有一个 inbox，现在桌面和 IM 共用 `debounceMs.domo`。
-- 前厅只读浏览仓库（`read`/`grep`）。
 - coder 用第二档 harness（Codex / Claude Code）：现在只接了 pi + 编码工具。
 - 客户端的全局快捷键、回执里 PNG 产物的内联查看。
 - 用真实模型跑一遍：需要 API key，目前只用脚本模型验证过。
