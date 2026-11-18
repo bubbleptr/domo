@@ -1,4 +1,4 @@
-import type { Agent, Clock, Event, Host, Memory } from "@aoa-dev/sdk";
+import type { Agent, Clock, Event, Host, Memory, PolicyConfig } from "@aoa-dev/sdk";
 import type { SqliteStore } from "@aoa-dev/store-sqlite";
 import type { DomoConfig } from "../config.ts";
 import type { Origin, TaskRecord } from "../domain/task.ts";
@@ -18,6 +18,7 @@ export type Ctx = {
   router: RouterChannel;
   memory: Memory;
   log: (line: string) => void;
+  classify?: PolicyConfig["classify"];
   domo: Agent;
   coders: Agent[];
   verifier: Agent;

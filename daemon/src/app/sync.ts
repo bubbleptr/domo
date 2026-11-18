@@ -26,6 +26,8 @@ export class Sync {
   private running: Promise<void> | null = null;
   private again = false;
   private lastTasks = "";
+  /** How many passes have run; a pass that wakes itself would show here. */
+  passes = 0;
 
   constructor(
     private readonly ctx: Ctx,
@@ -59,6 +61,7 @@ export class Sync {
 
   private async once(): Promise<void> {
     const { ctx } = this;
+    this.passes++;
     const pendingIds = new Set<string>();
     for (const agent of this.kitchen()) {
       for (const p of agent.read.pending()) {
@@ -77,7 +80,8 @@ export class Sync {
         };
         const origin = task?.origin ?? ctx.kv.get<Origin>(LAST_ORIGIN) ?? { channel: "desktop" };
         await ctx.router.card(cardKey(p.callId), "approval", cardBody(p, task?.title ?? null), data, origin);
-        if (task && (task.status === "active" || task.status === "verifying")) ctx.ledger.update(task.id, { status: "awaiting_user" });
+        // A coder waiting on the user holds the task; the verifier waiting on a check's approval leaves it verifying.
+        if (task && task.status === "active" && agent !== ctx.verifier) ctx.ledger.update(task.id, { status: "awaiting_user" });
       }
     }
     for (const card of ctx.feed.open("approval")) {

@@ -67,7 +67,7 @@ export function appendTo(
   // The verified commit is no longer what the task is about.
   if (task.status === "ready_to_merge" || task.status === "verifying") {
     ctx.ledger.update(task.id, { status: "active" });
-    ctx.feed.resolve(`receipt:${task.id}`);
+    ctx.feed.resolveReceipts(task.id);
   }
   let interrupted = false;
   if (a.interrupt) {
@@ -122,7 +122,8 @@ export async function closeTaskSessions(ctx: Ctx, task: TaskRecord): Promise<boo
     if (!session || session.status === "closed") continue;
     if ((await agent.closeSession(sessionId)) === "busy") busy = true;
   }
-  ctx.ledger.update(task.id, { closePending: busy });
+  // Written only on change, so a pass that finds the run still busy writes nothing.
+  if (task.closePending !== busy) ctx.ledger.update(task.id, { closePending: busy });
   return !busy;
 }
 
@@ -143,13 +144,13 @@ export async function finish(ctx: Ctx, taskId: string, action: "merge" | "discar
     if (on !== repo.base) throw new Error(`The main checkout of ${task.repo} is on ${on}, not ${repo.base}; not merging.`);
     const merged = await mergeInto(repo.path, r.commit, `domo: ${task.title} (${task.id})`);
     ctx.ledger.update(task.id, { status: "merged" });
-    ctx.feed.resolve(`receipt:${task.id}`);
+    ctx.feed.resolveReceipts(task.id);
     const done = await closeTaskSessions(ctx, ctx.ledger.get(task.id)!);
     ctx.feed.add(`finish:${task.id}`, "notice", `Merged ${task.title} into ${repo.base} (${merged.slice(0, 8)}).`);
     return { status: "merged", merged, busy: !done };
   }
   ctx.ledger.update(task.id, { status: "closed" });
-  ctx.feed.resolve(`receipt:${task.id}`);
+  ctx.feed.resolveReceipts(task.id);
   const done = await closeTaskSessions(ctx, ctx.ledger.get(task.id)!);
   ctx.feed.add(`finish:${task.id}`, "notice", `Discarded ${task.title}; branch ${task.branch} is kept.`);
   return { status: "closed", busy: !done };

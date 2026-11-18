@@ -103,7 +103,7 @@ export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): Agen
         ctx.ledger.update(task.id, { status: "verifying", receipt: null });
         ctx.verifier.append({
           source: "agent_message",
-          dedupeKey: `verify:${task.id}:${commit}`,
+          dedupeKey: `verify:${task.id}:${commit}:${c.callId}`,
           thread: verifyThread(task.id),
           payload: { type: "verify", taskId: task.id, repo: task.repo, title: task.title, commit, summary: (raw as { summary: string }).summary },
           // Taint follows the work across the hop (A4).
@@ -119,7 +119,7 @@ export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): Agen
       runtime: runtime(i + 1),
       debounceMs: ctx.config.debounceMs.coder,
       tools: (builtins) => [...builtins, ...codingTools(), commit, submit],
-      policy: { rules: [protectHome(ctx.config.home), ...codingRules, outsideWorktree] },
+      policy: { rules: [protectHome(ctx.config.home), ...codingRules, outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },
       session: {
         async prepare(s) {
           const agent = ctx.coders.find((c) => c.name === name)!;
@@ -235,8 +235,9 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       const trusted = !sessionTainted(ctx.verifier, c.sessionId) && task.trusted;
       if (a.verdict === "verified") {
         ctx.ledger.update(task.id, { status: "ready_to_merge", receipt });
+        ctx.feed.resolveReceipts(task.id);
         await ctx.router.card(
-          `receipt:${task.id}`,
+          `receipt:${task.id}:${commit}`,
           "receipt",
           `${task.title}: ${a.summary}`,
           { taskId: task.id, title: task.title, repo: task.repo, branch: task.branch, receipt },
@@ -244,7 +245,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
         );
         canvas.append({
           source: "agent_message",
-          dedupeKey: `report:${task.id}:${commit}`,
+          dedupeKey: `report:${task.id}:${commit}:${c.callId}`,
           payload: { type: "task_report", taskId: task.id, title: task.title, repo: task.repo, verdict: "verified", summary: a.summary, origin: task.origin },
           trusted,
         });
@@ -253,7 +254,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
         const failed = checks.filter((x) => !x.passed).map((x) => `${x.name}: ${x.summary}`);
         workerOf(ctx, task).append({
           source: "agent_message",
-          dedupeKey: `rework:${task.id}:${commit}`,
+          dedupeKey: `rework:${task.id}:${commit}:${c.callId}`,
           thread: task.id,
           payload: { type: "rework", text: a.summary, cleanMerge, failed },
           trusted,
@@ -270,7 +271,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
     runtime,
     debounceMs: ctx.config.debounceMs.verifier,
     tools: (builtins) => [...builtins.filter((t) => t.name !== "ask_user"), ...readOnly, runChecks, checkCommand, issue],
-    policy: { rules: [protectHome(ctx.config.home), outsideWorktree] },
+    policy: { rules: [protectHome(ctx.config.home), outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },
     session: {
       async prepare(s) {
         const task = taskOfSession(ctx, ctx.verifier, s.id);

@@ -3,3 +3,5 @@ node_modules
 client/target
 .DS_Store
 .smoke
+.live.sock
+.live.log

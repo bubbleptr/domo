@@ -42,7 +42,12 @@ bun test daemon
 bun run typecheck
 ```
 
-`daemon/test/acceptance.test.ts` 是规范 §6 的 A1–A8，用脚本模型、假时钟和真实的临时 git 仓库。
+`daemon/test/acceptance.test.ts` 是规范 §6 的 A1–A8，用脚本模型、假时钟和真实的临时 git 仓库；`daemon/test/live.test.ts` 让循环真正跑起来。客户端：
+
+```bash
+cd client && cargo test          # 含 A9（Rune 无头）
+scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码对接一个脚本模型的真 domod
+```
 
 ## 和规范不同的地方
 
@@ -50,4 +55,14 @@ bun run typecheck
 - verifier 不能自己宣布通过：`issue_receipt` 只有在 `run_checks`（配置的命令 + 合并预检）和 `check_command` 记下的检查全部通过时才接受 `verified`。
 - 换代时的交接摘要由 domod 直接把这个 epoch 的对话写进 `memory/notes/canvas-<k>.md`，不另起一次模型运行；新 epoch 的第一个事件带上最近 `rollover.carry` 条对话。
 - 前厅没有 `ask_user`：它会让画布 session 停下等答复，单流就卡住了。前厅用普通消息问。
-- `agent.abort(sessionId)` 是为 A8 加进 aoa SDK 的（aoa 分支 `feat/agent-abort`）。
+- `agent.abort(sessionId)` 是为 A8 加进 aoa SDK 的（aoa 分支 `feat/agent-abort`，还没合入）。`vendor/aoa/` 的 tarball 从这个分支打出，那个分支落地之前 domo 依赖的是未发布的改动。
+- 后厨的 `bash` 是中风险：不配 `models.classifier` 时每条 shell 命令（包括 `bun test`）都会变成审批卡片。配上它由 `piClassifier` 先判一遍。
+- `protectHome` 按参数里的路径字符串拦截，不是沙箱；`run_checks` 会以低风险执行 coder 写的代码（测试本来就是这样跑的）。
+
+## 还没做
+
+- IM 输入用单独的防抖（规范给 800–1200ms）：前厅只有一个 inbox，现在桌面和 IM 共用 `debounceMs.domo`。
+- 前厅只读浏览仓库（`read`/`grep`）。
+- coder 用第二档 harness（Codex / Claude Code）：现在只接了 pi + 编码工具。
+- 客户端的全局快捷键、回执里 PNG 产物的内联查看。
+- 用真实模型跑一遍：需要 API key，目前只用脚本模型验证过。

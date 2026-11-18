@@ -38,7 +38,7 @@ export class FakeClock implements Clock {
 }
 
 export type Call = { tool: string; callId: string; args?: object | ((input: RunInput) => object) };
-export type Script = { calls?: Call[]; hang?: boolean; gate?: Promise<void> };
+export type Script = { text?: string; calls?: Call[]; hang?: boolean; gate?: Promise<void> };
 
 /** One script per run, in order; runs past the end do nothing. Records what each run saw and got. */
 export class Scripted implements KernelRuntime {
@@ -53,6 +53,7 @@ export class Scripted implements KernelRuntime {
     this.runs.push(observed);
     for (const w of this.waiters.filter((w) => this.runs.length >= w.n)) w.resolve();
     await script.gate;
+    if (script.text !== undefined) input.emit?.({ kind: "text", delta: script.text });
     for (const call of script.calls ?? []) {
       const tool = input.tools.find((t) => t.name === call.tool);
       if (!tool) throw new Error(`script calls unknown tool ${call.tool}`);
@@ -123,6 +124,9 @@ export async function world(o: {
   repos?: Record<string, Partial<RepoConfig>>;
   config?: Partial<DomoConfig>;
   adapters?: Adapter[];
+  /** Real time and real loops (`start()`), instead of the fake clock and `settle()`. */
+  live?: boolean;
+  classify?: (call: { tool: string; args: unknown }) => Promise<"allow" | "block" | "unsure">;
 }) {
   const home = mkdtempSync(join(tmpdir(), "domo-test-"));
   const store = sqliteStore(":memory:");
@@ -154,10 +158,11 @@ export async function world(o: {
   const d: Domod = createDomod({
     store,
     config,
-    clock,
+    ...(o.live ? {} : { clock }),
     log: (l) => logs.push(l),
     desktop,
     adapters: o.adapters ?? [],
+    ...(o.classify ? { classify: o.classify } : {}),
     memory: dirMemory(join(config.home, "memory")),
     runtimes: { domo, coder: (i) => coders[i - 1]!, verifier },
   });

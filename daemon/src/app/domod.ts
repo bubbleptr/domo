@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { createHost, dirMemory, systemClock, type Agent, type AgentRuntime, type Clock, type Memory } from "@aoa-dev/sdk";
+import { createHost, dirMemory, systemClock, type Agent, type AgentRuntime, type Clock, type Memory, type PolicyConfig } from "@aoa-dev/sdk";
 import type { SqliteStore } from "@aoa-dev/store-sqlite";
 import type { DomoConfig } from "../config.ts";
 import type { Origin } from "../domain/task.ts";
@@ -27,6 +27,8 @@ export type DomodOptions = {
   desktop?: DesktopAdapter;
   adapters?: Adapter[];
   memory?: Memory;
+  /** Judges the kitchen's medium-risk calls; without it they all wait for the user. */
+  classify?: PolicyConfig["classify"];
 };
 
 /** How often the sync pass runs without a store change, for idle rollover and retried closes. */
@@ -47,7 +49,7 @@ export function createDomod(o: DomodOptions) {
   const host = createHost({ store: o.store, clock, log });
   const memory = o.memory ?? dirMemory(join(o.config.home, "memory"));
 
-  const ctx = { host, store: o.store, clock, config: o.config, ledger, kv, feed, router, memory, log } as Ctx;
+  const ctx = { host, store: o.store, clock, config: o.config, ledger, kv, feed, router, memory, log, ...(o.classify ? { classify: o.classify } : {}) } as Ctx;
   const canvas = new Canvas(ctx);
 
   ctx.domo = host.agent({
@@ -136,6 +138,9 @@ export function createDomod(o: DomodOptions) {
     },
 
     sync: () => sync.pass(),
+    get syncPasses() {
+      return sync.passes;
+    },
 
     start(): void {
       host.start();

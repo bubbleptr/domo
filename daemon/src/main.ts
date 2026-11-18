@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { piRuntime } from "@aoa-dev/sdk/pi";
+import { piClassifier, piRuntime } from "@aoa-dev/sdk/pi";
 import { sqliteStore } from "@aoa-dev/store-sqlite";
 import { loadConfig, type DomoConfig, type ModelConfig } from "./config.ts";
 import { createDomod } from "./app/domod.ts";
@@ -46,13 +46,16 @@ async function main() {
     coder: takeKey(config.models.coder.apiKeyEnv),
     verifier: takeKey(config.models.verifier.apiKeyEnv),
     telegram: takeKey(config.telegram?.tokenEnv),
+    classifier: takeKey(config.models.classifier?.apiKeyEnv),
   };
+  const c = config.models.classifier;
   const telegram = config.telegram && keys.telegram ? new TelegramAdapter(keys.telegram, config.telegram.chatId) : null;
   const store = sqliteStore(join(config.home, "domo.db"));
   const d = createDomod({
     store,
     config,
     adapters: telegram ? [telegram] : [],
+    ...(c ? { classify: piClassifier({ provider: c.provider, modelId: c.modelId, ...(keys.classifier ? { apiKey: keys.classifier } : {}) }) } : {}),
     runtimes: {
       domo: runtimeFor(config, "domo", config.models.domo, DOMO_PROMPT, keys.domo),
       coder: (i) => runtimeFor(config, `coder-${i}`, config.models.coder, CODER_PROMPT, keys.coder),

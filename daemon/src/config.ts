@@ -30,7 +30,11 @@ export type DomoConfig = {
     /** Messages carried into the new epoch's first run. */
     carry: number;
   };
-  models: { domo: ModelConfig; coder: ModelConfig; verifier: ModelConfig };
+  /**
+   * `classifier` is optional: a model that judges the kitchen's medium-risk calls (shell commands). Without it every
+   * such call, `bun test` included, becomes an approval card.
+   */
+  models: { domo: ModelConfig; coder: ModelConfig; verifier: ModelConfig; classifier?: ModelConfig };
   telegram?: { tokenEnv: string; chatId: string };
 };
 
