@@ -188,6 +188,9 @@ pub struct TaskView {
     pub receipt: Value,
     #[serde(default)]
     pub updated_at: f64,
+    /// The coder of the pool serving it (`coder-1`…).
+    #[serde(default)]
+    pub worker: Option<String>,
     /// Only on open tasks.
     #[serde(default)]
     pub pulse: Option<TaskPulse>,

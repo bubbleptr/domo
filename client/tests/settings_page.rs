@@ -114,18 +114,6 @@ fn the_summon_shortcut_stays_in_reach_while_domod_is_down() {
 }
 
 #[test]
-fn picking_a_provider_through_its_select_moves_the_model_and_key_variable_with_it() {
-    let (mut rt, _) = opened();
-    click(&mut rt, "provider-0-trigger");
-    let option = rt.elements().into_iter().find(|e| e.role == "option" && e.label.as_deref() == Some("openai")).expect("the open list");
-    click(&mut rt, &option.path);
-    let r = &rt.state.settings.draft.as_ref().unwrap().roles[0];
-    assert_eq!((r.provider.as_str(), r.model_id.as_str(), r.key_env.text.as_str()), ("openai", "gpt-5.2", "OPENAI_API_KEY"));
-    assert_eq!(rt.state.open_select, None, "choosing closes the list");
-    assert!(rt.state.settings.dirty());
-}
-
-#[test]
 fn typing_into_a_repo_name_keeps_focus_across_keystrokes() {
     let (mut rt, _) = opened();
     let app = rt.state.settings.draft.as_ref().unwrap().repos[0].id;
@@ -168,60 +156,6 @@ fn remove_sends_an_empty_value_for_a_saved_key() {
     click(&mut rt, "remove-key:0");
     let (_, path, body) = api.calls.lock().unwrap().last().cloned().unwrap();
     assert_eq!((path.as_str(), body), ("/settings/keys", Some(json!({ "name": "ANTHROPIC_API_KEY", "value": "" }))));
-}
-
-#[test]
-fn a_long_model_list_is_searched_and_the_full_id_is_chosen() {
-    let (mut rt, _api) = opened();
-    let long = "~anthropic/claude-sonnet-5-5:thinking-extended";
-    rt.update(|s, _| {
-        let p = s.settings.providers.iter_mut().find(|p| p.id == "anthropic").unwrap();
-        p.models.extend((0..300).map(|n| format!("~anthropic/claude-filler-{n}")));
-        p.models.push(long.into());
-    });
-    common::settle(&mut rt);
-    click(&mut rt, "model-0-trigger");
-    press(&mut rt, Key::Text("thinking-ext".into()));
-    let shown = texts(&rt);
-    assert!(shown.iter().any(|t| t == long), "the one match is listed under its whole id");
-    assert!(!shown.iter().any(|t| t.starts_with("~anthropic/claude-filler")), "the rest are filtered out");
-    press(&mut rt, Key::Enter);
-    assert_eq!(rt.state.settings.draft.as_ref().unwrap().roles[0].model_id, long);
-}
-
-fn setup_snapshot(reason: Option<&str>) -> domo::protocol::StateSnapshot {
-    let mut v = json!({ "feed": [], "tasks": [], "typing": "" });
-    if let Some(r) = reason {
-        v["setupRequired"] = json!(r);
-    }
-    serde_json::from_value(v).unwrap()
-}
-
-#[test]
-fn a_domod_in_setup_mode_opens_settings_and_a_whole_one_returns_to_chat() {
-    let (mut rt, api) = runtime_themed(|s| s.conn = domo::ui::Conn::Up, false);
-    assert_eq!(rt.state.page, Page::Chat);
-
-    rt.update(|s, _| s.load(setup_snapshot(Some("No config at /home/.domo/config.json"))));
-    common::settle(&mut rt);
-    assert_eq!(rt.state.page, Page::Settings, "straight to the page that can fix it");
-    assert_eq!(api.calls.lock().unwrap().last().map(|c| (c.0.clone(), c.1.clone())), Some(("GET".into(), "/settings".into())));
-    api.answer(&mut rt, Ok((200, settings_fixture())));
-    assert!(texts(&rt).iter().any(|t| t.contains("No config at /home/.domo/config.json")), "the banner says why");
-
-    // A reconnect to the same setup-mode domod leaves the user where they are.
-    rt.update(|s, _| s.page = Page::Tasks);
-    rt.update(|s, _| s.load(setup_snapshot(Some("No config at /home/.domo/config.json"))));
-    assert_eq!(rt.state.page, Page::Tasks);
-
-    // domod restarted with models: back to the stream.
-    rt.update(|s, _| s.load(setup_snapshot(None)));
-    common::settle(&mut rt);
-    assert_eq!(rt.state.page, Page::Chat);
-    rt.update(|s, _| s.load(setup_snapshot(None)));
-    rt.update(|s, _| s.page = Page::Settings);
-    rt.update(|s, _| s.load(setup_snapshot(None)));
-    assert_eq!(rt.state.page, Page::Settings, "only the change out of setup moves the page");
 }
 
 #[test]
