@@ -541,6 +541,20 @@ mod tests {
     }
 
     #[test]
+    fn a_first_runs_reply_loads_into_an_empty_draft() {
+        // What a setup-mode domod on an empty home answers (providers cut to one).
+        let view: SettingsView = serde_json::from_value(json!({
+            "config": { "repos": {}, "coders": 2, "models": {} },
+            "keys": {},
+            "providers": [{ "id": "amazon-bedrock", "models": ["amazon.nova-lite-v1:0"], "keyEnv": "AMAZON_BEDROCK_API_KEY" }]
+        }))
+        .unwrap();
+        let d = Draft::from_config(&view.config);
+        assert!(d.repos.is_empty());
+        assert_eq!(d.coders, 2);
+    }
+
+    #[test]
     fn errors_land_on_the_field_they_name_even_with_dotted_repo_names() {
         let view: SettingsView = serde_json::from_value(json!({
             "config": {

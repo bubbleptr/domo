@@ -68,3 +68,28 @@ for (const [name, config] of [
     }
   });
 }
+
+test("once Settings saves the models, the restarted domod comes up whole", async () => {
+  const root = mkdtempSync(join(tmpdir(), "domo-first-"));
+  dirs.push(root);
+  const home = join(root, "home");
+  const first = await start(home);
+  const model = { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "DEEPSEEK_API_KEY" };
+  const saved = await first.call("/settings", {
+    method: "PUT",
+    body: JSON.stringify({ repos: {}, coders: 1, models: { domo: model, coder: model, verifier: model } }),
+    headers: { "content-type": "application/json" },
+  });
+  expect(saved.status).toBe(200);
+  first.p.kill("SIGTERM");
+  expect(await first.p.exited).toBe(0);
+
+  const second = await start(home);
+  try {
+    const send = await second.call("/send", { method: "POST", body: JSON.stringify({ text: "hi" }), headers: { "content-type": "application/json" } });
+    expect(send.status).toBe(202);
+  } finally {
+    second.p.kill("SIGTERM");
+    await second.p.exited;
+  }
+});
