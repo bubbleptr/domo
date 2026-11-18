@@ -36,6 +36,7 @@ export function toolLabel(tool: string, args: unknown): string | null {
     case "submit_for_review":
       return "Handing the commit to the verifier";
     case "run_checks":
+    case "run_repo_checks":
       return "Running the checks";
     case "check_command":
       return `Running the check ${str(a.name, 30) ?? ""}`.trim();

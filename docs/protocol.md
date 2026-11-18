@@ -31,7 +31,7 @@
 
 ```ts
 type EditableConfig = {
-  repos: Record<string, { path: string; base: string; checks: { name: string; cmd: string; artifacts?: string[] }[] }>;
+  repos: Record<string, { path: string; base: string; checks: { name: string; cmd: string; artifacts?: string[]; timeoutMs?: number }[] }>;
   coders: number;                     // 1..8
   models: { domo: ModelConfig; coder: ModelConfig; verifier: ModelConfig; classifier?: ModelConfig | null };
 };
@@ -76,6 +76,7 @@ type ReceiptCard = { taskId: string; title: string; repo: string; branch: string
 
 type VerificationReceipt = {
   commit: string; cleanMerge: boolean;
+  diff?: { changed: number; added: number; removed: number; files: { path: string; added: number | null; removed: number | null }[] };
   checks: { name: string; passed: boolean; summary: string; durationMs: number }[];
   artifacts: { label: string; path: string }[];
   verdict: "verified" | "rejected"; summary: string;
@@ -117,5 +118,6 @@ type ServerEvent =
 - `tasks` 只在列表 JSON 变了时发：pulse 在工具调用开始、结束和 run 结束时变，不随 token 变；提交数只在提交或 run 结束后重数。
 - 审批卡片的按钮调 `/answer`，直接交给等待的后厨 agent，不经过前厅模型。`question` 卡片带输入框，`verdict` 填 `approve`，答案放 `text`。
 - `receipt.artifacts[].path` 是 domod 所在机器上的本地文件（`~/.domo/artifacts/…`），由仓库配置里检查的 `artifacts` 或 verifier 的 `check_command` 产出，模型不能自己指定。图片（png/jpg/gif/webp）在卡片上内联显示，点开看原图；其他文件列出标签。
+- `receipt.diff` 是候选提交相对 `base` 的 diffstat（`git diff --numstat base...commit`）：`changed`、`added`、`removed` 计全部文件，`files` 按路径排序、最多 50 个；二进制文件的行数是 `null`。之前签发的回执没有这个字段。`checks[].summary` 是命令输出的最后 12 行（超时时以 `timed out after …` 开头），卡片上点检查行展开。
 - 回执卡片（`kind: "receipt"`、`resolved: false`）的三个按钮：合入 → `merge`，打回 → `rework`（`note` 是补充说明），丢弃 → `discard`。
 - 顶部状态条从 `tasks` 算：`active` + `awaiting_user` 是运行中，`verifying` 是验证中。
