@@ -1,0 +1,146 @@
+//! What the window knows about domod: the feed ordered by `seq`, the task list and domo's in-progress text.
+//! Snapshots and events both merge into it, so a reconnect that re-fetches `/state` never duplicates items.
+
+use crate::protocol::{FeedItem, ServerEvent, StateSnapshot, TaskStatus, TaskView};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Model {
+    pub feed: Vec<FeedItem>,
+    pub tasks: Vec<TaskView>,
+    pub typing: String,
+}
+
+impl Model {
+    pub fn from_snapshot(s: StateSnapshot) -> Model {
+        let mut m = Model::default();
+        m.load(s);
+        m
+    }
+
+    /// Merges a `/state` snapshot: items by `seq`, tasks and typing replaced.
+    pub fn load(&mut self, s: StateSnapshot) {
+        for item in s.feed {
+            self.upsert(item);
+        }
+        self.tasks = s.tasks;
+        self.typing = s.typing;
+    }
+
+    pub fn apply(&mut self, ev: ServerEvent) {
+        match ev {
+            ServerEvent::Feed { item } => {
+                if item.kind == crate::protocol::FeedKind::Domo {
+                    self.typing.clear();
+                }
+                self.upsert(item);
+            }
+            ServerEvent::Resolved { seq } => {
+                if let Ok(i) = self.feed.binary_search_by_key(&seq, |f| f.seq) {
+                    self.feed[i].resolved = true;
+                }
+            }
+            ServerEvent::Typing { delta } => self.typing.push_str(&delta),
+            ServerEvent::TypingEnd => self.typing.clear(),
+            ServerEvent::Tasks { tasks } => self.tasks = tasks,
+        }
+    }
+
+    /// Replaces the item with the same `seq` or inserts it in order. A card once resolved stays resolved,
+    /// so a stale copy (a snapshot taken before the `resolved` event) can't bring its buttons back.
+    fn upsert(&mut self, mut item: FeedItem) {
+        match self.feed.binary_search_by_key(&item.seq, |f| f.seq) {
+            Ok(i) => {
+                item.resolved |= self.feed[i].resolved;
+                self.feed[i] = item;
+            }
+            Err(i) => self.feed.insert(i, item),
+        }
+    }
+
+    /// `N running · M verifying`, or nothing when both are zero.
+    pub fn status_line(&self) -> Option<String> {
+        let count = |pred: fn(TaskStatus) -> bool| self.tasks.iter().filter(|t| pred(t.status)).count();
+        let running = count(|s| matches!(s, TaskStatus::Active | TaskStatus::AwaitingUser));
+        let verifying = count(|s| s == TaskStatus::Verifying);
+        match (running, verifying) {
+            (0, 0) => None,
+            (r, 0) => Some(format!("{r} running")),
+            (0, v) => Some(format!("{v} verifying")),
+            (r, v) => Some(format!("{r} running · {v} verifying")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::FeedKind;
+
+    fn item(seq: u64, kind: &str) -> FeedItem {
+        serde_json::from_value(serde_json::json!({
+            "seq": seq, "at": 0, "kind": kind, "body": format!("item {seq}"), "data": null, "origin": null, "resolved": false
+        }))
+        .unwrap()
+    }
+
+    fn task(id: &str, status: &str) -> TaskView {
+        serde_json::from_value(serde_json::json!({ "id": id, "repo": "app", "title": id, "status": status })).unwrap()
+    }
+
+    fn seqs(m: &Model) -> Vec<u64> {
+        m.feed.iter().map(|f| f.seq).collect()
+    }
+
+    #[test]
+    fn items_merge_by_seq_whatever_order_and_however_often_they_arrive() {
+        let mut m = Model::default();
+        for seq in [3, 1, 2, 3] {
+            m.apply(ServerEvent::Feed { item: item(seq, "user") });
+        }
+        assert_eq!(seqs(&m), [1, 2, 3]);
+
+        // A reconnect re-fetches the snapshot, which overlaps what the stream already delivered.
+        m.load(StateSnapshot { feed: vec![item(2, "user"), item(4, "notice")], tasks: vec![], typing: String::new() });
+        assert_eq!(seqs(&m), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_resolved_card_stays_resolved_when_a_stale_snapshot_arrives() {
+        let mut m = Model::default();
+        m.apply(ServerEvent::Feed { item: item(5, "approval") });
+        m.apply(ServerEvent::Resolved { seq: 5 });
+        assert!(m.feed[0].resolved);
+        m.load(StateSnapshot { feed: vec![item(5, "approval")], tasks: vec![], typing: String::new() });
+        assert!(m.feed[0].resolved);
+        // Resolving an item the window never saw changes nothing.
+        m.apply(ServerEvent::Resolved { seq: 99 });
+        assert_eq!(seqs(&m), [5]);
+    }
+
+    #[test]
+    fn typing_accumulates_until_domo_speaks() {
+        let mut m = Model::default();
+        m.apply(ServerEvent::Typing { delta: "Two tasks ".into() });
+        m.apply(ServerEvent::Typing { delta: "are".into() });
+        assert_eq!(m.typing, "Two tasks are");
+        m.apply(ServerEvent::Feed { item: item(1, "notice") });
+        assert_eq!(m.typing, "Two tasks are", "other items don't end domo's turn");
+        m.apply(ServerEvent::Feed { item: item(2, "domo") });
+        assert_eq!(m.typing, "");
+        assert_eq!(m.feed[1].kind, FeedKind::Domo);
+    }
+
+    #[test]
+    fn tasks_are_replaced_and_counted_into_the_status_line() {
+        let mut m = Model::default();
+        assert_eq!(m.status_line(), None);
+        m.apply(ServerEvent::Tasks {
+            tasks: vec![task("a", "active"), task("b", "awaiting_user"), task("c", "verifying"), task("d", "merged")],
+        });
+        assert_eq!(m.status_line().as_deref(), Some("2 running · 1 verifying"));
+        m.apply(ServerEvent::Tasks { tasks: vec![task("c", "verifying")] });
+        assert_eq!(m.status_line().as_deref(), Some("1 verifying"));
+        m.apply(ServerEvent::Tasks { tasks: vec![task("d", "ready_to_merge")] });
+        assert_eq!(m.status_line(), None);
+    }
+}

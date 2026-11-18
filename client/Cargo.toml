@@ -1,0 +1,30 @@
+[package]
+name = "domo"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The native window of Domo: talks to domod over its local socket"
+
+[[bin]]
+name = "domo"
+path = "src/main.rs"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "307b2cd72bbd38ea778b7e8596e21dc90b064d84" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Rune's own patches (its root Cargo.toml at the same rev); a dependency's [patch] doesn't apply here.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "307b2cd72bbd38ea778b7e8596e21dc90b064d84" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "307b2cd72bbd38ea778b7e8596e21dc90b064d84" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "307b2cd72bbd38ea778b7e8596e21dc90b064d84" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "307b2cd72bbd38ea778b7e8596e21dc90b064d84" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "307b2cd72bbd38ea778b7e8596e21dc90b064d84" }
+
+# Rune's advice: full debug info makes its test builds use tens of GB of RAM.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

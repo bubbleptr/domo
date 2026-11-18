@@ -1,0 +1,54 @@
+//! The window's writes to domod. Behind a trait so the headless test records them instead of opening a socket.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::http;
+use crate::protocol::Request;
+
+pub trait Api: Send + Sync {
+    /// Fire and forget: a failure comes back through whatever the implementation reports errors to.
+    fn post(&self, req: Request);
+}
+
+/// Posts nowhere: scenes and headless snapshots, which have no daemon.
+pub struct NoApi;
+
+impl Api for NoApi {
+    fn post(&self, _: Request) {}
+}
+
+type OnError = Arc<dyn Fn(String) + Send + Sync>;
+
+/// Posts each request on its own short-lived connection, off the UI thread.
+pub struct SocketApi {
+    sock: PathBuf,
+    on_error: OnError,
+}
+
+impl SocketApi {
+    pub fn new(sock: PathBuf, on_error: impl Fn(String) + Send + Sync + 'static) -> Self {
+        SocketApi { sock, on_error: Arc::new(on_error) }
+    }
+}
+
+impl Api for SocketApi {
+    fn post(&self, req: Request) {
+        let (sock, on_error) = (self.sock.clone(), self.on_error.clone());
+        std::thread::spawn(move || {
+            let path = req.path();
+            let body = req.body().to_string();
+            match http::request(&sock, "POST", &path, Some(body.as_bytes())) {
+                Ok((status, _)) if status < 300 => {}
+                Ok((status, body)) => {
+                    let reason = serde_json::from_slice::<serde_json::Value>(&body)
+                        .ok()
+                        .and_then(|v| v["error"].as_str().map(str::to_owned))
+                        .unwrap_or_else(|| format!("HTTP {status}"));
+                    on_error(format!("{path}: {reason}"));
+                }
+                Err(e) => on_error(format!("{path}: {e}")),
+            }
+        });
+    }
+}

@@ -11,6 +11,7 @@
 ```bash
 bun install
 bun run domod
+cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo test` 含 A9，`-- --snap out.png --scene fixture` 不连 domod 渲染夹具
 ```
 
 配置在 `~/.domo/config.json`（`DOMO_HOME` 可改目录）：
