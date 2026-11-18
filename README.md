@@ -68,6 +68,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - 换代时的交接摘要由 domod 直接把这个 epoch 的对话写进 `memory/notes/canvas-<k>.md`，不另起一次模型运行；新 epoch 的第一个事件带上最近 `rollover.carry` 条对话。
 - 前厅没有 `ask_user`：它会让画布 session 停下等答复，单流就卡住了。前厅用普通消息问。
 - `agent.abort(sessionId)` 是为 A8 加进 aoa SDK 的（bubbleptr/aoa#1）。
+- 丢弃（Tasks 页的 Stop、回执卡片的 Discard、`finish_task`）会先中断任务在途的 coder / verifier run，不等它跑完。SDK 中断后会把事件放回 inbox 重跑，没有丢弃事件的接口，所以后厨的 runtime 包了一层：任务已结束时这次 run 直接空跑结束，由同步循环关掉 session、删 worktree。
 - 后厨的 `bash` 是中风险：不配 `models.classifier` 时每条 shell 命令（包括 `bun test`）都会变成审批卡片。配上它由 `piClassifier` 先判一遍。
 - `protectHome` 按参数里的路径字符串拦截，不是沙箱；`run_checks` 会以低风险执行 coder 写的代码（测试本来就是这样跑的）。
 

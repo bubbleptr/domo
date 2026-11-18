@@ -1,4 +1,4 @@
-import { AwaitingApproval } from "@aoa-dev/sdk";
+import { AwaitingApproval, type Agent } from "@aoa-dev/sdk";
 import { branchOf, isOpen, type Origin, type TaskId, type TaskRecord } from "../domain/task.ts";
 import { commitsAhead, currentBranch, isClean, mergeInto, revParse } from "../infra/git.ts";
 import { verifyThread, workerOf, type Ctx } from "./context.ts";
@@ -106,18 +106,23 @@ export async function inspect(ctx: Ctx, o: { taskId?: string; includeClosed?: bo
   );
 }
 
-/** Closes the task's kitchen sessions; one in use is retried later by the sync pass (spec §4.4). */
-export async function closeTaskSessions(ctx: Ctx, task: TaskRecord): Promise<boolean> {
-  let busy = false;
+/** The task's kitchen sessions that exist: its coder's and the verifier's. */
+function kitchenSessions(ctx: Ctx, task: TaskRecord): { agent: Agent; sessionId: string }[] {
   const coder = ctx.coders.find((c) => c.name === task.worker);
   const pairs = [
     [coder, task.id],
     [ctx.verifier, verifyThread(task.id)],
   ] as const;
-  for (const [agent, thread] of pairs) {
-    if (!agent) continue;
-    const sessionId = agent.read.sessionFor(thread);
-    if (sessionId === null) continue;
+  return pairs.flatMap(([agent, thread]) => {
+    const sessionId = agent?.read.sessionFor(thread) ?? null;
+    return agent && sessionId !== null ? [{ agent, sessionId }] : [];
+  });
+}
+
+/** Closes the task's kitchen sessions; one in use is retried later by the sync pass (spec §4.4). */
+export async function closeTaskSessions(ctx: Ctx, task: TaskRecord): Promise<boolean> {
+  let busy = false;
+  for (const { agent, sessionId } of kitchenSessions(ctx, task)) {
     const session = agent.read.sessions().find((s) => s.id === sessionId);
     if (!session || session.status === "closed") continue;
     if ((await agent.closeSession(sessionId)) === "busy") busy = true;
@@ -151,6 +156,8 @@ export async function finish(ctx: Ctx, taskId: string, action: "merge" | "discar
   }
   ctx.ledger.update(task.id, { status: "closed" });
   ctx.feed.resolveReceipts(task.id);
+  // A run in flight stops now. Its events go back to the inbox, and the run they get finds the task closed (`whileOpen`).
+  for (const { agent, sessionId } of kitchenSessions(ctx, task)) agent.abort(sessionId);
   const done = await closeTaskSessions(ctx, ctx.ledger.get(task.id)!);
   ctx.feed.add(`finish:${task.id}`, "notice", `Discarded ${task.title}; branch ${task.branch} is kept.`);
   return { status: "closed", busy: !done };

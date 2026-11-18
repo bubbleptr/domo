@@ -1,8 +1,8 @@
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { AgentRuntime, AgentSpec, Rule, ToolDef } from "@aoa-dev/sdk";
+import type { AgentRuntime, AgentSpec, Rule, RunResult, ToolDef } from "@aoa-dev/sdk";
 import { codingRules, codingTools, outsideWorktree } from "@aoa-dev/sdk/tools/coding";
-import { canVerify, type RecordedCheck, type VerificationReceipt } from "../domain/task.ts";
+import { canVerify, isOpen, type RecordedCheck, type VerificationReceipt } from "../domain/task.ts";
 import { collectArtifacts } from "./artifacts.ts";
 import {
   addDetachedWorktree,
@@ -70,6 +70,24 @@ function requireTask(ctx: Ctx, agentName: string, sessionId: string) {
 
 const hexOf = (taskId: string) => taskId.slice("task:".length);
 
+/**
+ * A kitchen runtime that does nothing for a task no longer open. An aborted run's events come back to the inbox and
+ * the SDK has no way to drop them, so the run they get ends at once, and the session is left for the sync pass to
+ * close (and its worktree to go).
+ */
+function whileOpen(ctx: Ctx, agentName: string, inner: AgentRuntime): AgentRuntime {
+  const over = (sessionId: string): RunResult | null => {
+    const agent = [...ctx.coders, ctx.verifier].find((a) => a.name === agentName)!;
+    const task = taskOfSession(ctx, agent, sessionId);
+    if (!task || isOpen(task)) return null;
+    if (!task.closePending) ctx.ledger.update(task.id, { closePending: true });
+    return { end: { kind: "silent" } };
+  };
+  return inner.kind === "harness"
+    ? { kind: "harness", run: async (input) => over(input.session.id) ?? inner.run(input) }
+    : { kind: "kernel", run: async (input) => over(input.session.id) ?? inner.run(input) };
+}
+
 /** The coder pool: each its own inbox, so tasks in different coders run side by side (spec §4.2). */
 export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): AgentSpec[] {
   return Array.from({ length: ctx.config.coders }, (_, i) => {
@@ -96,6 +114,7 @@ export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): Agen
       risk: "low",
       async execute(raw, c) {
         const { task, repo } = requireTask(ctx, name, c.sessionId);
+        if (!isOpen(task)) throw new Error(`Task ${task.id} is ${task.status}; nothing to submit.`);
         if (!c.workdir) throw new Error("No worktree.");
         if (!(await isClean(c.workdir))) throw new Error("Uncommitted changes in the worktree; commit them first.");
         if ((await commitsAhead(c.workdir, repo.base)) === 0) throw new Error(`No commits on ${task.branch} beyond ${repo.base}.`);
@@ -117,7 +136,7 @@ export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): Agen
       name,
       description: "Implements a task in its own worktree.",
       inbox: name,
-      runtime: runtime(i + 1),
+      runtime: whileOpen(ctx, name, runtime(i + 1)),
       debounceMs: ctx.config.debounceMs.coder,
       tools: (builtins) => [...builtins, ...codingTools(), commit, submit],
       policy: { rules: [protectHome(ctx.config.home), ...codingRules, outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },
@@ -292,7 +311,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
     name: VERIFIER_INBOX,
     description: "Verifies a task's commit and issues its receipt.",
     inbox: VERIFIER_INBOX,
-    runtime,
+    runtime: whileOpen(ctx, VERIFIER_INBOX, runtime),
     debounceMs: ctx.config.debounceMs.verifier,
     tools: (builtins) => [...builtins.filter((t) => t.name !== "ask_user"), ...readOnly, runChecks, checkCommand, issue],
     policy: { rules: [protectHome(ctx.config.home), outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },

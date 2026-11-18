@@ -1,0 +1,146 @@
+import type { Agent, RunActivity, RunRecord } from "@aoa-dev/sdk";
+import { isOpen, type TaskRecord } from "../domain/task.ts";
+import { commitsAhead } from "../infra/git.ts";
+import { taskView, type TaskPulse, type TaskView } from "../protocol.ts";
+import { verifyThread, type Ctx } from "./context.ts";
+
+const clip = (s: string, max: number) => (s.length > max ? `…${s.slice(-(max - 1))}` : s);
+const str = (v: unknown, max = 60) => (typeof v === "string" && v.trim() !== "" ? clip(v.trim(), max) : null);
+
+/**
+ * A short line for a tool call, built from a few named arguments only: never a shell command, a file's content or a
+ * message. Null for calls with nothing to show (domo answering, its memory and timers).
+ */
+export function toolLabel(tool: string, args: unknown): string | null {
+  const a = (args ?? {}) as Record<string, unknown>;
+  const repo = str(a.repo, 24);
+  const at = [repo, str(a.path)].filter(Boolean).join("/") || null;
+  switch (tool.replace(/^repo_/, "")) {
+    case "read":
+      return `Reading ${at ?? "a file"}`;
+    case "grep": {
+      const pattern = str(a.pattern, 30);
+      return `Searching ${at ?? "the code"}${pattern ? ` for “${pattern}”` : ""}`;
+    }
+    case "find":
+      return `Looking for files in ${at ?? "the code"}`;
+    case "ls":
+      return `Listing ${at ?? "files"}`;
+    case "write":
+    case "edit":
+      return `Editing ${at ?? "a file"}`;
+    case "bash":
+      return "Running a command";
+    case "commit":
+      return "Committing";
+    case "submit_for_review":
+      return "Handing the commit to the verifier";
+    case "run_checks":
+      return "Running the checks";
+    case "check_command":
+      return `Running the check ${str(a.name, 30) ?? ""}`.trim();
+    case "issue_receipt":
+      return "Writing the receipt";
+    case "dispatch_task":
+      return `Dispatching ${str(a.title) ?? "a task"}`;
+    case "append_task":
+      return "Passing word to a task";
+    case "inspect_tasks":
+      return "Checking on the tasks";
+    case "finish_task":
+      return a.action === "merge" ? "Merging a task" : "Discarding a task";
+    case "reply_task_question":
+      return "Answering a coder's question";
+    default:
+      return null;
+  }
+}
+
+/** A run that was stopped on purpose (an interrupt, domod stopping) ends with one of these; it didn't fail. */
+const stopped = (error: string) => /^(interrupted|stopped):/.test(error);
+
+/**
+ * The live side of the task list: the step each kitchen session is on (activity is not stored), and each open task's
+ * commit count, counted again only after a commit or a run ends, not on every pass.
+ */
+export class Pulse {
+  private doing = new Map<string, { callId: string; tool: string; label: string }>();
+  /** Commit tool calls finished per session, so a pass knows a count is stale. */
+  private commitsMade = new Map<string, number>();
+  private counted = new Map<string, { at: string; n: number | null }>();
+
+  constructor(private readonly ctx: Ctx) {}
+
+  /** Takes a kitchen agent's activity; true when the task list changed. */
+  take(a: RunActivity, sessionId: string): boolean {
+    if (a.kind === "tool_start") {
+      this.doing.set(sessionId, { callId: a.callId, tool: a.tool, label: toolLabel(a.tool, a.args) ?? a.tool });
+      return true;
+    }
+    if (a.kind !== "tool_end" || this.doing.get(sessionId)?.callId !== a.callId) return false;
+    if (this.doing.get(sessionId)!.tool === "commit") this.commitsMade.set(sessionId, (this.commitsMade.get(sessionId) ?? 0) + 1);
+    this.doing.delete(sessionId);
+    return true;
+  }
+
+  private sessions(t: TaskRecord): string[] {
+    const coder = this.ctx.coders.find((c) => c.name === t.worker);
+    return [coder?.read.sessionFor(t.id), this.ctx.verifier.read.sessionFor(verifyThread(t.id))].filter((s): s is string => typeof s === "string");
+  }
+
+  private runs(): RunRecord[] {
+    const agents: Agent[] = [...this.ctx.coders, this.ctx.verifier];
+    const open = this.ctx.ledger.list();
+    if (open.length === 0) return [];
+    const since = Math.min(...open.map((t) => t.createdAt));
+    return agents.flatMap((a) => a.read.runs({ since }));
+  }
+
+  /** What makes a task's commit count stale: its ended runs and finished commits. */
+  private countKey(sessions: string[], runs: RunRecord[]): string {
+    const ended = runs.filter((r) => r.endedAt !== null).length;
+    return `${ended}:${sessions.map((s) => this.commitsMade.get(s) ?? 0).join(",")}`;
+  }
+
+  /** Counts the commits of every open task whose count is stale. Runs git, so only from the sync pass. */
+  async count(): Promise<void> {
+    const runs = this.runs();
+    const open = this.ctx.ledger.list();
+    for (const id of this.counted.keys()) if (!open.some((t) => t.id === id)) this.counted.delete(id);
+    for (const t of open) {
+      const sessions = this.sessions(t);
+      const at = this.countKey(sessions, runs.filter((r) => sessions.includes(r.sessionId)));
+      if (this.counted.get(t.id)?.at === at) continue;
+      const repo = this.ctx.config.repos[t.repo];
+      const n = repo ? await commitsAhead(repo.path, repo.base, t.branch).catch(() => null) : null;
+      this.counted.set(t.id, { at, n });
+    }
+    // Sessions with no run in flight have no step in flight: a stopped run never ends its tool call.
+    const live = new Set(this.runs().filter((r) => r.endedAt === null).map((r) => r.sessionId));
+    for (const s of this.doing.keys()) if (!live.has(s)) this.doing.delete(s);
+  }
+
+  /** The task list as clients see it: the last 50 tasks, open ones with their pulse. Reads the store, never git. */
+  views(): TaskView[] {
+    const runs = this.runs();
+    return this.ctx.ledger
+      .list({ includeClosed: true })
+      .slice(-50)
+      .map((t) => {
+        const view = taskView(t);
+        if (!isOpen(t)) return view;
+        const sessions = this.sessions(t);
+        const mine = runs.filter((r) => sessions.includes(r.sessionId));
+        const live = mine.find((r) => r.endedAt === null);
+        const last = mine.filter((r) => r.endedAt !== null).at(-1);
+        const pulse: TaskPulse = {
+          runs: mine.length,
+          commits: this.counted.get(t.id)?.n ?? null,
+          runStartedAt: live?.startedAt ?? null,
+          doing: live ? (this.doing.get(live.sessionId)?.label ?? null) : null,
+          lastError: last?.error && !stopped(last.error) ? (last.error.length > 200 ? `${last.error.slice(0, 199)}…` : last.error) : null,
+        };
+        return { ...view, pulse };
+      });
+  }
+}

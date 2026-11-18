@@ -32,12 +32,31 @@ export type FeedItem = {
   resolved: boolean;
 };
 
-export type TaskView = Pick<TaskRecord, "id" | "repo" | "title" | "status" | "branch" | "receipt" | "createdAt" | "updatedAt">;
+/** What an open task is doing now, from its coder and verifier runs. Elapsed time is the client's to count. */
+export type TaskPulse = {
+  /** Coder and verifier runs so far, the one in flight included. */
+  runs: number;
+  /** Commits on the branch beyond its base; null until counted. */
+  commits: number | null;
+  /** When the run in flight began; null between runs. */
+  runStartedAt: number | null;
+  /** The step in flight, as a short label (`Reading src/app.ts`); never a command's full text. */
+  doing: string | null;
+  /** Why the last run failed, if it did; an interrupt is not a failure. */
+  lastError: string | null;
+};
+
+export type TaskView = Pick<TaskRecord, "id" | "repo" | "title" | "status" | "branch" | "receipt" | "createdAt" | "updatedAt"> & {
+  /** Only on open tasks. */
+  pulse?: TaskPulse;
+};
 
 export type StateSnapshot = {
   feed: FeedItem[];
   tasks: TaskView[];
   typing: string;
+  /** What domo is looking at before it answers, while it does. */
+  activity?: string;
   /** Only from a domod in setup mode: why it can't run its agents yet. The app opens Settings on it. */
   setupRequired?: string;
 };
@@ -47,6 +66,8 @@ export type ServerEvent =
   | { type: "resolved"; seq: number }
   | { type: "typing"; delta: string }
   | { type: "typing_end" }
+  /** domo's step in flight (a file it reads, a task it dispatches); null when it ends or domo starts to answer. */
+  | { type: "activity"; label: string | null }
   | { type: "tasks"; tasks: TaskView[] };
 
 export type SendBody = { text: string };

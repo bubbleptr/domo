@@ -1,0 +1,147 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { ServerEvent, TaskView } from "../src/protocol.ts";
+import { cleanup, implement, sh, verifyScript, world, type World } from "./support.ts";
+
+afterEach(cleanup);
+
+const dispatch = { calls: [{ tool: "dispatch_task", callId: "d1", args: { repo: "app", title: "feature", instruction: "add feature.txt" } }] };
+
+function record(w: World) {
+  const events: ServerEvent[] = [];
+  w.d.subscribe((e) => events.push(e));
+  return events;
+}
+
+const labels = (events: ServerEvent[]) => events.flatMap((e) => (e.type === "activity" ? [e.label] : []));
+
+/** Resolves with the first task view `pick` accepts, as domod publishes it. */
+function published(w: World, pick: (t: TaskView) => boolean): Promise<TaskView> {
+  return new Promise((resolve) => {
+    const stop = w.d.subscribe((e) => {
+      const t = e.type === "tasks" ? e.tasks.find(pick) : undefined;
+      if (t) {
+        stop();
+        resolve(t);
+      }
+    });
+  });
+}
+
+test("domo's tool calls show as a passing status line that clears when it speaks or its run ends", async () => {
+  const w = await world({
+    domo: [
+      { calls: [{ tool: "repo_read", callId: "r1", args: { repo: "app", path: "README.md" } }] },
+      {
+        calls: [
+          { tool: "repo_grep", callId: "g1", args: { repo: "app", pattern: "repo" } },
+          { tool: "notify", callId: "n1", args: { body: "Found it." } },
+        ],
+      },
+    ],
+  });
+  const events = record(w);
+
+  w.d.send("what is in the readme?");
+  await w.d.domo.step.worker();
+  expect(labels(events)).toHaveLength(1);
+  expect(labels(events)[0]).toContain("README.md");
+  expect(w.d.state().activity).toBe(labels(events)[0]!);
+  // The run ended without a word: the line goes with it.
+  await w.d.sync();
+  expect(labels(events).at(-1)).toBeNull();
+  expect(w.d.state().activity).toBeUndefined();
+
+  events.length = 0;
+  w.d.send("and where is the word repo?");
+  await w.settle();
+  const [searching, cleared] = labels(events);
+  expect(searching).toContain("app");
+  expect(cleared).toBeNull();
+  // Cleared before the reply lands, not after.
+  const reply = events.findIndex((e) => e.type === "feed" && e.item.kind === "domo");
+  expect(events.findIndex((e) => e.type === "activity" && e.label === null)).toBeLessThan(reply);
+});
+
+test("an open task's pulse counts runs and commits, names the step in flight and when its run began", async () => {
+  const w = await world({ domo: [dispatch], coders: [[implement()]], verifier: [verifyScript()] });
+  const gate = join(w.home, "go");
+  w.config.repos.app!.checks = [{ name: "has feature", cmd: `while [ ! -f ${gate} ]; do sleep 0.02; done; test -f feature.txt` }];
+  w.d.send("go");
+  await w.d.domo.step.worker();
+  const [task] = w.d.ctx.ledger.list();
+  const coder = w.d.coders.find((c) => c.name === task!.worker)!;
+  await coder.step.worker();
+  await w.d.sync();
+
+  const view = () => w.d.state().tasks.find((t) => t.id === task!.id)!;
+  expect(view().pulse).toEqual({ runs: 1, commits: 1, runStartedAt: null, doing: null, lastError: null });
+
+  const checking = published(w, (t) => t.id === task!.id && t.pulse?.doing != null);
+  const verifying = w.d.verifier.step.worker();
+  const mid = await checking;
+  expect(mid.pulse!.doing).toMatch(/check/i);
+  expect(mid.pulse!.runStartedAt).toBe(w.clock.now());
+  expect(mid.pulse!.runs).toBe(2);
+
+  writeFileSync(gate, "");
+  await verifying;
+  await w.settle();
+  expect(view().status).toBe("ready_to_merge");
+  expect(view().pulse).toMatchObject({ runs: 2, commits: 1, runStartedAt: null, doing: null });
+});
+
+test("a failed run shows as the task's last error until a run gets through", async () => {
+  const w = await world({ domo: [dispatch], coders: [[{ calls: [{ tool: "no_such_tool", callId: "x1" }] }, {}]] });
+  w.d.send("go");
+  await w.settle();
+  const [task] = w.d.ctx.ledger.list();
+  const pulse = () => w.d.state().tasks.find((t) => t.id === task!.id)!.pulse!;
+  expect(pulse().lastError).toContain("no_such_tool");
+
+  w.clock.advance(10 * 60_000);
+  await w.settle();
+  expect(pulse()).toMatchObject({ runs: 2, lastError: null });
+});
+
+test("discarding a task with a run in flight stops it: the run is aborted, never runs again, and its worktree goes", async () => {
+  const w = await world({ domo: [dispatch], coders: [[{ hang: true }, implement()]], verifier: [verifyScript()] });
+  w.d.send("go");
+  await w.d.domo.step.worker();
+  const [task] = w.d.ctx.ledger.list();
+  const coder = w.d.coders.find((c) => c.name === task!.worker)!;
+  const runtime = w.runtimes.coders[w.d.coders.indexOf(coder)]!;
+  const dir = join(w.config.home, "worktrees", "app", task!.id.slice(5));
+
+  const draining = coder.step.worker();
+  await runtime.started(1);
+  await w.d.act(task!.id, { action: "discard" });
+  await draining;
+  await w.settle();
+
+  expect(runtime.runs).toHaveLength(1);
+  expect(coder.read.runs()[0]!.error).toContain("interrupted");
+  expect(coder.read.events({ status: "dead" })).toEqual([]);
+  expect(w.d.ctx.ledger.get(task!.id)).toMatchObject({ status: "closed", closePending: false });
+  expect(existsSync(dir)).toBe(false);
+  expect(await sh(["git", "branch", "--list", task!.branch], w.config.repos.app!.path)).toContain(task!.branch);
+  expect(w.d.state().tasks.find((t) => t.id === task!.id)!.pulse).toBeUndefined();
+});
+
+test("discarding a task mid-verification stops the verifier too", async () => {
+  const w = await world({ domo: [dispatch], coders: [[implement()]], verifier: [{ hang: true }, verifyScript()] });
+  w.d.send("go");
+  await w.d.domo.step.worker();
+  const [task] = w.d.ctx.ledger.list();
+  await w.d.coders.find((c) => c.name === task!.worker)!.step.worker();
+  const verifying = w.d.verifier.step.worker();
+  await w.runtimes.verifier.started(1);
+  await w.d.act(task!.id, { action: "discard" });
+  await verifying;
+  await w.settle();
+
+  expect(w.runtimes.verifier.runs).toHaveLength(1);
+  expect(w.d.ctx.ledger.get(task!.id)).toMatchObject({ status: "closed", closePending: false });
+  expect(existsSync(join(w.config.home, "verify", "app", task!.id.slice(5)))).toBe(false);
+});

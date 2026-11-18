@@ -64,13 +64,13 @@ pub fn busy(s: &mut ui::Ui) {
     s.load_fixture();
     let question = serde_json::json!({
         "seq": 6, "at": 0, "kind": "approval", "body": "Should the feature file be **Markdown** or plain text?", "origin": null, "resolved": false,
-        "data": { "callId": "q1", "agent": "coder-1", "kind": "question", "tool": "ask_user", "args": {}, "taskId": "task:0e7d1f47", "title": "Add feature file", "repo": "app" }
+        "data": { "callId": "q1", "agent": "coder-1", "kind": "question", "tool": "ask_user", "args": {}, "taskId": "task:c57a3762", "title": "Add feature file", "repo": "app" }
     });
     s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(question).expect("question item") });
     let long = serde_json::json!({
         "seq": 7, "at": 0, "kind": "approval", "body": "Clean build: bash rm", "origin": null, "resolved": false,
-        "data": { "callId": "b2", "agent": "coder-2", "kind": "approval", "tool": "bash", "taskId": "task:5ae46122", "title": "Clean build", "repo": "app",
-                  "args": { "command": "rm -rf /Users/me/code/app/.domo/worktrees/task-5ae46122/build/intermediates/generated/cache-0123456789abcdef" } }
+        "data": { "callId": "b2", "agent": "coder-2", "kind": "approval", "tool": "bash", "taskId": "task:f20c258b", "title": "Clean build", "repo": "app",
+                  "args": { "command": "rm -rf /Users/me/code/app/.domo/worktrees/task-f20c258b/build/intermediates/generated/cache-0123456789abcdef" } }
     });
     s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(long).expect("long approval") });
     let reply = "Both tasks are moving. **Add feature file** passed its checks and can merge whenever you like; **Clean build** is waiting on your approval for a `rm -rf` inside its own worktree, which is safe to allow.";
@@ -79,8 +79,8 @@ pub fn busy(s: &mut ui::Ui) {
     })).expect("domo item") });
     s.conn = ui::Conn::Down;
     s.sock = "/Users/someone-with-a-long-name/Library/Application Support/domo/home/domo.sock".into();
-    s.apply(protocol::ServerEvent::Typing { delta: "Merging `domo/0e7d1f47` now".into() });
-    s.rework = Some("task:0e7d1f47".into());
+    s.apply(protocol::ServerEvent::Typing { delta: "Merging `domo/c57a3762` now".into() });
+    s.rework = Some("task:c57a3762".into());
 }
 
 /// A screenshot, a missing screenshot and a log attached to the fixture's receipt.

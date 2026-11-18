@@ -1,10 +1,11 @@
-import type { Agent, PendingCall } from "@aoa-dev/sdk";
+import type { Agent, PendingCall, RunActivity } from "@aoa-dev/sdk";
 import { LAST_ORIGIN } from "../channels/router.ts";
 import type { Origin } from "../domain/task.ts";
-import { taskView, type ApprovalCard, type TaskView } from "../protocol.ts";
+import type { ApprovalCard } from "../protocol.ts";
 import type { Canvas } from "./canvas.ts";
 import { errorText, taskOfSession, type Ctx } from "./context.ts";
 import { closeTaskSessions } from "./tasks.ts";
+import { Pulse, toolLabel } from "./pulse.ts";
 
 export const cardKey = (callId: string) => `card:${callId}`;
 
@@ -20,19 +21,55 @@ function cardBody(p: PendingCall, title: string | null): string {
 /**
  * Everything domod derives from the store after a change: approval and question cards straight from the kitchen
  * (spec §4.3, bypassing the model), task statuses that follow them, dead tasks, closes that found a run in flight,
- * and the canvas rollover. Idempotent; called after every commit and on a timer.
+ * the canvas rollover, and the live pulse of domo and the tasks. Idempotent; called after every commit and on a timer.
  */
 export class Sync {
   private running: Promise<void> | null = null;
   private again = false;
   private lastTasks = "";
+  private readonly pulse: Pulse;
+  /** domo's step in flight, as the status line shows it. */
+  activity: string | null = null;
   /** How many passes have run; a pass that wakes itself would show here. */
   passes = 0;
 
   constructor(
     private readonly ctx: Ctx,
     private readonly canvas: Canvas,
-  ) {}
+  ) {
+    this.pulse = new Pulse(ctx);
+    for (const agent of this.kitchen()) {
+      agent.activity((a, run) => {
+        if (this.pulse.take(a, run.sessionId)) this.publish();
+      });
+    }
+  }
+
+  /** domo's activity: a tool call names what it does until domo speaks or starts something else. */
+  front(a: RunActivity): void {
+    if (a.kind === "text") this.setActivity(null);
+    else if (a.kind === "tool_start") this.setActivity(toolLabel(a.tool, a.args));
+  }
+
+  setActivity(label: string | null): void {
+    if (label === this.activity) return;
+    this.activity = label;
+    this.ctx.feed.emit({ type: "activity", label });
+  }
+
+  /** The task list as clients see it. */
+  tasks() {
+    return this.pulse.views();
+  }
+
+  /** Sends the task list if it changed since it was last sent. */
+  publish(): void {
+    const tasks = this.pulse.views();
+    const json = JSON.stringify(tasks);
+    if (json === this.lastTasks) return;
+    this.lastTasks = json;
+    this.ctx.feed.emit({ type: "tasks", tasks });
+  }
 
   /** Runs a pass; a call during a pass schedules one more after it. */
   pass(): Promise<void> {
@@ -103,11 +140,9 @@ export class Sync {
     for (const task of ctx.ledger.list({ includeClosed: true }).filter((t) => t.closePending)) await closeTaskSessions(ctx, task);
     await this.canvas.maybeRoll();
 
-    const tasks: TaskView[] = ctx.ledger.list({ includeClosed: true }).slice(-50).map(taskView);
-    const json = JSON.stringify(tasks);
-    if (json !== this.lastTasks) {
-      this.lastTasks = json;
-      ctx.feed.emit({ type: "tasks", tasks });
-    }
+    // A run that ended without a word, or was stopped mid-call, leaves no step in flight.
+    if (ctx.domo.read.events({ status: "in_run" }).length === 0) this.setActivity(null);
+    await this.pulse.count();
+    this.publish();
   }
 }
