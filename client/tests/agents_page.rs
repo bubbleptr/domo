@@ -68,6 +68,18 @@ fn a_task_on_a_coder_past_the_pool_size_still_shows() {
 }
 
 #[test]
+fn a_hand_edited_pool_far_past_eight_lists_at_most_eight_idle_slots() {
+    let (mut rt, api) = runtime_themed(Ui::load_fixture, false);
+    click(&mut rt, "page-agents");
+    let mut view = settings_fixture();
+    view["config"]["coders"] = json!(1_000_000);
+    api.answer(&mut rt, Ok((200, view)));
+    let slots = rt.elements().into_iter().filter(|e| e.path.ends_with("slot:coder-9") || e.path.contains("slot:coder-9/")).count();
+    assert_eq!(slots, 0);
+    assert!(rt.find("slot:coder-8").is_some());
+}
+
+#[test]
 fn the_agents_header_saves_the_shared_draft() {
     let (mut rt, api) = opened();
     click(&mut rt, "agents-save");
