@@ -11,11 +11,14 @@ use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer, write_png};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 #[derive(Default)]
-struct Recorder(Mutex<Vec<Request>>);
+struct Recorder(Mutex<Vec<Request>>, Mutex<Vec<String>>);
 
 impl Api for Recorder {
     fn post(&self, req: Request) {
         self.0.lock().unwrap().push(req);
+    }
+    fn open_path(&self, path: &str) {
+        self.1.lock().unwrap().push(path.to_owned());
     }
 }
 
@@ -28,9 +31,14 @@ impl Recorder {
 const SCALE: f32 = 2.0;
 
 fn fixture_runtime() -> (Runtime<Ui>, Arc<Recorder>) {
+    runtime_with(Ui::load_fixture)
+}
+
+fn runtime_with(load: fn(&mut Ui)) -> (Runtime<Ui>, Arc<Recorder>) {
     let api = Arc::new(Recorder::default());
     let mut state = Ui::new(api.clone(), "/tmp/domo-test.sock".into());
-    state.load_fixture();
+    load(&mut state);
+    state.images.wait();
     let mut rt = Runtime::new(state, ui::view, domo::SIZE, Env::new(true, SCALE));
     let (sans, mono) = domo::spec().families;
     rt.text.set_families(sans, mono);
@@ -143,4 +151,24 @@ fn enter_in_the_composer_sends_its_text_once_and_clears_it() {
     press(&mut rt, Key::Text("and the changelog".into()));
     click(&mut rt, "send");
     assert_eq!(api.wire().last().unwrap(), &("/send".to_owned(), serde_json::json!({ "text": "and the changelog" })));
+}
+
+#[test]
+fn a_receipt_screenshot_shows_inline_and_opens_its_file() {
+    let (mut rt, api) = runtime_with(domo::with_artifacts);
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let shot = rt.presented("artifact:task:0e7d1f47:0").expect("the screenshot is drawn").0;
+    let (w, h) = (shot[2], shot[3]);
+    assert!(h > 100.0 && h <= 220.0, "a thumbnail, at most 220 pt tall: {w}x{h}");
+    assert!((w / h - 800.0 / 520.0).abs() < 0.02, "the image keeps its shape: {w}x{h}");
+    let texts: Vec<String> = rt.elements().iter().filter_map(|e| e.text.clone()).collect();
+    assert!(texts.iter().any(|t| t == "image unavailable"), "a missing file says so instead of breaking the card");
+
+    click(&mut rt, "artifact:task:0e7d1f47:0");
+    click(&mut rt, "artifact:task:0e7d1f47:2");
+    assert_eq!(
+        *api.1.lock().unwrap(),
+        [fixtures.join("shot.png").display().to_string(), fixtures.join("checks.log").display().to_string()]
+    );
+    assert!(api.wire().is_empty(), "opening a file asks nothing of domod");
 }

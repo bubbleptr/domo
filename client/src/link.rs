@@ -77,7 +77,7 @@ impl Link {
         }
         let snapshot: StateSnapshot = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
         handle.update(move |s, _| {
-            s.model.load(snapshot);
+            s.load(snapshot);
             s.conn = Conn::Up;
         });
         *up = true;
@@ -90,7 +90,7 @@ impl Link {
             }
             for data in sse.push(&buf[..n]) {
                 match serde_json::from_str::<ServerEvent>(&data) {
-                    Ok(ev) => handle.update(move |s, _| s.model.apply(ev)),
+                    Ok(ev) => handle.update(move |s, _| s.apply(ev)),
                     Err(e) => eprintln!("domo: skipped an event that didn't decode ({e}): {data}"),
                 }
             }

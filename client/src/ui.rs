@@ -5,13 +5,14 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rune::tok::{self, Theme, radius, space, type_};
-use rune::{Color, Cursor, Cx, El, ScrollSpec, Span, TextEdit, col, edit_access, el, oklch, rich, row, text, text_input};
+use rune::{Color, Cursor, Cx, El, ScrollSpec, Span, SurfaceFit, TextEdit, col, edit_access, el, oklch, rich, row, text, text_input};
 
 use crate::api::Api;
+use crate::images::{self, Images};
 use crate::link::Link;
 use crate::markdown::{self, Style};
 use crate::model::Model;
-use crate::protocol::{Action, ApprovalCard, ApprovalKind, FeedItem, FeedKind, ReceiptCard, Request, StateSnapshot, Verdict};
+use crate::protocol::{Action, ApprovalCard, ApprovalKind, Artifact, FeedItem, FeedKind, ReceiptCard, Request, ServerEvent, StateSnapshot, Verdict};
 
 pub const FIXTURE: &str = include_str!("../fixtures/state.json");
 
@@ -41,6 +42,8 @@ pub struct Ui {
     pub daemon: Option<Daemon>,
     /// Whether AppKit took the window frame to remember (`rune_mac::remember_frame`).
     pub frame_remembered: bool,
+    /// Decoded screenshots of open receipt cards, by artifact path.
+    pub images: Images,
 }
 
 pub struct Daemon {
@@ -66,13 +69,25 @@ impl Ui {
             error: None,
             daemon: None,
             frame_remembered: false,
+            images: Images::default(),
         }
+    }
+
+    /// Merges a `/state` snapshot and starts decoding any new receipt screenshots.
+    pub fn load(&mut self, snapshot: StateSnapshot) {
+        self.model.load(snapshot);
+        self.images.sync(&self.model);
+    }
+
+    pub fn apply(&mut self, ev: ServerEvent) {
+        self.model.apply(ev);
+        self.images.sync(&self.model);
     }
 
     /// The daemon test's snapshot, shown as if domod had sent it.
     pub fn load_fixture(&mut self) {
         let snapshot: StateSnapshot = serde_json::from_str(FIXTURE).expect("fixtures/state.json decodes");
-        self.model.load(snapshot);
+        self.load(snapshot);
         self.conn = Conn::Up;
     }
 
@@ -137,11 +152,12 @@ fn palette() -> Palette {
     }
 }
 
-pub fn view(s: &Ui, _: &mut Cx<Ui>) -> El {
+pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     let p = palette();
+    let scale = cx.env().scale;
     let mut stream = col().key("stream").w_full().px(space::S3).py(space::S3).gap(space::S3);
     for item in &s.model.feed {
-        stream = stream.child(feed_item(s, item, p));
+        stream = stream.child(feed_item(s, item, p, scale));
     }
     if !s.model.typing.is_empty() {
         stream = stream.child(bubble_row(false, markdown_text(&s.model.typing, p.t.text_secondary, p), p).key("typing").opacity(0.6));
@@ -183,11 +199,11 @@ fn composer(s: &Ui, p: Palette) -> El {
         .child(button("send".into(), "Send", true, p, |s| s.send_composer()))
 }
 
-fn feed_item(s: &Ui, item: &FeedItem, p: Palette) -> El {
+fn feed_item(s: &Ui, item: &FeedItem, p: Palette, scale: f32) -> El {
     let key = format!("item:{}", item.seq);
     let card = match item.kind {
         FeedKind::Approval => item.approval().map(|c| approval(s, item, &c, p)),
-        FeedKind::Receipt => item.receipt().map(|c| receipt(s, item, &c, p)),
+        FeedKind::Receipt => item.receipt().map(|c| receipt(s, item, &c, p, scale)),
         _ => None,
     };
     if let Some(card) = card {
@@ -316,7 +332,33 @@ fn check_row(passed: bool, label: String, detail: String, p: Palette) -> El {
         .child(text(detail).font(type_::LABEL).color(p.t.text_secondary))
 }
 
-fn receipt(s: &Ui, item: &FeedItem, c: &ReceiptCard, p: Palette) -> El {
+/// Opens the artifact's file when pressed; keyed `artifact:<taskId>:<index>` and labelled with its label.
+fn artifact_link(task_id: &str, index: usize, a: &Artifact, content: El) -> El {
+    let path = a.path.clone();
+    content.key(format!("artifact:{task_id}:{index}")).role("button").label(a.label.clone()).cursor(Cursor::Pointer)
+        .on_press(move |s: &mut Ui| s.api.open_path(&path))
+}
+
+/// A screenshot fitted to the card's width, at most 220 pt tall and never above its own size, its label under it.
+/// While it decodes, or when the file is missing or isn't an image, the label stands in with a muted line.
+fn screenshot(s: &Ui, task_id: &str, index: usize, a: &Artifact, p: Palette, scale: f32) -> El {
+    let caption = text(a.label.clone()).font(type_::LABEL).color(p.t.text_secondary).truncate();
+    let image = s.images.get(&a.path);
+    let picture = match image.map(|i| (i.size(), i.error().is_some())) {
+        Some((Some([w, h]), false)) if w > 0 && h > 0 => {
+            let image = image.expect("matched above");
+            let thumb = el().aspect_fit(w as f32 / h as f32).max_w(w as f32 / scale).max_h(220.0).radius(radius::SM)
+                .border(1.0, p.t.card_border).pixels_fit(image.pixels(), SurfaceFit::Fill);
+            return col().w_full().gap(space::S1).child(artifact_link(task_id, index, a, thumb)).child(caption);
+        }
+        Some((_, false)) => "loading image…",
+        _ => "image unavailable",
+    };
+    let line = row().w_full().gap(space::S2).child(caption.shrink()).child(text(picture).font(type_::LABEL).color(p.t.text_secondary));
+    artifact_link(task_id, index, a, line)
+}
+
+fn receipt(s: &Ui, item: &FeedItem, c: &ReceiptCard, p: Palette, scale: f32) -> El {
     if item.resolved {
         return resolved_line("Handled", &item.body, p);
     }
@@ -337,9 +379,17 @@ fn receipt(s: &Ui, item: &FeedItem, c: &ReceiptCard, p: Palette) -> El {
     if !r.summary.is_empty() {
         card = card.child(markdown_text(&r.summary, p.t.text_secondary, p));
     }
-    if !r.artifacts.is_empty() {
-        let labels: Vec<&str> = r.artifacts.iter().map(|a| a.label.as_str()).collect();
-        card = card.child(text(format!("Artifacts: {}", labels.join(", "))).font(type_::LABEL).color(p.t.text_secondary).wrap());
+    let artifacts = r.artifacts.iter().enumerate();
+    for (i, a) in artifacts.clone().filter(|(_, a)| images::is_image(&a.path)) {
+        card = card.child(screenshot(s, &c.task_id, i, a, p, scale));
+    }
+    let files: Vec<(usize, &Artifact)> = artifacts.filter(|(_, a)| !images::is_image(&a.path)).collect();
+    if !files.is_empty() {
+        let mut list = row().w_full().gap(space::S2).flex_wrap().center_y().child(text("Artifacts").font(type_::LABEL).color(p.t.text_secondary));
+        for (i, a) in files {
+            list = list.child(artifact_link(&c.task_id, i, a, text(a.label.clone()).font(type_::LABEL).color(p.accent)));
+        }
+        card = card.child(list);
     }
 
     let id = c.task_id.clone();
