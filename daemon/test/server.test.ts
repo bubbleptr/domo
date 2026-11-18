@@ -114,3 +114,20 @@ test("the client fixtures have the shape domod sends (UPDATE_FIXTURES=1 rewrites
     server.stop(true);
   }
 });
+
+test("the event stream outlives the server's idle timeout while nothing happens", async () => {
+  const { sock, server } = await served();
+  try {
+    const res = await fetch("http://domo/events", { unix: sock } as RequestInit);
+    const reader = res.body!.getReader();
+    const started = Date.now();
+    // Bun closes a request idle for 10 s, writes or not; 25 s spans two of those windows and three keepalives.
+    while (Date.now() - started < 25_000) {
+      const { done } = await reader.read();
+      expect(done).toBe(false);
+    }
+    await reader.cancel();
+  } finally {
+    server.stop(true);
+  }
+}, 40_000);
