@@ -8,10 +8,25 @@ export type Artifact = { label: string; path: string };
 /** A check as the ledger keeps it: with the files it produced, copied out of the worktree. */
 export type RecordedCheck = CheckItem & { artifacts?: Artifact[] };
 
+/** One file the commit touches; line counts are null for a binary file. */
+export type DiffFile = { path: string; added: number | null; removed: number | null };
+
+/** What the commit changes against its base, by file: a diffstat, never the diff itself. */
+export type DiffStat = {
+  /** Files changed; `files` may list fewer. */
+  changed: number;
+  added: number;
+  removed: number;
+  /** At most `DIFF_FILES_SHOWN`, in path order. */
+  files: DiffFile[];
+};
+
 /** What the verifier hands back instead of a diff (spec §3, item 2). */
 export type VerificationReceipt = {
   commit: string;
   cleanMerge: boolean;
+  /** Absent on receipts issued before it existed. */
+  diff?: DiffStat;
   checks: CheckItem[];
   artifacts: Artifact[];
   verdict: "verified" | "rejected";

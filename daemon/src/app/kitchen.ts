@@ -12,6 +12,7 @@ import {
   addWorktree,
   checkout,
   commitsAhead,
+  diffStat,
   head,
   isClean,
   mergesCleanly,
@@ -185,6 +186,9 @@ export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): Agen
   });
 }
 
+/** How many touched files a receipt lists; it rides in every state snapshot. */
+const DIFF_FILES_SHOWN = 50;
+
 /** The longest a verifier may let one of its own commands run. */
 const MAX_CHECK_TIMEOUT_MS = 30 * 60_000;
 
@@ -295,7 +299,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
     idempotent: true,
     async execute(raw, c) {
       const a = raw as { verdict: "verified" | "rejected"; summary: string };
-      const { task } = requireTask(ctx, VERIFIER_INBOX, c.sessionId);
+      const { task, repo } = requireTask(ctx, VERIFIER_INBOX, c.sessionId);
       const commit = ctx.kv.get<string>(candidateKey(task.id));
       if (!commit) throw new Error("Nothing to verify.");
       if (task.status !== "verifying") return { stale: true, note: `Task is ${task.status}; this verification is no longer wanted.` };
@@ -311,7 +315,8 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       }
       // Only what the checks produced: a path the model names could be any file on the machine.
       const artifacts = recorded.flatMap((x) => x.artifacts ?? []);
-      const receipt: VerificationReceipt = { commit, cleanMerge, checks, artifacts, verdict: a.verdict, summary: a.summary };
+      const diff = await diffStat(repo.path, repo.base, commit, DIFF_FILES_SHOWN);
+      const receipt: VerificationReceipt = { commit, cleanMerge, diff, checks, artifacts, verdict: a.verdict, summary: a.summary };
       const trusted = !sessionTainted(ctx.verifier, c.sessionId) && task.trusted;
       if (a.verdict === "verified") {
         ctx.ledger.update(task.id, { status: "ready_to_merge", receipt });

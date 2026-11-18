@@ -197,3 +197,37 @@ test("the coder runs the repo's own checks without an approval card, and what th
   // Nothing recorded for a receipt: these are the coder's own runs.
   expect(w.d.ctx.ledger.get(task!.id)!.receipt).toBeNull();
 });
+
+test("the receipt lists the files the commit touches with their line counts, non-ASCII paths as they are", async () => {
+  const w = await world({
+    domo: [dispatch],
+    coders: [
+      [
+        {
+          calls: [
+            { tool: "write", callId: "w1", args: { path: "feature.txt", content: "done\n" } },
+            { tool: "write", callId: "w2", args: { path: "notes/résumé.md", content: "a\nb\n" } },
+            { tool: "edit", callId: "e", args: { path: "README.md", edits: [{ oldText: "# repo", newText: "# app" }] } },
+            { tool: "commit", callId: "c", args: { message: "feature" } },
+            { tool: "submit_for_review", callId: "s", args: { summary: "feature" } },
+          ],
+        },
+      ],
+    ],
+    verifier: [verifyScript()],
+  });
+  w.d.send("go");
+  await w.settle();
+  const [task] = w.d.ctx.ledger.list();
+  expect(task!.status).toBe("ready_to_merge");
+  expect(task!.receipt!.diff).toEqual({
+    changed: 3,
+    added: 4,
+    removed: 1,
+    files: [
+      { path: "README.md", added: 1, removed: 1 },
+      { path: "feature.txt", added: 1, removed: 0 },
+      { path: "notes/résumé.md", added: 2, removed: 0 },
+    ],
+  });
+});

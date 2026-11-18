@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
+import type { DiffFile, DiffStat } from "../domain/task.ts";
 
 export type Run = { code: number; out: string; err: string };
 
@@ -44,6 +45,20 @@ export const isClean = async (cwd: string) => (await git(["status", "--porcelain
 export const currentBranch = (cwd: string) => git(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
 export const checkout = (cwd: string, rev: string) => git(["checkout", "--quiet", "--detach", rev], cwd);
 export const revParse = (cwd: string, rev: string) => git(["rev-parse", rev], cwd);
+
+/** The files `rev` changes since it left `base`, capped at `limit` listed; totals count them all. */
+export async function diffStat(repo: string, base: string, rev: string, limit: number): Promise<DiffStat> {
+  // -z keeps paths raw; without it git quotes any path outside ASCII.
+  const out = await git(["diff", "--numstat", "--no-renames", "-z", `${base}...${rev}`], repo);
+  const files: DiffFile[] = out.split("\0").filter(Boolean).map((line) => {
+    const [a, r, ...path] = line.split("\t");
+    const count = (n: string | undefined) => (n === "-" ? null : Number(n));
+    return { path: path.join("\t"), added: count(a), removed: count(r) };
+  });
+  files.sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
+  const sum = (k: "added" | "removed") => files.reduce((n, f) => n + (f[k] ?? 0), 0);
+  return { changed: files.length, added: sum("added"), removed: sum("removed"), files: files.slice(0, limit) };
+}
 
 /** Untracked files that aren't ignored, relative to `cwd`. */
 export async function untracked(cwd: string): Promise<string[]> {
