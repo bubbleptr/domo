@@ -94,17 +94,9 @@ impl Model {
         }
     }
 
-    /// `N running · M verifying`, or nothing when both are zero.
-    pub fn status_line(&self) -> Option<String> {
-        let count = |pred: fn(TaskStatus) -> bool| self.tasks.iter().filter(|t| pred(t.status)).count();
-        let running = count(|s| matches!(s, TaskStatus::Active | TaskStatus::AwaitingUser));
-        let verifying = count(|s| s == TaskStatus::Verifying);
-        match (running, verifying) {
-            (0, 0) => None,
-            (r, 0) => Some(format!("{r} running")),
-            (0, v) => Some(format!("{v} verifying")),
-            (r, v) => Some(format!("{r} running · {v} verifying")),
-        }
+    /// Whether any task is running or verifying: work a domod restart would stop.
+    pub fn tasks_running(&self) -> bool {
+        self.tasks.iter().any(|t| matches!(t.status, TaskStatus::Active | TaskStatus::AwaitingUser | TaskStatus::Verifying))
     }
 }
 
@@ -182,16 +174,14 @@ mod tests {
     }
 
     #[test]
-    fn tasks_are_replaced_and_counted_into_the_status_line() {
+    fn tasks_are_replaced_and_only_live_ones_count_as_running() {
         let mut m = Model::default();
-        assert_eq!(m.status_line(), None);
-        m.apply(ServerEvent::Tasks {
-            tasks: vec![task("a", "active"), task("b", "awaiting_user"), task("c", "verifying"), task("d", "merged")],
-        });
-        assert_eq!(m.status_line().as_deref(), Some("2 running · 1 verifying"));
+        assert!(!m.tasks_running());
+        m.apply(ServerEvent::Tasks { tasks: vec![task("a", "awaiting_user"), task("d", "merged")] });
+        assert!(m.tasks_running());
         m.apply(ServerEvent::Tasks { tasks: vec![task("c", "verifying")] });
-        assert_eq!(m.status_line().as_deref(), Some("1 verifying"));
+        assert!(m.tasks_running());
         m.apply(ServerEvent::Tasks { tasks: vec![task("d", "ready_to_merge")] });
-        assert_eq!(m.status_line(), None);
+        assert!(!m.tasks_running());
     }
 }

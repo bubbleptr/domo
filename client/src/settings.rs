@@ -445,7 +445,7 @@ impl Ui {
     /// restart, which this window does itself on Save (`auto`) unless tasks are running and would stop with it.
     fn written(&mut self, done: &str, body: &Value, auto: bool) {
         let restart = body.get("restartRequired").and_then(Value::as_bool).unwrap_or(true) || self.settings.restart_pending;
-        let busy = self.model.status_line().is_some();
+        let busy = self.model.tasks_running();
         self.settings.restart_pending = restart;
         self.settings.notice = Some(if !restart {
             format!("{done}.")

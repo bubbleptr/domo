@@ -118,4 +118,3 @@ type ServerEvent =
 - 审批卡片的按钮调 `/answer`，直接交给等待的后厨 agent，不经过前厅模型。`question` 卡片带输入框，`verdict` 填 `approve`，答案放 `text`。
 - `receipt.artifacts[].path` 是 domod 所在机器上的本地文件（`~/.domo/artifacts/…`），由仓库配置里检查的 `artifacts` 或 verifier 的 `check_command` 产出，模型不能自己指定。图片（png/jpg/gif/webp）在卡片上内联显示，点开看原图；其他文件列出标签。
 - 回执卡片（`kind: "receipt"`、`resolved: false`）的三个按钮：合入 → `merge`，打回 → `rework`（`note` 是补充说明），丢弃 → `discard`。
-- 顶部状态条从 `tasks` 算：`active` + `awaiting_user` 是运行中，`verifying` 是验证中。
