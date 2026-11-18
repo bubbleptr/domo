@@ -157,3 +157,35 @@ fn chat_shows_what_domo_is_looking_at_until_it_starts_to_answer() {
     common::settle(&mut rt);
     assert!(!shown(&rt));
 }
+
+#[test]
+fn a_receipt_shows_what_the_commit_touched_and_opens_a_check_s_output_on_click() {
+    for page in [domo::ui::Page::Chat, domo::ui::Page::Tasks] {
+        let (mut rt, api) = runtime_with(domo::busier_receipt);
+        rt.state.page = page;
+        common::settle(&mut rt);
+        let texts = |rt: &mut Runtime<Ui>| rt.elements().iter().filter_map(|e| e.text.clone()).collect::<Vec<String>>();
+        let shown = texts(&mut rt);
+        assert!(shown.iter().any(|t| t == "4 files changed"), "{page:?}: the diffstat line");
+        assert!(shown.iter().any(|t| t == "+58 −9"), "{page:?}: its line counts");
+        assert!(!shown.iter().any(|t| t == "docs/feed-latency.png"), "{page:?}: files stay folded");
+        assert!(!shown.iter().any(|t| t.contains("2 pass")), "{page:?}: output stays folded");
+
+        click(&mut rt, "diff:task:c57a3762");
+        click(&mut rt, "log:task:c57a3762:0");
+        let shown = texts(&mut rt);
+        assert!(shown.iter().any(|t| t == "docs/feed-latency.png"), "{page:?}: a touched file");
+        assert!(shown.iter().any(|t| t == "binary"), "{page:?}: a binary file has no line counts");
+        assert!(shown.iter().any(|t| t.contains("2 pass")), "{page:?}: the check's output");
+
+        click(&mut rt, "log:task:c57a3762:0");
+        assert!(!texts(&mut rt).iter().any(|t| t.contains("2 pass")), "{page:?}: a second click folds it");
+        assert!(api.wire().is_empty(), "{page:?}: unfolding asks nothing of domod");
+    }
+}
+
+#[test]
+fn a_check_that_passed_silently_has_nothing_to_unfold() {
+    let (rt, _) = fixture_runtime();
+    assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("log:task:c57a3762:0")), "\"exit 0\" is not worth a click");
+}

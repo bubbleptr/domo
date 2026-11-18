@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { protectHome } from "../src/app/kitchen.ts";
 import { cleanup, implement, sh, verifyScript, world } from "./support.ts";
@@ -155,4 +156,161 @@ test("a repo without configured checks is verified once the verifier records a c
   const [task] = w.d.ctx.ledger.list();
   expect(task!.status).toBe("ready_to_merge");
   expect(task!.receipt!.checks.map((c) => c.name)).toEqual(["has feature"]);
+});
+
+test("a hung check is killed with everything it started and fails with a timeout, so the verifier goes on", async () => {
+  const w = await world({
+    // `wait` holds the output pipe open through its child: only killing the whole group ends it.
+    repos: { app: { checks: [{ name: "hang", cmd: "echo starting; sleep 30 & wait", timeoutMs: 300 }] } },
+    domo: [dispatch],
+    coders: [[implement()]],
+    verifier: [verifyScript("rejected")],
+  });
+  const started = performance.now();
+  w.d.send("go");
+  await w.settle();
+  expect(performance.now() - started).toBeLessThan(4000);
+  const [task] = w.d.ctx.ledger.list();
+  const [check] = task!.receipt!.checks;
+  expect(check).toMatchObject({ name: "hang", passed: false });
+  expect(check!.summary).toContain("timed out after 0.3 s");
+  expect(check!.summary).toContain("starting");
+});
+
+test("the coder runs the repo's own checks without an approval card, and what they write is cleared from its worktree", async () => {
+  const w = await world({
+    repos: {
+      app: {
+        checks: [
+          { name: "has feature", cmd: "test -f feature.txt" },
+          { name: "report", cmd: "echo ok > report.log" },
+          { name: "format", cmd: "echo formatted >> README.md" },
+        ],
+      },
+    },
+    domo: [dispatch],
+    coders: [[{ calls: [{ tool: "write", callId: "w", args: { path: "feature.txt", content: "x\n" } }, { tool: "run_repo_checks", callId: "r" }] }]],
+  });
+  w.d.send("go");
+  await w.settle();
+  expect(w.d.ctx.feed.open("approval")).toEqual([]);
+  const [, ran] = w.runtimes.coders[0]!.runs[0]!.results;
+  expect(ran).toMatchObject({ status: "ok" });
+  const output = (ran as { output: { checks: { name: string; passed: boolean }[]; removed: string[]; changed: string[] } }).output;
+  expect(output.checks.map((c) => [c.name, c.passed])).toEqual([["has feature", true], ["report", true], ["format", true]]);
+  expect(output.removed).toEqual(["report.log"]);
+  // A tracked file a check rewrote stays as it is (it may hold the coder's own edits), named so the coder can decide.
+  expect(output.changed).toEqual(["README.md"]);
+
+  const [task] = w.d.ctx.ledger.list();
+  const wt = join(w.config.home, "worktrees", "app", task!.id.slice(5));
+  expect(existsSync(join(wt, "feature.txt"))).toBe(true);
+  expect(existsSync(join(wt, "report.log"))).toBe(false);
+  // Nothing recorded for a receipt: these are the coder's own runs.
+  expect(w.d.ctx.ledger.get(task!.id)!.receipt).toBeNull();
+});
+
+test("the receipt lists the files the commit touches with their line counts, non-ASCII paths as they are", async () => {
+  const w = await world({
+    domo: [dispatch],
+    coders: [
+      [
+        {
+          calls: [
+            { tool: "write", callId: "w1", args: { path: "feature.txt", content: "done\n" } },
+            { tool: "write", callId: "w2", args: { path: "notes/résumé.md", content: "a\nb\n" } },
+            { tool: "edit", callId: "e", args: { path: "README.md", edits: [{ oldText: "# repo", newText: "# app" }] } },
+            { tool: "commit", callId: "c", args: { message: "feature" } },
+            { tool: "submit_for_review", callId: "s", args: { summary: "feature" } },
+          ],
+        },
+      ],
+    ],
+    verifier: [verifyScript()],
+  });
+  w.d.send("go");
+  await w.settle();
+  const [task] = w.d.ctx.ledger.list();
+  expect(task!.status).toBe("ready_to_merge");
+  expect(task!.receipt!.diff).toEqual({
+    changed: 3,
+    added: 4,
+    removed: 1,
+    files: [
+      { path: "README.md", added: 1, removed: 1 },
+      { path: "feature.txt", added: 1, removed: 0 },
+      { path: "notes/résumé.md", added: 2, removed: 0 },
+    ],
+  });
+});
+
+test("stopping domod kills a check in flight with everything it started", async () => {
+  const pidDir = mkdtempSync(join(tmpdir(), "domo-pid-"));
+  const pidFile = join(pidDir, "pid");
+  const w = await world({
+    repos: { app: { checks: [{ name: "hang", cmd: `echo $$ > ${pidFile}; sleep 30 & wait` }] } },
+    domo: [dispatch],
+    coders: [[implement()]],
+    verifier: [verifyScript()],
+    live: true,
+  });
+  w.d.start();
+  w.d.send("go");
+  while (!existsSync(pidFile) || readFileSync(pidFile, "utf8").trim() === "") await Bun.sleep(20);
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  await w.d.stop();
+  const alive = () => {
+    try {
+      process.kill(-pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (let i = 0; i < 50 && alive(); i++) await Bun.sleep(20);
+  expect(alive()).toBe(false);
+  rmSync(pidDir, { recursive: true, force: true });
+});
+
+test("a check expected to fail that times out is not counted as a pass", async () => {
+  const w = await world({
+    domo: [dispatch],
+    coders: [[implement()]],
+    classify: async () => "allow",
+    verifier: [
+      {
+        calls: [
+          { tool: "run_checks", callId: "r" },
+          { tool: "check_command", callId: "x", args: { name: "regression", cmd: "sleep 30", expect: "fail", timeoutMs: 100 } },
+          { tool: "issue_receipt", callId: "i", args: { verdict: "verified", summary: "proved" } },
+        ],
+      },
+    ],
+  });
+  w.d.send("go");
+  await w.settle();
+  const [, regression, issued] = w.runtimes.verifier.runs[0]!.results;
+  expect(regression).toMatchObject({ status: "ok", output: { passed: false } });
+  expect(issued).toMatchObject({ status: "error" });
+  expect(w.d.ctx.ledger.list()[0]!.status).toBe("verifying");
+});
+
+test("run_repo_checks removes exactly the files the checks made, odd names included, and sees tracked files .gitignore matches", async () => {
+  const w = await world({
+    repos: { app: { checks: [{ name: "odd", cmd: "printf x > ' README.md'" }, { name: "regen", cmd: "echo '{}' > gen.json" }] } },
+    domo: [dispatch],
+    coders: [[{ calls: [{ tool: "write", callId: "w", args: { path: "README.md", content: "coder's edit\n" } }, { tool: "run_repo_checks", callId: "r" }] }]],
+  });
+  const repo = w.config.repos.app!.path;
+  writeFileSync(join(repo, ".gitignore"), "gen.json\n");
+  writeFileSync(join(repo, "gen.json"), "[]\n");
+  await sh(["git", "add", "-f", ".gitignore", "gen.json"], repo);
+  await sh(["git", "commit", "-qm", "tracked but ignored"], repo);
+  w.d.send("go");
+  await w.settle();
+  const [, ran] = w.runtimes.coders[0]!.runs[0]!.results;
+  expect(ran).toMatchObject({ status: "ok", output: { removed: [" README.md"], changed: ["gen.json"] } });
+  const wt = join(w.config.home, "worktrees", "app", w.d.ctx.ledger.list()[0]!.id.slice(5));
+  expect(readFileSync(join(wt, "README.md"), "utf8")).toBe("coder's edit\n");
+  expect(existsSync(join(wt, " README.md"))).toBe(false);
 });

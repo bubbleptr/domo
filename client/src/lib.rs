@@ -32,6 +32,7 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             ("fixture", |s| s.load_fixture()),
             ("busy", busy),
             ("receipt-image", receipt_image),
+            ("receipt-unfolded", receipt_unfolded),
             ("markdown", markdown_chat),
             ("attachments", attachments_chat),
             ("tasks", |s| {
@@ -172,6 +173,37 @@ pub fn with_artifacts(s: &mut ui::Ui) {
     }
     s.load(snapshot);
     s.conn = ui::Conn::Up;
+}
+
+/// The fixture with its receipt touching more files and a check that printed something, on its card and its task.
+pub fn busier_receipt(s: &mut ui::Ui) {
+    let mut snapshot: protocol::StateSnapshot = serde_json::from_str(ui::FIXTURE).expect("fixture decodes");
+    let busier = |r: &mut serde_json::Value| {
+        r["diff"] = serde_json::json!({ "changed": 4, "added": 58, "removed": 9, "files": [
+            { "path": "daemon/src/app/feed.ts", "added": 31, "removed": 7 },
+            { "path": "daemon/test/feed.test.ts", "added": 27, "removed": 0 },
+            { "path": "docs/feed-latency.png", "added": null, "removed": null },
+            { "path": "README.md", "added": 0, "removed": 2 },
+        ] });
+        r["checks"][0]["summary"] =
+            "bun test v1.3.12\n\ndaemon/test/feed.test.ts:\n✓ pages older history [4.1ms]\n✓ keeps the cursor across reloads [2.0ms]\n\n 2 pass\n 0 fail".into();
+    };
+    for item in snapshot.feed.iter_mut().filter(|i| i.kind == protocol::FeedKind::Receipt) {
+        busier(&mut item.data["receipt"]);
+    }
+    for task in snapshot.tasks.iter_mut().filter(|t| !t.receipt.is_null()) {
+        busier(&mut task.receipt);
+    }
+    s.load(snapshot);
+    s.conn = ui::Conn::Up;
+}
+
+/// [`busier_receipt`] with the touched files and the check's output unfolded.
+fn receipt_unfolded(s: &mut ui::Ui) {
+    busier_receipt(s);
+    let task = s.model.feed.iter().find_map(protocol::FeedItem::receipt).expect("the fixture has a receipt").task_id;
+    s.unfolded.insert(format!("diff:{task}"));
+    s.unfolded.insert(format!("log:{task}:0"));
 }
 
 fn receipt_image(s: &mut ui::Ui) {

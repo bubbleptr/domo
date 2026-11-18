@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
+import type { DiffFile, DiffStat } from "../domain/task.ts";
 
 export type Run = { code: number; out: string; err: string };
 
@@ -7,6 +8,13 @@ export async function sh(cmd: string[], cwd: string, signal?: AbortSignal): Prom
   const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", ...(signal ? { signal } : {}) });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   return { code, out, err };
+}
+
+/** NUL-separated git output, read as it is: trimming would change a path that starts or ends with a space. */
+async function gitPaths(args: string[], cwd: string): Promise<string[]> {
+  const r = await sh(["git", ...args], cwd);
+  if (r.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.err.trim() || r.out.trim()}`);
+  return r.out.split("\0").filter(Boolean);
 }
 
 async function git(args: string[], cwd: string): Promise<string> {
@@ -44,6 +52,54 @@ export const isClean = async (cwd: string) => (await git(["status", "--porcelain
 export const currentBranch = (cwd: string) => git(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
 export const checkout = (cwd: string, rev: string) => git(["checkout", "--quiet", "--detach", rev], cwd);
 export const revParse = (cwd: string, rev: string) => git(["rev-parse", rev], cwd);
+
+/** The files `rev` changes since it left `base`, capped at `limit` listed; totals count them all. */
+export async function diffStat(repo: string, base: string, rev: string, limit: number): Promise<DiffStat> {
+  // -z keeps paths raw; without it git quotes any path outside ASCII.
+  const lines = await gitPaths(["diff", "--numstat", "--no-renames", "-z", `${base}...${rev}`], repo);
+  const files: DiffFile[] = lines.map((line) => {
+    const [a, r, ...path] = line.split("\t");
+    const count = (n: string | undefined) => (n === "-" ? null : Number(n));
+    return { path: path.join("\t"), added: count(a), removed: count(r) };
+  });
+  files.sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0));
+  const sum = (k: "added" | "removed") => files.reduce((n, f) => n + (f[k] ?? 0), 0);
+  return { changed: files.length, added: sum("added"), removed: sum("removed"), files: files.slice(0, limit) };
+}
+
+/**
+ * The worktree as it is now, as a tree object: tracked and untracked files, ignored ones left out. Built in a scratch
+ * index, so the real one (what the coder staged) is untouched.
+ */
+export async function workingTree(cwd: string): Promise<string> {
+  const gitPath = (name: string) => git(["rev-parse", "--path-format=absolute", "--git-path", name], cwd);
+  const index = await gitPath("domo-snapshot.index");
+  // From the real index, so tracked files that .gitignore matches stay in the snapshot.
+  const real = await gitPath("index");
+  if (existsSync(real)) copyFileSync(real, index);
+  const run = async (args: string[]) => {
+    const p = Bun.spawn(["git", ...args], { cwd, env: { ...process.env, GIT_INDEX_FILE: index }, stdout: "pipe", stderr: "pipe" });
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    if (code !== 0) throw new Error(`git ${args.join(" ")} failed: ${err.trim()}`);
+    return out.trim();
+  };
+  try {
+    await run(["add", "-A"]);
+    return await run(["write-tree"]);
+  } finally {
+    rmSync(index, { force: true });
+  }
+}
+
+/** Paths that differ between two trees. */
+export async function changedPaths(cwd: string, a: string, b: string): Promise<string[]> {
+  return gitPaths(["diff-tree", "-r", "--name-only", "--no-renames", "-z", a, b], cwd);
+}
+
+/** Untracked files that aren't ignored, relative to `cwd`. */
+export async function untracked(cwd: string): Promise<string[]> {
+  return gitPaths(["ls-files", "--others", "--exclude-standard", "-z"], cwd);
+}
 
 export async function commitsAhead(cwd: string, base: string, rev = "HEAD"): Promise<number> {
   return Number(await git(["rev-list", "--count", `${base}..${rev}`], cwd));

@@ -1,19 +1,26 @@
+import { rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AgentRuntime, AgentSpec, Rule, RunResult, ToolDef } from "@aoa-dev/sdk";
 import { codingRules, codingTools, outsideWorktree } from "@aoa-dev/sdk/tools/coding";
-import { canVerify, isOpen, type RecordedCheck, type VerificationReceipt } from "../domain/task.ts";
+import { DEFAULTS, type CheckConfig } from "../config.ts";
+import { canVerify, isOpen, type CheckItem, type RecordedCheck, type VerificationReceipt } from "../domain/task.ts";
+import { runShell } from "../infra/shell.ts";
 import { collectArtifacts } from "./artifacts.ts";
 import {
   addDetachedWorktree,
   addWorktree,
   checkout,
   commitsAhead,
+  diffStat,
   head,
   isClean,
   mergesCleanly,
   removeWorktree,
   sh,
+  untracked,
+  workingTree,
+  changedPaths,
 } from "../infra/git.ts";
 import {
   VERIFIER_INBOX,
@@ -133,13 +140,39 @@ export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): Agen
         return { commit, status: "verifying" };
       },
     };
+    const runRepoChecks: ToolDef = {
+      name: "run_repo_checks",
+      description:
+        "Run the repo's configured checks (the ones the verifier runs) in your worktree as it is now, committed or not, " +
+        "and get each result with its output's last lines. Files they create are removed afterwards. No approval needed.",
+      schema: obj({}, []),
+      risk: "low",
+      async execute(_raw, c) {
+        const { repo } = requireTask(ctx, name, c.sessionId);
+        if (!c.workdir) throw new Error("No worktree.");
+        if (repo.checks.length === 0) return { checks: [], note: "The repo configures no checks; run its tests with bash." };
+        const [tree, before] = [await workingTree(c.workdir), new Set(await untracked(c.workdir))];
+        const checks: CheckItem[] = [];
+        let removed: string[] = [];
+        try {
+          for (const check of repo.checks) checks.push((await execCheck(check, c.workdir, c.signal)).item);
+        } finally {
+          // A report or screenshot a check leaves would end up in the next commit, or keep submit_for_review refusing.
+          removed = (await untracked(c.workdir)).filter((f) => !before.has(f));
+          for (const f of removed) rmSync(join(c.workdir, f), { force: true });
+        }
+        // Tracked files a check rewrote (a formatter, snapshots) may also hold the coder's edits: named, not undone.
+        const changed = (await changedPaths(c.workdir, tree, await workingTree(c.workdir))).filter((f) => !removed.includes(f));
+        return { checks, removed, changed, ...(changed.length ? { note: "The checks changed these files; keep or revert them before you commit." } : {}) };
+      },
+    };
     return {
       name,
       description: "Implements a task in its own worktree.",
       inbox: name,
       runtime: whileOpen(ctx, name, withAttachments(ctx, runtime(i + 1))),
       debounceMs: ctx.config.debounceMs.coder,
-      tools: (builtins) => [...builtins, ...codingTools(), commit, submit],
+      tools: (builtins) => [...builtins, ...codingTools(), commit, runRepoChecks, submit],
       policy: { rules: [protectHome(ctx.config.home), ...codingRules, outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },
       session: {
         async prepare(s) {
@@ -162,16 +195,35 @@ export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): Agen
   });
 }
 
+/** How many touched files a receipt lists; it rides in every state snapshot. */
+const DIFF_FILES_SHOWN = 50;
+
+/** The longest a verifier may let one of its own commands run. */
+const MAX_CHECK_TIMEOUT_MS = 30 * 60_000;
+
+const seconds = (ms: number) => `${Number((ms / 1000).toFixed(1))} s`;
+
+/**
+ * Runs one check's command in `workdir`: passed on exit 0, its output's last lines as the summary. `timedOut` is
+ * apart from `passed` so an expected failure can't turn a killed command into a pass.
+ */
+async function execCheck(check: CheckConfig, workdir: string, signal: AbortSignal): Promise<{ item: CheckItem; timedOut: boolean }> {
+  const started = performance.now();
+  const timeoutMs = check.timeoutMs ?? DEFAULTS.checkTimeoutMs;
+  const r = await runShell(check.cmd, workdir, { timeoutMs, signal });
+  const output = `${r.out}${r.err}`.trim().split("\n").slice(-12).join("\n");
+  const summary = r.timedOut ? `timed out after ${seconds(timeoutMs)}\n${output}`.trim() : output || `exit ${r.code}`;
+  const item = { name: check.name, passed: r.code === 0 && !r.timedOut, summary, durationMs: Math.round(performance.now() - started) };
+  return { item, timedOut: r.timedOut };
+}
+
 async function runCheck(
   ctx: Ctx,
   at: { taskId: string; commit: string; workdir: string },
-  check: { name: string; cmd: string; artifacts?: string[] | undefined },
+  check: CheckConfig,
   signal: AbortSignal,
 ): Promise<RecordedCheck> {
-  const started = performance.now();
-  const r = await sh(["sh", "-c", check.cmd], at.workdir, signal);
-  const output = `${r.out}${r.err}`.trim().split("\n").slice(-12).join("\n");
-  const item: RecordedCheck = { name: check.name, passed: r.code === 0, summary: output || `exit ${r.code}`, durationMs: Math.round(performance.now() - started) };
+  const { item } = await execCheck(check, at.workdir, signal);
   if (!check.artifacts?.length) return item;
   const { artifacts, problem } = collectArtifacts({ home: ctx.config.home, ...at, check: check.name }, check.artifacts);
   if (problem) return { ...item, passed: false, summary: `${problem}\n${item.summary}`.trim() };
@@ -218,18 +270,21 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
         cmd: { type: "string" },
         expect: { type: "string", enum: ["pass", "fail"] },
         artifacts: { type: "array", items: { type: "string" }, description: "Files the command writes, relative to the worktree." },
+        timeoutMs: { type: "integer", description: `Kill it and fail the check after this long; default ${DEFAULTS.checkTimeoutMs}, at most ${MAX_CHECK_TIMEOUT_MS}.` },
       },
       ["name", "cmd"],
     ),
     risk: "medium",
     async execute(raw, c) {
-      const a = raw as { name: string; cmd: string; expect?: "pass" | "fail"; artifacts?: string[] };
+      const a = raw as { name: string; cmd: string; expect?: "pass" | "fail"; artifacts?: string[]; timeoutMs?: number };
       const { task } = requireTask(ctx, VERIFIER_INBOX, c.sessionId);
       const commit = ctx.kv.get<string>(candidateKey(task.id));
       if (!commit || !c.workdir) throw new Error("Nothing to verify.");
       const want = a.expect ?? "pass";
-      const ran = await runCheck(ctx, { taskId: task.id, commit, workdir: c.workdir }, { name: a.name, cmd: a.cmd }, c.signal);
-      let result: RecordedCheck = { ...ran, passed: want === "pass" ? ran.passed : !ran.passed };
+      const timeoutMs = Math.min(a.timeoutMs ?? DEFAULTS.checkTimeoutMs, MAX_CHECK_TIMEOUT_MS);
+      const { item: ran, timedOut } = await execCheck({ name: a.name, cmd: a.cmd, timeoutMs }, c.workdir, c.signal);
+      // A killed command proved nothing, whichever outcome was expected.
+      let result: RecordedCheck = { ...ran, passed: !timedOut && (want === "pass" ? ran.passed : !ran.passed) };
       // Artifacts after the expectation: a missing screenshot fails the check either way.
       if (a.artifacts?.length) {
         const { artifacts, problem } = collectArtifacts({ home: ctx.config.home, taskId: task.id, commit, check: a.name, workdir: c.workdir }, a.artifacts);
@@ -259,9 +314,12 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
     idempotent: true,
     async execute(raw, c) {
       const a = raw as { verdict: "verified" | "rejected"; summary: string };
-      const { task } = requireTask(ctx, VERIFIER_INBOX, c.sessionId);
-      const commit = ctx.kv.get<string>(candidateKey(task.id));
+      const { task: asked, repo } = requireTask(ctx, VERIFIER_INBOX, c.sessionId);
+      const commit = ctx.kv.get<string>(candidateKey(asked.id));
       if (!commit) throw new Error("Nothing to verify.");
+      // Before the status check, which then sees a Discard that landed while git ran.
+      const diff = await diffStat(repo.path, repo.base, commit, DIFF_FILES_SHOWN);
+      const task = ctx.ledger.get(asked.id)!;
       if (task.status !== "verifying") return { stale: true, note: `Task is ${task.status}; this verification is no longer wanted.` };
       const cleanMerge = ctx.kv.get<boolean>(mergeKey(task.id, commit));
       if (cleanMerge === null) throw new Error("Call run_checks first.");
@@ -275,7 +333,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       }
       // Only what the checks produced: a path the model names could be any file on the machine.
       const artifacts = recorded.flatMap((x) => x.artifacts ?? []);
-      const receipt: VerificationReceipt = { commit, cleanMerge, checks, artifacts, verdict: a.verdict, summary: a.summary };
+      const receipt: VerificationReceipt = { commit, cleanMerge, diff, checks, artifacts, verdict: a.verdict, summary: a.summary };
       const trusted = !sessionTainted(ctx.verifier, c.sessionId) && task.trusted;
       if (a.verdict === "verified") {
         ctx.ledger.update(task.id, { status: "ready_to_merge", receipt });
@@ -334,7 +392,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
   };
 }
 
-export const CODER_PROMPT = `You implement one task in your own git worktree. Work in small steps, commit with the commit tool, run the tests yourself, then submit_for_review.
+export const CODER_PROMPT = `You implement one task in your own git worktree. Work in small steps, commit with the commit tool, run the repo's checks with run_repo_checks (no approval needed; bash commands may wait for the user), then submit_for_review.
 If the verifier sends the work back, fix what failed and submit again. Ask the user (ask_user) only when you cannot proceed without them.`;
 
 export const VERIFIER_PROMPT = `You verify one candidate commit. Call run_checks, read the change if needed, optionally add check_command proofs (e.g. the new test fails on the base), then issue_receipt.

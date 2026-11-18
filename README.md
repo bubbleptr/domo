@@ -43,6 +43,7 @@ scripts/launchd.sh status
 ```
 
 - 检查可以声明 `"artifacts": ["shot.png"]`：命令在工作树里留下的文件（截图、报告）会被复制到 `~/.domo/artifacts/` 并挂到回执上；声明了却没生成，这项检查算失败。例如给 Rune 客户端加一项 `{ "name": "ui", "cmd": "cd client && cargo run --release -- --snap shot.png --scene fixture", "artifacts": ["client/shot.png"] }`。
+- 每项检查默认最多跑 5 分钟，超时连同它启动的子进程一起杀掉并判失败；慢的套件给这项设 `"timeoutMs": 900000` 之类（只能手改，Settings 保存时原样保留）。verifier 的 `check_command` 也接受 `timeoutMs`，上限 30 分钟。
 - `checks` 是 verifier 在候选提交上跑的命令；只有全部通过且 `git merge-tree` 能无冲突合入 `base`，回执才能是 `verified`。不配 `checks` 的仓库，verifier 得先用 `check_command` 自己记一条检查（比如跑测试或构建）才能签 `verified`。
 - 密钥从 `apiKeyEnv` 指的环境变量读出后即从环境里删掉，后厨的子进程拿不到。
 - `telegram` 可选：只听 `chatId` 这个会话，消息按用户本人处理；审批和回执卡片变成按钮。
@@ -69,9 +70,9 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - 前厅没有 `ask_user`：它会让画布 session 停下等答复，单流就卡住了。前厅用普通消息问。
 - `agent.abort(sessionId)` 是为 A8 加进 aoa SDK 的（bubbleptr/aoa#1）。
 - 丢弃（Tasks 页的 Stop、回执卡片的 Discard、`finish_task`）会先中断任务在途的 coder / verifier run，不等它跑完。SDK 中断后会把事件放回 inbox 重跑，没有丢弃事件的接口，所以后厨的 runtime 包了一层：任务已结束时这次 run 直接空跑结束，由同步循环关掉 session、删 worktree。
-- 后厨的 `bash` 是中风险：不配 `models.classifier` 时每条 shell 命令（包括 `bun test`）都会变成审批卡片。配上它由 `piClassifier` 先判一遍。
+- 后厨的 `bash` 是中风险：不配 `models.classifier` 时每条 shell 命令（包括 `bun test`）都会变成审批卡片。配上它由 `piClassifier` 先判一遍。coder 自测用 `run_repo_checks`：低风险、不弹卡片，在它的 worktree 里跑仓库配置的 `checks`，跑完删掉检查新生成的未跟踪文件；检查改动的已跟踪文件（格式化、快照）不回滚，只列给 coder。结果不进回执。
 - 附件：模型的输入只有文本，图片要等 domo 调 `read_attachment` 才以图片块交给它（缩到 1568 像素以内；模型不收图片时 pi-ai 换成一行占位）。转给 coder 的附件在每次 run 前复制进 worktree 的 `.domo-attachments/`（里面的 `.gitignore` 是 `*`，不会被提交）：后厨不能读 `~/.domo`，worktree 外的路径要审批。
-- `protectHome` 按参数里的路径字符串拦截，不是沙箱；`run_checks` 会以低风险执行 coder 写的代码（测试本来就是这样跑的）。
+- `protectHome` 按参数里的路径字符串拦截，不是沙箱；`run_checks` 和 `run_repo_checks` 会以低风险执行 coder 写的代码（测试本来就是这样跑的）。
 
 ## 还没做
 

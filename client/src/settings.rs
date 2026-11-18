@@ -30,6 +30,8 @@ pub struct CheckDraft {
     pub cmd: TextEdit,
     /// Comma- or newline-separated paths.
     pub artifacts: TextEdit,
+    /// Not on the page; carried so a save keeps it.
+    pub timeout_ms: Option<u64>,
 }
 
 pub struct RepoDraft {
@@ -93,6 +95,7 @@ impl Draft {
                     name: edit(&k.name),
                     cmd: edit(&k.cmd),
                     artifacts: edit(&k.artifacts.clone().unwrap_or_default().join(", ")),
+                    timeout_ms: k.timeout_ms,
                 })
                 .collect();
             d.repos.push(RepoDraft { id, name: edit(name), path: edit(&r.path), base: edit(&r.base), checks });
@@ -129,7 +132,12 @@ impl Draft {
                     .map(|k| {
                         let artifacts: Vec<String> =
                             k.artifacts.text.split([',', '\n']).map(str::trim).filter(|a| !a.is_empty()).map(str::to_owned).collect();
-                        CheckConfig { name: trimmed(&k.name), cmd: trimmed(&k.cmd), artifacts: (!artifacts.is_empty()).then_some(artifacts) }
+                        CheckConfig {
+                            name: trimmed(&k.name),
+                            cmd: trimmed(&k.cmd),
+                            artifacts: (!artifacts.is_empty()).then_some(artifacts),
+                            timeout_ms: k.timeout_ms,
+                        }
                     })
                     .collect();
                 (trimmed(&r.name), RepoConfig { path: trimmed(&r.path), base: trimmed(&r.base), checks })
@@ -187,7 +195,7 @@ impl Draft {
     pub fn add_check(&mut self, repo: u64) {
         let id = self.id();
         if let Some(r) = self.repos.iter_mut().find(|r| r.id == repo) {
-            r.checks.push(CheckDraft { id, name: edit(""), cmd: edit(""), artifacts: edit("") });
+            r.checks.push(CheckDraft { id, name: edit(""), cmd: edit(""), artifacts: edit(""), timeout_ms: None });
         }
     }
 
@@ -558,6 +566,16 @@ mod tests {
         assert_eq!(c.repos["app"].checks[1].artifacts.as_deref(), Some(&["out/a.png".to_owned(), "out/b.png".to_owned()][..]));
         assert_eq!(c.models.domo.as_ref().unwrap().api_key_env, None, "an empty variable means the provider's default");
         assert_eq!(c.models.classifier, None, "an off classifier isn't sent");
+    }
+
+    #[test]
+    fn a_check_timeout_only_domod_s_config_sets_survives_a_save() {
+        let mut s = Settings::default();
+        s.loaded(fixture());
+        let c = s.draft.as_ref().unwrap().to_config();
+        assert_eq!(c.repos["app"].checks[0].timeout_ms, Some(600_000));
+        assert_eq!(serde_json::to_value(&c.repos["app"].checks[0]).unwrap()["timeoutMs"], 600_000);
+        assert_eq!(serde_json::to_value(&c.repos["app"].checks[1]).unwrap().get("timeoutMs"), None);
     }
 
     #[test]

@@ -90,6 +90,8 @@ CheckItem ≜ { name : str, passed : bool, summary : str, durationMs : Nat }
 VerificationReceipt ≜ {
   commit       : CommitSha,
   cleanMerge   : bool,                              -- git merge-tree --write-tree 能否无冲突合入 base
+  diff         : { changed, added, removed : Nat,
+                   files : [{ path : FilePath, added, removed : Nat? }] }, -- 相对 base 的 diffstat，只给文件和行数，不给逐行 diff
   checks       : [CheckItem],                       -- 测试套件、类型检查、构建、回归反证等客观结果
   artifacts    : [{ label : str, path : FilePath }],-- 验证产物指针：如无头渲染 PNG 截图、基准数据摘要
   verdict      : "verified" | "rejected",

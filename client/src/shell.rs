@@ -190,12 +190,7 @@ fn task_card(s: &Ui, t: &TaskView, k: &Kit, p: Palette, now: f64) -> El {
     }
     let mut actions: Vec<El> = Vec::new();
     if let Some(r) = t.receipt() {
-        let mut checks = col().w_full().gap(4.0);
-        for check in &r.checks {
-            checks = checks.child(ui::check_row(check.passed, check.name.clone(), ui::duration(check.duration_ms), p));
-        }
-        let merge = if r.clean_merge { "Clean merge into main" } else { "Conflicts with main" };
-        card = card.child(checks.child(ui::check_row(r.clean_merge, merge.into(), String::new(), p)));
+        card = card.child(ui::receipt_body(s, &t.id, &r, p));
         // The receipt card in the stream, if the feed still holds it.
         let seq = s.model.feed.iter().rev().find(|f| f.receipt().is_some_and(|rc| rc.task_id == t.id)).map(|f| f.seq);
         if let Some(seq) = seq {
