@@ -10,6 +10,7 @@ import { RouterChannel, type Adapter } from "../channels/router.ts";
 import { taskView, type ActBody, type AnswerBody, type ServerEvent, type StateSnapshot } from "../protocol.ts";
 import { Canvas } from "./canvas.ts";
 import { replyFallback } from "./reply.ts";
+import { settings } from "./settings.ts";
 import { DOMO_INBOX, type Ctx } from "./context.ts";
 import { domoTools } from "./domo-tools.ts";
 import { coderSpecs, verifierSpec } from "./kitchen.ts";
@@ -28,6 +29,8 @@ export type DomodOptions = {
   desktop?: DesktopAdapter;
   adapters?: Adapter[];
   memory?: Memory;
+  /** Key variables that were set when domod started, so settings can tell them from missing ones. */
+  keysAtStart?: ReadonlySet<string>;
   /** Judges the kitchen's medium-risk calls; without it they all wait for the user. */
   classify?: PolicyConfig["classify"];
 };
@@ -83,6 +86,7 @@ export function createDomod(o: DomodOptions) {
   return {
     ctx,
     host,
+    settings: settings(o.config.home, o.keysAtStart),
     canvas,
     desktop,
     get domo() {

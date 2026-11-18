@@ -1,0 +1,114 @@
+{
+  "config": {
+    "repos": {
+      "app": {
+        "path": "/Users/me/code/app",
+        "base": "main",
+        "checks": [
+          {
+            "name": "tests",
+            "cmd": "bun test"
+          },
+          {
+            "name": "ui",
+            "cmd": "bun run shot",
+            "artifacts": [
+              "out/shot.png"
+            ]
+          }
+        ]
+      },
+      "site": {
+        "path": "/Users/me/code/site",
+        "base": "main",
+        "checks": [
+          {
+            "name": "build",
+            "cmd": "bun run build"
+          }
+        ]
+      }
+    },
+    "coders": 2,
+    "models": {
+      "domo": {
+        "provider": "anthropic",
+        "modelId": "claude-haiku-5-5",
+        "apiKeyEnv": "ANTHROPIC_API_KEY"
+      },
+      "coder": {
+        "provider": "anthropic",
+        "modelId": "claude-sonnet-5-5",
+        "apiKeyEnv": "ANTHROPIC_API_KEY"
+      },
+      "verifier": {
+        "provider": "openai",
+        "modelId": "gpt-5.2",
+        "apiKeyEnv": "OPENAI_API_KEY"
+      }
+    }
+  },
+  "keys": {
+    "ANTHROPIC_API_KEY": "saved",
+    "OPENAI_API_KEY": "missing"
+  },
+  "providers": [
+    {
+      "id": "anthropic",
+      "models": [
+        "claude-haiku-5-5",
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+        "claude-opus-5",
+        "claude-sonnet-5",
+        "claude-haiku-5",
+        "claude-opus-4-6",
+        "claude-sonnet-4-6",
+        "claude-haiku-4-6",
+        "claude-opus-4-5",
+        "claude-sonnet-4-5",
+        "claude-haiku-4-5",
+        "claude-opus-4-1",
+        "claude-opus-4-0",
+        "claude-sonnet-4-0",
+        "claude-3-7-sonnet-latest",
+        "claude-3-5-haiku-latest",
+        "claude-sonnet-4-5-20250929",
+        "claude-sonnet-4-5-20251015",
+        "claude-sonnet-4-5-20251101",
+        "claude-sonnet-4-5-20251120",
+        "claude-sonnet-4-5-20251201",
+        "claude-sonnet-4-5-20251215",
+        "claude-sonnet-4-5-20260105",
+        "claude-sonnet-4-5-20260120",
+        "claude-sonnet-4-5-20260201",
+        "claude-sonnet-4-5-20260215",
+        "claude-sonnet-4-5-20260301",
+        "claude-sonnet-4-5-20260315",
+        "claude-sonnet-4-5-20260401"
+      ],
+      "keyEnv": "ANTHROPIC_API_KEY"
+    },
+    {
+      "id": "openai",
+      "models": [
+        "gpt-5.2",
+        "gpt-5.2-mini",
+        "gpt-5.1",
+        "gpt-5",
+        "gpt-5-mini",
+        "o4-mini"
+      ],
+      "keyEnv": "OPENAI_API_KEY"
+    },
+    {
+      "id": "google",
+      "models": [
+        "gemini-3-pro",
+        "gemini-3-flash",
+        "gemini-2.5-pro"
+      ],
+      "keyEnv": "GOOGLE_API_KEY"
+    }
+  ]
+}

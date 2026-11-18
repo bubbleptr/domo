@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rune::tok::{self, Theme, radius, space, type_};
-use rune::{Color, Cursor, Cx, El, ScrollSpec, Span, SurfaceFit, TextEdit, col, edit_access, el, oklch, rich, row, text, text_input};
+use rune::{Color, Cursor, El, ScrollSpec, Span, SurfaceFit, TextEdit, col, edit_access, el, oklch, rich, row, text, text_input};
 
 use crate::api::Api;
 use crate::images::{self, Images};
@@ -15,6 +15,14 @@ use crate::model::Model;
 use crate::protocol::{Action, ApprovalCard, ApprovalKind, Artifact, FeedItem, FeedKind, ReceiptCard, Request, ServerEvent, StateSnapshot, Verdict};
 
 pub const FIXTURE: &str = include_str!("../fixtures/state.json");
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    Chat,
+    Tasks,
+    Settings,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Conn {
@@ -44,6 +52,11 @@ pub struct Ui {
     pub frame_remembered: bool,
     /// Decoded screenshots of open receipt cards, by artifact path.
     pub images: Images,
+    pub page: Page,
+    pub sidebar: rune_kit::shell::PaneState,
+    /// The key of the one open select (Settings), if any.
+    pub open_select: Option<String>,
+    pub settings: crate::settings::Settings,
 }
 
 pub struct Daemon {
@@ -70,7 +83,24 @@ impl Ui {
             daemon: None,
             frame_remembered: false,
             images: Images::default(),
+            page: Page::Chat,
+            sidebar: rune_kit::shell::PaneState::new(200.0).range(160.0, 320.0),
+            open_select: None,
+            settings: Default::default(),
         }
+    }
+
+    /// Restarts domod when the app manages it (off the UI thread); false when it doesn't.
+    pub fn restart_domod(&mut self) -> bool {
+        let Some(Daemon { managed: Some(m), sock, home, report }) = &self.daemon else { return false };
+        let (m, sock, home, report) = (m.clone(), sock.clone(), home.clone(), report.clone());
+        self.error = None;
+        std::thread::spawn(move || {
+            if let Err(e) = crate::domod::restart(&m, &sock, &home) {
+                report(e);
+            }
+        });
+        true
     }
 
     /// Merges a `/state` snapshot and starts decoding any new receipt screenshots.
@@ -131,30 +161,32 @@ impl Ui {
 
 /// The colours the view uses beyond the theme.
 #[derive(Clone, Copy)]
-struct Palette {
-    t: Theme,
-    accent: Color,
+pub(crate) struct Palette {
+    pub(crate) t: Theme,
+    pub(crate) accent: Color,
     on_accent: Color,
-    pass: Color,
-    fail: Color,
+    pub(crate) pass: Color,
+    pub(crate) fail: Color,
     code_bg: Color,
+    /// domo's bubbles: a grey that stands off the panel in either theme.
+    bubble: Color,
 }
 
-fn palette() -> Palette {
-    let t = tok::theme(true);
+pub(crate) fn palette(dark: bool) -> Palette {
+    let t = tok::theme(dark);
     Palette {
         t,
-        accent: tok::accent(0, true),
+        accent: tok::accent(0, dark),
         on_accent: oklch(0.99, 0.0, 0.0),
-        pass: oklch(0.74, 0.16, 150.0),
-        fail: oklch(0.68, 0.19, 25.0),
-        code_bg: oklch(0.16, 0.004, 265.0),
+        pass: if dark { oklch(0.74, 0.16, 150.0) } else { oklch(0.55, 0.15, 150.0) },
+        fail: if dark { oklch(0.68, 0.19, 25.0) } else { oklch(0.55, 0.2, 25.0) },
+        code_bg: if dark { oklch(0.16, 0.004, 265.0) } else { oklch(0.95, 0.004, 265.0) },
+        bubble: if dark { oklch(0.275, 0.005, 265.0) } else { oklch(0.955, 0.003, 265.0) },
     }
 }
 
-pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
-    let p = palette();
-    let scale = cx.env().scale;
+/// The chat page: status line, the stream of bubbles and cards, the composer.
+pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
     let mut stream = col().key("stream").w_full().px(space::S3).py(space::S3).gap(space::S3);
     for item in &s.model.feed {
         stream = stream.child(feed_item(s, item, p, scale));
@@ -163,7 +195,7 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
         stream = stream.child(bubble_row(false, markdown_text(&s.model.typing, p.t.text_secondary, p), p).key("typing").opacity(0.6));
     }
 
-    let mut root = col().key("root").w_full().h_full().fill(p.t.bg);
+    let mut root = col().key("chat").w_full().h_full();
     if let Some(line) = top_line(s) {
         root = root.child(
             row().key("status").w_full().h(28.0).px(space::S3).center().border_sides([0.0, 0.0, 1.0, 0.0], p.t.separator)
@@ -236,7 +268,7 @@ fn markdown_text(src: &str, color: Color, p: Palette) -> El {
 
 /// A bubble on its side of the stream: the user's on the right in the accent colour, domo's on the left.
 fn bubble_row(mine: bool, content: El, p: Palette) -> El {
-    let bubble = col().max_w(340.0).shrink().px(space::S3).py(space::S2).radius(radius::LG).fill(if mine { p.accent } else { p.t.card })
+    let bubble = col().max_w(340.0).shrink().px(space::S3).py(space::S2).radius(radius::LG).fill(if mine { p.accent } else { p.bubble })
         .child(content.shrink());
     let r = row().w_full();
     if mine { r.justify_end() } else { r.justify_start() }.child(bubble)
@@ -319,12 +351,12 @@ fn approval(s: &Ui, item: &FeedItem, c: &ApprovalCard, p: Palette) -> El {
     card.child(buttons)
 }
 
-fn duration(ms: f64) -> String {
+pub(crate) fn duration(ms: f64) -> String {
     if ms < 1000.0 { format!("{} ms", ms.round()) } else { format!("{:.1} s", ms / 1000.0) }
 }
 
 /// One line of a receipt: a pass or fail mark, a label and an optional detail on the right.
-fn check_row(passed: bool, label: String, detail: String, p: Palette) -> El {
+pub(crate) fn check_row(passed: bool, label: String, detail: String, p: Palette) -> El {
     let (mark, color) = if passed { ("✓", p.pass) } else { ("✗", p.fail) };
     row().w_full().gap(space::S2).center_y()
         .child(text(mark).font(type_::TITLE).color(color).w(14.0))

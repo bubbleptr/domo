@@ -2,6 +2,7 @@ import { chmodSync, existsSync, rmSync } from "node:fs";
 import type { Domod } from "../app/domod.ts";
 import { errorText } from "../app/context.ts";
 import type { ActBody, AnswerBody, SendBody, ServerEvent } from "../protocol.ts";
+import type { EditableConfig } from "../app/settings.ts";
 
 export type ServeOptions = { unix: string } | { port: number; hostname?: string; token: string };
 
@@ -55,6 +56,21 @@ export function serve(d: Domod, o: ServeOptions) {
         );
         const r = await d.answer(b);
         return r.status === "dropped" ? bad("already answered", 409) : json({ ok: true });
+      }
+      if (req.method === "GET" && url.pathname === "/settings") return json(d.settings.view());
+      if (req.method === "PUT" && url.pathname === "/settings") {
+        const b = await body<EditableConfig>(req, (b) => (typeof b.repos === "object" && typeof b.models === "object" ? null : "repos and models are required"));
+        const errors = d.settings.save(b);
+        return errors.length ? json({ errors }, 400) : json({ ok: true, restartRequired: true });
+      }
+      if (req.method === "PUT" && url.pathname === "/settings/keys") {
+        const b = await body<{ name: string; value: string }>(req, (b) => (typeof b.name === "string" && typeof b.value === "string" ? null : "name and value are required"));
+        try {
+          d.settings.setKey(b.name, b.value);
+        } catch (err) {
+          throw new HttpError(400, errorText(err));
+        }
+        return json({ ok: true, restartRequired: true });
       }
       const act = /^\/tasks\/(task:[0-9a-f]{8})\/act$/.exec(url.pathname);
       if (req.method === "POST" && act) {

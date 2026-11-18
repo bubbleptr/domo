@@ -44,6 +44,8 @@ async function main() {
   loadEnvFile(join(defaultHome(), "env"));
   const config = loadConfig();
   mkdirSync(config.home, { recursive: true, mode: 0o700 });
+  const named = [config.models.domo, config.models.coder, config.models.verifier, config.models.classifier].map((m) => m?.apiKeyEnv);
+  const keysAtStart = new Set([...named, config.telegram?.tokenEnv].filter((n): n is string => !!n && process.env[n] !== undefined));
   const keys = takeKeys({
     domo: config.models.domo.apiKeyEnv,
     coder: config.models.coder.apiKeyEnv,
@@ -58,6 +60,7 @@ async function main() {
     store,
     config,
     adapters: telegram ? [telegram] : [],
+    keysAtStart,
     ...(c ? { classify: piClassifier({ provider: c.provider, modelId: c.modelId, ...(keys.classifier ? { apiKey: keys.classifier } : {}) }) } : {}),
     runtimes: {
       domo: runtimeFor(config, "domo", config.models.domo, DOMO_PROMPT, keys.domo),

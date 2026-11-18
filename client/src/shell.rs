@@ -1,0 +1,562 @@
+//! The window's frame: an inset split view whose sidebar picks Chat, Tasks or Settings (pinned at its foot), with
+//! each page's title and actions in the toolbar inside the panel.
+
+use rune::{Cx, El, Icon, ScrollSpec, Tx, col, el, row, text};
+use rune_kit::shell::{Sidebar, SidebarRow, SidebarToggle, SplitView, Toolbar};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Field, Kit, SegmentedControl, Select, SelectAppearance, Switch, TextInput};
+
+use crate::protocol::{KeyStatus, TaskStatus, TaskView};
+use crate::settings::{FieldRef, Load, ROLES};
+use crate::ui::{self, Page, Palette, Ui};
+
+static CHAT: Icon = Icon {
+    name: "domo-chat",
+    view: 16.0,
+    body: r#"<path d="M3 4.5C3 3.67 3.67 3 4.5 3H11.5C12.33 3 13 3.67 13 4.5V9.5C13 10.33 12.33 11 11.5 11H7L4.5 13V11H4.5C3.67 11 3 10.33 3 9.5Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#,
+};
+static TASKS: Icon = Icon {
+    name: "domo-tasks",
+    view: 16.0,
+    body: r#"<path d="M3.5 5L5 6.5L7.5 3.5M3.5 11L5 12.5L7.5 9.5M9.5 5H13M9.5 11H13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+static SLIDERS: Icon = Icon {
+    name: "domo-sliders",
+    view: 16.0,
+    body: r#"<path d="M3 5H13M3 11H13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><circle cx="6" cy="5" r="1.6" fill="currentColor"/><circle cx="10.5" cy="11" r="1.6" fill="currentColor"/>"#,
+};
+
+pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
+    let dark = cx.system_dark();
+    let k = Kit::neutral(dark);
+    let p = ui::palette(dark);
+    let scale = cx.env().scale;
+    let mut layer = Vec::new();
+    let (title, main, trailing) = match s.page {
+        Page::Chat => ("Chat", ui::chat(s, p, scale), None),
+        Page::Tasks => ("Tasks", tasks(s, &k, p), None),
+        Page::Settings => ("Settings", settings(s, &k, &mut layer), Some(save_button(s, &k))),
+    };
+    let mut toolbar = Toolbar::new().title(title);
+    if let Some(t) = trailing {
+        toolbar = toolbar.trailing(t);
+    }
+    let split = SplitView::new(main)
+        .sidebar(&s.sidebar, |s: &mut Ui| &mut s.sidebar, sidebar(s, &k))
+        .toolbar(toolbar)
+        .titlebar_inset(cx.titlebar_inset())
+        .frame_inset(8.0)
+        .toolbar_in_panel()
+        .sidebar_padding(18.0, 10.0)
+        .sidebar_toggle(SidebarToggle::new().size(ControlSize::Large).past_lights(16.0).edge(18.0).gap(4.0).in_header())
+        .reduced_motion(cx.is_reduced_motion())
+        .build(&k);
+    rune_kit::root(split, layer)
+}
+
+fn sidebar(s: &Ui, k: &Kit) -> El {
+    let page_row = |label: &str, icon: &'static Icon, page: Page, key: &str| {
+        let r = SidebarRow::new(label).icon(icon).height(32.0).selected(s.page == page);
+        let r = if page == Page::Settings {
+            r.on_select(|s: &mut Ui, _: &mut Tx| s.open_settings())
+        } else {
+            r.on_select(move |s: &mut Ui, _: &mut Tx| s.page = page)
+        };
+        r.build(k).key(key.to_owned())
+    };
+    let tasks = SidebarRow::new("Tasks").icon(&TASKS).height(32.0).selected(s.page == Page::Tasks);
+    let open = s.model.tasks.iter().filter(|t| is_open(t.status)).count();
+    let tasks = if open > 0 { tasks.detail(open.to_string()) } else { tasks };
+    Sidebar::new()
+        .label("Pages")
+        .inset(0.0)
+        .header_padding(0.0, 8.0)
+        .row_gap(2.0)
+        .child(page_row("Chat", &CHAT, Page::Chat, "page-chat"))
+        .child(tasks.on_select(|s: &mut Ui, _: &mut Tx| s.page = Page::Tasks).build(k).key("page-tasks"))
+        .footer(page_row("Settings", &SLIDERS, Page::Settings, "page-settings"))
+        .build(k)
+}
+
+fn is_open(status: TaskStatus) -> bool {
+    matches!(status, TaskStatus::Active | TaskStatus::Verifying | TaskStatus::AwaitingUser | TaskStatus::ReadyToMerge)
+}
+
+// Tasks
+
+fn status_badge(status: TaskStatus, k: &Kit) -> El {
+    let (label, variant) = match status {
+        TaskStatus::Active => ("running", BadgeVariant::Neutral),
+        TaskStatus::Verifying => ("verifying", BadgeVariant::Neutral),
+        TaskStatus::AwaitingUser => ("waiting on you", BadgeVariant::Accent),
+        TaskStatus::ReadyToMerge => ("ready to merge", BadgeVariant::Accent),
+        TaskStatus::Merged => ("merged", BadgeVariant::Subtle),
+        TaskStatus::Closed => ("closed", BadgeVariant::Subtle),
+        TaskStatus::Dead => ("failed", BadgeVariant::Subtle),
+        TaskStatus::Other => ("unknown", BadgeVariant::Subtle),
+    };
+    Badge::new(label).variant(variant).build(k)
+}
+
+/// "just now", "4 min ago", "3 h ago", "2 d ago".
+pub fn ago(now_ms: f64, then_ms: f64) -> String {
+    let min = ((now_ms - then_ms) / 60_000.0).max(0.0).floor() as i64;
+    match min {
+        0 => "just now".into(),
+        m if m < 60 => format!("{m} min ago"),
+        m if m < 60 * 24 => format!("{} h ago", m / 60),
+        m => format!("{} d ago", m / (60 * 24)),
+    }
+}
+
+fn now_ms() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
+}
+
+fn tasks(s: &Ui, k: &Kit, p: Palette) -> El {
+    let c = &k.c;
+    let mut list = col().key("tasks").w_full().max_w(680.0).gap(12.0);
+    if s.model.tasks.is_empty() {
+        list = list.child(text("No tasks yet. Ask domo for something in Chat.").key("tasks-empty").font(k.ty.body).color(c.text_muted));
+    }
+    let now = now_ms();
+    // Open tasks first, newest first within each group.
+    let mut order: Vec<&TaskView> = s.model.tasks.iter().collect();
+    order.sort_by(|a, b| is_open(b.status).cmp(&is_open(a.status)).then(b.updated_at.total_cmp(&a.updated_at)));
+    for t in order {
+        list = list.child(task_card(s, t, k, p, now));
+    }
+    col().key("tasks-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(
+        col().w_full().px(24.0).py(20.0).items_center().child(list),
+    )
+}
+
+fn task_card(s: &Ui, t: &TaskView, k: &Kit, p: Palette, now: f64) -> El {
+    let c = &k.c;
+    let mut sub = vec![t.repo.clone()];
+    if let Some(b) = &t.branch {
+        sub.push(b.clone());
+    }
+    if t.updated_at > 0.0 {
+        sub.push(ago(now, t.updated_at));
+    }
+    let mut card = col()
+        .w_full()
+        .gap(8.0)
+        .px(16.0)
+        .py(12.0)
+        .radius(8.0)
+        .fill(c.layer_01)
+        .border(0.5, c.border_muted)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(text(t.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink())
+                .child(status_badge(t.status, k)),
+        )
+        .child(text(sub.join(" · ")).font(k.ty.small).color(c.text_muted).truncate());
+    if let Some(r) = t.receipt() {
+        let mut checks = col().w_full().gap(4.0);
+        for check in &r.checks {
+            checks = checks.child(ui::check_row(check.passed, check.name.clone(), ui::duration(check.duration_ms), p));
+        }
+        let merge = if r.clean_merge { "Clean merge into main" } else { "Conflicts with main" };
+        card = card.child(checks.child(ui::check_row(r.clean_merge, merge.into(), String::new(), p)));
+        // The receipt card in the stream, if the feed still holds it.
+        let seq = s.model.feed.iter().rev().find(|f| f.receipt().is_some_and(|rc| rc.task_id == t.id)).map(|f| f.seq);
+        if let Some(seq) = seq {
+            card = card.child(
+                row().w_full().justify_end().child(
+                    Button::new("Show receipt")
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
+                            s.page = Page::Chat;
+                            tx.scroll_into_view(format!("item:{seq}"));
+                        })
+                        .build(k)
+                        .key(format!("receipt:{}", t.id)),
+                ),
+            );
+        }
+    }
+    card.key(format!("task:{}", t.id))
+}
+
+// Settings
+
+fn save_button(s: &Ui, k: &Kit) -> El {
+    let st = &s.settings;
+    let label = if st.saving { "Saving…" } else { "Save" };
+    Button::new(label)
+        .variant(ButtonVariant::Submit)
+        .disabled(st.saving || !st.dirty())
+        .on_press(|s: &mut Ui| s.save_settings())
+        .build(k)
+        .key("settings-save")
+}
+
+fn section(k: &Kit, key: &str, title: &str, desc: &str, inner: Vec<El>) -> El {
+    let c = &k.c;
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .gap(10.0)
+        .child(
+            col()
+                .gap(2.0)
+                .child(text(title.to_owned()).font(k.ty.body_medium).color(c.text_base))
+                .child(text(desc.to_owned()).font(k.ty.small).color(c.text_muted).wrap()),
+        )
+        .children(inner)
+}
+
+fn group(k: &Kit) -> El {
+    let c = &k.c;
+    col().w_full().gap(12.0).px(16.0).py(14.0).radius(8.0).fill(c.layer_01).border(0.5, c.border_muted)
+}
+
+fn field_errors(s: &Ui, k: &Kit, field: &str) -> Option<El> {
+    let errors = s.settings.errors_for(field);
+    (!errors.is_empty()).then(|| {
+        col().key(format!("error:{field}")).gap(2.0).children(
+            errors.iter().map(|e| text(e.clone()).font(k.ty.small).color(k.c.danger.fg).wrap()),
+        )
+    })
+}
+
+/// A labelled text field bound to the draft, with domod's complaints about it underneath.
+fn input(s: &Ui, k: &Kit, label: &str, f: FieldRef, error_id: &str, width: Option<f32>, placeholder: &str) -> El {
+    let e = s.settings.get(f);
+    let invalid = !s.settings.errors_for(error_id).is_empty();
+    let control = TextInput::new(&e)
+        .label(label)
+        .placeholder(placeholder)
+        .width(width)
+        .invalid(invalid)
+        .on_edit(rune::edit_access(move |s: &mut Ui| s.settings.field(f)))
+        .build(k);
+    let mut field = Field::new().label(label).control(control).build(k);
+    if let Some(errors) = field_errors(s, k, error_id) {
+        field = field.child(errors);
+    }
+    let field = field.key(error_id.to_owned());
+    // A fixed-width control sizes its field; the rest stretch across what the row leaves.
+    match width {
+        Some(w) => field.w(w),
+        None => field.grow(1.0).shrink().min_w(0.0),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn select(
+    s: &Ui,
+    k: &Kit,
+    layer: &mut Vec<El>,
+    key: String,
+    label: &str,
+    width: f32,
+    options: &[String],
+    current: &str,
+    error_id: &str,
+    choose: impl Fn(&mut Ui, &str) + Clone + 'static,
+) -> El {
+    let open = s.open_select.as_deref() == Some(key.as_str());
+    let toggle_key = key.clone();
+    let control = Select::new(key.clone(), options)
+        .appearance(SelectAppearance::Field)
+        .width(width)
+        .label(label)
+        .placeholder("Choose…")
+        .current((!current.is_empty()).then_some(current))
+        .open(open)
+        .invalid(!s.settings.errors_for(error_id).is_empty())
+        .on_toggle(move |s: &mut Ui| {
+            s.open_select = if s.open_select.as_deref() == Some(toggle_key.as_str()) { None } else { Some(toggle_key.clone()) };
+        })
+        .on_close(|s: &mut Ui| s.open_select = None)
+        .on_choose(move |s: &mut Ui, v: &str, _: &mut Tx| {
+            choose(s, v);
+            s.open_select = None;
+        })
+        .build(k, layer);
+    let mut field = Field::new().label(label).control(control).build(k);
+    if let Some(errors) = field_errors(s, k, error_id) {
+        field = field.child(errors);
+    }
+    field.key(error_id.to_owned()).w(width)
+}
+
+const ROLE_TEXT: [(&str, &str); 4] = [
+    ("Domo", "Talks with you and plans the work."),
+    ("Coder", "Writes the code in each task's worktree."),
+    ("Verifier", "Runs the checks and issues receipts."),
+    ("Classifier", "Optional: sorts incoming messages before domo reads them."),
+];
+
+fn role(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize) -> El {
+    let c = &k.c;
+    let st = &s.settings;
+    let r = &st.draft.as_ref().expect("drawn with a draft").roles[i];
+    let (name, desc) = ROLE_TEXT[i];
+    let mut head = row().w_full().gap(12.0).center_y().child(
+        col()
+            .grow(1.0)
+            .shrink()
+            .gap(1.0)
+            .child(text(name).font(k.ty.ui_medium).color(c.text_base))
+            .child(text(desc).font(k.ty.small).color(c.text_muted).wrap()),
+    );
+    if ROLES[i] == "classifier" {
+        head = head.child(
+            Switch::new(r.enabled)
+                .label("Use a classifier")
+                .hide_label()
+                .standard()
+                .on_toggle(move |s: &mut Ui| s.toggle_role(i))
+                .build(k)
+                .key("classifier-switch"),
+        );
+    }
+    let mut block = group(k).key(format!("role:{}", ROLES[i])).child(head);
+    if !r.enabled {
+        return block;
+    }
+    let providers: Vec<String> = st.providers.iter().map(|p| p.id.clone()).collect();
+    let models: Vec<String> = st.provider(&r.provider).map(|p| p.models.clone()).unwrap_or_default();
+    let default_env = st.provider(&r.provider).map(|p| p.key_env.clone()).unwrap_or_default();
+    block = block.child(
+        row()
+            .w_full()
+            .gap(12.0)
+            .flex_wrap()
+            .items_start()
+            .child(select(s, k, layer, format!("provider-{i}"), "Provider", 140.0, &providers, &r.provider, &format!("role:{i}:provider"), move |s, v| {
+                s.settings.choose_provider(i, v)
+            }))
+            .child(select(s, k, layer, format!("model-{i}"), "Model", 220.0, &models, &r.model_id, &format!("role:{i}:model"), move |s, v| {
+                if let Some(r) = s.settings.draft.as_mut().and_then(|d| d.roles.get_mut(i)) {
+                    r.model_id = v.to_owned();
+                }
+            }))
+            .child(input(s, k, "API key variable", FieldRef::KeyEnv(i), &format!("role:{i}:keyEnv"), Some(200.0), &default_env)),
+    );
+    if let Some((name, status)) = st.key_status(i) {
+        let (label, variant) = match status {
+            KeyStatus::Saved => ("saved", BadgeVariant::Accent),
+            KeyStatus::Environment => ("from environment", BadgeVariant::Neutral),
+            KeyStatus::Missing | KeyStatus::Other => ("missing", BadgeVariant::Subtle),
+        };
+        let value = st.key_values.get(&i).cloned().unwrap_or_else(|| rune::TextEdit::new("").secure());
+        let mut actions = row()
+            .w_full()
+            .gap(8.0)
+            .flex_wrap()
+            .center_y()
+            .child(text(name.clone()).font(k.ty.small_medium).color(c.text_muted))
+            .child(Badge::new(label).variant(variant).build(k).key(format!("key-status:{i}")))
+            .child(
+                TextInput::new(&value)
+                    .secure()
+                    .label(format!("New value for {name}"))
+                    .placeholder("Paste a new key")
+                    .width(None)
+                    .on_edit(rune::edit_access(move |s: &mut Ui| s.settings.field(FieldRef::KeyValue(i))))
+                    .on_submit(move |s: &mut Ui, _: &mut Tx| s.save_key(i))
+                    .build(k)
+                    .key(format!("key-value:{i}"))
+                    .grow(1.0)
+                    .min_w(200.0),
+            )
+            .child(Button::new("Save key").on_press(move |s: &mut Ui| s.save_key(i)).build(k).key(format!("save-key:{i}")));
+        if status == KeyStatus::Saved {
+            actions = actions.child(
+                Button::new("Remove").variant(ButtonVariant::GhostMuted).on_press(move |s: &mut Ui| s.remove_key(i)).build(k).key(format!("remove-key:{i}")),
+            );
+        }
+        block = block.child(actions);
+    }
+    block
+}
+
+fn repo(s: &Ui, k: &Kit, index: usize) -> El {
+    let c = &k.c;
+    let r = &s.settings.draft.as_ref().expect("drawn with a draft").repos[index];
+    let id = r.id;
+    let mut block = group(k)
+        .key(format!("repo:{id}"))
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .items_start()
+                .child(input(s, k, "Name", FieldRef::RepoName(id), &format!("repo:{id}:name"), Some(160.0), "app"))
+                .child(input(s, k, "Base branch", FieldRef::RepoBase(id), &format!("repo:{id}:base"), Some(160.0), "main")),
+        )
+        .child(input(s, k, "Path", FieldRef::RepoPath(id), &format!("repo:{id}:path"), None, "/Users/you/code/app"));
+    block = block.child(text("Checks").font(k.ty.small_medium).color(c.text_muted));
+    if r.checks.is_empty() {
+        block = block.child(text("No checks: the verifier only checks that the branch merges cleanly.").font(k.ty.small).color(c.text_faint).wrap());
+    }
+    for check in &r.checks {
+        let cid = check.id;
+        block = block.child(
+            row()
+                .key(format!("check:{cid}"))
+                .w_full()
+                .gap(8.0)
+                .items_start()
+                .child(input(s, k, "Name", FieldRef::CheckName(id, cid), &format!("check:{cid}:name"), Some(120.0), "tests"))
+                .child(input(s, k, "Command", FieldRef::CheckCmd(id, cid), &format!("check:{cid}:cmd"), None, "bun test"))
+                .child(input(s, k, "Artifacts", FieldRef::CheckArtifacts(id, cid), &format!("check:{cid}:artifacts"), Some(150.0), "out/shot.png"))
+                .child(
+                    // Down past the fields' labels, level with their inputs.
+                    Button::new("Remove")
+                        .variant(ButtonVariant::GhostMuted)
+                        .on_press(move |s: &mut Ui| s.remove_check(id, cid))
+                        .build(k)
+                        .key(format!("remove-check:{cid}"))
+                        .mt(24.0),
+                ),
+        );
+    }
+    block.child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .child(Button::new("Add check").variant(ButtonVariant::Outline).on_press(move |s: &mut Ui| s.add_check(id)).build(k).key(format!("add-check:{id}")))
+            .child(el().grow(1.0))
+            .child(Button::new("Remove repo").variant(ButtonVariant::GhostMuted).on_press(move |s: &mut Ui| s.remove_repo(id)).build(k).key(format!("remove-repo:{id}"))),
+    )
+}
+
+fn settings(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
+    let c = &k.c;
+    let st = &s.settings;
+    let centred = |e: El| col().key("settings").w_full().h_full().center().padding(24.0).child(e);
+    if st.draft.is_none() {
+        return match &st.load {
+            Load::Failed(why) => centred(
+                col()
+                    .gap(12.0)
+                    .items_center()
+                    .child(text(format!("Couldn't load settings: {why}")).font(k.ty.body).color(c.text_muted).wrap())
+                    .child(Button::new("Retry").on_press(|s: &mut Ui| s.load_settings()).build(k).key("settings-retry")),
+            ),
+            _ => centred(text("Loading settings…").font(k.ty.body).color(c.text_muted)),
+        };
+    }
+    let d = st.draft.as_ref().expect("checked above");
+    let mut page = col().w_full().max_w(680.0).gap(28.0);
+
+    let mut notes: Vec<El> = Vec::new();
+    if let Load::Failed(why) = &st.load {
+        notes.push(text(format!("Couldn't refresh from domod: {why}")).font(k.ty.small).color(c.danger.fg).wrap());
+    }
+    notes.extend(st.banner.iter().map(|b| text(b.clone()).font(k.ty.small).color(c.danger.fg).wrap()));
+    if let Some(n) = &st.notice {
+        let mut line = row().w_full().gap(8.0).center_y().child(text(n.clone()).font(k.ty.small).color(c.text_base).grow(1.0).shrink().wrap());
+        if n.contains("Restart domod to apply") && s.daemon.as_ref().is_some_and(|d| d.managed.is_some()) {
+            line = line.child(
+                Button::new("Restart now").control_size(ControlSize::Small).on_press(|s: &mut Ui| {
+                    if s.restart_domod() {
+                        s.settings.notice = Some("Restarting domod…".into());
+                    }
+                })
+                .build(k)
+                .key("restart-now"),
+            );
+        }
+        notes.push(line);
+    }
+    if !notes.is_empty() {
+        page = page.child(col().key("settings-banner").w_full().gap(6.0).px(14.0).py(10.0).radius(8.0).fill(c.layer_02).children(notes));
+    }
+
+    page = page.child(section(
+        k,
+        "models",
+        "Models",
+        "Which model plays each role, and where its API key comes from. Keys are stored in domod's env file and never shown again.",
+        (0..ROLES.len()).map(|i| role(s, k, layer, i)).collect(),
+    ));
+
+    let mut repos: Vec<El> = (0..d.repos.len()).map(|i| repo(s, k, i)).collect();
+    repos.push(row().child(Button::new("Add repo").variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.add_repo()).build(k).key("add-repo")));
+    page = page.child(section(k, "repos", "Repos", "The repositories tasks run in, and the checks the verifier runs on each candidate commit.", repos));
+
+    let coders = SegmentedControl::new(&["1", "2", "3", "4", "5", "6", "7", "8"], usize::try_from(d.coders - 1).ok().filter(|i| *i < 8))
+        .label("Coders")
+        .fit()
+        .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| {
+            if let Some(d) = s.settings.draft.as_mut() {
+                d.coders = i as i64 + 1;
+            }
+        })
+        .build(k)
+        .key("coders-picker");
+    let mut coders_group = group(k).child(coders);
+    if let Some(errors) = field_errors(s, k, "coders") {
+        coders_group = coders_group.child(errors);
+    }
+    page = page.child(section(k, "coders", "Coders", "How many tasks run side by side.", vec![coders_group]));
+
+    col().key("settings").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(
+        col().w_full().px(24.0).pt(20.0).pb(40.0).items_center().child(page),
+    )
+}
+
+impl Ui {
+    fn toggle_role(&mut self, i: usize) {
+        let providers = self.settings.providers.clone();
+        if let Some(d) = self.settings.draft.as_mut() {
+            // Turning a role on starts it where the coder is, a working setup to adjust.
+            let template = d.roles.get(1).map(|c| (c.provider.clone(), c.model_id.clone(), c.key_env.text.clone()));
+            if let Some(r) = d.roles.get_mut(i) {
+                r.enabled = !r.enabled;
+                if r.enabled
+                    && r.provider.is_empty()
+                    && let Some((p, m, env)) = template.filter(|(p, ..)| providers.iter().any(|x| &x.id == p))
+                {
+                    r.provider = p;
+                    r.model_id = m;
+                    r.key_env = rune::TextEdit::new(&env);
+                }
+            }
+        }
+    }
+
+    fn add_repo(&mut self) {
+        if let Some(d) = self.settings.draft.as_mut() {
+            d.add_repo();
+        }
+    }
+
+    fn remove_repo(&mut self, id: u64) {
+        if let Some(d) = self.settings.draft.as_mut() {
+            d.repos.retain(|r| r.id != id);
+        }
+    }
+
+    fn add_check(&mut self, repo: u64) {
+        if let Some(d) = self.settings.draft.as_mut() {
+            d.add_check(repo);
+        }
+    }
+
+    fn remove_check(&mut self, repo: u64, check: u64) {
+        if let Some(r) = self.settings.draft.as_mut().and_then(|d| d.repos.iter_mut().find(|r| r.id == repo)) {
+            r.checks.retain(|k| k.id != check);
+        }
+    }
+}
+
+/// The app's key handler: ⇧⌘B (and ⌃⌘S) shows or hides the sidebar.
+pub fn on_key(s: &mut Ui, ev: &rune::KeyEvent, _: &mut Tx) -> bool {
+    if rune_kit::shell::is_sidebar_toggle(ev) {
+        s.sidebar.toggle();
+        return true;
+    }
+    false
+}

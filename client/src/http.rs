@@ -160,6 +160,15 @@ pub fn request(sock: &Path, method: &str, path: &str, body: Option<&[u8]>) -> io
     Ok((head.status, out))
 }
 
+/// A JSON request (GET, or PUT with a body) and its status and JSON reply. A body that isn't JSON comes back as a
+/// string, so the caller can still show it.
+pub fn json(sock: &Path, method: &str, path: &str, body: Option<&serde_json::Value>) -> io::Result<(u16, serde_json::Value)> {
+    let bytes = body.map(|b| b.to_string().into_bytes());
+    let (status, reply) = request(sock, method, path, bytes.as_deref())?;
+    let value = serde_json::from_slice(&reply).unwrap_or_else(|_| String::from_utf8_lossy(&reply).into_owned().into());
+    Ok((status, value))
+}
+
 /// Opens `GET /events`. The stream is returned too, so another thread can shut it down to force a
 /// reconnect. A read that sees nothing for longer than three keepalives fails, so a dead daemon is noticed.
 pub fn open_events(sock: &Path, focused: bool) -> io::Result<(UnixStream, Box<dyn Read>)> {

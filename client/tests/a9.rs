@@ -2,77 +2,18 @@
 //! runtime; the element tree holds each card's controls, the frame renders to a non-blank PNG, and scripted
 //! clicks reach domod's endpoints (recorded here instead of sent).
 
-use std::sync::{Arc, Mutex};
+mod common;
 
-use domo::api::Api;
+use std::sync::Arc;
+
+use common::{Recorder, click, press, render, runtime_with};
 use domo::protocol::{Action, Request};
-use domo::ui::{self, Ui};
-use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer, write_png};
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
-
-#[derive(Default)]
-struct Recorder(Mutex<Vec<Request>>, Mutex<Vec<String>>);
-
-impl Api for Recorder {
-    fn post(&self, req: Request) {
-        self.0.lock().unwrap().push(req);
-    }
-    fn open_path(&self, path: &str) {
-        self.1.lock().unwrap().push(path.to_owned());
-    }
-}
-
-impl Recorder {
-    fn wire(&self) -> Vec<(String, serde_json::Value)> {
-        self.0.lock().unwrap().iter().map(|r| (r.path(), r.body())).collect()
-    }
-}
-
-const SCALE: f32 = 2.0;
+use domo::ui::Ui;
+use rune::render::write_png;
+use rune::{Key, Runtime};
 
 fn fixture_runtime() -> (Runtime<Ui>, Arc<Recorder>) {
     runtime_with(Ui::load_fixture)
-}
-
-fn runtime_with(load: fn(&mut Ui)) -> (Runtime<Ui>, Arc<Recorder>) {
-    let api = Arc::new(Recorder::default());
-    let mut state = Ui::new(api.clone(), "/tmp/domo-test.sock".into());
-    load(&mut state);
-    state.images.wait();
-    let mut rt = Runtime::new(state, ui::view, domo::SIZE, Env::new(true, SCALE));
-    let (sans, mono) = domo::spec().families;
-    rt.text.set_families(sans, mono);
-    settle(&mut rt);
-    (rt, api)
-}
-
-fn settle(rt: &mut Runtime<Ui>) {
-    for _ in 0..90 {
-        rt.frame(1.0 / 60.0);
-    }
-}
-
-/// Presses the element keyed `key` the way a pointer would, after checking it is on screen to be pressed.
-fn click(rt: &mut Runtime<Ui>, key: &str) {
-    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element keyed {key}"));
-    let (w, h) = domo::SIZE;
-    assert!((0.0..w).contains(&x) && (0.0..h).contains(&y), "{key} is off screen at ({x}, {y})");
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    settle(rt);
-}
-
-fn render(rt: &mut Runtime<Ui>) -> (u32, u32, Vec<u8>) {
-    let gpu = Gpu::headless();
-    let size = ((domo::SIZE.0 * SCALE) as u32, (domo::SIZE.1 * SCALE) as u32);
-    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-    let target = Offscreen::new(&gpu.device, size.0, size.1);
-    renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, size);
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    renderer.draw(&mut encoder, &target.view, [0.0; 4]);
-    target.copy(&mut encoder);
-    gpu.queue.submit([encoder.finish()]);
-    (size.0, size.1, target.read(&gpu.device))
 }
 
 #[test]
@@ -126,15 +67,10 @@ fn send_back_opens_a_note_that_goes_out_with_rework() {
     rt.state.notes.get_mut("task:0e7d1f47").expect("a note field").replace_text("cover the empty case");
     click(&mut rt, "send-back:task:0e7d1f47");
     assert_eq!(
-        *api.0.lock().unwrap(),
+        *api.posts.lock().unwrap(),
         [Request::Act { task_id: "task:0e7d1f47".into(), action: Action::Rework, note: Some("cover the empty case".into()) }]
     );
     assert!(rt.find("merge:task:0e7d1f47").is_some(), "until domod resolves the card, its buttons come back");
-}
-
-fn press(rt: &mut Runtime<Ui>, key: Key) {
-    rt.key(KeyEvent { key, mods: Mods::default() });
-    settle(rt);
 }
 
 #[test]
@@ -145,7 +81,7 @@ fn enter_in_the_composer_sends_its_text_once_and_clears_it() {
     assert!(api.wire().is_empty(), "an empty composer sends nothing");
     press(&mut rt, Key::Text("also bump the version".into()));
     press(&mut rt, Key::Enter);
-    assert_eq!(*api.0.lock().unwrap(), [Request::Send { text: "also bump the version".into() }]);
+    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "also bump the version".into() }]);
     assert_eq!(rt.state.composer.text, "");
 
     press(&mut rt, Key::Text("and the changelog".into()));
@@ -167,8 +103,22 @@ fn a_receipt_screenshot_shows_inline_and_opens_its_file() {
     click(&mut rt, "artifact:task:0e7d1f47:0");
     click(&mut rt, "artifact:task:0e7d1f47:2");
     assert_eq!(
-        *api.1.lock().unwrap(),
+        *api.opened.lock().unwrap(),
         [fixtures.join("shot.png").display().to_string(), fixtures.join("checks.log").display().to_string()]
     );
     assert!(api.wire().is_empty(), "opening a file asks nothing of domod");
+}
+
+#[test]
+fn show_receipt_on_a_task_brings_its_card_into_view_in_chat() {
+    let (mut rt, _) = runtime_with(|s| {
+        domo::busy(s);
+        s.page = domo::ui::Page::Tasks;
+    });
+    click(&mut rt, "receipt:task:0e7d1f47");
+    common::settle(&mut rt);
+    assert_eq!(rt.state.page, domo::ui::Page::Chat);
+    let (rect, _) = rt.presented("item:2").expect("the receipt card is drawn");
+    let viewport = rt.presented("viewport").expect("the chat viewport").0;
+    assert!(rect[1] >= viewport[1] - 1.0 && rect[1] < viewport[1] + viewport[3], "the card's top is on screen: {rect:?} in {viewport:?}");
 }

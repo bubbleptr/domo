@@ -10,7 +10,32 @@
 | `POST /answer` | `{ callId, verdict: "approve" \| "deny", text? }` | `200`；已经答过是 `409` |
 | `POST /tasks/:id/act` | `{ action: "merge" \| "discard" \| "rework", note? }` | `200` 和结果；做不了（没有通过的回执、主仓有未提交改动、分支已经动过）是 `409 { error }` |
 
+| `GET /settings` | | `SettingsView` |
+| `PUT /settings` | `EditableConfig` | `200 { ok: true, restartRequired: true }`；校验不过是 `400 { errors: { path, message }[] }`，文件不动 |
+| `PUT /settings/keys` | `{ name, value }` | `200 { ok: true, restartRequired: true }`；`value` 为空串时删除这个 key |
+
 错误统一是 `{ error: string }`：`400` 请求不对，`404` 没有这个端点，`409` 状态不允许。
+
+## 设置
+
+设置页只改 `~/.domo/config.json` 里的 `repos`、`coders`、`models`，其他字段（`rollover`、`debounceMs`、`telegram`）原样保留。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。改动在 domod 重启后生效，客户端保存后负责重启它。
+
+```ts
+type EditableConfig = {
+  repos: Record<string, { path: string; base: string; checks: { name: string; cmd: string; artifacts?: string[] }[] }>;
+  coders: number;                     // 1..8
+  models: { domo: ModelConfig; coder: ModelConfig; verifier: ModelConfig; classifier?: ModelConfig | null };
+};
+type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string };
+
+type SettingsView = {
+  config: EditableConfig;
+  keys: Record<string, "saved" | "environment" | "missing">;   // saved: 在 ~/.domo/env；environment: domod 启动时环境里有
+  providers: { id: string; models: string[]; keyEnv: string }[]; // pi-ai 内置目录；keyEnv 是建议的变量名
+};
+```
+
+校验错误的 `path` 指向字段，例如 `coders`、`repos.app.path`、`repos.app.base`（分支不存在）、`repos.app.checks.0.artifacts.1`、`models.coder.modelId`。
 
 ## 数据
 

@@ -1,0 +1,596 @@
+//! The Settings page's state: the draft being edited, how it maps to `EditableConfig`, where domod's validation
+//! errors belong, and the requests to `/settings` and `/settings/keys` (docs/protocol.md §设置).
+//!
+//! Repos and checks are keyed by ids held in the draft, never by their names, so a field keeps focus while its
+//! repo is renamed and an error stays on the field it was reported for. Key values live only in the secure field
+//! until Save key takes them out and clears it; they are never part of the draft or the config.
+
+use std::collections::{BTreeMap, HashMap};
+
+use rune::TextEdit;
+use serde_json::{Value, json};
+
+use crate::api::Answer;
+use crate::protocol::{CheckConfig, EditableConfig, KeyStatus, ModelConfig, Models, Provider, RepoConfig, SettingsError, SettingsView};
+use crate::ui::Ui;
+
+pub const ROLES: [&str; 4] = Models::ROLES;
+
+pub struct RoleDraft {
+    /// Off only for the optional classifier (or a role the config doesn't have yet).
+    pub enabled: bool,
+    pub provider: String,
+    pub model_id: String,
+    pub key_env: TextEdit,
+}
+
+pub struct CheckDraft {
+    pub id: u64,
+    pub name: TextEdit,
+    pub cmd: TextEdit,
+    /// Comma- or newline-separated paths.
+    pub artifacts: TextEdit,
+}
+
+pub struct RepoDraft {
+    pub id: u64,
+    pub name: TextEdit,
+    pub path: TextEdit,
+    pub base: TextEdit,
+    pub checks: Vec<CheckDraft>,
+}
+
+pub struct Draft {
+    pub roles: Vec<RoleDraft>,
+    pub repos: Vec<RepoDraft>,
+    pub coders: i64,
+    next_id: u64,
+}
+
+/// A text field of the draft, for the view's `on_edit` bindings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldRef {
+    KeyEnv(usize),
+    KeyValue(usize),
+    RepoName(u64),
+    RepoPath(u64),
+    RepoBase(u64),
+    CheckName(u64, u64),
+    CheckCmd(u64, u64),
+    CheckArtifacts(u64, u64),
+}
+
+fn edit(s: &str) -> TextEdit {
+    TextEdit::new(s)
+}
+
+fn trimmed(e: &TextEdit) -> String {
+    e.text.trim().to_owned()
+}
+
+impl Draft {
+    pub fn from_config(c: &EditableConfig) -> Draft {
+        let mut d = Draft { roles: Vec::new(), repos: Vec::new(), coders: c.coders, next_id: 0 };
+        d.roles = ROLES
+            .iter()
+            .map(|role| match c.models.get(role) {
+                Some(m) => RoleDraft {
+                    enabled: true,
+                    provider: m.provider.clone(),
+                    model_id: m.model_id.clone(),
+                    key_env: edit(m.api_key_env.as_deref().unwrap_or("")),
+                },
+                None => RoleDraft { enabled: *role != "classifier", provider: String::new(), model_id: String::new(), key_env: edit("") },
+            })
+            .collect();
+        for (name, r) in &c.repos {
+            let id = d.id();
+            let checks = r
+                .checks
+                .iter()
+                .map(|k| CheckDraft {
+                    id: d.id(),
+                    name: edit(&k.name),
+                    cmd: edit(&k.cmd),
+                    artifacts: edit(&k.artifacts.clone().unwrap_or_default().join(", ")),
+                })
+                .collect();
+            d.repos.push(RepoDraft { id, name: edit(name), path: edit(&r.path), base: edit(&r.base), checks });
+        }
+        d
+    }
+
+    fn id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    pub fn to_config(&self) -> EditableConfig {
+        let mut models = Models::default();
+        for (role, r) in ROLES.iter().zip(&self.roles) {
+            let set = r.enabled && !(r.provider.is_empty() && r.model_id.is_empty());
+            let key_env = trimmed(&r.key_env);
+            models.set(
+                role,
+                set.then(|| ModelConfig {
+                    provider: r.provider.clone(),
+                    model_id: r.model_id.clone(),
+                    api_key_env: (!key_env.is_empty()).then_some(key_env),
+                }),
+            );
+        }
+        let repos = self
+            .repos
+            .iter()
+            .map(|r| {
+                let checks = r
+                    .checks
+                    .iter()
+                    .map(|k| {
+                        let artifacts: Vec<String> =
+                            k.artifacts.text.split([',', '\n']).map(str::trim).filter(|a| !a.is_empty()).map(str::to_owned).collect();
+                        CheckConfig { name: trimmed(&k.name), cmd: trimmed(&k.cmd), artifacts: (!artifacts.is_empty()).then_some(artifacts) }
+                    })
+                    .collect();
+                (trimmed(&r.name), RepoConfig { path: trimmed(&r.path), base: trimmed(&r.base), checks })
+            })
+            .collect();
+        EditableConfig { repos, coders: self.coders, models }
+    }
+
+    /// Each field's path as domod's validation names it, given the names as they are now, and the field it
+    /// belongs to (`FieldRef`-like ids that outlive renames).
+    pub fn wire_paths(&self) -> Vec<(String, String)> {
+        let mut out = vec![("coders".to_owned(), "coders".to_owned())];
+        for (i, role) in ROLES.iter().enumerate() {
+            out.push((format!("models.{role}"), format!("role:{i}:provider")));
+            out.push((format!("models.{role}.provider"), format!("role:{i}:provider")));
+            out.push((format!("models.{role}.modelId"), format!("role:{i}:model")));
+            out.push((format!("models.{role}.apiKeyEnv"), format!("role:{i}:keyEnv")));
+        }
+        for r in &self.repos {
+            let at = format!("repos.{}", trimmed(&r.name));
+            out.push((at.clone(), format!("repo:{}:name", r.id)));
+            out.push((format!("{at}.path"), format!("repo:{}:path", r.id)));
+            out.push((format!("{at}.base"), format!("repo:{}:base", r.id)));
+            for (i, k) in r.checks.iter().enumerate() {
+                let ck = format!("{at}.checks.{i}");
+                out.push((ck.clone(), format!("check:{}:name", k.id)));
+                out.push((format!("{ck}.name"), format!("check:{}:name", k.id)));
+                out.push((format!("{ck}.cmd"), format!("check:{}:cmd", k.id)));
+                out.push((format!("{ck}.artifacts"), format!("check:{}:artifacts", k.id)));
+            }
+        }
+        out
+    }
+
+    /// Problems domod would reject that the draft can't even express: a repo without a name, or two with one.
+    pub fn local_errors(&self) -> Vec<(String, String)> {
+        let mut seen = HashMap::new();
+        let mut out = Vec::new();
+        for r in &self.repos {
+            let name = trimmed(&r.name);
+            if name.is_empty() {
+                out.push((format!("repo:{}:name", r.id), "required".to_owned()));
+            } else if seen.insert(name, r.id).is_some() {
+                out.push((format!("repo:{}:name", r.id), "already used by another repo".to_owned()));
+            }
+        }
+        out
+    }
+
+    pub fn add_repo(&mut self) {
+        let id = self.id();
+        self.repos.push(RepoDraft { id, name: edit(""), path: edit(""), base: edit("main"), checks: Vec::new() });
+    }
+
+    pub fn add_check(&mut self, repo: u64) {
+        let id = self.id();
+        if let Some(r) = self.repos.iter_mut().find(|r| r.id == repo) {
+            r.checks.push(CheckDraft { id, name: edit(""), cmd: edit(""), artifacts: edit("") });
+        }
+    }
+
+    pub fn get(&self, f: FieldRef) -> Option<&TextEdit> {
+        let repo = |id: u64| self.repos.iter().find(|r| r.id == id);
+        let check = |rid: u64, cid: u64| repo(rid).and_then(|r| r.checks.iter().find(|k| k.id == cid));
+        match f {
+            FieldRef::KeyEnv(i) => self.roles.get(i).map(|r| &r.key_env),
+            FieldRef::KeyValue(_) => None,
+            FieldRef::RepoName(id) => repo(id).map(|r| &r.name),
+            FieldRef::RepoPath(id) => repo(id).map(|r| &r.path),
+            FieldRef::RepoBase(id) => repo(id).map(|r| &r.base),
+            FieldRef::CheckName(r, c) => check(r, c).map(|k| &k.name),
+            FieldRef::CheckCmd(r, c) => check(r, c).map(|k| &k.cmd),
+            FieldRef::CheckArtifacts(r, c) => check(r, c).map(|k| &k.artifacts),
+        }
+    }
+
+    pub fn field(&mut self, f: FieldRef) -> Option<&mut TextEdit> {
+        fn repo(d: &mut Draft, id: u64) -> Option<&mut RepoDraft> {
+            d.repos.iter_mut().find(|r| r.id == id)
+        }
+        fn check(d: &mut Draft, rid: u64, cid: u64) -> Option<&mut CheckDraft> {
+            repo(d, rid)?.checks.iter_mut().find(|k| k.id == cid)
+        }
+        match f {
+            FieldRef::KeyEnv(i) => self.roles.get_mut(i).map(|r| &mut r.key_env),
+            FieldRef::KeyValue(_) => None,
+            FieldRef::RepoName(id) => repo(self, id).map(|r| &mut r.name),
+            FieldRef::RepoPath(id) => repo(self, id).map(|r| &mut r.path),
+            FieldRef::RepoBase(id) => repo(self, id).map(|r| &mut r.base),
+            FieldRef::CheckName(r, c) => check(self, r, c).map(|k| &mut k.name),
+            FieldRef::CheckCmd(r, c) => check(self, r, c).map(|k| &mut k.cmd),
+            FieldRef::CheckArtifacts(r, c) => check(self, r, c).map(|k| &mut k.artifacts),
+        }
+    }
+}
+
+/// Where each validation error goes: under the field whose path is the longest match for it (equal, or a prefix
+/// ending at a `.`), else into the banner. Paths are compared as whole strings, since repo names may hold dots.
+pub fn place(errors: &[SettingsError], paths: &[(String, String)]) -> (HashMap<String, Vec<String>>, Vec<String>) {
+    let mut fields: HashMap<String, Vec<String>> = HashMap::new();
+    let mut banner = Vec::new();
+    for e in errors {
+        let best = paths
+            .iter()
+            .filter(|(p, _)| e.path == *p || e.path.strip_prefix(p.as_str()).is_some_and(|rest| rest.starts_with('.')))
+            .max_by_key(|(p, _)| p.len());
+        match best {
+            Some((_, field)) => fields.entry(field.clone()).or_default().push(e.message.clone()),
+            None => banner.push(format!("{}: {}", e.path, e.message)),
+        }
+    }
+    (fields, banner)
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Load {
+    #[default]
+    Idle,
+    Loading,
+    Failed(String),
+    Ready,
+}
+
+#[derive(Default)]
+pub struct Settings {
+    pub load: Load,
+    pub providers: Vec<Provider>,
+    pub keys: BTreeMap<String, KeyStatus>,
+    /// The config as domod has it (normalised through a draft, so an untouched draft compares equal).
+    pub baseline: Option<EditableConfig>,
+    pub draft: Option<Draft>,
+    /// Messages under fields, by field id (`repo:<id>:path`, `role:<i>:model`, …).
+    pub errors: HashMap<String, Vec<String>>,
+    pub banner: Vec<String>,
+    pub notice: Option<String>,
+    pub saving: bool,
+    /// The secure key fields, by role index. Cleared when their value is sent.
+    pub key_values: HashMap<usize, TextEdit>,
+    /// Where an edit to a field that no longer exists goes.
+    scratch: TextEdit,
+}
+
+fn normalise(c: &EditableConfig) -> EditableConfig {
+    Draft::from_config(c).to_config()
+}
+
+/// The reason in a reply that isn't a success: `{error}`, `{errors}` or the status alone.
+fn reason(status: u16, body: &Value) -> String {
+    if let Some(e) = body["error"].as_str() {
+        return e.to_owned();
+    }
+    match body {
+        Value::String(s) if !s.trim().is_empty() => format!("HTTP {status}: {}", s.trim()),
+        _ => format!("HTTP {status}"),
+    }
+}
+
+impl Settings {
+    pub fn dirty(&self) -> bool {
+        match (&self.draft, &self.baseline) {
+            (Some(d), Some(b)) => d.to_config() != *b,
+            _ => false,
+        }
+    }
+
+    pub fn field(&mut self, f: FieldRef) -> &mut TextEdit {
+        if let FieldRef::KeyValue(i) = f {
+            return self.key_values.entry(i).or_insert_with(|| TextEdit::new("").secure());
+        }
+        match self.draft.as_mut().and_then(|d| d.field(f)) {
+            Some(e) => e,
+            None => &mut self.scratch,
+        }
+    }
+
+    /// A copy of a field for the view to draw (the draft keeps the one edits go to).
+    pub fn get(&self, f: FieldRef) -> TextEdit {
+        let found = match f {
+            FieldRef::KeyValue(i) => self.key_values.get(&i),
+            _ => self.draft.as_ref().and_then(|d| d.get(f)),
+        };
+        found.cloned().unwrap_or_else(|| TextEdit::new(""))
+    }
+
+    /// A line at the top for errors under fields, which may be scrolled out of sight.
+    fn announce_field_errors(&mut self) {
+        match self.errors.len() {
+            0 => {}
+            1 => self.banner.insert(0, "1 field needs attention below.".into()),
+            n => self.banner.insert(0, format!("{n} fields need attention below.")),
+        }
+    }
+
+    pub fn errors_for(&self, field: &str) -> &[String] {
+        self.errors.get(field).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn provider(&self, id: &str) -> Option<&Provider> {
+        self.providers.iter().find(|p| p.id == id)
+    }
+
+    /// Takes in a `/settings` reply. A draft with unsaved edits is kept; otherwise it follows domod.
+    pub fn loaded(&mut self, view: SettingsView) {
+        let keep = self.draft.is_some() && self.dirty();
+        self.providers = view.providers;
+        self.keys = view.keys;
+        if !keep {
+            self.draft = Some(Draft::from_config(&view.config));
+        }
+        self.baseline = Some(normalise(&view.config));
+        self.load = Load::Ready;
+    }
+
+    /// The status of the key a role reads, if it names one.
+    pub fn key_status(&self, role: usize) -> Option<(String, KeyStatus)> {
+        let r = self.draft.as_ref()?.roles.get(role)?;
+        let name = trimmed(&r.key_env);
+        let name = if name.is_empty() { self.provider(&r.provider)?.key_env.clone() } else { name };
+        if name.is_empty() {
+            return None;
+        }
+        let status = self.keys.get(&name).copied().unwrap_or(KeyStatus::Missing);
+        Some((name, status))
+    }
+
+    pub fn choose_provider(&mut self, role: usize, provider: &str) {
+        let Some(p) = self.provider(provider).cloned() else { return };
+        let Some(r) = self.draft.as_mut().and_then(|d| d.roles.get_mut(role)) else { return };
+        if r.provider == provider {
+            return;
+        }
+        r.provider = provider.to_owned();
+        if !p.models.contains(&r.model_id) {
+            r.model_id = p.models.first().cloned().unwrap_or_default();
+        }
+        r.key_env = TextEdit::new(&p.key_env);
+    }
+}
+
+impl Ui {
+    /// Shows the Settings page and fetches what domod has (once per visit; a draft with edits survives).
+    pub fn open_settings(&mut self) {
+        self.page = crate::ui::Page::Settings;
+        if self.settings.load != Load::Loading {
+            self.load_settings();
+        }
+    }
+
+    pub fn load_settings(&mut self) {
+        if self.settings.load != Load::Ready {
+            self.settings.load = Load::Loading;
+        }
+        self.api.call("GET", "/settings", None, Box::new(|ui: &mut Ui, answer: Answer| match answer {
+            Ok((200, body)) => match serde_json::from_value::<SettingsView>(body) {
+                Ok(view) => ui.settings.loaded(view),
+                Err(e) => ui.settings.load = Load::Failed(format!("domod sent settings this window can't read: {e}")),
+            },
+            Ok((status, body)) => ui.settings.load = Load::Failed(reason(status, &body)),
+            Err(e) => ui.settings.load = Load::Failed(e),
+        }));
+    }
+
+    pub fn save_settings(&mut self) {
+        let s = &mut self.settings;
+        let Some(draft) = &s.draft else { return };
+        if s.saving || !s.dirty() {
+            return;
+        }
+        s.notice = None;
+        s.banner.clear();
+        s.errors.clear();
+        let local = draft.local_errors();
+        if !local.is_empty() {
+            for (field, message) in local {
+                s.errors.entry(field).or_default().push(message);
+            }
+            s.announce_field_errors();
+            return;
+        }
+        let sent = draft.to_config();
+        // Errors name fields by the names sent; resolve them against these, not against later edits.
+        let paths = draft.wire_paths();
+        s.saving = true;
+        let body = serde_json::to_value(&sent).expect("config serialises");
+        self.api.call("PUT", "/settings", Some(body), Box::new(move |ui: &mut Ui, answer: Answer| {
+            ui.settings.saving = false;
+            if let Ok((200, _)) = answer {
+                let restarting = ui.restart_domod();
+                ui.settings.baseline = Some(sent);
+                ui.settings.notice = Some(if restarting { "Saved. Restarting domod…" } else { "Saved. Restart domod to apply." }.into());
+                return;
+            }
+            let s = &mut ui.settings;
+            match answer {
+                Ok((200, _)) => unreachable!("handled above"),
+                Ok((400, body)) if body.get("errors").is_some() => {
+                    let errors: Vec<SettingsError> = serde_json::from_value(body["errors"].clone()).unwrap_or_default();
+                    let (fields, banner) = place(&errors, &paths);
+                    s.errors = fields;
+                    s.banner = banner;
+                    s.announce_field_errors();
+                }
+                Ok((status, body)) => s.banner = vec![reason(status, &body)],
+                Err(e) => s.banner = vec![e],
+            }
+        }));
+    }
+
+    /// Sends the typed key for a role's variable and clears the field at once: the request is the only copy.
+    pub fn save_key(&mut self, role: usize) {
+        let Some((name, _)) = self.settings.key_status(role) else { return };
+        // A role with no variable named reads the provider's default one, which may not be this name: name it,
+        // so the next Save points the role at the key just stored.
+        if let Some(r) = self.settings.draft.as_mut().and_then(|d| d.roles.get_mut(role))
+            && r.key_env.text.trim().is_empty()
+        {
+            r.key_env = TextEdit::new(&name);
+        }
+        let Some(field) = self.settings.key_values.get_mut(&role) else { return };
+        let value = field.text.trim().to_owned();
+        field.clear();
+        if value.is_empty() {
+            return;
+        }
+        self.put_key(name, value);
+    }
+
+    /// Removes a saved key from domod's env file.
+    pub fn remove_key(&mut self, role: usize) {
+        if let Some((name, KeyStatus::Saved)) = self.settings.key_status(role) {
+            self.put_key(name, String::new());
+        }
+    }
+
+    fn put_key(&mut self, name: String, value: String) {
+        self.settings.notice = None;
+        self.settings.banner.clear();
+        let removed = value.is_empty();
+        let body = json!({ "name": name, "value": value });
+        self.api.call("PUT", "/settings/keys", Some(body), Box::new(move |ui: &mut Ui, answer: Answer| match answer {
+            Ok((200, _)) => {
+                let verb = if removed { "removed" } else { "saved" };
+                ui.settings.notice = Some(format!("{name} {verb}. Restart domod to apply."));
+                ui.load_settings();
+            }
+            Ok((status, body)) => ui.settings.banner = vec![format!("{name}: {}", reason(status, &body))],
+            Err(e) => ui.settings.banner = vec![e],
+        }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> SettingsView {
+        serde_json::from_str(include_str!("../fixtures/settings.json")).unwrap()
+    }
+
+    fn err(path: &str, message: &str) -> SettingsError {
+        SettingsError { path: path.into(), message: message.into() }
+    }
+
+    #[test]
+    fn an_untouched_draft_is_clean_and_an_edit_undone_is_clean_again() {
+        let mut s = Settings::default();
+        s.loaded(fixture());
+        assert!(!s.dirty());
+
+        let d = s.draft.as_mut().unwrap();
+        let app = d.repos[0].id;
+        d.field(FieldRef::RepoBase(app)).unwrap().replace_text("develop");
+        assert!(s.dirty());
+        s.draft.as_mut().unwrap().field(FieldRef::RepoBase(app)).unwrap().replace_text("main");
+        assert!(!s.dirty(), "typing the old value back leaves nothing to save");
+
+        s.draft.as_mut().unwrap().coders = 4;
+        assert!(s.dirty());
+    }
+
+    #[test]
+    fn a_reload_keeps_unsaved_edits_and_follows_domod_otherwise() {
+        let mut s = Settings::default();
+        s.loaded(fixture());
+        s.draft.as_mut().unwrap().coders = 5;
+        s.loaded(fixture());
+        assert_eq!(s.draft.as_ref().unwrap().coders, 5, "leaving and coming back keeps the draft");
+
+        let mut s = Settings::default();
+        s.loaded(fixture());
+        let mut changed = fixture();
+        changed.config.coders = 3;
+        s.loaded(changed);
+        assert_eq!(s.draft.as_ref().unwrap().coders, 3);
+    }
+
+    #[test]
+    fn artifacts_and_an_emptied_key_variable_round_trip_as_domod_expects() {
+        let mut s = Settings::default();
+        s.loaded(fixture());
+        let d = s.draft.as_mut().unwrap();
+        let (app, ui_check) = (d.repos[0].id, d.repos[0].checks[1].id);
+        d.field(FieldRef::CheckArtifacts(app, ui_check)).unwrap().replace_text("out/a.png,\n out/b.png ,, ");
+        d.field(FieldRef::KeyEnv(0)).unwrap().replace_text("  ");
+        let c = d.to_config();
+        assert_eq!(c.repos["app"].checks[1].artifacts.as_deref(), Some(&["out/a.png".to_owned(), "out/b.png".to_owned()][..]));
+        assert_eq!(c.models.domo.as_ref().unwrap().api_key_env, None, "an empty variable means the provider's default");
+        assert_eq!(c.models.classifier, None, "an off classifier isn't sent");
+    }
+
+    #[test]
+    fn errors_land_on_the_field_they_name_even_with_dotted_repo_names() {
+        let view: SettingsView = serde_json::from_value(json!({
+            "config": {
+                "repos": {
+                    "my": { "path": "/a", "base": "main", "checks": [] },
+                    "my.app": { "path": "/b", "base": "main", "checks": [{ "name": "ui", "cmd": "x", "artifacts": ["ok", "../bad"] }] }
+                },
+                "coders": 9,
+                "models": {}
+            }
+        }))
+        .unwrap();
+        let d = Draft::from_config(&view.config);
+        let dotted = d.repos.iter().find(|r| r.name.text == "my.app").unwrap();
+        let (dotted, check) = (dotted.id, dotted.checks[0].id);
+        let (fields, banner) = place(
+            &[
+                err("repos.my.app.path", "an absolute path to a git checkout"),
+                err("repos.my.app.checks.0.artifacts.1", "a path inside the repo"),
+                err("models.coder", "required"),
+                err("coders", "between 1 and 8"),
+                err("telegram.chatId", "unknown"),
+            ],
+            &d.wire_paths(),
+        );
+        assert_eq!(fields[&format!("repo:{dotted}:path")], ["an absolute path to a git checkout"], "not repo `my`");
+        assert_eq!(fields[&format!("check:{check}:artifacts")], ["a path inside the repo"]);
+        assert_eq!(fields["role:1:provider"], ["required"]);
+        assert_eq!(fields["coders"], ["between 1 and 8"]);
+        assert_eq!(banner, ["telegram.chatId: unknown"], "a path no field shows goes in the banner");
+    }
+
+    #[test]
+    fn choosing_a_provider_picks_one_of_its_models_and_its_key_variable() {
+        let mut s = Settings::default();
+        s.loaded(fixture());
+        s.choose_provider(0, "openai");
+        let r = &s.draft.as_ref().unwrap().roles[0];
+        assert_eq!((r.provider.as_str(), r.model_id.as_str(), r.key_env.text.as_str()), ("openai", "gpt-5.2", "OPENAI_API_KEY"));
+        assert_eq!(s.key_status(0), Some(("OPENAI_API_KEY".into(), KeyStatus::Missing)));
+    }
+
+    #[test]
+    fn two_repos_with_one_name_are_caught_before_anything_is_sent() {
+        let mut s = Settings::default();
+        s.loaded(fixture());
+        let d = s.draft.as_mut().unwrap();
+        d.add_repo();
+        let new = d.repos.last().unwrap().id;
+        d.field(FieldRef::RepoName(new)).unwrap().replace_text("app");
+        assert_eq!(d.local_errors(), [(format!("repo:{new}:name"), "already used by another repo".to_owned())]);
+    }
+}
