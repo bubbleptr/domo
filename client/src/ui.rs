@@ -265,11 +265,12 @@ pub(crate) fn palette(dark: bool) -> Palette {
 /// The chat page: status line, the stream of bubbles and cards, the composer.
 pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
     let mut stream = col().key("stream").w_full().px(space::S3).py(space::S3).gap(space::S3);
-    // Reaching the item a few from the oldest fetches the page before it, so it is usually there before the top is.
-    let trigger = OLDER_AHEAD.min(s.model.feed.len().saturating_sub(1));
+    // Reaching the item a few from the oldest fetches the page before it, so it is usually there before the top is. The
+    // oldest itself asks too: one flick past tall messages can carry the other by unseen.
+    let ahead = OLDER_AHEAD.min(s.model.feed.len().saturating_sub(1));
     for (i, item) in s.model.feed.iter().enumerate() {
         let mut item = feed_item(s, item, p, scale);
-        if i == trigger {
+        if i == 0 || i == ahead {
             item = item.on_visible(|s: &mut Ui, shown, _| if shown { s.load_older() });
         }
         stream = stream.child(item);

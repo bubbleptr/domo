@@ -152,3 +152,21 @@ fn scrolling_back_loads_older_history_once_and_keeps_the_view_still() {
     scroll_to_top(&mut rt);
     assert_eq!(feed_calls(&api).len(), 2, "nothing older to ask for");
 }
+
+#[test]
+fn one_jump_to_the_top_past_tall_oldest_messages_still_loads_older_history() {
+    let (mut rt, api) = runtime_with(|s| {
+        // The oldest four are pasted logs, each taller than the window, so one flick can carry the fifth past unseen.
+        let tall = (1..=80).map(|i| format!("log line {i}")).collect::<Vec<_>>().join("\n");
+        let mut feed: Vec<serde_json::Value> = (101..=160).map(message).collect();
+        for item in &mut feed[..4] {
+            item["body"] = tall.clone().into();
+        }
+        s.load(serde_json::from_value(serde_json::json!({ "feed": feed, "tasks": [], "typing": "" })).unwrap());
+        s.conn = domo::ui::Conn::Up;
+    });
+    rt.wheel(600.0, 400.0, 1_000_000.0);
+    settle(&mut rt);
+    assert!(rt.presented("item:101").is_some_and(|(r, _)| r[1] > 0.0 && r[1] < domo::SIZE.1), "at the top");
+    assert_eq!(feed_calls(&api), ["GET /feed?before=101&limit=50"]);
+}

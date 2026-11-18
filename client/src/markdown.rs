@@ -25,7 +25,7 @@ pub fn link_target(url: &str, home: Option<&str>) -> LinkTarget {
         if !rest.starts_with('/') {
             return LinkTarget::Inert;
         }
-        percent_decode(rest)
+        rest.to_owned()
     } else if let Some(rest) = url.strip_prefix("~/") {
         let Some(home) = home else { return LinkTarget::Inert };
         format!("{}/{rest}", home.trim_end_matches('/'))
@@ -34,7 +34,8 @@ pub fn link_target(url: &str, home: Option<&str>) -> LinkTarget {
     } else {
         return LinkTarget::Inert;
     };
-    let path = PathBuf::from(path);
+    // Decoded before the check below, so an escaped `..` can't climb either.
+    let path = PathBuf::from(percent_decode(&path));
     if path.components().any(|c| c == std::path::Component::ParentDir) {
         return LinkTarget::Inert;
     }
@@ -80,6 +81,8 @@ mod tests {
         assert_eq!(link_target("~/code/app/README.md", home), file("/Users/me/code/app/README.md"));
         assert_eq!(link_target("file:///Users/me/My%20Notes/a.md", home), file("/Users/me/My Notes/a.md"));
         assert_eq!(link_target(" /tmp/x.log ", home), file("/tmp/x.log"), "surrounding space is not part of the path");
+        assert_eq!(link_target("/Users/me/My%20Notes/a.md", home), file("/Users/me/My Notes/a.md"), "Markdown links escape spaces");
+        assert_eq!(link_target("~/My%20Notes/a.md", home), file("/Users/me/My Notes/a.md"));
     }
 
     #[test]
@@ -90,5 +93,8 @@ mod tests {
         }
         assert_eq!(link_target("~/a.md", None), LinkTarget::Inert, "no home to expand against");
         assert_eq!(link_target("/a/../../etc/passwd", home), LinkTarget::Inert, "no climbing in a path to reveal");
+        for escaped in ["/a/%2E%2E/%2e%2e/etc/passwd", "~/%2e%2e/%2e%2e/etc", "file:///a/%2e%2e/b", "/a/..%2Fb"] {
+            assert_eq!(link_target(escaped, home), LinkTarget::Inert, "{escaped}: no climbing behind escapes either");
+        }
     }
 }
