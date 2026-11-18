@@ -291,3 +291,22 @@ fn a_thumbnail_that_failed_to_load_is_fetched_again_after_a_reconnect_not_before
     settle(&mut rt);
     assert!(rt.presented("attachment:1:0").is_some_and(|(r, _)| r[3] > 60.0), "the thumbnail shows");
 }
+
+#[test]
+fn the_plus_button_attaches_a_chosen_file_and_a_cancel_attaches_nothing() {
+    let (mut rt, api) = runtime_with(Ui::load_fixture);
+    let log = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("picked.log");
+    std::fs::write(&log, "x").unwrap();
+    click(&mut rt, "attach");
+    settle(&mut rt);
+    rt.resolve_file_dialog(None).expect("+ opens a file dialog");
+    settle(&mut rt);
+    assert!(api.uploads.lock().unwrap().is_empty(), "a cancelled dialog attaches nothing");
+
+    click(&mut rt, "attach");
+    settle(&mut rt);
+    rt.resolve_file_dialog(Some(log)).unwrap();
+    settle(&mut rt);
+    assert_eq!(*api.uploads.lock().unwrap(), ["picked.log"]);
+    assert!(rt.find("staged:1").is_some());
+}
