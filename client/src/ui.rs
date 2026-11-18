@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rune::tok::{self, Theme, radius, space, type_};
-use rune::{ClipboardContent, Color, Cursor, El, ScrollSpec, SurfaceFit, TextEdit, Tx, col, edit_access, el, oklch, row, text, text_input};
+use rune::{ClipboardContent, Color, Cursor, El, FileDialogOptions, Icon, ScrollSpec, SurfaceFit, TextEdit, Tx, col, edit_access, el, oklch, row, text, text_input, icon};
 use rune_kit::{Markdown, MarkdownStyle};
 
 use crate::api::{Api, Upload};
@@ -324,9 +324,12 @@ pub(crate) fn palette(dark: bool) -> Palette {
     }
 }
 
+/// How wide the chat column gets; a wider window centers it instead of stretching lines across.
+const CHAT_MAX_W: f32 = 760.0;
+
 /// The chat page: status line, the stream of bubbles and cards, the composer.
 pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
-    let mut stream = col().key("stream").w_full().px(space::S3).py(space::S3).gap(space::S3);
+    let mut stream = col().key("stream").w_full().max_w(CHAT_MAX_W).self_center().px(space::S3).py(space::S3).gap(space::S3);
     // Reaching the item a few from the oldest fetches the page before it, so it is usually there before the top is. The
     // oldest itself asks too: one flick past tall messages can carry the other by unseen.
     let ahead = OLDER_AHEAD.min(s.model.feed.len().saturating_sub(1));
@@ -365,7 +368,7 @@ pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
         col().key("viewport").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream),
     );
     if let Some(err) = &s.error {
-        root = root.child(row().key("error").w_full().px(space::S3).py(space::S1).child(text(err.clone()).font(type_::LABEL).color(p.fail).wrap()));
+        root = root.child(row().key("error").w_full().max_w(CHAT_MAX_W).self_center().px(space::S3).py(space::S1).child(text(err.clone()).font(type_::LABEL).color(p.fail).wrap()));
     }
     root.child(composer(s, p, scale))
 }
@@ -377,8 +380,20 @@ fn top_line(s: &Ui) -> Option<String> {
     }
 }
 
-/// The composer: Enter sends, Shift+Enter starts a new line; it grows with its lines up to eight, then scrolls. Files
-/// pasted into it, or dropped anywhere on the chat, wait above it as chips.
+static PLUS: Icon = Icon {
+    name: "domo-plus",
+    view: 16.0,
+    body: r#"<path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+};
+static ARROW_UP: Icon = Icon {
+    name: "domo-arrow-up",
+    view: 16.0,
+    body: r#"<path d="M8 12.5V3.5M4 7.5L8 3.5L12 7.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+/// The composer: one rounded bar with + (pick files) on the left and send on the right. Enter sends, Shift+Enter starts
+/// a new line; it grows with its lines up to eight, then scrolls. Files picked, pasted into it, or dropped anywhere on
+/// the chat wait above it as chips.
 fn composer(s: &Ui, p: Palette, scale: f32) -> El {
     let input = text_input(&s.composer, type_::BODY).key("composer").label("Message domo").w_full().color(p.t.text)
         .placeholder("Message domo", p.t.text_secondary)
@@ -386,12 +401,21 @@ fn composer(s: &Ui, p: Palette, scale: f32) -> El {
         .on_submit(|s: &mut Ui, _| s.send_composer())
         .on_input_paste(|s: &mut Ui, content, _| s.paste_files(content));
     let ring = if s.drop_over { p.accent } else { p.t.card_border };
-    let field = el().key("composer-box").grow(1.0).min_h(34.0).px(space::S3).py(7.0).center_y().radius(radius::MD).fill(p.t.card).border(1.0, ring)
-        .child(rune::auto_grow(input, 1, 8));
-    let row_ = row().w_full().gap(space::S2).items_end()
-        .child(field)
-        .child(button("send".into(), "Send", true, p, |s| s.send_composer()).mb(3.0));
-    let mut dock = col().key("composer-row").w_full().px(space::S3).py(space::S3).gap(space::S2).border_sides([1.0, 0.0, 0.0, 0.0], p.t.separator);
+    let ready = !s.composer.text.trim().is_empty() || !s.staging.files.is_empty();
+    let attach = round_button("attach", "Attach files", &PLUS, p.bubble, p.t.text_secondary).border(1.0, p.t.card_border)
+        .on_press_tx(|_: &mut Ui, tx: &mut Tx| {
+            tx.open_file(FileDialogOptions { title: "Attach".into(), ..Default::default() }, |s: &mut Ui, picked, _| {
+                if let Ok(Some(path)) = picked { s.attach(Upload::File(path)); }
+            });
+        });
+    let send = round_button("send", "Send", &ARROW_UP, p.accent, p.on_accent).opacity(if ready { 1.0 } else { 0.45 })
+        .on_press(|s: &mut Ui| s.send_composer());
+    let bar = row().key("composer-box").w_full().min_h(48.0).px(8.0).py(8.0).gap(space::S2).items_end()
+        .radius(24.0).fill(p.t.card).border(1.0, ring).shadow(2.0, 12.0, Color::BLACK.alpha(if p.dark { 0.3 } else { 0.06 }))
+        .child(attach)
+        .child(el().grow(1.0).min_h(32.0).py(6.0).center_y().child(rune::auto_grow(input, 1, 8)))
+        .child(send);
+    let mut dock = col().key("composer-row").w_full().max_w(CHAT_MAX_W).self_center().px(space::S3).pt(space::S2).pb(16.0).gap(space::S2);
     if !s.staging.files.is_empty() {
         let mut chips = row().key("staged").w_full().gap(space::S2).flex_wrap();
         for f in &s.staging.files {
@@ -399,7 +423,14 @@ fn composer(s: &Ui, p: Palette, scale: f32) -> El {
         }
         dock = dock.child(chips);
     }
-    dock.child(row_)
+    dock.child(bar)
+}
+
+/// A 32 pt round icon button, the composer's + and send.
+fn round_button(key: &str, label: &str, glyph: &'static Icon, fill: Color, ink: Color) -> El {
+    el().key(key).role("button").label(label).focusable(true).cursor(Cursor::Pointer)
+        .w(32.0).h(32.0).center().radius(16.0).fill(fill)
+        .child(icon(glyph, 16.0).color(ink))
 }
 
 /// A file waiting for the next message: a small thumbnail or its name, "uploading…" until domod has it, and ×.
@@ -521,7 +552,7 @@ fn markdown_text(src: &str, at: &str, color: Color, p: Palette) -> El {
 
 /// A bubble on its side of the stream: the user's on the right in the accent colour, domo's on the left.
 fn bubble_row(mine: bool, content: El, p: Palette) -> El {
-    let bubble = col().max_w(340.0).shrink().px(space::S3).py(space::S2).radius(radius::LG).fill(if mine { p.accent } else { p.bubble })
+    let bubble = col().max_w(560.0).shrink().px(space::S3).py(space::S2).radius(radius::LG).fill(if mine { p.accent } else { p.bubble })
         .child(content.shrink());
     let r = row().w_full();
     if mine { r.justify_end() } else { r.justify_start() }.child(bubble)
