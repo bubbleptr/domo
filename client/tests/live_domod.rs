@@ -49,7 +49,8 @@ fn every_server_event_from_a_real_domod_decodes_and_requests_round_trip() {
             && kinds(FeedKind::Domo)
             && kinds(FeedKind::Approval)
             && has(|e| matches!(e, ServerEvent::Typing { .. }))
-            && has(|e| matches!(e, ServerEvent::Tasks { tasks } if !tasks.is_empty()))
+            && has(|e| matches!(e, ServerEvent::Tasks { tasks } if tasks.iter().any(|t| t.pulse.is_some())))
+            && has(|e| matches!(e, ServerEvent::Activity { label: Some(_) }))
             && has(|e| matches!(e, ServerEvent::Resolved { .. }))
         {
             return;

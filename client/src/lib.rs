@@ -35,6 +35,11 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 s.load_fixture();
                 s.page = ui::Page::Tasks;
             }),
+            ("tasks-live", |s| {
+                live_tasks(s);
+                s.page = ui::Page::Tasks;
+            }),
+            ("browsing", browsing),
             ("settings", settings_scene),
             ("settings-errors", settings_errors),
             ("setup", |s| {
@@ -64,13 +69,13 @@ pub fn busy(s: &mut ui::Ui) {
     s.load_fixture();
     let question = serde_json::json!({
         "seq": 6, "at": 0, "kind": "approval", "body": "Should the feature file be **Markdown** or plain text?", "origin": null, "resolved": false,
-        "data": { "callId": "q1", "agent": "coder-1", "kind": "question", "tool": "ask_user", "args": {}, "taskId": "task:0e7d1f47", "title": "Add feature file", "repo": "app" }
+        "data": { "callId": "q1", "agent": "coder-1", "kind": "question", "tool": "ask_user", "args": {}, "taskId": "task:c57a3762", "title": "Add feature file", "repo": "app" }
     });
     s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(question).expect("question item") });
     let long = serde_json::json!({
         "seq": 7, "at": 0, "kind": "approval", "body": "Clean build: bash rm", "origin": null, "resolved": false,
-        "data": { "callId": "b2", "agent": "coder-2", "kind": "approval", "tool": "bash", "taskId": "task:5ae46122", "title": "Clean build", "repo": "app",
-                  "args": { "command": "rm -rf /Users/me/code/app/.domo/worktrees/task-5ae46122/build/intermediates/generated/cache-0123456789abcdef" } }
+        "data": { "callId": "b2", "agent": "coder-2", "kind": "approval", "tool": "bash", "taskId": "task:f20c258b", "title": "Clean build", "repo": "app",
+                  "args": { "command": "rm -rf /Users/me/code/app/.domo/worktrees/task-f20c258b/build/intermediates/generated/cache-0123456789abcdef" } }
     });
     s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(long).expect("long approval") });
     let reply = "Both tasks are moving. **Add feature file** passed its checks and can merge whenever you like; **Clean build** is waiting on your approval for a `rm -rf` inside its own worktree, which is safe to allow.";
@@ -79,8 +84,34 @@ pub fn busy(s: &mut ui::Ui) {
     })).expect("domo item") });
     s.conn = ui::Conn::Down;
     s.sock = "/Users/someone-with-a-long-name/Library/Application Support/domo/home/domo.sock".into();
-    s.apply(protocol::ServerEvent::Typing { delta: "Merging `domo/0e7d1f47` now".into() });
-    s.rework = Some("task:0e7d1f47".into());
+    s.apply(protocol::ServerEvent::Typing { delta: "Merging `domo/c57a3762` now".into() });
+    s.rework = Some("task:c57a3762".into());
+}
+
+/// The fixture's tasks plus two at work: one editing, one verifying after a failed run.
+pub fn live_tasks(s: &mut ui::Ui) {
+    s.load_fixture();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64);
+    let mut tasks = s.model.tasks.clone();
+    let at_work = serde_json::json!([
+        { "id": "task:9b1c04aa", "repo": "app", "title": "Speed up the feed query", "status": "active", "branch": "domo/9b1c04aa", "receipt": null,
+          "createdAt": now - 600_000.0, "updatedAt": now - 30_000.0,
+          "pulse": { "runs": 3, "commits": 2, "runStartedAt": now - 150_000.0, "doing": "Editing daemon/src/infra/feed.ts", "lastError": null } },
+        { "id": "task:3f2e7d10", "repo": "app", "title": "Retry the Telegram poll", "status": "verifying", "branch": "domo/3f2e7d10", "receipt": null,
+          "createdAt": now - 900_000.0, "updatedAt": now - 40_000.0,
+          "pulse": { "runs": 4, "commits": 1, "runStartedAt": now - 40_000.0, "doing": "Running the checks", "lastError": "provider returned 429: rate limited" } },
+    ]);
+    tasks.extend(serde_json::from_value::<Vec<protocol::TaskView>>(at_work).expect("tasks at work"));
+    s.apply(protocol::ServerEvent::Tasks { tasks });
+}
+
+/// domo looking at a file before it answers.
+pub fn browsing(s: &mut ui::Ui) {
+    s.load_fixture();
+    s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(serde_json::json!({
+        "seq": 6, "at": 0, "kind": "user", "body": "Where do we retry failed tasks?", "data": null, "origin": null, "resolved": false
+    })).expect("user item") });
+    s.apply(protocol::ServerEvent::Activity { label: Some("Reading app/daemon/src/app/tasks.ts".into()) });
 }
 
 /// A screenshot, a missing screenshot and a log attached to the fixture's receipt.

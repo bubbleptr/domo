@@ -7,7 +7,7 @@ import { Feed } from "../infra/feed.ts";
 import { Kv, TaskLedger, migrate } from "../infra/tables.ts";
 import { DesktopAdapter } from "../channels/desktop.ts";
 import { RouterChannel, type Adapter } from "../channels/router.ts";
-import { taskView, type ActBody, type AnswerBody, type ServerEvent, type StateSnapshot } from "../protocol.ts";
+import { type ActBody, type AnswerBody, type ServerEvent, type StateSnapshot } from "../protocol.ts";
 import { Canvas } from "./canvas.ts";
 import { replyFallback } from "./reply.ts";
 import { settings } from "./settings.ts";
@@ -78,7 +78,12 @@ export function createDomod(o: DomodOptions) {
   const sync = new Sync(ctx, canvas);
 
   let typing = "";
+  // Registered before any client, so a reply clears the line before it reaches them.
+  feed.subscribe((e) => {
+    if (e.type === "feed" && e.item.kind === "domo") sync.setActivity(null);
+  });
   ctx.domo.activity((a) => {
+    sync.front(a);
     if (a.kind !== "text") return;
     typing += a.delta;
     feed.emit({ type: "typing", delta: a.delta });
@@ -137,7 +142,7 @@ export function createDomod(o: DomodOptions) {
     },
 
     state(): StateSnapshot {
-      return { feed: feed.recent(200), tasks: ledger.list({ includeClosed: true }).slice(-50).map(taskView), typing };
+      return { feed: feed.recent(200), tasks: sync.tasks(), typing, ...(sync.activity !== null ? { activity: sync.activity } : {}) };
     },
 
     subscribe(fn: (e: ServerEvent) => void): () => void {

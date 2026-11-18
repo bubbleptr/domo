@@ -8,6 +8,8 @@ pub struct Model {
     pub feed: Vec<FeedItem>,
     pub tasks: Vec<TaskView>,
     pub typing: String,
+    /// What domo is doing before it answers: a transient line, gone once it speaks.
+    pub activity: Option<String>,
 }
 
 impl Model {
@@ -24,6 +26,7 @@ impl Model {
         }
         self.tasks = s.tasks;
         self.typing = s.typing;
+        self.activity = s.activity;
     }
 
     pub fn apply(&mut self, ev: ServerEvent) {
@@ -31,6 +34,7 @@ impl Model {
             ServerEvent::Feed { item } => {
                 if item.kind == crate::protocol::FeedKind::Domo {
                     self.typing.clear();
+                    self.activity = None;
                 }
                 self.upsert(item);
             }
@@ -39,9 +43,14 @@ impl Model {
                     self.feed[i].resolved = true;
                 }
             }
-            ServerEvent::Typing { delta } => self.typing.push_str(&delta),
+            ServerEvent::Typing { delta } => {
+                self.activity = None;
+                self.typing.push_str(&delta);
+            }
             ServerEvent::TypingEnd => self.typing.clear(),
             ServerEvent::Tasks { tasks } => self.tasks = tasks,
+            ServerEvent::Activity { label } => self.activity = label,
+            ServerEvent::Other => {}
         }
     }
 
@@ -100,7 +109,7 @@ mod tests {
         assert_eq!(seqs(&m), [1, 2, 3]);
 
         // A reconnect re-fetches the snapshot, which overlaps what the stream already delivered.
-        m.load(StateSnapshot { feed: vec![item(2, "user"), item(4, "notice")], tasks: vec![], typing: String::new(), setup_required: None });
+        m.load(StateSnapshot { feed: vec![item(2, "user"), item(4, "notice")], tasks: vec![], typing: String::new(), activity: None, setup_required: None });
         assert_eq!(seqs(&m), [1, 2, 3, 4]);
     }
 
@@ -110,7 +119,7 @@ mod tests {
         m.apply(ServerEvent::Feed { item: item(5, "approval") });
         m.apply(ServerEvent::Resolved { seq: 5 });
         assert!(m.feed[0].resolved);
-        m.load(StateSnapshot { feed: vec![item(5, "approval")], tasks: vec![], typing: String::new(), setup_required: None });
+        m.load(StateSnapshot { feed: vec![item(5, "approval")], tasks: vec![], typing: String::new(), activity: None, setup_required: None });
         assert!(m.feed[0].resolved);
         // Resolving an item the window never saw changes nothing.
         m.apply(ServerEvent::Resolved { seq: 99 });
@@ -128,6 +137,20 @@ mod tests {
         m.apply(ServerEvent::Feed { item: item(2, "domo") });
         assert_eq!(m.typing, "");
         assert_eq!(m.feed[1].kind, FeedKind::Domo);
+    }
+
+    #[test]
+    fn domo_s_activity_line_gives_way_to_its_words() {
+        let mut m = Model::default();
+        m.apply(ServerEvent::Activity { label: Some("Reading a.ts".into()) });
+        m.apply(ServerEvent::Typing { delta: "It".into() });
+        assert_eq!(m.activity, None, "text replaces the line");
+        m.apply(ServerEvent::Activity { label: Some("Searching app".into()) });
+        m.apply(ServerEvent::Feed { item: item(1, "domo") });
+        assert_eq!(m.activity, None, "a reply ends it");
+        m.apply(ServerEvent::Activity { label: Some("Dispatching x".into()) });
+        m.apply(ServerEvent::Activity { label: None });
+        assert_eq!(m.activity, None);
     }
 
     #[test]
