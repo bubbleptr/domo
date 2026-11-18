@@ -10,12 +10,14 @@ import { CODER_PROMPT, VERIFIER_PROMPT } from "./app/kitchen.ts";
 import { TelegramAdapter, parseButton } from "./channels/telegram.ts";
 import { serve } from "./transport/server.ts";
 
-/** Reads a key from the environment and removes it, so nothing the agents spawn inherits it. */
-function takeKey(name: string | undefined): string | undefined {
-  if (!name) return undefined;
-  const v = process.env[name];
-  delete process.env[name];
-  return v;
+/**
+ * Reads every named key from the environment, then removes them all, so nothing the agents spawn inherits them.
+ * Roles may share one variable, so nothing is removed until all are read.
+ */
+function takeKeys<K extends string>(names: Record<K, string | undefined>): Record<K, string | undefined> {
+  const out = Object.fromEntries(Object.entries(names).map(([k, n]) => [k, n ? process.env[n as string] : undefined])) as Record<K, string | undefined>;
+  for (const n of Object.values(names)) if (n) delete process.env[n as string];
+  return out;
 }
 
 function runtimeFor(config: DomoConfig, role: string, m: ModelConfig, systemPrompt: string, apiKey: string | undefined) {
@@ -41,13 +43,13 @@ function token(home: string): string {
 async function main() {
   const config = loadConfig();
   mkdirSync(config.home, { recursive: true, mode: 0o700 });
-  const keys = {
-    domo: takeKey(config.models.domo.apiKeyEnv),
-    coder: takeKey(config.models.coder.apiKeyEnv),
-    verifier: takeKey(config.models.verifier.apiKeyEnv),
-    telegram: takeKey(config.telegram?.tokenEnv),
-    classifier: takeKey(config.models.classifier?.apiKeyEnv),
-  };
+  const keys = takeKeys({
+    domo: config.models.domo.apiKeyEnv,
+    coder: config.models.coder.apiKeyEnv,
+    verifier: config.models.verifier.apiKeyEnv,
+    telegram: config.telegram?.tokenEnv,
+    classifier: config.models.classifier?.apiKeyEnv,
+  });
   const c = config.models.classifier;
   const telegram = config.telegram && keys.telegram ? new TelegramAdapter(keys.telegram, config.telegram.chatId) : null;
   const store = sqliteStore(join(config.home, "domo.db"));

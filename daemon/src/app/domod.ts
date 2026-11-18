@@ -9,6 +9,7 @@ import { DesktopAdapter } from "../channels/desktop.ts";
 import { RouterChannel, type Adapter } from "../channels/router.ts";
 import { taskView, type ActBody, type AnswerBody, type ServerEvent, type StateSnapshot } from "../protocol.ts";
 import { Canvas } from "./canvas.ts";
+import { replyFallback } from "./reply.ts";
 import { DOMO_INBOX, type Ctx } from "./context.ts";
 import { domoTools } from "./domo-tools.ts";
 import { coderSpecs, verifierSpec } from "./kitchen.ts";
@@ -56,7 +57,7 @@ export function createDomod(o: DomodOptions) {
     name: DOMO_INBOX,
     description: "The front of house: talks with the user and runs the kitchen.",
     inbox: DOMO_INBOX,
-    runtime: o.runtimes.domo,
+    runtime: replyFallback(o.runtimes.domo),
     tools: (builtins) => domoTools(ctx, builtins),
     memory,
     channel: router,
