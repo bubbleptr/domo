@@ -2,7 +2,12 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-export type CheckConfig = { name: string; cmd: string };
+export type CheckConfig = {
+  name: string;
+  cmd: string;
+  /** Files the command leaves in the worktree (screenshots, reports), relative to it; they go on the receipt. */
+  artifacts?: string[];
+};
 
 export type RepoConfig = {
   /** Absolute path of the main checkout. */

@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { CheckItem, Origin, TaskId, TaskRecord, TaskStatus, VerificationReceipt } from "../domain/task.ts";
+import type { Origin, RecordedCheck, TaskId, TaskRecord, TaskStatus, VerificationReceipt } from "../domain/task.ts";
 
 /** Domo's own tables, next to the host's in the same database and connection (spec §3). */
 export function migrate(db: Database): void {
@@ -117,17 +117,17 @@ export class TaskLedger {
     return this.get(id)!;
   }
 
-  recordCheck(taskId: string, commit: string, item: CheckItem): void {
+  recordCheck(taskId: string, commit: string, item: RecordedCheck): void {
     this.db.query("INSERT INTO domo_checks (task_id, commit_sha, item) VALUES (?, ?, ?)").run(taskId, commit, JSON.stringify(item));
   }
 
   /** The latest result of each check name run on this commit. */
-  checks(taskId: string, commit: string): CheckItem[] {
+  checks(taskId: string, commit: string): RecordedCheck[] {
     const rows = this.db
       .query<{ item: string }, [string, string]>("SELECT item FROM domo_checks WHERE task_id = ? AND commit_sha = ? ORDER BY seq")
       .all(taskId, commit)
-      .map((r) => JSON.parse(r.item) as CheckItem);
-    const byName = new Map<string, CheckItem>();
+      .map((r) => JSON.parse(r.item) as RecordedCheck);
+    const byName = new Map<string, RecordedCheck>();
     for (const c of rows) {
       byName.delete(c.name);
       byName.set(c.name, c);

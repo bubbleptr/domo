@@ -9,6 +9,9 @@ use crate::protocol::Request;
 pub trait Api: Send + Sync {
     /// Fire and forget: a failure comes back through whatever the implementation reports errors to.
     fn post(&self, req: Request);
+
+    /// Opens a local file (an artifact) in its default app.
+    fn open_path(&self, path: &str);
 }
 
 /// Posts nowhere: scenes and headless snapshots, which have no daemon.
@@ -16,6 +19,7 @@ pub struct NoApi;
 
 impl Api for NoApi {
     fn post(&self, _: Request) {}
+    fn open_path(&self, _: &str) {}
 }
 
 type OnError = Arc<dyn Fn(String) + Send + Sync>;
@@ -49,6 +53,15 @@ impl Api for SocketApi {
                 }
                 Err(e) => on_error(format!("{path}: {e}")),
             }
+        });
+    }
+
+    fn open_path(&self, path: &str) {
+        let (path, on_error) = (path.to_owned(), self.on_error.clone());
+        std::thread::spawn(move || match std::process::Command::new("/usr/bin/open").arg(&path).status() {
+            Ok(status) if status.success() => {}
+            Ok(_) => on_error(format!("couldn't open {path}")),
+            Err(e) => on_error(format!("open {path}: {e}")),
         });
     }
 }

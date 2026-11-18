@@ -2,7 +2,8 @@ import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AgentRuntime, AgentSpec, Rule, ToolDef } from "@aoa-dev/sdk";
 import { codingRules, codingTools, outsideWorktree } from "@aoa-dev/sdk/tools/coding";
-import { canVerify, type CheckItem, type VerificationReceipt } from "../domain/task.ts";
+import { canVerify, type RecordedCheck, type VerificationReceipt } from "../domain/task.ts";
+import { collectArtifacts } from "./artifacts.ts";
 import {
   addDetachedWorktree,
   addWorktree,
@@ -141,11 +142,20 @@ export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): Agen
   });
 }
 
-async function runCheck(name: string, cmd: string, cwd: string, signal: AbortSignal): Promise<CheckItem> {
+async function runCheck(
+  ctx: Ctx,
+  at: { taskId: string; commit: string; workdir: string },
+  check: { name: string; cmd: string; artifacts?: string[] | undefined },
+  signal: AbortSignal,
+): Promise<RecordedCheck> {
   const started = performance.now();
-  const r = await sh(["sh", "-c", cmd], cwd, signal);
+  const r = await sh(["sh", "-c", check.cmd], at.workdir, signal);
   const output = `${r.out}${r.err}`.trim().split("\n").slice(-12).join("\n");
-  return { name, passed: r.code === 0, summary: output || `exit ${r.code}`, durationMs: Math.round(performance.now() - started) };
+  const item: RecordedCheck = { name: check.name, passed: r.code === 0, summary: output || `exit ${r.code}`, durationMs: Math.round(performance.now() - started) };
+  if (!check.artifacts?.length) return item;
+  const { artifacts, problem } = collectArtifacts({ home: ctx.config.home, ...at, check: check.name }, check.artifacts);
+  if (problem) return { ...item, passed: false, summary: `${problem}\n${item.summary}`.trim() };
+  return { ...item, artifacts };
 }
 
 /** The verifier: reads the candidate, runs the repo's checks, and issues the receipt (spec §2). */
@@ -166,9 +176,9 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       await checkout(c.workdir, commit);
       const cleanMerge = await mergesCleanly(repo.path, repo.base, commit);
       ctx.kv.set(mergeKey(task.id, commit), cleanMerge);
-      const results: CheckItem[] = [];
+      const results: RecordedCheck[] = [];
       for (const check of repo.checks) {
-        const item = await runCheck(check.name, check.cmd, c.workdir, c.signal);
+        const item = await runCheck(ctx, { taskId: task.id, commit, workdir: c.workdir }, check, c.signal);
         ctx.ledger.recordCheck(task.id, commit, item);
         results.push(item);
       }
@@ -180,20 +190,31 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
     name: "check_command",
     description:
       "Run one more check of your own in the candidate's worktree and record it for the receipt, e.g. that a new test " +
-      "fails without the fix (expect: fail). The user may be asked to approve the command.",
+      "fails without the fix (expect: fail), or a screenshot of the change (list the image files it writes in artifacts, " +
+      "relative to the worktree; they go on the receipt). The user may be asked to approve the command.",
     schema: obj(
-      { name: { type: "string" }, cmd: { type: "string" }, expect: { type: "string", enum: ["pass", "fail"] } },
+      {
+        name: { type: "string" },
+        cmd: { type: "string" },
+        expect: { type: "string", enum: ["pass", "fail"] },
+        artifacts: { type: "array", items: { type: "string" }, description: "Files the command writes, relative to the worktree." },
+      },
       ["name", "cmd"],
     ),
     risk: "medium",
     async execute(raw, c) {
-      const a = raw as { name: string; cmd: string; expect?: "pass" | "fail" };
+      const a = raw as { name: string; cmd: string; expect?: "pass" | "fail"; artifacts?: string[] };
       const { task } = requireTask(ctx, VERIFIER_INBOX, c.sessionId);
       const commit = ctx.kv.get<string>(candidateKey(task.id));
       if (!commit || !c.workdir) throw new Error("Nothing to verify.");
-      const item = await runCheck(a.name, a.cmd, c.workdir, c.signal);
       const want = a.expect ?? "pass";
-      const result = { ...item, passed: want === "pass" ? item.passed : !item.passed };
+      const ran = await runCheck(ctx, { taskId: task.id, commit, workdir: c.workdir }, { name: a.name, cmd: a.cmd }, c.signal);
+      let result: RecordedCheck = { ...ran, passed: want === "pass" ? ran.passed : !ran.passed };
+      // Artifacts after the expectation: a missing screenshot fails the check either way.
+      if (a.artifacts?.length) {
+        const { artifacts, problem } = collectArtifacts({ home: ctx.config.home, taskId: task.id, commit, check: a.name, workdir: c.workdir }, a.artifacts);
+        result = problem ? { ...result, passed: false, summary: `${problem}\n${result.summary}`.trim() } : { ...result, artifacts };
+      }
       ctx.ledger.recordCheck(task.id, commit, result);
       // Back to the candidate, whatever the command did to the worktree.
       await sh(["git", "checkout", "--quiet", "--force", "--detach", commit], c.workdir);
@@ -205,33 +226,36 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
     name: "issue_receipt",
     description:
       "Issue the verification receipt for the candidate commit. 'verified' is only accepted when every recorded check " +
-      "passed and it merges cleanly; otherwise 'rejected' sends it back to the coder with your summary of what to fix.",
+      "passed and it merges cleanly; otherwise 'rejected' sends it back to the coder with your summary of what to fix. " +
+      "Screenshots and other files come from the checks' artifacts; they are attached for you.",
     schema: obj(
       {
         verdict: { type: "string", enum: ["verified", "rejected"] },
         summary: { type: "string", description: "One or two sentences for the user (verified) or the coder (rejected)." },
-        artifacts: { type: "array", items: obj({ label: { type: "string" }, path: { type: "string" } }, ["label", "path"]) },
       },
       ["verdict", "summary"],
     ),
     risk: "low",
     idempotent: true,
     async execute(raw, c) {
-      const a = raw as { verdict: "verified" | "rejected"; summary: string; artifacts?: { label: string; path: string }[] };
+      const a = raw as { verdict: "verified" | "rejected"; summary: string };
       const { task } = requireTask(ctx, VERIFIER_INBOX, c.sessionId);
       const commit = ctx.kv.get<string>(candidateKey(task.id));
       if (!commit) throw new Error("Nothing to verify.");
       if (task.status !== "verifying") return { stale: true, note: `Task is ${task.status}; this verification is no longer wanted.` };
       const cleanMerge = ctx.kv.get<boolean>(mergeKey(task.id, commit));
       if (cleanMerge === null) throw new Error("Call run_checks first.");
-      const checks = ctx.ledger.checks(task.id, commit);
+      const recorded = ctx.ledger.checks(task.id, commit);
+      const checks = recorded.map(({ artifacts: _, ...item }) => item);
       if (a.verdict === "verified" && !canVerify(cleanMerge, checks)) {
         const failed = checks.filter((x) => !x.passed).map((x) => x.name);
         throw new Error(
           `Cannot verify: ${!cleanMerge ? "it does not merge cleanly" : checks.length === 0 ? "no checks ran" : `failed: ${failed.join(", ")}`}. Issue 'rejected'.`,
         );
       }
-      const receipt: VerificationReceipt = { commit, cleanMerge, checks, artifacts: a.artifacts ?? [], verdict: a.verdict, summary: a.summary };
+      // Only what the checks produced: a path the model names could be any file on the machine.
+      const artifacts = recorded.flatMap((x) => x.artifacts ?? []);
+      const receipt: VerificationReceipt = { commit, cleanMerge, checks, artifacts, verdict: a.verdict, summary: a.summary };
       const trusted = !sessionTainted(ctx.verifier, c.sessionId) && task.trusted;
       if (a.verdict === "verified") {
         ctx.ledger.update(task.id, { status: "ready_to_merge", receipt });

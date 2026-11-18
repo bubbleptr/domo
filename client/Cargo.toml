@@ -10,7 +10,8 @@ name = "domo"
 path = "src/main.rs"
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "307b2cd72bbd38ea778b7e8596e21dc90b064d84" }
+# `tooling`: --snap, --tree and scenes in release builds too (the acceptance snapshot runs --release).
+rune = { git = "https://github.com/anomalyco/rune", rev = "307b2cd72bbd38ea778b7e8596e21dc90b064d84", features = ["tooling"] }
 rune-mac = { git = "https://github.com/anomalyco/rune", rev = "307b2cd72bbd38ea778b7e8596e21dc90b064d84" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

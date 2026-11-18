@@ -3,12 +3,17 @@ export type Origin = { channel: string; replyTo?: string };
 
 export type CheckItem = { name: string; passed: boolean; summary: string; durationMs: number };
 
+export type Artifact = { label: string; path: string };
+
+/** A check as the ledger keeps it: with the files it produced, copied out of the worktree. */
+export type RecordedCheck = CheckItem & { artifacts?: Artifact[] };
+
 /** What the verifier hands back instead of a diff (spec §3, item 2). */
 export type VerificationReceipt = {
   commit: string;
   cleanMerge: boolean;
   checks: CheckItem[];
-  artifacts: { label: string; path: string }[];
+  artifacts: Artifact[];
   verdict: "verified" | "rejected";
   summary: string;
 };
