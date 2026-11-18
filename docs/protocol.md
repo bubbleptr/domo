@@ -7,7 +7,8 @@
 | `GET /state` | | `StateSnapshot`；`feed` 是最新的 200 条 |
 | `GET /feed?before=<seq>&limit=<n>` | | `FeedPage`：`seq < before` 的最近 `limit` 条，旧的在前；不带 `before` 是最新的。`limit` 默认 50，超过 200 按 200；参数不是正整数是 `400` |
 | `GET /events?focused=1` | | SSE，每帧 `data: <ServerEvent JSON>`；`: keepalive` 注释帧每 8 秒一次 |
-| `POST /send` | `{ text }` | `202 { ok: true }` |
+| `POST /uploads?name=<文件名>` | 文件原始字节 | `201 Attachment`；存进 `~/.domo/uploads/<id>/<name>`，名字只留最后一段、去掉控制字符。超过 20 MB 是 `413`，空文件或没给 `name` 是 `400` |
+| `POST /send` | `{ text, attachments? }` | `202 { ok: true }`；`attachments` 是 `/uploads` 返回的 `id`，不认识的 id 是 `400`；带了附件时 `text` 可以为空 |
 | `POST /answer` | `{ callId, verdict: "approve" \| "deny", text? }` | `200`；已经答过是 `409` |
 | `POST /tasks/:id/act` | `{ action: "merge" \| "discard" \| "rework", note? }` | `200` 和结果；做不了（没有通过的回执、主仓有未提交改动、分支已经动过）是 `409 { error }`。`discard` 对任何未结束的任务都行，会中断正在跑的 coder / verifier run，不再重跑；分支保留，worktree 里没提交的改动丢掉 |
 
@@ -15,7 +16,7 @@
 | `PUT /settings` | `EditableConfig` | `200 { ok: true, restartRequired: boolean }`；校验不过是 `400 { errors: { path, message }[] }`，文件不动 |
 | `PUT /settings/keys` | `{ name, value }` | `200 { ok: true, restartRequired: boolean }`；`value` 为空串时删除这个 key |
 
-错误统一是 `{ error: string }`：`400` 请求不对，`404` 没有这个端点，`409` 状态不允许。
+错误统一是 `{ error: string }`：`400` 请求不对，`404` 没有这个端点，`409` 状态不允许，`413` 文件太大。
 
 ## 设置
 
@@ -58,7 +59,10 @@ type FeedItem = {
   data: ApprovalCard | ReceiptCard | null;
   origin: { channel: string; replyTo?: string } | null;
   resolved: boolean;        // 卡片已处理（答复、合入、丢弃或被新指令作废）
+  attachments?: Attachment[]; // 用户消息带的文件；没有就不出现
 };
+
+type Attachment = { id: string; name: string; mime: string; size: number; path: string };  // path 在 domod 所在机器上
 
 type ApprovalCard = {
   callId: string; agent: string;
@@ -103,6 +107,7 @@ type ServerEvent =
 
 - 启动先 `GET /state`，再连 `/events`；断线重连后再拉一次 `/state`，按 `seq` 合并。
 - 往上翻到最旧的几条时用 `GET /feed?before=<最旧的 seq>` 拉前一页，按 `seq` 合并，屏幕上的内容不跳；`more: false` 后不再拉。
+- 粘贴的图片、粘贴或拖进窗口的文件先 `POST /uploads`，发送时把 id 放进 `/send` 的 `attachments`；上传还没完成时不发。用户消息上图片显示缩略图（点开看原图），其他文件显示名字和大小（点了在 Finder 里显示）。
 - 消息正文是 Markdown：代码块等宽显示、带复制按钮，不按语言着色（包括 diff）；链接只打开 `http`/`https`/`mailto`，本机绝对路径在 Finder 里显示出来，不打开；其他链接点了没反应。用户自己的消息按原样显示。
 - 窗口聚焦时用 `?focused=1` 连接：此时 domod 不发系统通知。焦点变化时重连。
 - `typing` 增量在下一条 `kind: "domo"` 的 `feed` 到达时清空。

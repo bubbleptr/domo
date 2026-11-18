@@ -29,3 +29,19 @@ test("without a seq a page is the newest items", () => {
   expect(feed.page(null, 2).more).toBe(true);
   expect(feedOf(0).page(null, 2)).toEqual({ feed: [], more: false });
 });
+
+test("a user's attachments are kept on their item, and items without any carry no field", () => {
+  const db = new Database(":memory:");
+  // The table as it was before attachments.
+  db.run(`CREATE TABLE domo_feed (seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, at INTEGER NOT NULL,
+    kind TEXT NOT NULL, body TEXT NOT NULL, data TEXT, origin TEXT, resolved INTEGER NOT NULL DEFAULT 0)`);
+  db.run("INSERT INTO domo_feed (key, at, kind, body) VALUES ('old', 0, 'user', 'from before')");
+  migrate(db);
+  migrate(db);
+  const feed = new Feed(db, () => 0);
+  const shot = { id: "0123456789abcdef", name: "shot.png", mime: "image/png", size: 3, path: "/u/0123456789abcdef/shot.png" };
+  feed.add("new", "user", "", { attachments: [shot] });
+  const [old, fresh] = feed.page(null, 10).feed;
+  expect(old).not.toHaveProperty("attachments");
+  expect(fresh!.attachments).toEqual([shot]);
+});

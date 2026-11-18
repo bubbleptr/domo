@@ -1,0 +1,64 @@
+import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { RunInput } from "@aoa-dev/sdk";
+import { cleanup, implement, sh, world } from "./support.ts";
+
+afterEach(cleanup);
+
+const SHOT = readFileSync(join(import.meta.dir, "..", "..", "client", "fixtures", "shot.png"));
+
+type Sent = { id: string; name: string; mime: string; size: number };
+const attached = (i: RunInput): Sent[] => (i.events[0]!.payload as { attachments: Sent[] }).attachments;
+const forwarded = (i: RunInput): { path: string }[] => (i.events[0]!.payload as { attachments: { path: string }[] }).attachments;
+
+test("a screenshot sent with a message reaches domo as an image and its coder as a file in the worktree", async () => {
+  const w = await world({
+    domo: [
+      {
+        calls: [
+          { tool: "read_attachment", callId: "r", args: (i) => ({ id: attached(i)[0]!.id }) },
+          { tool: "read_attachment", callId: "bad", args: { id: "../../config.json" } },
+          {
+            tool: "dispatch_task",
+            callId: "d",
+            args: (i) => ({ repo: "app", title: "Fix the layout", instruction: "Match the screenshot.", attachments: [attached(i)[0]!.id] }),
+          },
+        ],
+      },
+    ],
+    coders: [[{ calls: [{ tool: "read", callId: "see", args: (i) => ({ path: forwarded(i)[0]!.path }) }, ...implement().calls!] }]],
+  });
+  const shot = w.d.upload("shot.png", SHOT);
+  w.d.send("the sidebar overlaps the stream, see the screenshot", { channel: "desktop" }, true, [shot]);
+  await w.settle();
+
+  const front = w.runtimes.domo.runs[0]!;
+  expect(attached(front.input)).toEqual([{ id: shot.id, name: "shot.png", mime: "image/png", size: SHOT.length }]);
+  expect(JSON.stringify(front.input.events[0]!.payload)).not.toContain(w.config.home);
+  const [seen, refused, dispatched] = front.results;
+  expect(seen!.status).toBe("ok");
+  const content = (seen as { output: { content: { type: string; mimeType?: string }[] } }).output.content;
+  expect(content.some((c) => c.type === "image" && c.mimeType === "image/png")).toBe(true);
+  expect(refused!.status).toBe("error");
+  expect(dispatched!.status).toBe("ok");
+
+  // The coder reads its own copy, inside the worktree; the copy is never committed and leaves the tree clean to submit.
+  const kitchen = w.runtimes.coders.flatMap((c) => c.runs)[0]!;
+  expect(forwarded(kitchen.input)[0]!.path).toBe(`.domo-attachments/${shot.id}/shot.png`);
+  expect(kitchen.results.map((r) => r.status)).toEqual(["ok", "ok", "ok", "ok"]);
+  const task = w.d.ctx.ledger.list()[0]!;
+  expect(task.status).not.toBe("active");
+  const files = await sh(["git", "show", "--name-only", "--format=", task.branch], w.config.repos.app!.path);
+  expect(files).toBe("feature.txt");
+});
+
+test("dispatching with an id that isn't an upload fails the call", async () => {
+  const w = await world({
+    domo: [{ calls: [{ tool: "dispatch_task", callId: "d", args: { repo: "app", title: "t", instruction: "i", attachments: ["0123456789abcdef"] } }] }],
+  });
+  w.d.send("go");
+  await w.settle();
+  expect(w.runtimes.domo.runs[0]!.results[0]!.status).toBe("error");
+  expect(w.d.ctx.ledger.list()).toEqual([]);
+});

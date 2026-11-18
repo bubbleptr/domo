@@ -26,9 +26,9 @@ fn a9_the_fixture_renders_its_cards_and_their_buttons_reach_domod() {
     for (key, name) in [
         ("approve:b1", "Approve"),
         ("deny:b1", "Deny"),
-        ("merge:task:c57a3762", "Merge"),
-        ("rework:task:c57a3762", "Send back…"),
-        ("discard:task:c57a3762", "Discard"),
+        ("merge:task:8a95699b", "Merge"),
+        ("rework:task:8a95699b", "Send back…"),
+        ("discard:task:8a95699b", "Discard"),
         ("composer", "Message domo"),
         ("send", "Send"),
     ] {
@@ -49,12 +49,12 @@ fn a9_the_fixture_renders_its_cards_and_their_buttons_reach_domod() {
     assert!(std::fs::metadata(&png).unwrap().len() > 0);
 
     click(&mut rt, "approve:b1");
-    click(&mut rt, "merge:task:c57a3762");
+    click(&mut rt, "merge:task:8a95699b");
     assert_eq!(
         api.wire(),
         [
             ("/answer".to_owned(), serde_json::json!({ "callId": "b1", "verdict": "approve" })),
-            ("/tasks/task:c57a3762/act".to_owned(), serde_json::json!({ "action": "merge" })),
+            ("/tasks/task:8a95699b/act".to_owned(), serde_json::json!({ "action": "merge" })),
         ]
     );
 }
@@ -62,15 +62,15 @@ fn a9_the_fixture_renders_its_cards_and_their_buttons_reach_domod() {
 #[test]
 fn send_back_opens_a_note_that_goes_out_with_rework() {
     let (mut rt, api) = fixture_runtime();
-    click(&mut rt, "rework:task:c57a3762");
-    assert!(rt.find("merge:task:c57a3762").is_none(), "the note replaces the decision buttons");
-    rt.state.notes.get_mut("task:c57a3762").expect("a note field").replace_text("cover the empty case");
-    click(&mut rt, "send-back:task:c57a3762");
+    click(&mut rt, "rework:task:8a95699b");
+    assert!(rt.find("merge:task:8a95699b").is_none(), "the note replaces the decision buttons");
+    rt.state.notes.get_mut("task:8a95699b").expect("a note field").replace_text("cover the empty case");
+    click(&mut rt, "send-back:task:8a95699b");
     assert_eq!(
         *api.posts.lock().unwrap(),
-        [Request::Act { task_id: "task:c57a3762".into(), action: Action::Rework, note: Some("cover the empty case".into()) }]
+        [Request::Act { task_id: "task:8a95699b".into(), action: Action::Rework, note: Some("cover the empty case".into()) }]
     );
-    assert!(rt.find("merge:task:c57a3762").is_some(), "until domod resolves the card, its buttons come back");
+    assert!(rt.find("merge:task:8a95699b").is_some(), "until domod resolves the card, its buttons come back");
 }
 
 #[test]
@@ -81,7 +81,7 @@ fn enter_in_the_composer_sends_its_text_once_and_clears_it() {
     assert!(api.wire().is_empty(), "an empty composer sends nothing");
     press(&mut rt, Key::Text("also bump the version".into()));
     press(&mut rt, Key::Enter);
-    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "also bump the version".into() }]);
+    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "also bump the version".into(), attachments: vec![] }]);
     assert_eq!(rt.state.composer.text, "");
 
     press(&mut rt, Key::Text("and the changelog".into()));
@@ -93,15 +93,15 @@ fn enter_in_the_composer_sends_its_text_once_and_clears_it() {
 fn a_receipt_screenshot_shows_inline_and_opens_its_file() {
     let (mut rt, api) = runtime_with(domo::with_artifacts);
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-    let shot = rt.presented("artifact:task:c57a3762:0").expect("the screenshot is drawn").0;
+    let shot = rt.presented("artifact:task:8a95699b:0").expect("the screenshot is drawn").0;
     let (w, h) = (shot[2], shot[3]);
     assert!(h > 100.0 && h <= 220.0, "a thumbnail, at most 220 pt tall: {w}x{h}");
     assert!((w / h - 800.0 / 520.0).abs() < 0.02, "the image keeps its shape: {w}x{h}");
     let texts: Vec<String> = rt.elements().iter().filter_map(|e| e.text.clone()).collect();
     assert!(texts.iter().any(|t| t == "image unavailable"), "a missing file says so instead of breaking the card");
 
-    click(&mut rt, "artifact:task:c57a3762:0");
-    click(&mut rt, "artifact:task:c57a3762:2");
+    click(&mut rt, "artifact:task:8a95699b:0");
+    click(&mut rt, "artifact:task:8a95699b:2");
     assert_eq!(
         *api.opened.lock().unwrap(),
         [fixtures.join("shot.png").display().to_string(), fixtures.join("checks.log").display().to_string()]
@@ -115,7 +115,7 @@ fn show_receipt_on_a_task_brings_its_card_into_view_in_chat() {
         domo::busy(s);
         s.page = domo::ui::Page::Tasks;
     });
-    click(&mut rt, "receipt:task:c57a3762");
+    click(&mut rt, "receipt:task:8a95699b");
     common::settle(&mut rt);
     assert_eq!(rt.state.page, domo::ui::Page::Chat);
     let (rect, _) = rt.presented("item:2").expect("the receipt card is drawn");
@@ -136,7 +136,7 @@ fn the_tasks_page_shows_each_open_task_s_pulse_and_stops_it_in_one_click() {
     let elements = rt.elements();
     let label = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.label.clone());
     assert_eq!(label("stop:task:9b1c04aa").as_deref(), Some("Stop"));
-    assert_eq!(label("stop:task:c57a3762").as_deref(), Some("Discard"), "a task between runs is discarded, not stopped");
+    assert_eq!(label("stop:task:8a95699b").as_deref(), Some("Discard"), "a task between runs is discarded, not stopped");
 
     let (w, h, px) = render(&mut rt);
     write_png(&std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("a9-tasks-live.png"), w, h, &px).unwrap();

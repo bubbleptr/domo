@@ -19,6 +19,38 @@ pub type Reply = Box<dyn FnOnce(&mut Ui, Answer, &mut Tx) + Send>;
 /// Hands a change to the UI thread (`AppHandle::update` in the window).
 pub type Update = Arc<dyn Fn(Box<dyn FnOnce(&mut Ui, &mut Tx) + Send>) + Send + Sync>;
 
+/// The largest file domod takes (`POST /uploads`); a bigger one isn't sent.
+pub const MAX_UPLOAD_BYTES: u64 = 20 * 1024 * 1024;
+
+/// A file to attach: pasted bytes, or a file dropped from Finder (read off the UI thread).
+pub enum Upload {
+    Bytes { name: String, bytes: Vec<u8> },
+    File(PathBuf),
+}
+
+impl Upload {
+    pub fn name(&self) -> String {
+        match self {
+            Upload::Bytes { name, .. } => name.clone(),
+            Upload::File(path) => path.file_name().map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned()),
+        }
+    }
+
+    fn bytes(self) -> Result<Vec<u8>, String> {
+        let bytes = match self {
+            Upload::Bytes { bytes, .. } => bytes,
+            Upload::File(path) => {
+                let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+                if size > MAX_UPLOAD_BYTES {
+                    return Err(format!("files are limited to {} MB", MAX_UPLOAD_BYTES / 1024 / 1024));
+                }
+                std::fs::read(&path).map_err(|e| e.to_string())?
+            }
+        };
+        Ok(bytes)
+    }
+}
+
 pub trait Api: Send + Sync {
     /// Fire and forget: a failure comes back through whatever the implementation reports errors to.
     fn post(&self, req: Request);
@@ -28,6 +60,9 @@ pub trait Api: Send + Sync {
 
     /// Shows a local file in Finder without opening it (a link in a message).
     fn reveal_path(&self, path: &str);
+
+    /// Sends a file to `POST /uploads`; `reply` runs on the UI thread with domod's answer.
+    fn upload(&self, file: Upload, reply: Reply);
 
     /// A request whose answer matters (the settings endpoints): `reply` runs on the UI thread with it.
     fn call(&self, method: &'static str, path: &str, body: Option<Value>, reply: Reply);
@@ -40,6 +75,7 @@ impl Api for NoApi {
     fn post(&self, _: Request) {}
     fn open_path(&self, _: &str) {}
     fn reveal_path(&self, _: &str) {}
+    fn upload(&self, _: Upload, _: Reply) {}
     fn call(&self, _: &'static str, _: &str, _: Option<Value>, _: Reply) {}
 }
 
@@ -98,6 +134,18 @@ impl Api for SocketApi {
                 Ok(_) => on_error(format!("couldn't reveal {path}")),
                 Err(e) => on_error(format!("open -R {path}: {e}")),
             }
+        });
+    }
+
+    fn upload(&self, file: Upload, reply: Reply) {
+        let (sock, update) = (self.sock.clone(), self.update.clone());
+        std::thread::spawn(move || {
+            let path = format!("/uploads?name={}", http::query_escape(&file.name()));
+            let answer = file.bytes().and_then(|bytes| {
+                let (status, body) = http::request_bytes(&sock, "POST", &path, "application/octet-stream", &bytes).map_err(|e| e.to_string())?;
+                Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null)))
+            });
+            update(Box::new(move |ui, tx| reply(ui, answer, tx)));
         });
     }
 

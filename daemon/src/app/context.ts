@@ -3,6 +3,7 @@ import type { SqliteStore } from "@aoa-dev/store-sqlite";
 import type { DomoConfig } from "../config.ts";
 import type { Origin, TaskRecord } from "../domain/task.ts";
 import type { Feed } from "../infra/feed.ts";
+import type { Uploads } from "../infra/uploads.ts";
 import type { Kv, TaskLedger } from "../infra/tables.ts";
 import type { RouterChannel } from "../channels/router.ts";
 
@@ -15,6 +16,7 @@ export type Ctx = {
   ledger: TaskLedger;
   kv: Kv;
   feed: Feed;
+  uploads: Uploads;
   router: RouterChannel;
   memory: Memory;
   log: (line: string) => void;

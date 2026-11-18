@@ -1,5 +1,6 @@
 import type { NewEvent } from "@aoa-dev/sdk";
 import type { Origin } from "../domain/task.ts";
+import type { Attachment } from "../protocol.ts";
 import { LAST_ORIGIN } from "../channels/router.ts";
 import type { Ctx } from "./context.ts";
 
@@ -35,14 +36,18 @@ export class Canvas {
     this.ctx.domo.append({ ...e, payload, thread: this.current() });
   }
 
-  /** A message from the user, from wherever they wrote it. */
-  user(text: string, origin: Origin, o: { trusted?: boolean; key?: string } = {}): void {
+  /** A message from the user, from wherever they wrote it, with any files they attached. */
+  user(text: string, origin: Origin, o: { trusted?: boolean; key?: string; attachments?: Attachment[] } = {}): void {
     const { kv, feed, clock } = this.ctx;
     const key = o.key ?? crypto.randomUUID();
+    const attachments = o.attachments ?? [];
     kv.set(LAST_ORIGIN, origin);
     kv.set(LAST_ACTIVITY, clock.now());
-    feed.add(`in:${key}`, "user", text, { origin });
-    this.append({ source: "user_message", dedupeKey: key, payload: { type: "user", text, origin }, trusted: o.trusted ?? true });
+    feed.add(`in:${key}`, "user", text, { origin, attachments });
+    // domo sees each file by id (read_attachment opens it); where it lives on disk is no concern of the model's.
+    const files = attachments.map(({ id, name, mime, size }) => ({ id, name, mime, size }));
+    const payload = { type: "user", text, origin, ...(files.length ? { attachments: files } : {}) };
+    this.append({ source: "user_message", dedupeKey: key, payload, trusted: o.trusted ?? true });
   }
 
   /** Rolls over if the epoch is due and idle (nothing waiting or running in it). True if it rolled. */

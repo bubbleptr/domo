@@ -9,7 +9,16 @@
       "origin": {
         "channel": "desktop"
       },
-      "resolved": false
+      "resolved": false,
+      "attachments": [
+        {
+          "id": "6a242d30037c8448",
+          "name": "build.log",
+          "mime": "text/plain",
+          "size": 23,
+          "path": "/var/folders/qn/m_pn284d0h79sj80nyt07sgm0000gn/T/domo-test-XZI2kw/domo/uploads/6a242d30037c8448/build.log"
+        }
+      ]
     },
     {
       "seq": 2,
@@ -17,19 +26,19 @@
       "kind": "receipt",
       "body": "Add feature file: feature.txt exists",
       "data": {
-        "taskId": "task:c57a3762",
+        "taskId": "task:8a95699b",
         "title": "Add feature file",
         "repo": "app",
-        "branch": "domo/c57a3762",
+        "branch": "domo/8a95699b",
         "receipt": {
-          "commit": "2349f56f25957d71cf41aaff5b437cf94bb59faf",
+          "commit": "f05a6d1210e96ac5958cf468d97eb30a652e4cdd",
           "cleanMerge": true,
           "checks": [
             {
               "name": "has feature",
               "passed": true,
               "summary": "exit 0",
-              "durationMs": 2
+              "durationMs": 3
             }
           ],
           "artifacts": [],
@@ -66,7 +75,7 @@
         "args": {
           "command": "rm -rf build"
         },
-        "taskId": "task:f20c258b",
+        "taskId": "task:8863b5f6",
         "title": "Clean build",
         "repo": "app"
       },
@@ -89,20 +98,37 @@
   ],
   "tasks": [
     {
-      "id": "task:c57a3762",
+      "id": "task:8863b5f6",
+      "repo": "app",
+      "title": "Clean build",
+      "status": "awaiting_user",
+      "branch": "domo/8863b5f6",
+      "receipt": null,
+      "createdAt": 1794992400000,
+      "updatedAt": 1794992400000,
+      "pulse": {
+        "runs": 1,
+        "commits": 0,
+        "runStartedAt": null,
+        "doing": null,
+        "lastError": null
+      }
+    },
+    {
+      "id": "task:8a95699b",
       "repo": "app",
       "title": "Add feature file",
       "status": "ready_to_merge",
-      "branch": "domo/c57a3762",
+      "branch": "domo/8a95699b",
       "receipt": {
-        "commit": "2349f56f25957d71cf41aaff5b437cf94bb59faf",
+        "commit": "f05a6d1210e96ac5958cf468d97eb30a652e4cdd",
         "cleanMerge": true,
         "checks": [
           {
             "name": "has feature",
             "passed": true,
             "summary": "exit 0",
-            "durationMs": 2
+            "durationMs": 3
           }
         ],
         "artifacts": [],
@@ -114,23 +140,6 @@
       "pulse": {
         "runs": 2,
         "commits": 1,
-        "runStartedAt": null,
-        "doing": null,
-        "lastError": null
-      }
-    },
-    {
-      "id": "task:f20c258b",
-      "repo": "app",
-      "title": "Clean build",
-      "status": "awaiting_user",
-      "branch": "domo/f20c258b",
-      "receipt": null,
-      "createdAt": 1794992400000,
-      "updatedAt": 1794992400000,
-      "pulse": {
-        "runs": 1,
-        "commits": 0,
         "runStartedAt": null,
         "doing": null,
         "lastError": null

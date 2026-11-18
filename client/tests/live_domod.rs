@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use domo::http::{SseSplitter, open_events, request};
-use domo::protocol::{FeedKind, FeedPage, ServerEvent, StateSnapshot};
+use domo::protocol::{Attachment, FeedKind, FeedPage, Request, ServerEvent, StateSnapshot};
 
 #[test]
 fn every_server_event_from_a_real_domod_decodes_and_requests_round_trip() {
@@ -60,6 +60,17 @@ fn every_server_event_from_a_real_domod_decodes_and_requests_round_trip() {
             assert_eq!(status, 200);
             let older: FeedPage = serde_json::from_slice(&body).unwrap();
             assert!(!older.more && older.feed.iter().all(|i| i.seq < before));
+
+            // A file goes up on its own, then with a message by id, and comes back on that message.
+            let (status, body) = domo::http::request_bytes(&sock, "POST", "/uploads?name=shot%201.png", "application/octet-stream", b"\x89PNG").unwrap();
+            assert_eq!(status, 201);
+            let shot: Attachment = serde_json::from_slice(&body).unwrap();
+            assert_eq!((shot.name.as_str(), shot.size), ("shot 1.png", 4));
+            let send = Request::Send { text: String::new(), attachments: vec![shot.id.clone()] };
+            let (status, _) = request(&sock, "POST", &send.path(), Some(send.body().to_string().as_bytes())).unwrap();
+            assert_eq!(status, 202);
+            let state: StateSnapshot = serde_json::from_slice(&request(&sock, "GET", "/state", None).unwrap().1).unwrap();
+            assert!(state.feed.iter().any(|i| i.attachments == [shot.clone()]));
             return;
         }
     }

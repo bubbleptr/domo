@@ -16,6 +16,8 @@ export function setupDomod(home: string, reason: string, keysAtStart: ReadonlySe
     subscribe: () => () => {},
     desktop: { attach: () => () => {} },
     send: refuse,
+    upload: refuse,
+    attachment: () => null,
     answer: async () => refuse(),
     act: async () => refuse(),
     settings: {

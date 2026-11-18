@@ -37,6 +37,23 @@ pub struct FeedItem {
     pub origin: Option<Origin>,
     #[serde(default)]
     pub resolved: bool,
+    /// Files on a user's message.
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
+}
+
+/// A file attached to a message, kept by domod; `path` is on domod's machine.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Attachment {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub path: String,
 }
 
 impl FeedItem {
@@ -233,7 +250,8 @@ pub enum Action {
 /// A POST the window makes. `path` and `body` are what goes on the wire.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
-    Send { text: String },
+    /// `attachments`: upload ids.
+    Send { text: String, attachments: Vec<String> },
     Answer { call_id: String, verdict: Verdict, text: Option<String> },
     Act { task_id: String, action: Action, note: Option<String> },
 }
@@ -249,7 +267,8 @@ impl Request {
 
     pub fn body(&self) -> Value {
         let mut body = match self {
-            Request::Send { text } => serde_json::json!({ "text": text }),
+            Request::Send { text, attachments } if attachments.is_empty() => serde_json::json!({ "text": text }),
+            Request::Send { text, attachments } => serde_json::json!({ "text": text, "attachments": attachments }),
             Request::Answer { call_id, verdict, text } => {
                 let mut b = serde_json::json!({ "callId": call_id, "verdict": verdict });
                 if let Some(text) = text { b["text"] = text.as_str().into(); }
@@ -394,6 +413,8 @@ mod tests {
         let receipt = s.feed.iter().find_map(FeedItem::receipt).expect("a receipt card");
         assert!(receipt.receipt.checks.iter().all(|c| c.passed));
         assert_eq!(s.tasks.iter().filter(|t| t.status == TaskStatus::AwaitingUser).count(), 1);
+        let user = s.feed.iter().find(|i| i.kind == FeedKind::User).expect("the user's message");
+        assert_eq!(user.attachments.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["build.log"]);
     }
 
     #[test]

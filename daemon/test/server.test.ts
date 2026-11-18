@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { serve } from "../src/transport/server.ts";
-import type { ApprovalCard, FeedPage, ServerEvent, StateSnapshot } from "../src/protocol.ts";
+import { MAX_UPLOAD_BYTES } from "../src/infra/uploads.ts";
+import type { ApprovalCard, Attachment, FeedPage, ServerEvent, StateSnapshot } from "../src/protocol.ts";
 import { cleanup, implement, verifyScript, world } from "./support.ts";
 
 afterEach(cleanup);
@@ -108,6 +109,32 @@ test("GET /feed pages back through history, its limit capped and its parameters 
   }
 });
 
+test("POST /uploads keeps a file under its own id and /send attaches it by that id alone", async () => {
+  const { w, server, call, post } = await served();
+  try {
+    const upload = (name: string, body: BodyInit) => call(`/uploads?name=${encodeURIComponent(name)}`, { method: "POST", body });
+    const res = await upload("../../shot.png", new Uint8Array([137, 80, 78, 71]));
+    expect(res.status).toBe(201);
+    const shot = (await res.json()) as Attachment;
+    expect(shot).toMatchObject({ name: "shot.png", mime: "image/png", size: 4 });
+    expect(shot.path).toBe(join(w.config.home, "uploads", shot.id, "shot.png"));
+
+    expect((await upload("big.bin", new Uint8Array(MAX_UPLOAD_BYTES + 1))).status).toBe(413);
+    expect((await upload("empty.txt", new Uint8Array())).status).toBe(400);
+    expect((await call("/uploads", { method: "POST", body: "x" })).status).toBe(400);
+
+    expect((await post("/send", { text: "", attachments: [shot.id] })).status).toBe(202);
+    expect((await post("/send", { text: "see", attachments: ["0123456789abcdef"] })).status).toBe(400);
+    expect((await post("/send", { text: "see", attachments: [shot.path] })).status).toBe(400);
+    expect((await post("/send", { text: "" })).status).toBe(400);
+    const sent = w.d.state().feed.filter((i) => i.kind === "user");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.attachments).toEqual([shot]);
+  } finally {
+    server.stop(true);
+  }
+});
+
 /** Same keys at every level, so a fixture cannot drift from what domod sends. */
 function shape(v: unknown): unknown {
   if (Array.isArray(v)) return v.length ? shape(v[0]) : [];
@@ -118,7 +145,8 @@ function shape(v: unknown): unknown {
 test("the client fixtures have the shape domod sends (UPDATE_FIXTURES=1 rewrites them)", async () => {
   const { w, server } = await served();
   try {
-    w.d.send("add a feature file and clean the build");
+    const log = w.d.upload("build.log", new TextEncoder().encode("error: build/ is stale\n"));
+    w.d.send("add a feature file and clean the build", { channel: "desktop" }, true, [log]);
     await w.settle();
     const state = w.d.state();
     const path = join(FIXTURES, "state.json");

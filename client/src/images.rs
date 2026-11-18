@@ -1,5 +1,5 @@
-//! The image artifacts of receipt cards: which artifacts are images, and their decoded pixels. Files decode on
-//! Rune's image worker as receipts arrive, so the view only reads what is ready.
+//! The images in the chat (receipt screenshots, the user's attachments): which files are images, and their decoded
+//! pixels. Files decode on Rune's image worker as they arrive, so the view only reads what is ready.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,24 +37,32 @@ impl Images {
         self.by_path.get(path)
     }
 
-    /// Starts decoding every image of an open receipt card that isn't decoding yet.
+    /// Starts decoding every image of an open receipt card, and every image the user attached, not decoding yet.
     pub fn sync(&mut self, model: &Model) {
-        let paths: Vec<String> = model
+        let receipts = model
             .feed
             .iter()
             .filter(|item| !item.resolved)
             .filter_map(|item| item.receipt())
             .flat_map(|card| card.receipt.artifacts)
-            .map(|a| a.path)
-            .filter(|p| is_image(p) && !self.by_path.contains_key(p))
-            .collect();
+            .map(|a| a.path);
+        let attached = model.feed.iter().flat_map(|item| item.attachments.iter()).map(|a| a.path.clone());
+        let paths: Vec<String> = receipts.chain(attached).collect();
         for path in paths {
-            let waker = self.waker.clone();
-            let cache = self.cache.get_or_insert_with(|| ImageCache::new(waker.unwrap_or_else(|| Arc::new(|| {}))));
-            // The size only applies to SVG, which isn't an artifact type; raster files decode at their own size.
-            let image = cache.file(&path, 220.0, 2.0);
-            self.by_path.insert(path, image);
+            self.want(&path);
         }
+    }
+
+    /// Starts decoding `path` if it names an image and isn't decoding yet.
+    pub fn want(&mut self, path: &str) {
+        if !is_image(path) || self.by_path.contains_key(path) {
+            return;
+        }
+        let waker = self.waker.clone();
+        let cache = self.cache.get_or_insert_with(|| ImageCache::new(waker.unwrap_or_else(|| Arc::new(|| {}))));
+        // The size only applies to SVG, which isn't an artifact type; raster files decode at their own size.
+        let image = cache.file(path, 220.0, 2.0);
+        self.by_path.insert(path.to_owned(), image);
     }
 
     /// Blocks until every tracked image has decoded or failed: for headless scenes and tests.

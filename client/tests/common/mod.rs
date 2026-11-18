@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use domo::api::{Answer, Api, Reply};
+use domo::api::{Answer, Api, Reply, Upload};
 use domo::protocol::Request;
 use domo::ui::Ui;
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
@@ -16,6 +16,8 @@ pub struct Recorder {
     pub posts: Mutex<Vec<Request>>,
     pub opened: Mutex<Vec<String>>,
     pub revealed: Mutex<Vec<String>>,
+    /// The names of files sent to `POST /uploads`; their replies wait like `call`s.
+    pub uploads: Mutex<Vec<String>>,
     pub calls: Mutex<Vec<(String, String, Option<Value>)>>,
     /// History fetches (`GET /feed…`), apart from `calls`: the chat makes them whenever its oldest items show.
     pub history: Mutex<Vec<String>>,
@@ -31,6 +33,10 @@ impl Api for Recorder {
     }
     fn reveal_path(&self, path: &str) {
         self.revealed.lock().unwrap().push(path.to_owned());
+    }
+    fn upload(&self, file: Upload, reply: Reply) {
+        self.uploads.lock().unwrap().push(file.name());
+        self.replies.lock().unwrap().push(("/uploads".to_owned(), reply));
     }
     fn call(&self, method: &'static str, path: &str, body: Option<Value>, reply: Reply) {
         if path.starts_with("/feed") {
