@@ -102,6 +102,18 @@ fn settings_that_fail_to_load_say_why_and_offer_a_retry() {
 }
 
 #[test]
+fn the_summon_shortcut_stays_in_reach_while_domod_is_down() {
+    let (mut rt, api) = runtime_themed(Ui::load_fixture, false);
+    click(&mut rt, "page-settings");
+    assert!(rt.find("summon-shortcut").is_some(), "shown while settings load");
+    api.answer(&mut rt, Err("domod isn't running".into()));
+    assert!(rt.find("settings-retry").is_some());
+    assert!(rt.find("summon-shortcut").is_some(), "the recorder");
+    click(&mut rt, "summon-switch");
+    assert!(!rt.state.summon.enabled, "the switch turns it off without domod");
+}
+
+#[test]
 fn picking_a_provider_through_its_select_moves_the_model_and_key_variable_with_it() {
     let (mut rt, _) = opened();
     click(&mut rt, "provider-0-trigger");

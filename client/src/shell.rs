@@ -469,21 +469,25 @@ fn repo(s: &Ui, k: &Kit, index: usize) -> El {
 fn settings(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
     let c = &k.c;
     let st = &s.settings;
-    let centred = |e: El| col().key("settings").w_full().h_full().center().padding(24.0).child(e);
-    if st.draft.is_none() {
-        return match &st.load {
-            Load::Failed(why) => centred(
-                col()
-                    .gap(12.0)
-                    .items_center()
-                    .child(text(format!("Couldn't load settings: {why}")).font(k.ty.body).color(c.text_muted).wrap())
-                    .child(Button::new("Retry").on_press(|s: &mut Ui| s.load_settings()).build(k).key("settings-retry")),
-            ),
-            _ => centred(text("Loading settings…").font(k.ty.body).color(c.text_muted)),
-        };
-    }
-    let d = st.draft.as_ref().expect("checked above");
+    // The window's own section needs no domod, so it shows whether or not domod's settings load.
+    let window = section(k, "window", "Window", "This Mac's own settings for the window, not part of domod's config.", vec![summon(s, k)]);
+    let scroll = |page: El| {
+        col().key("settings").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(
+            col().w_full().px(24.0).pt(20.0).pb(40.0).items_center().child(page),
+        )
+    };
     let mut page = col().w_full().max_w(680.0).gap(28.0);
+    let Some(d) = st.draft.as_ref() else {
+        let status = match &st.load {
+            Load::Failed(why) => col()
+                .gap(12.0)
+                .items_center()
+                .child(text(format!("Couldn't load settings: {why}")).font(k.ty.body).color(c.text_muted).wrap())
+                .child(Button::new("Retry").on_press(|s: &mut Ui| s.load_settings()).build(k).key("settings-retry")),
+            _ => col().items_center().child(text("Loading settings…").font(k.ty.body).color(c.text_muted)),
+        };
+        return scroll(page.child(status.w_full().py(24.0)).child(window));
+    };
 
     let mut notes: Vec<El> = Vec::new();
     if let Some(why) = &st.setup {
@@ -539,11 +543,7 @@ fn settings(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         coders_group = coders_group.child(errors);
     }
     page = page.child(section(k, "coders", "Coders", "How many tasks run side by side.", vec![coders_group]));
-    page = page.child(section(k, "window", "Window", "This Mac's own settings for the window, not part of domod's config.", vec![summon(s, k)]));
-
-    col().key("settings").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(
-        col().w_full().px(24.0).pt(20.0).pb(40.0).items_center().child(page),
-    )
+    scroll(page.child(window))
 }
 
 /// The summon shortcut: a switch, the chord (recorded in place), and why it isn't registered if it couldn't be.
