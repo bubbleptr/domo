@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { piClassifier, piRuntime } from "@aoa-dev/sdk/pi";
 import { sqliteStore } from "@aoa-dev/store-sqlite";
@@ -69,6 +69,9 @@ async function main() {
   const port = process.env.DOMO_PORT ? Number(process.env.DOMO_PORT) : null;
   const server = port === null ? serve(d, { unix: join(config.home, "domo.sock") }) : serve(d, { port, token: token(config.home) });
   console.error(`domod: serving on ${port === null ? join(config.home, "domo.sock") : `127.0.0.1:${port}`}`);
+  // Lets the Domo app restart this process; written once serving, removed on a clean exit.
+  const pidFile = join(config.home, "domod.pid");
+  writeFileSync(pidFile, `${process.pid}\n`);
 
   if (telegram) {
     void telegram.listen(
@@ -88,6 +91,7 @@ async function main() {
     telegram?.stop();
     server.stop(true);
     await d.stop();
+    if (existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() === String(process.pid)) rmSync(pidFile);
     process.exit(0);
   };
   process.on("SIGINT", shutdown);
