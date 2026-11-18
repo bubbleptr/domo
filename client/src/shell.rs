@@ -654,9 +654,11 @@ fn pool(s: &Ui, k: &Kit) -> El {
     let open: Vec<&TaskView> = s.model.tasks.iter().filter(|t| is_open(t.status)).collect();
     let slot_of = |t: &TaskView| t.worker.as_deref().and_then(|w| w.strip_prefix("coder-")).and_then(|n| n.parse::<usize>().ok());
     // A task on a coder past the draft's count is still on it: domod runs the pool it started with until it restarts.
-    let size = open.iter().filter_map(|t| slot_of(t)).chain(s.settings.draft.as_ref().map(|d| d.coders.max(0) as usize)).max().unwrap_or(0);
+    // The count itself is capped at the picker's 8: config.json is hand-editable and domod doesn't bound it on read.
+    let pool = s.settings.draft.as_ref().map_or(0, |d| d.coders.clamp(0, 8) as usize);
+    let slots: std::collections::BTreeSet<usize> = (1..=pool).chain(open.iter().filter_map(|t| slot_of(t))).collect();
     let now = now_ms();
-    for n in 1..=size {
+    for n in slots {
         let name = format!("coder-{n}");
         let mut on = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
         let mine: Vec<&&TaskView> = open.iter().filter(|t| slot_of(t) == Some(n)).collect();
