@@ -133,7 +133,8 @@ export class Pulse {
         const sessions = this.sessions(t);
         const mine = runs.filter((r) => sessions.includes(r.sessionId));
         const live = mine.find((r) => r.endedAt === null);
-        const last = mine.filter((r) => r.endedAt !== null).at(-1);
+        // Runs come per agent, coders' before the verifier's: the latest is found by time.
+        const last = mine.filter((r) => r.endedAt !== null).sort((a, b) => a.endedAt! - b.endedAt! || a.startedAt - b.startedAt).at(-1);
         const pulse: TaskPulse = {
           runs: mine.length,
           commits: this.counted.get(t.id)?.n ?? null,

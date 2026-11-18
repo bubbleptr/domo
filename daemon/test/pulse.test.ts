@@ -160,3 +160,24 @@ test("a task discarded before its coder starts never runs, and the worktree its 
   expect(w.d.ctx.ledger.get(task!.id)).toMatchObject({ status: "closed", closePending: false });
   expect(existsSync(join(w.config.home, "worktrees", "app", task!.id.slice(5)))).toBe(false);
 });
+
+test("the last error is the latest run's across coder and verifier: a failed rework after a rejection shows", async () => {
+  const w = await world({
+    domo: [dispatch],
+    coders: [[implement("other.txt"), { calls: [{ tool: "no_such_tool", callId: "x1" }] }]],
+    verifier: [verifyScript("rejected")],
+  });
+  w.d.send("go");
+  await w.d.domo.step.worker();
+  const [task] = w.d.ctx.ledger.list();
+  const coder = w.d.coders.find((c) => c.name === task!.worker)!;
+  await coder.step.worker();
+  w.clock.advance(1_000);
+  await w.d.verifier.step.worker();
+  expect(w.d.ctx.ledger.get(task!.id)!.receipt!.verdict).toBe("rejected");
+  w.clock.advance(1_000);
+  await coder.step.worker();
+  await w.d.sync();
+
+  expect(w.d.state().tasks.find((t) => t.id === task!.id)!.pulse!.lastError).toContain("no_such_tool");
+});
