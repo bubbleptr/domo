@@ -362,13 +362,6 @@ pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
             }
         })
         .on_drop_hover(|s: &mut Ui, over, _| s.drop_over = over);
-    if s.conn == Conn::Down {
-        let line = format!("domod is not running at {}", s.sock);
-        root = root.child(
-            row().key("status").w_full().h(28.0).px(space::S3).center().border_sides([0.0, 0.0, 1.0, 0.0], p.t.separator)
-                .child(text(line).font(type_::LABEL).color(p.t.text_secondary).truncate().shrink()),
-        );
-    }
     root = root.child(
         col().key("viewport").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream),
     );

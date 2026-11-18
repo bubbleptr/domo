@@ -312,15 +312,38 @@ fn the_plus_button_attaches_a_chosen_file_and_a_cancel_attaches_nothing() {
 }
 
 #[test]
-fn the_chat_top_line_only_warns_that_domod_is_down() {
+fn while_domod_is_down_a_toast_says_so_on_every_page_and_offers_a_restart_when_the_app_runs_it() {
     let (rt, _) = runtime_with(domo::ui::Ui::load_fixture);
-    assert!(rt.find("status").is_none(), "no task counts over the chat while domod is up");
+    assert!(rt.find("domod-down").is_none(), "nothing while domod is up");
+    assert!(rt.find("status").is_none(), "no bar over the chat");
+
+    for page in [domo::ui::Page::Chat, domo::ui::Page::Tasks, domo::ui::Page::Settings] {
+        let (mut rt, _) = runtime_with(|s| {
+            s.load_fixture();
+            s.conn = domo::ui::Conn::Down;
+        });
+        rt.state.page = page;
+        common::settle(&mut rt);
+        let sock = rt.state.sock.clone();
+        assert!(rt.find("domod-down").is_some(), "{page:?}: the toast");
+        assert!(texts(&rt).iter().any(|t| t.contains(&sock)), "{page:?}: names the socket");
+        assert!(rt.find("status").is_none(), "{page:?}: no bar");
+        assert!(!restart_shown(&rt), "{page:?}: no restart when the app doesn't run domod");
+    }
 
     let (rt, _) = runtime_with(|s| {
         s.load_fixture();
         s.conn = domo::ui::Conn::Down;
+        s.daemon = Some(domo::ui::Daemon {
+            managed: Some(domo::domod::Managed { root: "/nowhere".into(), bun: "/nowhere/bun".into() }),
+            sock: "/tmp/domo-test.sock".into(),
+            home: "/tmp".into(),
+            report: std::sync::Arc::new(|_| {}),
+        });
     });
-    let sock = rt.state.sock.clone();
-    assert!(rt.find("status").is_some());
-    assert!(texts(&rt).iter().any(|t| *t == format!("domod is not running at {sock}")));
+    assert!(restart_shown(&rt), "the app runs domod, so it can restart it");
+}
+
+fn restart_shown(rt: &Runtime<Ui>) -> bool {
+    rt.elements().iter().any(|e| e.label.as_deref() == Some("Restart domod"))
 }
