@@ -20,6 +20,7 @@ pub struct Recorder {
     pub uploads: Mutex<Vec<String>>,
     /// Paths fetched (`GET /uploads/:id`), unanswered, and attachments opened.
     pub downloads: Mutex<Vec<String>>,
+    fetches: Mutex<Vec<Fetched>>,
     pub opened_uploads: Mutex<Vec<String>>,
     pub calls: Mutex<Vec<(String, String, Option<Value>)>>,
     /// History fetches (`GET /feed…`), apart from `calls`: the chat makes them whenever its oldest items show.
@@ -37,8 +38,9 @@ impl Api for Recorder {
     fn reveal_path(&self, path: &str) {
         self.revealed.lock().unwrap().push(path.to_owned());
     }
-    fn download(&self, path: &str, _: Fetched) {
+    fn download(&self, path: &str, reply: Fetched) {
         self.downloads.lock().unwrap().push(path.to_owned());
+        self.fetches.lock().unwrap().push(reply);
     }
     fn open_upload(&self, id: &str, extension: &'static str) {
         self.opened_uploads.lock().unwrap().push(format!("{id}.{extension}"));
@@ -65,6 +67,13 @@ impl Recorder {
     /// Answers the oldest call still waiting, as domod would; history fetches (`/feed`) wait for [`Self::answer_history`].
     pub fn answer(&self, rt: &mut Runtime<Ui>, answer: Answer) {
         self.answer_where(rt, answer, |path| !path.starts_with("/feed"));
+    }
+
+    /// Answers the oldest download still waiting.
+    pub fn answer_download(&self, rt: &mut Runtime<Ui>, bytes: Result<Vec<u8>, String>) {
+        let reply = self.fetches.lock().unwrap().remove(0);
+        rt.update(move |s, tx| reply(s, bytes, tx));
+        settle(rt);
     }
 
     /// Answers the oldest `GET /feed` still waiting.

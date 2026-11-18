@@ -168,8 +168,10 @@ impl Ui {
         for id in self.images.to_fetch(attached.chain(staged)) {
             let fetched = id.clone();
             self.api.download(&format!("/uploads/{id}"), Box::new(move |s: &mut Ui, bytes, _| {
-                if let Ok(bytes) = bytes {
-                    s.images.fetched(&fetched, bytes);
+                match bytes {
+                    Ok(bytes) => s.images.fetched(&fetched, bytes),
+                    // Asked again on the next snapshot or event (a reconnect reloads one), not in a loop while domod is down.
+                    Err(_) => s.images.failed(&fetched),
                 }
             }));
         }
@@ -199,7 +201,8 @@ impl Ui {
         }
         self.post(Request::Send { text, attachments });
         self.composer.clear();
-        self.staging = Staging::default();
+        // Only the files: local ids keep counting, so a late answer for a removed file finds no chip to land on.
+        self.staging.files.clear();
     }
 
     /// Uploads a pasted or dropped file at once; its chip shows until the message goes.

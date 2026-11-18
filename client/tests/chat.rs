@@ -236,3 +236,58 @@ fn a_users_screenshot_shows_on_their_bubble_and_opens_and_a_log_shows_by_name() 
     assert_eq!(*api.opened_uploads.lock().unwrap(), ["5f0c1a2b3c4d5e6f.png"], "an image opens by id; another file only shows its name");
     assert!(api.revealed.lock().unwrap().is_empty() && api.opened.lock().unwrap().is_empty());
 }
+
+#[test]
+fn a_late_answer_for_a_removed_file_never_lands_on_a_file_staged_after_a_send() {
+    let (mut rt, api) = runtime_with(Ui::load_fixture);
+    let png = std::fs::read(fixtures().join("shot.png")).unwrap();
+    let paste = |rt: &mut Runtime<Ui>| {
+        rt.paste_content(rune::ClipboardContent::default().with_image(rune::ClipboardImage::from_png(png.clone()).unwrap()));
+        settle(rt);
+    };
+    click(&mut rt, "composer");
+    paste(&mut rt);
+    click(&mut rt, "unstage:1");
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("never mind the picture".into()));
+    press(&mut rt, Key::Enter);
+    assert_eq!(api.posts.lock().unwrap().len(), 1, "sent without the picture");
+    click(&mut rt, "composer");
+    paste(&mut rt);
+    assert_eq!(api.uploads.lock().unwrap().len(), 2);
+
+    // The removed file's upload answers only now.
+    api.answer(&mut rt, Ok((201, uploaded("aaaa", "Pasted image.png", "image/png"))));
+    assert_eq!(rt.state.staging.ready(), None, "the new file is still uploading");
+    api.answer(&mut rt, Ok((201, uploaded("bbbb", "Pasted image.png", "image/png"))));
+    assert_eq!(rt.state.staging.ready(), Some(vec!["bbbb".to_owned()]));
+}
+
+#[test]
+fn a_thumbnail_that_failed_to_load_is_fetched_again_after_a_reconnect_not_before() {
+    let snapshot = || -> domo::protocol::StateSnapshot {
+        serde_json::from_value(serde_json::json!({ "feed": [{
+            "seq": 1, "at": 0, "kind": "user", "body": "look", "data": null, "origin": null, "resolved": false,
+            "attachments": [{ "id": "5f0c1a2b3c4d5e6f", "name": "shot.png", "mime": "image/png", "size": 1 }]
+        }], "tasks": [], "typing": "" }))
+        .unwrap()
+    };
+    let (mut rt, api) = runtime_with(|s| s.conn = domo::ui::Conn::Up);
+    rt.update(move |s, _| s.load(snapshot()));
+    settle(&mut rt);
+    assert_eq!(*api.downloads.lock().unwrap(), ["/uploads/5f0c1a2b3c4d5e6f"]);
+    api.answer_download(&mut rt, Err("connection refused".into()));
+    settle(&mut rt);
+    assert_eq!(api.downloads.lock().unwrap().len(), 1, "no retry while nothing new arrives");
+
+    // domod is back: the link reloads the snapshot.
+    rt.update(move |s, _| s.load(snapshot()));
+    settle(&mut rt);
+    assert_eq!(api.downloads.lock().unwrap().len(), 2);
+    let png = std::fs::read(fixtures().join("shot.png")).unwrap();
+    api.answer_download(&mut rt, Ok(png));
+    rt.state.images.wait();
+    rt.update(|_, _| {}); // what the decode's waker does in the window
+    settle(&mut rt);
+    assert!(rt.presented("attachment:1:0").is_some_and(|(r, _)| r[3] > 60.0), "the thumbnail shows");
+}

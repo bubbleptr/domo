@@ -92,6 +92,11 @@ impl Images {
         self.uploads.insert(id.to_owned(), image);
     }
 
+    /// A fetch that didn't get the bytes: the next `to_fetch` asks again.
+    pub fn failed(&mut self, id: &str) {
+        self.asked.remove(id);
+    }
+
     fn cache(&mut self) -> &ImageCache {
         let waker = self.waker.clone();
         self.cache.get_or_insert_with(|| ImageCache::new(waker.unwrap_or_else(|| Arc::new(|| {}))))
