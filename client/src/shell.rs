@@ -3,7 +3,7 @@
 
 use rune::{Cx, El, Icon, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarToggle, SplitView, Toolbar};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Field, Kit, SegmentedControl, Select, SelectAppearance, Switch, TextInput};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, Kit, SegmentedControl, Select, SelectAppearance, Switch, TextInput};
 
 use crate::protocol::{KeyStatus, TaskStatus, TaskView};
 use crate::settings::{FieldRef, Load, ROLES};
@@ -288,6 +288,42 @@ fn select(
     field.key(error_id.to_owned()).w(width)
 }
 
+/// A role's model: a searchable list (openrouter alone has hundreds of ids, many sharing a long prefix) in a popover
+/// wide enough to show whole ids, behind a trigger the size of the other fields.
+fn model_picker(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize, models: &[String], current: &str) -> El {
+    let error_id = format!("role:{i}:model");
+    let state = &s.model_pickers[i];
+    let options: Vec<ComboboxOption> = models.iter().map(|m| ComboboxOption::new(m.clone(), m.clone())).collect();
+    let trigger = Select::new::<&str>(format!("model-{i}-value"), &[])
+        .appearance(SelectAppearance::Field)
+        .width(220.0)
+        .label("Model")
+        .placeholder("Choose…")
+        .current((!current.is_empty()).then_some(current))
+        .open(state.is_open())
+        .invalid(!s.settings.errors_for(&error_id).is_empty())
+        .trigger(k)
+        .key(format!("model-{i}-trigger"));
+    let control = Combobox::new(format!("model-{i}"), state, &options, move |s: &mut Ui| &mut s.model_pickers[i])
+        .label("Model")
+        .current((!current.is_empty()).then_some(current))
+        .search_placeholder("Search models")
+        .width(320.0)
+        .max_height(300.0)
+        .trigger(trigger)
+        .on_choose(move |s: &mut Ui, v: &str, _: &mut Tx| {
+            if let Some(r) = s.settings.draft.as_mut().and_then(|d| d.roles.get_mut(i)) {
+                r.model_id = v.to_owned();
+            }
+        })
+        .build(k, layer);
+    let mut field = Field::new().label("Model").control(control).build(k);
+    if let Some(errors) = field_errors(s, k, &error_id) {
+        field = field.child(errors);
+    }
+    field.key(error_id).w(220.0)
+}
+
 const ROLE_TEXT: [(&str, &str); 4] = [
     ("Domo", "Talks with you and plans the work."),
     ("Coder", "Writes the code in each task's worktree."),
@@ -335,11 +371,7 @@ fn role(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize) -> El {
             .child(select(s, k, layer, format!("provider-{i}"), "Provider", 140.0, &providers, &r.provider, &format!("role:{i}:provider"), move |s, v| {
                 s.settings.choose_provider(i, v)
             }))
-            .child(select(s, k, layer, format!("model-{i}"), "Model", 220.0, &models, &r.model_id, &format!("role:{i}:model"), move |s, v| {
-                if let Some(r) = s.settings.draft.as_mut().and_then(|d| d.roles.get_mut(i)) {
-                    r.model_id = v.to_owned();
-                }
-            }))
+            .child(model_picker(s, k, layer, i, &models, &r.model_id))
             .child(input(s, k, "API key variable", FieldRef::KeyEnv(i), &format!("role:{i}:keyEnv"), Some(200.0), &default_env)),
     );
     if let Some((name, status)) = st.key_status(i) {

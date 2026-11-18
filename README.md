@@ -14,6 +14,8 @@ bun run domod
 cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo test` 含 A9，`-- --snap out.png --scene fixture` 不连 domod 渲染夹具
 ```
 
+`scripts/build-app.sh` 打包成 `~/Applications/Domo.app`，打开时自己拉起 domod。窗口左栏是 Chat · Tasks · Settings；Settings 改模型、key、仓库和检查、coder 数，保存后重启 domod 生效。key 写进 `~/.domo/env`（0600），界面只显示「已保存 / 来自环境 / 缺失」，不回显值。
+
 开机常驻（macOS LaunchAgent，登录时启动、退出自动拉起，日志在 `~/.domo/domod.log`）：
 
 ```bash
@@ -24,7 +26,7 @@ scripts/launchd.sh status
 
 `restart`、`uninstall` 同理。`install --dry-run` 只打印并校验 plist。
 
-配置在 `~/.domo/config.json`（`DOMO_HOME` 可改目录）：
+配置在 `~/.domo/config.json`（`DOMO_HOME` 可改目录），Settings 页编辑的就是它（`rollover`、`debounceMs`、`telegram` 只能手改）：
 
 ```json
 {
@@ -57,7 +59,7 @@ bun run typecheck
 
 ```bash
 cd client && cargo test          # 含 A9（Rune 无头）
-scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码对接一个脚本模型的真 domod
+scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页对接一个脚本模型的真 domod
 ```
 
 ## 和规范不同的地方
@@ -74,5 +76,5 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码对接一个脚�
 
 - IM 输入用单独的防抖（规范给 800–1200ms）：前厅只有一个 inbox，现在桌面和 IM 共用 `debounceMs.domo`。
 - coder 用第二档 harness（Codex / Claude Code）：现在只接了 pi + 编码工具。
-- 客户端的全局快捷键、回执里 PNG 产物的内联查看。
-- 用真实模型跑一遍：需要 API key，目前只用脚本模型验证过。
+- 客户端的全局快捷键（从任意应用唤起窗口）。
+- Settings 页编辑 Telegram；侧栏收起状态跨重启保留。

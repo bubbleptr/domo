@@ -57,3 +57,74 @@ fn every_server_event_from_a_real_domod_decodes_and_requests_round_trip() {
     }
     panic!("not every event kind arrived: {seen:#?}");
 }
+
+mod common;
+
+/// The Settings page against a real domod (scripted models, temp home): what it loads decodes, Save writes
+/// config.json and keeps what the page doesn't edit, a refusal lands under its field, and a key goes to the env
+/// file (0600) and never onto the screen.
+#[test]
+fn settings_round_trip_through_a_real_domod() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::{Arc, mpsc};
+
+    use domo::api::SocketApi;
+    use domo::settings::{FieldRef, Load};
+    use domo::ui::Ui;
+    use rune::{Env, Key, Runtime};
+
+    let (Ok(sock), Ok(home)) = (std::env::var("DOMO_LIVE_SOCK"), std::env::var("DOMO_LIVE_HOME")) else {
+        eprintln!("DOMO_LIVE_SOCK / DOMO_LIVE_HOME not set; skipped");
+        return;
+    };
+    let home = PathBuf::from(home);
+    type Job = Box<dyn FnOnce(&mut Ui) + Send>;
+    let (tx, rx) = mpsc::channel::<Job>();
+    let tx = std::sync::Mutex::new(tx);
+    let api = SocketApi::new(PathBuf::from(&sock), |e| panic!("{e}"), Arc::new(move |job| tx.lock().unwrap().send(job).unwrap()));
+    let mut rt = Runtime::new(Ui::new(Arc::new(api), sock.clone()), domo::shell::view, domo::SIZE, Env::new(false, common::SCALE));
+    let pump = |rt: &mut Runtime<Ui>, done: &dyn Fn(&Ui) -> bool, what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(&rt.state) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}: banner {:?} errors {:?} saving {}", rt.state.settings.banner, rt.state.settings.errors, rt.state.settings.saving);
+            if let Ok(job) = rx.recv_timeout(Duration::from_millis(50)) {
+                rt.update(move |s, _| job(s));
+            }
+            common::settle(rt);
+        }
+    };
+    let config = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(home.join("config.json")).unwrap()).unwrap();
+
+    let (sans, mono) = domo::spec().families;
+    rt.text.set_families(sans, mono);
+    common::settle(&mut rt);
+    common::click(&mut rt, "page-settings");
+    pump(&mut rt, &|s| s.settings.load == Load::Ready, "settings to load");
+    let app = rt.state.settings.draft.as_ref().unwrap().repos.iter().find(|r| r.name.text == "app").expect("the app repo").id;
+
+    rt.update(|s, _| s.settings.draft.as_mut().unwrap().coders = 3);
+    common::settle(&mut rt);
+    common::click(&mut rt, "settings-save");
+    pump(&mut rt, &|s| s.settings.notice.is_some(), "the save");
+    assert_eq!(config()["coders"], 3);
+    assert_eq!(config()["rollover"]["maxMessages"], 50, "fields the page doesn't edit stay");
+    assert!(!rt.state.settings.dirty());
+
+    rt.update(move |s, _| s.settings.field(FieldRef::RepoBase(app)).replace_text("no-such-branch"));
+    common::settle(&mut rt);
+    common::click(&mut rt, "settings-save");
+    pump(&mut rt, &|s| !s.settings.saving, "the refusal");
+    assert!(rt.find(&format!("error:repo:{app}:base")).is_some(), "domod's refusal sits under the base field");
+    assert_eq!(config()["repos"]["app"]["base"], "main", "a refused save writes nothing");
+
+    let secret = "sk-live-test-0123456789";
+    let field = rt.elements().into_iter().find(|e| e.path.contains("key-value:0") && e.role == "textbox").expect("the key field");
+    common::click(&mut rt, &field.path);
+    common::press(&mut rt, Key::Text(secret.into()));
+    common::click(&mut rt, "save-key:0");
+    pump(&mut rt, &|s| s.settings.keys.get("DEEPSEEK_API_KEY").is_some_and(|k| format!("{k:?}") == "Saved"), "the key to be saved");
+    let env = home.join("env");
+    assert_eq!(std::fs::read_to_string(&env).unwrap(), format!("DEEPSEEK_API_KEY={secret}\n"));
+    assert_eq!(std::fs::metadata(&env).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(!common::texts(&rt).iter().any(|t| t.contains(secret)), "the value never shows");
+}

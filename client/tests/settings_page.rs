@@ -155,3 +155,22 @@ fn remove_sends_an_empty_value_for_a_saved_key() {
     let (_, path, body) = api.calls.lock().unwrap().last().cloned().unwrap();
     assert_eq!((path.as_str(), body), ("/settings/keys", Some(json!({ "name": "ANTHROPIC_API_KEY", "value": "" }))));
 }
+
+#[test]
+fn a_long_model_list_is_searched_and_the_full_id_is_chosen() {
+    let (mut rt, _api) = opened();
+    let long = "~anthropic/claude-sonnet-5-5:thinking-extended";
+    rt.update(|s, _| {
+        let p = s.settings.providers.iter_mut().find(|p| p.id == "anthropic").unwrap();
+        p.models.extend((0..300).map(|n| format!("~anthropic/claude-filler-{n}")));
+        p.models.push(long.into());
+    });
+    common::settle(&mut rt);
+    click(&mut rt, "model-0-trigger");
+    press(&mut rt, Key::Text("thinking-ext".into()));
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|t| t == long), "the one match is listed under its whole id");
+    assert!(!shown.iter().any(|t| t.starts_with("~anthropic/claude-filler")), "the rest are filtered out");
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().roles[0].model_id, long);
+}
