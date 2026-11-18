@@ -8,7 +8,7 @@ use rune_kit::{
     Switch, TextInput,
 };
 
-use crate::protocol::{KeyStatus, TaskStatus, TaskView};
+use crate::protocol::{Action, KeyStatus, TaskPulse, TaskStatus, TaskView};
 use crate::settings::{FieldRef, Load, ROLES};
 use crate::ui::{self, Page, Palette, Ui};
 
@@ -111,6 +111,32 @@ pub fn ago(now_ms: f64, then_ms: f64) -> String {
     }
 }
 
+/// "1 run · 2 commits".
+fn counts(p: &TaskPulse) -> String {
+    let plural = |n: u64, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
+    let mut parts = vec![plural(p.runs, "run")];
+    if let Some(c) = p.commits {
+        parts.push(plural(c, "commit"));
+    }
+    parts.join(" · ")
+}
+
+/// What an open task is doing: the step in flight and since when, its counts, and its last failure.
+fn pulse(t: &TaskView, p: &TaskPulse, k: &Kit, now: f64) -> El {
+    let c = &k.c;
+    // Between runs the badge says enough; only the counts are added.
+    let mut line = row().w_full().gap(8.0).center_y();
+    if let Some(at) = p.run_started_at {
+        let step = p.doing.clone().unwrap_or_else(|| if t.status == TaskStatus::Verifying { "Verifying".into() } else { "Thinking".into() });
+        line = line.child(text(format!("{step}… · started {}", ago(now, at))).font(k.ty.small).color(c.text_base).truncate().grow(1.0).shrink());
+    }
+    let mut block = col().key(format!("pulse:{}", t.id)).w_full().gap(2.0).child(line.child(text(counts(p)).font(k.ty.small).color(c.text_muted)));
+    if let Some(e) = &p.last_error {
+        block = block.child(text(format!("Last run failed: {e}")).font(k.ty.small).color(c.danger.fg).wrap());
+    }
+    block
+}
+
 fn now_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
 }
@@ -159,6 +185,10 @@ fn task_card(s: &Ui, t: &TaskView, k: &Kit, p: Palette, now: f64) -> El {
                 .child(status_badge(t.status, k)),
         )
         .child(text(sub.join(" · ")).font(k.ty.small).color(c.text_muted).truncate());
+    if let Some(p) = t.pulse.as_ref().filter(|_| is_open(t.status)) {
+        card = card.child(pulse(t, p, k, now));
+    }
+    let mut actions: Vec<El> = Vec::new();
     if let Some(r) = t.receipt() {
         let mut checks = col().w_full().gap(4.0);
         for check in &r.checks {
@@ -169,20 +199,34 @@ fn task_card(s: &Ui, t: &TaskView, k: &Kit, p: Palette, now: f64) -> El {
         // The receipt card in the stream, if the feed still holds it.
         let seq = s.model.feed.iter().rev().find(|f| f.receipt().is_some_and(|rc| rc.task_id == t.id)).map(|f| f.seq);
         if let Some(seq) = seq {
-            card = card.child(
-                row().w_full().justify_end().child(
-                    Button::new("Show receipt")
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(ControlSize::Small)
-                        .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
-                            s.page = Page::Chat;
-                            tx.scroll_into_view(format!("item:{seq}"));
-                        })
-                        .build(k)
-                        .key(format!("receipt:{}", t.id)),
-                ),
+            actions.push(
+                Button::new("Show receipt")
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
+                        s.page = Page::Chat;
+                        tx.scroll_into_view(format!("item:{seq}"));
+                    })
+                    .build(k)
+                    .key(format!("receipt:{}", t.id)),
             );
         }
+    }
+    if is_open(t.status) {
+        // Discard stops a run in flight too; the branch stays, uncommitted work in the worktree goes.
+        let running = t.pulse.as_ref().is_some_and(|p| p.run_started_at.is_some()) || matches!(t.status, TaskStatus::Active | TaskStatus::Verifying);
+        let id = t.id.clone();
+        actions.push(
+            Button::new(if running { "Stop" } else { "Discard" })
+                .variant(ButtonVariant::Danger)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut Ui| s.act(&id, Action::Discard, None))
+                .build(k)
+                .key(format!("stop:{}", t.id)),
+        );
+    }
+    if !actions.is_empty() {
+        card = card.child(row().w_full().gap(8.0).justify_end().children(actions));
     }
     card.key(format!("task:{}", t.id))
 }

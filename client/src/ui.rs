@@ -179,7 +179,7 @@ impl Ui {
         self.answers.remove(call_id);
     }
 
-    fn act(&mut self, task_id: &str, action: Action, note: Option<String>) {
+    pub(crate) fn act(&mut self, task_id: &str, action: Action, note: Option<String>) {
         self.post(Request::Act { task_id: task_id.to_owned(), action, note });
     }
 
@@ -224,6 +224,13 @@ pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
     }
     if !s.model.typing.is_empty() {
         stream = stream.child(bubble_row(false, markdown_text(&s.model.typing, p.t.text_secondary, p), p).key("typing").opacity(0.6));
+    }
+    if let Some(label) = &s.model.activity {
+        // Where domo's reply will appear, until it does.
+        stream = stream.child(
+            row().key("activity").w_full().px(space::S1)
+                .child(text(format!("{label}…")).font(type_::LABEL).color(p.t.text_secondary).truncate().shrink()),
+        );
     }
 
     let mut root = col().key("chat").w_full().h_full();

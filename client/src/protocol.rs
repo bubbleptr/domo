@@ -152,6 +152,20 @@ pub struct TaskView {
     pub receipt: Value,
     #[serde(default)]
     pub updated_at: f64,
+    /// Only on open tasks.
+    #[serde(default)]
+    pub pulse: Option<TaskPulse>,
+}
+
+/// What an open task is doing now. Elapsed time is counted here, from `run_started_at`.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TaskPulse {
+    pub runs: u64,
+    pub commits: Option<u64>,
+    pub run_started_at: Option<f64>,
+    pub doing: Option<String>,
+    pub last_error: Option<String>,
 }
 
 impl TaskView {
@@ -166,6 +180,9 @@ pub struct StateSnapshot {
     pub tasks: Vec<TaskView>,
     #[serde(default)]
     pub typing: String,
+    /// What domo is looking at before it answers, while it does.
+    #[serde(default)]
+    pub activity: Option<String>,
     /// Only from a domod in setup mode: why it can't run its agents yet.
     #[serde(default, rename = "setupRequired")]
     pub setup_required: Option<String>,
@@ -179,6 +196,14 @@ pub enum ServerEvent {
     Typing { delta: String },
     TypingEnd,
     Tasks { tasks: Vec<TaskView> },
+    /// domo's step in flight; `None` when it ends or domo starts to answer.
+    Activity {
+        #[serde(default)]
+        label: Option<String>,
+    },
+    /// An event a newer domod sends that this window doesn't know.
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -401,5 +426,18 @@ mod tests {
         let ev: ServerEvent =
             serde_json::from_str(r#"{"type":"tasks","tasks":[{"id":"task:1","repo":"r","title":"t","status":"paused"}]}"#).unwrap();
         assert!(matches!(ev, ServerEvent::Tasks { tasks } if tasks[0].status == TaskStatus::Other));
+    }
+
+    #[test]
+    fn unknown_event_types_and_fields_decode_instead_of_failing() {
+        let ev: ServerEvent = serde_json::from_str(r#"{"type":"confetti","colour":"gold"}"#).unwrap();
+        assert_eq!(ev, ServerEvent::Other);
+        let ev: ServerEvent = serde_json::from_str(r#"{"type":"activity","label":"Reading a.ts","icon":"eye"}"#).unwrap();
+        assert_eq!(ev, ServerEvent::Activity { label: Some("Reading a.ts".into()) });
+        let t: TaskView = serde_json::from_str(
+            r#"{"id":"task:1","repo":"r","title":"t","status":"active","pulse":{"runs":2,"doing":null,"heartbeat":3}}"#,
+        )
+        .unwrap();
+        assert_eq!(t.pulse.map(|p| (p.runs, p.commits)), Some((2, None)));
     }
 }

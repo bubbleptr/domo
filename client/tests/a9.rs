@@ -122,3 +122,38 @@ fn show_receipt_on_a_task_brings_its_card_into_view_in_chat() {
     let viewport = rt.presented("viewport").expect("the chat viewport").0;
     assert!(rect[1] >= viewport[1] - 1.0 && rect[1] < viewport[1] + viewport[3], "the card's top is on screen: {rect:?} in {viewport:?}");
 }
+
+#[test]
+fn the_tasks_page_shows_each_open_task_s_pulse_and_stops_it_in_one_click() {
+    let (mut rt, api) = runtime_with(|s| {
+        domo::live_tasks(s);
+        s.page = domo::ui::Page::Tasks;
+    });
+    let texts = common::texts(&rt);
+    for shown in ["Editing daemon/src/infra/feed.ts… · started 2 min ago", "3 runs · 2 commits", "Last run failed: provider returned 429: rate limited"] {
+        assert!(texts.iter().any(|t| t == shown), "shows {shown:?} in {texts:?}");
+    }
+    let elements = rt.elements();
+    let label = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.label.clone());
+    assert_eq!(label("stop:task:9b1c04aa").as_deref(), Some("Stop"));
+    assert_eq!(label("stop:task:c57a3762").as_deref(), Some("Discard"), "a task between runs is discarded, not stopped");
+
+    let (w, h, px) = render(&mut rt);
+    write_png(&std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("a9-tasks-live.png"), w, h, &px).unwrap();
+
+    click(&mut rt, "stop:task:9b1c04aa");
+    assert_eq!(api.wire(), [("/tasks/task:9b1c04aa/act".to_owned(), serde_json::json!({ "action": "discard" }))]);
+}
+
+#[test]
+fn chat_shows_what_domo_is_looking_at_until_it_starts_to_answer() {
+    let (mut rt, _) = runtime_with(domo::browsing);
+    let shown = |rt: &Runtime<Ui>| common::texts(rt).into_iter().any(|t| t == "Reading app/daemon/src/app/tasks.ts…");
+    assert!(shown(&rt));
+    let (w, h, px) = render(&mut rt);
+    write_png(&std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("a9-browsing.png"), w, h, &px).unwrap();
+
+    rt.update(|s, _| s.apply(domo::protocol::ServerEvent::Typing { delta: "Retries live in".into() }));
+    common::settle(&mut rt);
+    assert!(!shown(&rt));
+}
