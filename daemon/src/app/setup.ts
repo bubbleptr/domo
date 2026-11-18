@@ -8,7 +8,7 @@ import { settings } from "./settings.ts";
 export function setupDomod(home: string, reason: string, keysAtStart: ReadonlySet<string> = new Set()): Served {
   const files = settings(home, keysAtStart);
   const refuse = (): never => {
-    throw new Error(`${reason}. Choose the models in Settings; domod restarts with them.`);
+    throw new Error(`${reason}. Choose the models on the Agents page; domod restarts with them.`);
   };
   return {
     state: () => ({ feed: [], tasks: [], typing: "", setupRequired: reason }),
