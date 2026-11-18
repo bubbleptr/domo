@@ -5,13 +5,18 @@ use rune::{Cx, El, Icon, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarToggle, SplitView, Toolbar};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, Kit, SegmentedControl, Select, SelectAppearance, ShortcutRecorder,
-    Switch, TextInput,
+    Switch, TextInput, Toast,
 };
 
 use crate::protocol::{Action, KeyStatus, TaskPulse, TaskStatus, TaskView};
 use crate::settings::{FieldRef, Load, ROLES};
-use crate::ui::{self, Page, Palette, Ui};
+use crate::ui::{self, Conn, Page, Palette, Ui};
 
+static ALERT: Icon = Icon {
+    name: "domo-alert",
+    view: 16.0,
+    body: r#"<path d="M8 2.5L14 13H2Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M8 6.5V9M8 11V11.01" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+};
 static CHAT: Icon = Icon {
     name: "domo-chat",
     view: 16.0,
@@ -53,7 +58,24 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
         .sidebar_toggle(SidebarToggle::new().size(ControlSize::Large).past_lights(16.0).edge(18.0).gap(4.0).in_header())
         .reduced_motion(cx.is_reduced_motion())
         .build(&k);
+    if s.conn == Conn::Down {
+        layer.push(domod_down(s, &k));
+    }
     rune_kit::root(split, layer)
+}
+
+/// While domod can't be reached: a toast that stays until it can, top right under the toolbar (the composer holds the
+/// bottom), with a restart when the app runs domod itself.
+fn domod_down(s: &Ui, k: &Kit) -> El {
+    let mut toast = Toast::new("domod-down", "domod is not running")
+        .description(format!("Reconnecting to {}", s.sock))
+        .icon(k, &ALERT);
+    if s.daemon.as_ref().is_some_and(|d| d.managed.is_some()) {
+        toast = toast.action(k, "Restart domod", true, |s: &mut Ui, _| {
+            s.restart_domod();
+        });
+    }
+    col().key("toast-region").role("region").label("Notifications").pin(None, Some(64.0), Some(24.0), None).child(toast.build(k))
 }
 
 fn sidebar(s: &Ui, k: &Kit) -> El {
