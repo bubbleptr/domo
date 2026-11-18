@@ -175,3 +175,25 @@ test("a hung check is killed with everything it started and fails with a timeout
   expect(check!.summary).toContain("timed out after 0.3 s");
   expect(check!.summary).toContain("starting");
 });
+
+test("the coder runs the repo's own checks without an approval card, and what they write is cleared from its worktree", async () => {
+  const w = await world({
+    repos: { app: { checks: [{ name: "has feature", cmd: "test -f feature.txt" }, { name: "report", cmd: "echo ok > report.log" }] } },
+    domo: [dispatch],
+    coders: [[{ calls: [{ tool: "write", callId: "w", args: { path: "feature.txt", content: "x\n" } }, { tool: "run_repo_checks", callId: "r" }] }]],
+  });
+  w.d.send("go");
+  await w.settle();
+  expect(w.d.ctx.feed.open("approval")).toEqual([]);
+  const [, ran] = w.runtimes.coders[0]!.runs[0]!.results;
+  expect(ran).toMatchObject({ status: "ok" });
+  const checks = (ran as { output: { checks: { name: string; passed: boolean }[] } }).output.checks;
+  expect(checks.map((c) => [c.name, c.passed])).toEqual([["has feature", true], ["report", true]]);
+
+  const [task] = w.d.ctx.ledger.list();
+  const wt = join(w.config.home, "worktrees", "app", task!.id.slice(5));
+  expect(existsSync(join(wt, "feature.txt"))).toBe(true);
+  expect(existsSync(join(wt, "report.log"))).toBe(false);
+  // Nothing recorded for a receipt: these are the coder's own runs.
+  expect(w.d.ctx.ledger.get(task!.id)!.receipt).toBeNull();
+});

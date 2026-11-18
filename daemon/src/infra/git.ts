@@ -45,6 +45,11 @@ export const currentBranch = (cwd: string) => git(["rev-parse", "--abbrev-ref", 
 export const checkout = (cwd: string, rev: string) => git(["checkout", "--quiet", "--detach", rev], cwd);
 export const revParse = (cwd: string, rev: string) => git(["rev-parse", rev], cwd);
 
+/** Untracked files that aren't ignored, relative to `cwd`. */
+export async function untracked(cwd: string): Promise<string[]> {
+  return (await git(["ls-files", "--others", "--exclude-standard", "-z"], cwd)).split("\0").filter(Boolean);
+}
+
 export async function commitsAhead(cwd: string, base: string, rev = "HEAD"): Promise<number> {
   return Number(await git(["rev-list", "--count", `${base}..${rev}`], cwd));
 }

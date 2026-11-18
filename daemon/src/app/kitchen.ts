@@ -1,3 +1,4 @@
+import { rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { AgentRuntime, AgentSpec, Rule, RunResult, ToolDef } from "@aoa-dev/sdk";
@@ -16,6 +17,7 @@ import {
   mergesCleanly,
   removeWorktree,
   sh,
+  untracked,
 } from "../infra/git.ts";
 import {
   VERIFIER_INBOX,
@@ -135,13 +137,32 @@ export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): Agen
         return { commit, status: "verifying" };
       },
     };
+    const runRepoChecks: ToolDef = {
+      name: "run_repo_checks",
+      description:
+        "Run the repo's configured checks (the ones the verifier runs) in your worktree as it is now, committed or not, " +
+        "and get each result with its output's last lines. Files they create are removed afterwards. No approval needed.",
+      schema: obj({}, []),
+      risk: "low",
+      async execute(_raw, c) {
+        const { repo } = requireTask(ctx, name, c.sessionId);
+        if (!c.workdir) throw new Error("No worktree.");
+        if (repo.checks.length === 0) return { checks: [], note: "The repo configures no checks; run its tests with bash." };
+        const before = new Set(await untracked(c.workdir));
+        const checks: CheckItem[] = [];
+        for (const check of repo.checks) checks.push(await execCheck(check, c.workdir, c.signal));
+        // A report or screenshot a check leaves would end up in the next commit, or keep submit_for_review refusing.
+        for (const f of await untracked(c.workdir)) if (!before.has(f)) rmSync(join(c.workdir, f), { force: true });
+        return { checks };
+      },
+    };
     return {
       name,
       description: "Implements a task in its own worktree.",
       inbox: name,
       runtime: whileOpen(ctx, name, withAttachments(ctx, runtime(i + 1))),
       debounceMs: ctx.config.debounceMs.coder,
-      tools: (builtins) => [...builtins, ...codingTools(), commit, submit],
+      tools: (builtins) => [...builtins, ...codingTools(), commit, runRepoChecks, submit],
       policy: { rules: [protectHome(ctx.config.home), ...codingRules, outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },
       session: {
         async prepare(s) {
@@ -349,7 +370,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
   };
 }
 
-export const CODER_PROMPT = `You implement one task in your own git worktree. Work in small steps, commit with the commit tool, run the tests yourself, then submit_for_review.
+export const CODER_PROMPT = `You implement one task in your own git worktree. Work in small steps, commit with the commit tool, run the repo's checks with run_repo_checks (no approval needed; bash commands may wait for the user), then submit_for_review.
 If the verifier sends the work back, fix what failed and submit again. Ask the user (ask_user) only when you cannot proceed without them.`;
 
 export const VERIFIER_PROMPT = `You verify one candidate commit. Call run_checks, read the change if needed, optionally add check_command proofs (e.g. the new test fails on the base), then issue_receipt.
