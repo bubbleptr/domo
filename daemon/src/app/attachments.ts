@@ -1,8 +1,8 @@
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { AgentRuntime, RunInput, ToolDef } from "@aoa-dev/sdk";
 import { createReadTool } from "@earendil-works/pi-coding-agent";
-import type { Ctx } from "./context.ts";
+import { errorText, type Ctx } from "./context.ts";
 
 /**
  * Where a coder finds the files the user attached, inside its own worktree. The kitchen may not read domo's home
@@ -23,18 +23,58 @@ export function forwarded(ctx: Ctx, ids: readonly string[] | undefined): Forward
   });
 }
 
+/**
+ * Copies the run's forwarded attachments into its worktree. The worktree is the coder's (and the repo's) to shape, so
+ * nothing on the way is trusted: every directory must be a real one where it should be, and every file is created
+ * new, never written through a link. A layout that isn't right is reported and left alone; the run goes ahead.
+ */
 function copyIn(ctx: Ctx, input: RunInput): void {
   const workdir = input.session.workdir;
   if (!workdir) return;
-  for (const e of input.events) {
-    for (const f of (e.payload as { attachments?: Forwarded[] } | null)?.attachments ?? []) {
+  const files = input.events.flatMap((e) => (e.payload as { attachments?: Forwarded[] } | null)?.attachments ?? []);
+  if (files.length === 0) return;
+  try {
+    const dir = realDir(realpathSync(workdir), IN_WORKTREE);
+    if (!lexists(join(dir, ".gitignore"))) create(join(dir, ".gitignore"), "*\n");
+    else if (lstatSync(join(dir, ".gitignore")).isSymbolicLink()) throw new Error(`${IN_WORKTREE}/.gitignore is a link`);
+    for (const f of files) {
       const a = ctx.uploads.get(f.id);
-      const to = join(workdir, IN_WORKTREE, f.id, f.name);
-      if (!a || existsSync(to)) continue;
-      mkdirSync(dirname(to), { recursive: true });
-      writeFileSync(join(workdir, IN_WORKTREE, ".gitignore"), "*\n");
-      copyFileSync(a.path, to);
+      if (!a) continue;
+      const to = join(realDir(dir, f.id), a.name);
+      if (!lexists(to)) create(to, readFileSync(a.path));
     }
+  } catch (err) {
+    const why = `Attachments not copied into ${workdir}: ${errorText(err)}`;
+    ctx.log(why);
+    ctx.feed.add(`attachments:${input.session.id}:${crypto.randomUUID()}`, "notice", why);
+  }
+}
+
+const lexists = (path: string) => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** `parent/name` as a directory of its own, made if missing; throws when it is a link or anything but a directory. */
+function realDir(parent: string, name: string): string {
+  const dir = join(parent, name);
+  if (!lexists(dir)) mkdirSync(dir, { mode: 0o700 });
+  const st = lstatSync(dir);
+  if (st.isSymbolicLink() || !st.isDirectory() || realpathSync(dir) !== dir) throw new Error(`${name} is not a plain directory`);
+  return dir;
+}
+
+/** A new file; fails rather than follow a link or replace what is there. */
+function create(path: string, data: string | Uint8Array): void {
+  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    writeSync(fd, typeof data === "string" ? Buffer.from(data) : data);
+  } finally {
+    closeSync(fd);
   }
 }
 
