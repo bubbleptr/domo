@@ -102,6 +102,18 @@ fn settings_that_fail_to_load_say_why_and_offer_a_retry() {
 }
 
 #[test]
+fn the_summon_shortcut_stays_in_reach_while_domod_is_down() {
+    let (mut rt, api) = runtime_themed(Ui::load_fixture, false);
+    click(&mut rt, "page-settings");
+    assert!(rt.find("summon-shortcut").is_some(), "shown while settings load");
+    api.answer(&mut rt, Err("domod isn't running".into()));
+    assert!(rt.find("settings-retry").is_some());
+    assert!(rt.find("summon-shortcut").is_some(), "the recorder");
+    click(&mut rt, "summon-switch");
+    assert!(!rt.state.summon.enabled, "the switch turns it off without domod");
+}
+
+#[test]
 fn picking_a_provider_through_its_select_moves_the_model_and_key_variable_with_it() {
     let (mut rt, _) = opened();
     click(&mut rt, "provider-0-trigger");
@@ -257,4 +269,19 @@ fn a_restart_still_owed_stays_offered_after_a_change_that_applied_at_once() {
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": false }))));
     assert!(rt.state.settings.restart_pending, "the coder count still waits for domod to restart");
     assert!(texts(&rt).iter().any(|t| t.starts_with("ANTHROPIC_API_KEY saved. Restart domod to apply")));
+}
+
+#[test]
+fn the_summon_shortcut_takes_typing_from_a_settings_field_to_the_composer() {
+    let (mut rt, _) = opened();
+    let field = rt.elements().into_iter().find(|e| e.path.contains("key-value:0") && e.role == "textbox").unwrap();
+    click(&mut rt, &field.path);
+    rt.update(|s, _| {
+        s.summon_pressed();
+    });
+    common::settle(&mut rt);
+    press(&mut rt, Key::Text("hi".into()));
+    assert_eq!(rt.state.page, Page::Chat);
+    assert_eq!(rt.state.composer.text, "hi");
+    assert!(rt.state.settings.key_values.get(&0).is_none_or(|e| e.text.is_empty()), "the key field got none of it");
 }
