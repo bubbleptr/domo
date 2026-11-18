@@ -1,0 +1,68 @@
+# Domo
+
+一个常驻的编码与事务参谋：你只在一条永不关闭的聊天里说话，`domo`（前厅）把话归并成任务交给后厨的 `coder`，`verifier` 独立跑检查并签发验证回执，你看回执拍板合入。设计见 [docs/spec.md](docs/spec.md)，本地协议见 [docs/protocol.md](docs/protocol.md)。
+
+- `daemon/`：`domod`，Bun + TypeScript，建在 `@aoa-dev/sdk` 上。
+- `client/`：`domo` 桌面客户端，Rust + Rune。
+- `vendor/aoa/`：从 aoa 仓库打出的 SDK tarball（`scripts/pack-aoa.sh`，来源记在 `vendor/aoa/SOURCE`）。
+
+## 运行
+
+```bash
+bun install
+bun run domod
+cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo test` 含 A9，`-- --snap out.png --scene fixture` 不连 domod 渲染夹具
+```
+
+配置在 `~/.domo/config.json`（`DOMO_HOME` 可改目录）：
+
+```json
+{
+  "repos": {
+    "app": { "path": "/Users/me/code/app", "base": "main", "checks": [{ "name": "tests", "cmd": "bun test" }, { "name": "typecheck", "cmd": "bunx tsc --noEmit" }] }
+  },
+  "coders": 2,
+  "models": {
+    "domo": { "provider": "anthropic", "modelId": "claude-haiku-5-5", "apiKeyEnv": "ANTHROPIC_API_KEY" },
+    "coder": { "provider": "anthropic", "modelId": "claude-sonnet-5-5", "apiKeyEnv": "ANTHROPIC_API_KEY" },
+    "verifier": { "provider": "anthropic", "modelId": "claude-haiku-5-5", "apiKeyEnv": "ANTHROPIC_API_KEY" }
+  },
+  "telegram": { "tokenEnv": "DOMO_TELEGRAM_TOKEN", "chatId": "123456" }
+}
+```
+
+- `checks` 是 verifier 在候选提交上跑的命令；只有全部通过且 `git merge-tree` 能无冲突合入 `base`，回执才能是 `verified`。
+- 密钥从 `apiKeyEnv` 指的环境变量读出后即从环境里删掉，后厨的子进程拿不到。
+- `telegram` 可选：只听 `chatId` 这个会话，消息按用户本人处理；审批和回执卡片变成按钮。
+
+## 测试
+
+```bash
+bun test daemon
+bun run typecheck
+```
+
+`daemon/test/acceptance.test.ts` 是规范 §6 的 A1–A8，用脚本模型、假时钟和真实的临时 git 仓库；`daemon/test/live.test.ts` 让循环真正跑起来。客户端：
+
+```bash
+cd client && cargo test          # 含 A9（Rune 无头）
+scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码对接一个脚本模型的真 domod
+```
+
+## 和规范不同的地方
+
+- 后厨是一组 `coder-1..N`（`coders`，默认 2），每个一个 inbox：SDK 的一个 inbox 同一时间只跑一个 run，要并行就得多个 agent。任务记着自己在哪个 coder 上。
+- verifier 不能自己宣布通过：`issue_receipt` 只有在 `run_checks`（配置的命令 + 合并预检）和 `check_command` 记下的检查全部通过时才接受 `verified`。
+- 换代时的交接摘要由 domod 直接把这个 epoch 的对话写进 `memory/notes/canvas-<k>.md`，不另起一次模型运行；新 epoch 的第一个事件带上最近 `rollover.carry` 条对话。
+- 前厅没有 `ask_user`：它会让画布 session 停下等答复，单流就卡住了。前厅用普通消息问。
+- `agent.abort(sessionId)` 是为 A8 加进 aoa SDK 的（bubbleptr/aoa#1）；`vendor/aoa/` 的 tarball 从 aoa `main` 打出。
+- 后厨的 `bash` 是中风险：不配 `models.classifier` 时每条 shell 命令（包括 `bun test`）都会变成审批卡片。配上它由 `piClassifier` 先判一遍。
+- `protectHome` 按参数里的路径字符串拦截，不是沙箱；`run_checks` 会以低风险执行 coder 写的代码（测试本来就是这样跑的）。
+
+## 还没做
+
+- IM 输入用单独的防抖（规范给 800–1200ms）：前厅只有一个 inbox，现在桌面和 IM 共用 `debounceMs.domo`。
+- 前厅只读浏览仓库（`read`/`grep`）。
+- coder 用第二档 harness（Codex / Claude Code）：现在只接了 pi + 编码工具。
+- 客户端的全局快捷键、回执里 PNG 产物的内联查看。
+- 用真实模型跑一遍：需要 API key，目前只用脚本模型验证过。

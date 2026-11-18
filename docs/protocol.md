@@ -1,0 +1,64 @@
+# domod 本地协议
+
+`domod` 监听 `~/.domo/domo.sock`（权限 `0600`，只有本用户能连）。设了 `DOMO_PORT` 时改为监听 `127.0.0.1:<port>`，每个请求带 `Authorization: Bearer <~/.domo/token>`。HTTP/1.1，正文是 JSON。类型定义在 `daemon/src/protocol.ts`，`client/fixtures/state.json` 是 daemon 测试生成的真实快照（`UPDATE_FIXTURES=1 bun test daemon/test/server.test.ts` 重写），客户端的测试读它，两边的形状靠测试对齐。
+
+| 端点 | 请求 | 响应 |
+| --- | --- | --- |
+| `GET /state` | | `StateSnapshot` |
+| `GET /events?focused=1` | | SSE，每帧 `data: <ServerEvent JSON>`；`: keepalive` 注释帧每 8 秒一次 |
+| `POST /send` | `{ text }` | `202 { ok: true }` |
+| `POST /answer` | `{ callId, verdict: "approve" \| "deny", text? }` | `200`；已经答过是 `409` |
+| `POST /tasks/:id/act` | `{ action: "merge" \| "discard" \| "rework", note? }` | `200` 和结果；做不了（没有通过的回执、主仓有未提交改动、分支已经动过）是 `409 { error }` |
+
+错误统一是 `{ error: string }`：`400` 请求不对，`404` 没有这个端点，`409` 状态不允许。
+
+## 数据
+
+```ts
+type StateSnapshot = { feed: FeedItem[]; tasks: TaskView[]; typing: string };
+
+type FeedItem = {
+  seq: number;              // 单调递增，客户端按它排序、去重
+  at: number;               // 毫秒时间戳
+  kind: "user" | "domo" | "approval" | "receipt" | "notice";
+  body: string;             // Markdown；卡片的一句话说明
+  data: ApprovalCard | ReceiptCard | null;
+  origin: { channel: string; replyTo?: string } | null;
+  resolved: boolean;        // 卡片已处理（答复、合入、丢弃或被新指令作废）
+};
+
+type ApprovalCard = {
+  callId: string; agent: string;
+  kind: "approval" | "question" | "harness" | "admit";   // question 要文字答复，其余是批准 / 拒绝
+  tool: string; args: unknown;
+  taskId: string | null; title: string | null; repo: string | null;
+};
+
+type ReceiptCard = { taskId: string; title: string; repo: string; branch: string; receipt: VerificationReceipt };
+
+type VerificationReceipt = {
+  commit: string; cleanMerge: boolean;
+  checks: { name: string; passed: boolean; summary: string; durationMs: number }[];
+  artifacts: { label: string; path: string }[];
+  verdict: "verified" | "rejected"; summary: string;
+};
+
+type TaskView = { id; repo; title; status; branch; receipt; createdAt; updatedAt };
+// status: active | verifying | awaiting_user | ready_to_merge | merged | closed | dead
+
+type ServerEvent =
+  | { type: "feed"; item: FeedItem }      // 新条目
+  | { type: "resolved"; seq: number }     // 某张卡片已处理
+  | { type: "typing"; delta: string }     // domo 正在写的文字增量
+  | { type: "typing_end" }
+  | { type: "tasks"; tasks: TaskView[] }; // 任务列表变了，整份替换
+```
+
+## 客户端约定
+
+- 启动先 `GET /state`，再连 `/events`；断线重连后再拉一次 `/state`，按 `seq` 合并。
+- 窗口聚焦时用 `?focused=1` 连接：此时 domod 不发系统通知。焦点变化时重连。
+- `typing` 增量在下一条 `kind: "domo"` 的 `feed` 到达时清空。
+- 审批卡片的按钮调 `/answer`，直接交给等待的后厨 agent，不经过前厅模型。`question` 卡片带输入框，`verdict` 填 `approve`，答案放 `text`。
+- 回执卡片（`kind: "receipt"`、`resolved: false`）的三个按钮：合入 → `merge`，打回 → `rework`（`note` 是补充说明），丢弃 → `discard`。
+- 顶部状态条从 `tasks` 算：`active` + `awaiting_user` 是运行中，`verifying` 是验证中。

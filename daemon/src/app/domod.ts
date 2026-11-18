@@ -1,0 +1,162 @@
+import { join } from "node:path";
+import { createHost, dirMemory, systemClock, type Agent, type AgentRuntime, type Clock, type Memory, type PolicyConfig } from "@aoa-dev/sdk";
+import type { SqliteStore } from "@aoa-dev/store-sqlite";
+import type { DomoConfig } from "../config.ts";
+import type { Origin } from "../domain/task.ts";
+import { Feed } from "../infra/feed.ts";
+import { Kv, TaskLedger, migrate } from "../infra/tables.ts";
+import { DesktopAdapter } from "../channels/desktop.ts";
+import { RouterChannel, type Adapter } from "../channels/router.ts";
+import { taskView, type ActBody, type AnswerBody, type ServerEvent, type StateSnapshot } from "../protocol.ts";
+import { Canvas } from "./canvas.ts";
+import { DOMO_INBOX, type Ctx } from "./context.ts";
+import { domoTools } from "./domo-tools.ts";
+import { coderSpecs, verifierSpec } from "./kitchen.ts";
+import { Sync, cardKey } from "./sync.ts";
+import { appendTo, finish } from "./tasks.ts";
+import type { ApprovalCard } from "../protocol.ts";
+
+export type Runtimes = { domo: AgentRuntime; coder: (i: number) => AgentRuntime; verifier: AgentRuntime };
+
+export type DomodOptions = {
+  store: SqliteStore;
+  config: DomoConfig;
+  runtimes: Runtimes;
+  clock?: Clock;
+  log?: (line: string) => void;
+  desktop?: DesktopAdapter;
+  adapters?: Adapter[];
+  memory?: Memory;
+  /** Judges the kitchen's medium-risk calls; without it they all wait for the user. */
+  classify?: PolicyConfig["classify"];
+};
+
+/** How often the sync pass runs without a store change, for idle rollover and retried closes. */
+const SYNC_EVERY_MS = 60_000;
+
+export type Domod = ReturnType<typeof createDomod>;
+
+export function createDomod(o: DomodOptions) {
+  const clock = o.clock ?? systemClock;
+  const log = o.log ?? ((line: string) => console.error(`${new Date().toISOString()} ${line}`));
+  migrate(o.store.db);
+  const now = () => clock.now();
+  const feed = new Feed(o.store.db, now);
+  const kv = new Kv(o.store.db);
+  const ledger = new TaskLedger(o.store.db, now);
+  const desktop = o.desktop ?? new DesktopAdapter();
+  const router = new RouterChannel(feed, kv, [desktop, ...(o.adapters ?? [])]);
+  const host = createHost({ store: o.store, clock, log });
+  const memory = o.memory ?? dirMemory(join(o.config.home, "memory"));
+
+  const ctx = { host, store: o.store, clock, config: o.config, ledger, kv, feed, router, memory, log, ...(o.classify ? { classify: o.classify } : {}) } as Ctx;
+  const canvas = new Canvas(ctx);
+
+  ctx.domo = host.agent({
+    name: DOMO_INBOX,
+    description: "The front of house: talks with the user and runs the kitchen.",
+    inbox: DOMO_INBOX,
+    runtime: o.runtimes.domo,
+    tools: (builtins) => domoTools(ctx, builtins),
+    memory,
+    channel: router,
+    // Replies are the conversation; they are not paced like unsolicited messages.
+    rate: { maxMsgs: 1_000_000, windowMs: 60_000, minIntervalMs: 0 },
+    debounceMs: o.config.debounceMs.domo,
+  });
+  ctx.coders = coderSpecs(ctx, o.runtimes.coder).map((spec) => host.agent(spec));
+  ctx.verifier = host.agent(verifierSpec(ctx, o.runtimes.verifier));
+  const sync = new Sync(ctx, canvas);
+
+  let typing = "";
+  ctx.domo.activity((a) => {
+    if (a.kind !== "text") return;
+    typing += a.delta;
+    feed.emit({ type: "typing", delta: a.delta });
+  });
+
+  const agents = (): Agent[] => [ctx.domo, ...ctx.coders, ctx.verifier];
+  let unwatch: (() => void) | null = null;
+  let timer: (() => void) | null = null;
+
+  return {
+    ctx,
+    host,
+    canvas,
+    desktop,
+    get domo() {
+      return ctx.domo;
+    },
+    get coders() {
+      return ctx.coders;
+    },
+    get verifier() {
+      return ctx.verifier;
+    },
+
+    /** A message from the user (`POST /send`, an IM). */
+    send(text: string, origin: Origin = { channel: "desktop" }, trusted = true): void {
+      canvas.user(text, origin, { trusted });
+    },
+
+    /** A card's button (`POST /answer`): straight to the kitchen agent that waits, never through the model. */
+    async answer(a: AnswerBody, via = "domo-ui"): Promise<{ status: string }> {
+      const card = feed.byKey(cardKey(a.callId));
+      const data = card?.data as ApprovalCard | undefined;
+      const agent = agents().find((x) => x.name === data?.agent);
+      if (!agent) throw new Error(`No card for call ${a.callId}.`);
+      const r = agent.answer(a.callId, { verdict: a.verdict, ...(a.text !== undefined ? { text: a.text } : {}), via });
+      await sync.pass();
+      return { status: r.status };
+    },
+
+    /** A receipt card's button (`POST /tasks/:id/act`). */
+    async act(taskId: string, a: ActBody): Promise<unknown> {
+      const r =
+        a.action === "rework"
+          ? appendTo(ctx, {
+              taskId,
+              instruction: a.note?.trim() || "The user sent this back without a note: look at the receipt again and improve it.",
+              trusted: true,
+              key: `rework-ui:${taskId}:${crypto.randomUUID()}`,
+              kind: "rework",
+            })
+          : await finish(ctx, taskId, a.action);
+      await sync.pass();
+      return r;
+    },
+
+    state(): StateSnapshot {
+      return { feed: feed.recent(200), tasks: ledger.list({ includeClosed: true }).slice(-50).map(taskView), typing };
+    },
+
+    subscribe(fn: (e: ServerEvent) => void): () => void {
+      return feed.subscribe((e) => {
+        if (e.type === "feed" && e.item.kind === "domo") typing = "";
+        fn(e);
+      });
+    },
+
+    sync: () => sync.pass(),
+    get syncPasses() {
+      return sync.passes;
+    },
+
+    start(): void {
+      host.start();
+      unwatch = host.watch(() => void sync.pass());
+      const tick = () => {
+        void sync.pass();
+        timer = clock.setTimer(SYNC_EVERY_MS, tick);
+      };
+      tick();
+    },
+
+    async stop(): Promise<void> {
+      unwatch?.();
+      timer?.();
+      await host.stop();
+      host.close();
+    },
+  };
+}

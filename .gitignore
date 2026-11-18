@@ -1,0 +1,7 @@
+node_modules
+/target
+client/target
+.DS_Store
+.smoke
+.live.sock
+.live.log

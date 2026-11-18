@@ -1,0 +1,116 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { serve } from "../src/transport/server.ts";
+import type { ApprovalCard, ServerEvent, StateSnapshot } from "../src/protocol.ts";
+import { cleanup, implement, verifyScript, world } from "./support.ts";
+
+afterEach(cleanup);
+
+const FIXTURES = join(import.meta.dir, "..", "..", "client", "fixtures");
+
+/** A world with one task waiting on an approval and one with a receipt, behind a socket. */
+async function served() {
+  const w = await world({
+    domo: [
+      {
+        calls: [
+          { tool: "dispatch_task", callId: "d1", args: { repo: "app", title: "Add feature file", instruction: "add feature.txt" } },
+          { tool: "dispatch_task", callId: "d2", args: { repo: "app", title: "Clean build", instruction: "clean" } },
+          { tool: "notify", callId: "n1", args: { body: "Two tasks are underway." } },
+        ],
+      },
+      { calls: [{ tool: "notify", callId: "n2", args: { body: "**Add feature file** is verified and ready to merge." } }] },
+    ],
+    coders: [[implement()], [{ calls: [{ tool: "bash", callId: "b1", args: { command: "rm -rf build" } }] }]],
+    verifier: [verifyScript()],
+  });
+  const sock = join(w.home, "domo.sock");
+  const server = serve(w.d, { unix: sock });
+  const call = (path: string, init?: RequestInit) => fetch(`http://domo${path}`, { ...init, unix: sock } as RequestInit);
+  const post = (path: string, b: unknown) => call(path, { method: "POST", body: JSON.stringify(b), headers: { "content-type": "application/json" } });
+  return { w, sock, server, call, post };
+}
+
+async function readEvents(res: Response, n: number): Promise<ServerEvent[]> {
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const out: ServerEvent[] = [];
+  while (out.length < n) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += decoder.decode(value, { stream: true });
+    let i: number;
+    while ((i = buf.indexOf("\n\n")) >= 0) {
+      const frame = buf.slice(0, i);
+      buf = buf.slice(i + 2);
+      if (frame.startsWith("data: ")) out.push(JSON.parse(frame.slice(6)));
+    }
+  }
+  await reader.cancel();
+  return out;
+}
+
+test("the socket is the user's alone, and the five endpoints drive the whole loop", async () => {
+  const { w, sock, server, call, post } = await served();
+  try {
+    expect(statSync(sock).mode & 0o777).toBe(0o600);
+
+    const stream = await call("/events?focused=1");
+    expect(stream.headers.get("content-type")).toBe("text/event-stream");
+    expect((await post("/send", { text: "add a feature file and clean the build" })).status).toBe(202);
+    await w.settle();
+    const seen = await readEvents(stream, 3);
+    expect(seen[0]).toMatchObject({ type: "feed", item: { kind: "user", body: "add a feature file and clean the build" } });
+    // A focused window is connected: no system notification.
+    expect(w.notified).toEqual([]);
+
+    const state = (await (await call("/state")).json()) as StateSnapshot;
+    expect(state.feed.map((i) => i.kind).sort()).toEqual(["approval", "domo", "domo", "receipt", "user"]);
+    const card = state.feed.find((i) => i.kind === "approval")!.data as ApprovalCard;
+
+    expect((await post("/send", {})).status).toBe(400);
+    expect((await post("/answer", { callId: card.callId, verdict: "deny", text: "not now" })).status).toBe(200);
+    expect((await post("/answer", { callId: card.callId, verdict: "approve" })).status).toBe(409);
+
+    const ready = state.tasks.find((t) => t.status === "ready_to_merge")!;
+    expect((await post(`/tasks/${ready.id}/act`, { action: "explode" })).status).toBe(400);
+    expect((await post(`/tasks/${ready.id}/act`, { action: "merge" })).status).toBe(200);
+    expect(existsSync(join(w.config.repos.app!.path, "feature.txt"))).toBe(true);
+    expect((await call("/nope")).status).toBe(404);
+  } finally {
+    server.stop(true);
+  }
+});
+
+/** Same keys at every level, so a fixture cannot drift from what domod sends. */
+function shape(v: unknown): unknown {
+  if (Array.isArray(v)) return v.length ? shape(v[0]) : [];
+  if (v && typeof v === "object") return Object.fromEntries(Object.keys(v).sort().map((k) => [k, shape((v as Record<string, unknown>)[k])]));
+  return v === null ? null : typeof v;
+}
+
+test("the client fixtures have the shape domod sends (UPDATE_FIXTURES=1 rewrites them)", async () => {
+  const { w, server } = await served();
+  try {
+    w.d.send("add a feature file and clean the build");
+    await w.settle();
+    const state = w.d.state();
+    const path = join(FIXTURES, "state.json");
+    if (process.env.UPDATE_FIXTURES === "1") {
+      mkdirSync(FIXTURES, { recursive: true });
+      writeFileSync(path, `${JSON.stringify(state, null, 2)}\n`);
+    }
+    const fixture = JSON.parse(readFileSync(path, "utf8")) as StateSnapshot;
+    for (const kind of ["user", "domo", "approval", "receipt"]) {
+      const live = state.feed.find((i) => i.kind === kind);
+      const fixed = fixture.feed.find((i) => i.kind === kind);
+      expect(shape(fixed)).toEqual(shape(live));
+    }
+    const withReceipt = (s: StateSnapshot) => s.tasks.find((t) => t.receipt !== null);
+    expect(shape(withReceipt(fixture))).toEqual(shape(withReceipt(state)));
+  } finally {
+    server.stop(true);
+  }
+});

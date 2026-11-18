@@ -1,0 +1,363 @@
+//! The window: one stream of bubbles and cards over a composer, with a status line on top (spec §5.2, §5.3).
+//! Every control has a stable key (`approve:<callId>`, `merge:<taskId>`, `composer`, …) for the headless tree.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use rune::tok::{self, Theme, radius, space, type_};
+use rune::{Color, Cursor, Cx, El, ScrollSpec, Span, TextEdit, col, edit_access, el, oklch, rich, row, text, text_input};
+
+use crate::api::Api;
+use crate::link::Link;
+use crate::markdown::{self, Style};
+use crate::model::Model;
+use crate::protocol::{Action, ApprovalCard, ApprovalKind, FeedItem, FeedKind, ReceiptCard, Request, StateSnapshot, Verdict};
+
+pub const FIXTURE: &str = include_str!("../fixtures/state.json");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conn {
+    Connecting,
+    Up,
+    Down,
+}
+
+pub struct Ui {
+    pub model: Model,
+    pub conn: Conn,
+    /// Where domod is expected, for the "not running" line.
+    pub sock: String,
+    pub api: Arc<dyn Api>,
+    pub link: Option<Arc<Link>>,
+    pub composer: TextEdit,
+    /// The typed answers of question cards, by call id.
+    pub answers: HashMap<String, TextEdit>,
+    /// The receipt whose "Send back…" note is open, and the notes typed so far, by task id.
+    pub rework: Option<String>,
+    pub notes: HashMap<String, TextEdit>,
+    /// The last request domod refused or that couldn't reach it.
+    pub error: Option<String>,
+}
+
+impl Ui {
+    pub fn new(api: Arc<dyn Api>, sock: String) -> Ui {
+        Ui {
+            model: Model::default(),
+            conn: Conn::Connecting,
+            sock,
+            api,
+            link: None,
+            composer: TextEdit::new(""),
+            answers: HashMap::new(),
+            rework: None,
+            notes: HashMap::new(),
+            error: None,
+        }
+    }
+
+    /// The daemon test's snapshot, shown as if domod had sent it.
+    pub fn load_fixture(&mut self) {
+        let snapshot: StateSnapshot = serde_json::from_str(FIXTURE).expect("fixtures/state.json decodes");
+        self.model.load(snapshot);
+        self.conn = Conn::Up;
+    }
+
+    fn post(&mut self, req: Request) {
+        self.error = None;
+        self.api.post(req);
+    }
+
+    fn send_composer(&mut self) {
+        let text = self.composer.text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        self.post(Request::Send { text });
+        self.composer.clear();
+    }
+
+    fn answer(&mut self, call_id: &str, verdict: Verdict) {
+        self.post(Request::Answer { call_id: call_id.to_owned(), verdict, text: None });
+    }
+
+    fn reply(&mut self, call_id: &str) {
+        let text = self.answers.get(call_id).map(|e| e.text.trim().to_owned()).unwrap_or_default();
+        if text.is_empty() {
+            return;
+        }
+        self.post(Request::Answer { call_id: call_id.to_owned(), verdict: Verdict::Approve, text: Some(text) });
+        self.answers.remove(call_id);
+    }
+
+    fn act(&mut self, task_id: &str, action: Action, note: Option<String>) {
+        self.post(Request::Act { task_id: task_id.to_owned(), action, note });
+    }
+
+    fn send_back(&mut self, task_id: &str) {
+        let note = self.notes.remove(task_id).map(|e| e.text.trim().to_owned()).filter(|n| !n.is_empty());
+        self.rework = None;
+        self.act(task_id, Action::Rework, note);
+    }
+}
+
+/// The colours the view uses beyond the theme.
+#[derive(Clone, Copy)]
+struct Palette {
+    t: Theme,
+    accent: Color,
+    on_accent: Color,
+    pass: Color,
+    fail: Color,
+    code_bg: Color,
+}
+
+fn palette() -> Palette {
+    let t = tok::theme(true);
+    Palette {
+        t,
+        accent: tok::accent(0, true),
+        on_accent: oklch(0.99, 0.0, 0.0),
+        pass: oklch(0.74, 0.16, 150.0),
+        fail: oklch(0.68, 0.19, 25.0),
+        code_bg: oklch(0.16, 0.004, 265.0),
+    }
+}
+
+pub fn view(s: &Ui, _: &mut Cx<Ui>) -> El {
+    let p = palette();
+    let mut stream = col().key("stream").w_full().px(space::S3).py(space::S3).gap(space::S3);
+    for item in &s.model.feed {
+        stream = stream.child(feed_item(s, item, p));
+    }
+    if !s.model.typing.is_empty() {
+        stream = stream.child(bubble_row(false, markdown_text(&s.model.typing, p.t.text_secondary, p), p).key("typing").opacity(0.6));
+    }
+
+    let mut root = col().key("root").w_full().h_full().fill(p.t.bg);
+    if let Some(line) = top_line(s) {
+        root = root.child(
+            row().key("status").w_full().h(28.0).px(space::S3).center().border_sides([0.0, 0.0, 1.0, 0.0], p.t.separator)
+                .child(text(line).font(type_::LABEL).color(p.t.text_secondary).truncate().shrink()),
+        );
+    }
+    root = root.child(
+        col().key("viewport").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(stream),
+    );
+    if let Some(err) = &s.error {
+        root = root.child(row().key("error").w_full().px(space::S3).py(space::S1).child(text(err.clone()).font(type_::LABEL).color(p.fail).wrap()));
+    }
+    root.child(composer(s, p))
+}
+
+fn top_line(s: &Ui) -> Option<String> {
+    match s.conn {
+        Conn::Down => Some(format!("domod is not running at {}", s.sock)),
+        Conn::Connecting | Conn::Up => s.model.status_line(),
+    }
+}
+
+fn composer(s: &Ui, p: Palette) -> El {
+    let field = el().key("composer-box").grow(1.0).h(34.0).px(space::S3).center_y().radius(radius::MD).fill(p.t.card).border(1.0, p.t.card_border)
+        .child(
+            text_input(&s.composer, type_::BODY).key("composer").label("Message domo").single_line().w_full().color(p.t.text)
+                .placeholder("Message domo", p.t.text_secondary)
+                .on_edit(|s: &mut Ui| &mut s.composer)
+                .on_submit(|s: &mut Ui, _| s.send_composer()),
+        );
+    row().key("composer-row").w_full().px(space::S3).py(space::S3).gap(space::S2).center_y().border_sides([1.0, 0.0, 0.0, 0.0], p.t.separator)
+        .child(field)
+        .child(button("send".into(), "Send", true, p, |s| s.send_composer()))
+}
+
+fn feed_item(s: &Ui, item: &FeedItem, p: Palette) -> El {
+    let key = format!("item:{}", item.seq);
+    let card = match item.kind {
+        FeedKind::Approval => item.approval().map(|c| approval(s, item, &c, p)),
+        FeedKind::Receipt => item.receipt().map(|c| receipt(s, item, &c, p)),
+        _ => None,
+    };
+    if let Some(card) = card {
+        return card.key(key);
+    }
+    match item.kind {
+        FeedKind::User => bubble_row(true, text(item.body.clone()).font(type_::BODY).color(p.on_accent).wrap(), p),
+        FeedKind::Domo => bubble_row(false, markdown_text(&item.body, p.t.text, p), p),
+        // Notices, unknown kinds and cards whose data didn't decode: one small centred line.
+        _ => muted_line(&item.body, p),
+    }
+    .key(key)
+}
+
+fn muted_line(body: &str, p: Palette) -> El {
+    row().w_full().justify_center().child(text(body.to_owned()).font(type_::LABEL).color(p.t.text_secondary).wrap())
+}
+
+fn markdown_text(src: &str, color: Color, p: Palette) -> El {
+    let (plain, ranges) = markdown::inline(src);
+    let spans = ranges
+        .into_iter()
+        .map(|(a, b, style)| match style {
+            Style::Bold => Span::new(a, b).bold(),
+            Style::Code => Span::new(a, b).mono().bg(p.code_bg, 2.0),
+        })
+        .collect();
+    rich(plain, spans).font(type_::BODY).color(color)
+}
+
+/// A bubble on its side of the stream: the user's on the right in the accent colour, domo's on the left.
+fn bubble_row(mine: bool, content: El, p: Palette) -> El {
+    let bubble = col().max_w(340.0).shrink().px(space::S3).py(space::S2).radius(radius::LG).fill(if mine { p.accent } else { p.t.card })
+        .child(content.shrink());
+    let r = row().w_full();
+    if mine { r.justify_end() } else { r.justify_start() }.child(bubble)
+}
+
+fn button(key: String, label: &str, primary: bool, p: Palette, f: impl Fn(&mut Ui) + 'static) -> El {
+    let (fill, ink) = if primary { (p.accent, p.on_accent) } else { (p.t.control_off, p.t.text) };
+    row().key(key).role("button").label(label).focusable(true).cursor(Cursor::Pointer)
+        .h(28.0).px(space::S3).center().radius(radius::MD).fill(fill).hover(p.t.hover)
+        .on_press(f)
+        .child(text(label.to_owned()).font(type_::LABEL).color(ink))
+}
+
+fn card(p: Palette) -> El {
+    col().w_full().px(space::S3).py(space::S3).gap(space::S2).radius(radius::LG).fill(p.t.card).border(1.0, p.t.card_border)
+}
+
+/// The kind tag and the task line at the top of a card.
+fn card_header(tag: &str, tag_color: Color, title: &str, sub: &str, p: Palette) -> El {
+    col().w_full().gap(2.0)
+        .child(
+            row().w_full().gap(space::S2).center_y()
+                .child(text(tag.to_owned()).font(type_::SECTION).color(tag_color))
+                .child(text(title.to_owned()).font(type_::TITLE).color(p.t.text).truncate().shrink()),
+        )
+        .child(text(sub.to_owned()).font(type_::LABEL).color(p.t.text_secondary).truncate())
+}
+
+fn resolved_line(verb: &str, body: &str, p: Palette) -> El {
+    row().w_full().px(space::S3).child(text(format!("{verb} · {body}")).font(type_::LABEL).color(p.t.text_secondary).truncate())
+}
+
+fn approval(s: &Ui, item: &FeedItem, c: &ApprovalCard, p: Palette) -> El {
+    if item.resolved {
+        return resolved_line("Answered", &item.body, p);
+    }
+    let question = c.kind == ApprovalKind::Question;
+    let title = c.title.clone().unwrap_or_else(|| c.agent.clone());
+    let sub = [c.repo.as_deref(), Some(c.agent.as_str())].into_iter().flatten().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+    let mut card = card(p).child(card_header(if question { "QUESTION" } else { "APPROVAL" }, p.accent, &title, &sub, p));
+
+    if question {
+        card = card.child(markdown_text(&item.body, p.t.text, p));
+    } else {
+        let command = c.args.get("command").and_then(|v| v.as_str()).map(str::to_owned);
+        let args = command.unwrap_or_else(|| {
+            let json = c.args.to_string();
+            if json.chars().count() > 240 { format!("{}…", json.chars().take(240).collect::<String>()) } else { json }
+        });
+        card = card.child(
+            col().w_full().gap(space::S1).px(space::S2).py(space::S2).radius(radius::SM).fill(p.code_bg)
+                .child(text(c.tool.clone()).font(type_::LABEL).color(p.t.text_secondary))
+                .child(text(args).font(type_::BODY.mono()).color(p.t.text).wrap().wrap_anywhere()),
+        );
+    }
+
+    let id = c.call_id.clone();
+    let buttons = if question {
+        let field_id = id.clone();
+        let edit = s.answers.get(&id).cloned().unwrap_or_else(|| TextEdit::new(""));
+        row().w_full().gap(space::S2).center_y()
+            .child(
+                el().grow(1.0).h(30.0).px(space::S2).center_y().radius(radius::MD).fill(p.t.bg).border(1.0, p.t.card_border).child(
+                    text_input(&edit, type_::BODY).key(format!("answer:{id}")).label("Answer").single_line().w_full().color(p.t.text)
+                        .placeholder("Type an answer", p.t.text_secondary)
+                        .on_edit(edit_access(move |s: &mut Ui| s.answers.entry(field_id.clone()).or_insert_with(|| TextEdit::new(""))))
+                        .on_submit({
+                            let id = id.clone();
+                            move |s: &mut Ui, _| s.reply(&id)
+                        }),
+                ),
+            )
+            .child(button(format!("reply:{id}"), "Send", true, p, move |s| s.reply(&id)))
+    } else {
+        let deny = id.clone();
+        row().w_full().gap(space::S2).justify_end()
+            .child(button(format!("deny:{deny}"), "Deny", false, p, move |s| s.answer(&deny, Verdict::Deny)))
+            .child(button(format!("approve:{id}"), "Approve", true, p, move |s| s.answer(&id, Verdict::Approve)))
+    };
+    card.child(buttons)
+}
+
+fn duration(ms: f64) -> String {
+    if ms < 1000.0 { format!("{} ms", ms.round()) } else { format!("{:.1} s", ms / 1000.0) }
+}
+
+/// One line of a receipt: a pass or fail mark, a label and an optional detail on the right.
+fn check_row(passed: bool, label: String, detail: String, p: Palette) -> El {
+    let (mark, color) = if passed { ("✓", p.pass) } else { ("✗", p.fail) };
+    row().w_full().gap(space::S2).center_y()
+        .child(text(mark).font(type_::TITLE).color(color).w(14.0))
+        .child(text(label).font(type_::BODY).color(p.t.text).truncate().grow(1.0))
+        .child(text(detail).font(type_::LABEL).color(p.t.text_secondary))
+}
+
+fn receipt(s: &Ui, item: &FeedItem, c: &ReceiptCard, p: Palette) -> El {
+    if item.resolved {
+        return resolved_line("Handled", &item.body, p);
+    }
+    let r = &c.receipt;
+    let verified = r.verdict == "verified";
+    let commit: String = r.commit.chars().take(7).collect();
+    let sub = format!("{} · {} · {commit}", c.repo, c.branch);
+    let mut card = card(p).child(card_header(if verified { "VERIFIED" } else { "REJECTED" }, if verified { p.pass } else { p.fail }, &c.title, &sub, p));
+
+    let mut checks = col().w_full().gap(space::S1);
+    for check in &r.checks {
+        checks = checks.child(check_row(check.passed, check.name.clone(), duration(check.duration_ms), p));
+    }
+    let merge_label = if r.clean_merge { "Clean merge into main" } else { "Conflicts with main" };
+    checks = checks.child(check_row(r.clean_merge, merge_label.into(), String::new(), p));
+    card = card.child(checks);
+
+    if !r.summary.is_empty() {
+        card = card.child(markdown_text(&r.summary, p.t.text_secondary, p));
+    }
+    if !r.artifacts.is_empty() {
+        let labels: Vec<&str> = r.artifacts.iter().map(|a| a.label.as_str()).collect();
+        card = card.child(text(format!("Artifacts: {}", labels.join(", "))).font(type_::LABEL).color(p.t.text_secondary).wrap());
+    }
+
+    let id = c.task_id.clone();
+    if s.rework.as_deref() == Some(id.as_str()) {
+        let (field_id, send) = (id.clone(), id.clone());
+        let edit = s.notes.get(&id).cloned().unwrap_or_else(|| TextEdit::new(""));
+        card = card.child(
+            el().w_full().h(30.0).px(space::S2).center_y().radius(radius::MD).fill(p.t.bg).border(1.0, p.t.card_border).child(
+                text_input(&edit, type_::BODY).key(format!("note:{id}")).label("What to fix").single_line().w_full().color(p.t.text)
+                    .placeholder("What should change?", p.t.text_secondary)
+                    .on_edit(edit_access(move |s: &mut Ui| s.notes.entry(field_id.clone()).or_insert_with(|| TextEdit::new(""))))
+                    .on_submit({
+                        let id = id.clone();
+                        move |s: &mut Ui, _| s.send_back(&id)
+                    }),
+            ),
+        );
+        return card.child(
+            row().w_full().gap(space::S2).justify_end()
+                .child(button(format!("cancel-note:{id}"), "Cancel", false, p, move |s| s.rework = None))
+                .child(button(format!("send-back:{id}"), "Send back", true, p, move |s| s.send_back(&send))),
+        );
+    }
+
+    let (merge, rework, discard) = (id.clone(), id.clone(), id.clone());
+    card.child(
+        row().w_full().gap(space::S2).justify_end()
+            .child(button(format!("discard:{id}"), "Discard", false, p, move |s| s.act(&discard, Action::Discard, None)))
+            .child(button(format!("rework:{id}"), "Send back…", false, p, move |s| {
+                s.notes.entry(rework.clone()).or_insert_with(|| TextEdit::new("")).focused = true;
+                s.rework = Some(rework.clone());
+            }))
+            .child(button(format!("merge:{id}"), "Merge", true, p, move |s| s.act(&merge, Action::Merge, None))),
+    )
+}

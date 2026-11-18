@@ -1,0 +1,198 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { dirMemory, type Clock, type KernelRuntime, type RunInput, type RunResult, type ToolResult } from "@aoa-dev/sdk";
+import { sqliteStore } from "@aoa-dev/store-sqlite";
+import { DEFAULTS, type DomoConfig, type RepoConfig } from "../src/config.ts";
+import { createDomod, type Domod } from "../src/app/domod.ts";
+import { DesktopAdapter } from "../src/channels/desktop.ts";
+import type { Adapter } from "../src/channels/router.ts";
+import type { Origin } from "../src/domain/task.ts";
+import type { FeedItem } from "../src/protocol.ts";
+
+/** Time moves only when a test says so. */
+export class FakeClock implements Clock {
+  private timers: { due: number; fn: () => void }[] = [];
+  constructor(private current = Date.UTC(2026, 10, 18, 9)) {}
+  now() {
+    return this.current;
+  }
+  setTimer(ms: number, fn: () => void) {
+    const t = { due: this.current + ms, fn };
+    this.timers.push(t);
+    return () => {
+      this.timers = this.timers.filter((x) => x !== t);
+    };
+  }
+  advance(ms: number) {
+    const target = this.current + ms;
+    for (;;) {
+      const next = this.timers.filter((t) => t.due <= target).sort((a, b) => a.due - b.due)[0];
+      if (!next) break;
+      this.timers = this.timers.filter((t) => t !== next);
+      this.current = next.due;
+      next.fn();
+    }
+    this.current = target;
+  }
+}
+
+export type Call = { tool: string; callId: string; args?: object | ((input: RunInput) => object) };
+export type Script = { text?: string; calls?: Call[]; hang?: boolean; gate?: Promise<void> };
+
+/** One script per run, in order; runs past the end do nothing. Records what each run saw and got. */
+export class Scripted implements KernelRuntime {
+  readonly kind = "kernel" as const;
+  readonly runs: { input: RunInput; results: ToolResult[] }[] = [];
+  private waiters: { n: number; resolve: () => void }[] = [];
+  constructor(private readonly scripts: Script[] = []) {}
+
+  async run(input: RunInput): Promise<RunResult> {
+    const script = this.scripts[this.runs.length] ?? {};
+    const observed = { input, results: [] as ToolResult[] };
+    this.runs.push(observed);
+    for (const w of this.waiters.filter((w) => this.runs.length >= w.n)) w.resolve();
+    await script.gate;
+    if (script.text !== undefined) input.emit?.({ kind: "text", delta: script.text });
+    for (const call of script.calls ?? []) {
+      const tool = input.tools.find((t) => t.name === call.tool);
+      if (!tool) throw new Error(`script calls unknown tool ${call.tool}`);
+      const args = typeof call.args === "function" ? call.args(input) : (call.args ?? {});
+      const r = await tool.invoke(call.callId, args);
+      observed.results.push(r);
+      if (r.status === "deferred") return { end: { kind: "deferred", callId: call.callId } };
+    }
+    if (script.hang) {
+      await new Promise((_, reject) => {
+        if (input.signal.aborted) reject(input.signal.reason);
+        input.signal.addEventListener("abort", () => reject(input.signal.reason), { once: true });
+      });
+    }
+    return { end: { kind: "silent" } };
+  }
+
+  started(n: number): Promise<void> {
+    if (this.runs.length >= n) return Promise.resolve();
+    return new Promise((resolve) => this.waiters.push({ n, resolve }));
+  }
+}
+
+export async function sh(cmd: string[], cwd: string): Promise<string> {
+  const p = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
+  if (p.exitCode !== 0) throw new Error(`${cmd.join(" ")}: ${p.stderr.toString()}`);
+  return p.stdout.toString().trim();
+}
+
+/** A repo with one commit on main. */
+export async function gitRepo(dir: string): Promise<string> {
+  mkdirSync(dir, { recursive: true });
+  await sh(["git", "init", "--quiet", "-b", "main"], dir);
+  await sh(["git", "config", "user.email", "test@example.com"], dir);
+  await sh(["git", "config", "user.name", "Test"], dir);
+  writeFileSync(join(dir, "README.md"), "# repo\n");
+  await sh(["git", "add", "-A"], dir);
+  await sh(["git", "commit", "--quiet", "-m", "init"], dir);
+  return dir;
+}
+
+export class RecordingAdapter implements Adapter {
+  readonly sent: { text: string; origin: Origin }[] = [];
+  readonly cards: FeedItem[] = [];
+  constructor(readonly channel: string) {}
+  async message(text: string, origin: Origin) {
+    this.sent.push({ text, origin });
+  }
+  async card(item: FeedItem) {
+    this.cards.push(item);
+  }
+}
+
+const cleanups: (() => void)[] = [];
+export function cleanup() {
+  for (const c of cleanups.splice(0)) c();
+}
+
+export type World = Awaited<ReturnType<typeof world>>;
+
+/**
+ * A domod over a temp home and real git repos, with scripted models. `settle()` steps every loop until nothing runs.
+ */
+export async function world(o: {
+  domo?: Script[];
+  coders?: Script[][];
+  verifier?: Script[];
+  repos?: Record<string, Partial<RepoConfig>>;
+  config?: Partial<DomoConfig>;
+  adapters?: Adapter[];
+  /** Real time and real loops (`start()`), instead of the fake clock and `settle()`. */
+  live?: boolean;
+  classify?: (call: { tool: string; args: unknown }) => Promise<"allow" | "block" | "unsure">;
+}) {
+  const home = mkdtempSync(join(tmpdir(), "domo-test-"));
+  const store = sqliteStore(":memory:");
+  cleanups.push(() => {
+    store.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const repos: Record<string, RepoConfig> = {};
+  for (const [name, r] of Object.entries(o.repos ?? { app: {} })) {
+    const path = await gitRepo(join(home, "src", name));
+    repos[name] = { path, base: "main", checks: [{ name: "has feature", cmd: "test -f feature.txt" }], ...r };
+  }
+  const config: DomoConfig = {
+    home: join(home, "domo"),
+    repos,
+    coders: 2,
+    debounceMs: { domo: 0, coder: 0, verifier: 0 },
+    rollover: { ...DEFAULTS.rollover },
+    models: { domo: { provider: "x", modelId: "x" }, coder: { provider: "x", modelId: "x" }, verifier: { provider: "x", modelId: "x" } },
+    ...o.config,
+  };
+  const clock = new FakeClock();
+  const domo = new Scripted(o.domo);
+  const coders = Array.from({ length: config.coders }, (_, i) => new Scripted(o.coders?.[i] ?? []));
+  const verifier = new Scripted(o.verifier);
+  const notified: string[] = [];
+  const desktop = new DesktopAdapter(async (_t, body) => void notified.push(body));
+  const logs: string[] = [];
+  const d: Domod = createDomod({
+    store,
+    config,
+    ...(o.live ? {} : { clock }),
+    log: (l) => logs.push(l),
+    desktop,
+    adapters: o.adapters ?? [],
+    ...(o.classify ? { classify: o.classify } : {}),
+    memory: dirMemory(join(config.home, "memory")),
+    runtimes: { domo, coder: (i) => coders[i - 1]!, verifier },
+  });
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 40; i++) {
+      let runs = 0;
+      for (const a of [d.domo, ...d.coders, d.verifier]) runs += (await a.step.worker()).runs;
+      const delivered = (await d.domo.step.dispatcher()).delivered;
+      await d.sync();
+      if (runs === 0 && delivered === 0) return;
+    }
+    throw new Error("did not settle");
+  }
+
+  return { d, home, config, clock, store, runtimes: { domo, coders, verifier }, settle, notified, logs };
+}
+
+/** Writes `file` in the session's worktree, commits, and submits for review. */
+export const implement = (file = "feature.txt", id = "c"): Script => ({
+  calls: [
+    { tool: "write", callId: `${id}-w`, args: { path: file, content: "done\n" } },
+    { tool: "commit", callId: `${id}-c`, args: { message: `add ${file}` } },
+    { tool: "submit_for_review", callId: `${id}-s`, args: { summary: `added ${file}` } },
+  ],
+});
+
+export const verifyScript = (verdict: "verified" | "rejected" = "verified", id = "v"): Script => ({
+  calls: [
+    { tool: "run_checks", callId: `${id}-r` },
+    { tool: "issue_receipt", callId: `${id}-i`, args: { verdict, summary: verdict === "verified" ? "feature.txt exists" : "missing" } },
+  ],
+});

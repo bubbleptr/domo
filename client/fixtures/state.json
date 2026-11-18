@@ -1,0 +1,127 @@
+{
+  "feed": [
+    {
+      "seq": 1,
+      "at": 1794992400000,
+      "kind": "user",
+      "body": "add a feature file and clean the build",
+      "data": null,
+      "origin": {
+        "channel": "desktop"
+      },
+      "resolved": false
+    },
+    {
+      "seq": 2,
+      "at": 1794992400000,
+      "kind": "receipt",
+      "body": "Add feature file: feature.txt exists",
+      "data": {
+        "taskId": "task:0e7d1f47",
+        "title": "Add feature file",
+        "repo": "app",
+        "branch": "domo/0e7d1f47",
+        "receipt": {
+          "commit": "eba6d7d7b166750f266f92c94c6fd0356b349abb",
+          "cleanMerge": true,
+          "checks": [
+            {
+              "name": "has feature",
+              "passed": true,
+              "summary": "exit 0",
+              "durationMs": 3
+            }
+          ],
+          "artifacts": [],
+          "verdict": "verified",
+          "summary": "feature.txt exists"
+        }
+      },
+      "origin": {
+        "channel": "desktop"
+      },
+      "resolved": false
+    },
+    {
+      "seq": 3,
+      "at": 1794992400000,
+      "kind": "domo",
+      "body": "Two tasks are underway.",
+      "data": null,
+      "origin": {
+        "channel": "desktop"
+      },
+      "resolved": false
+    },
+    {
+      "seq": 4,
+      "at": 1794992400000,
+      "kind": "approval",
+      "body": "Clean build: bash rm -rf build",
+      "data": {
+        "callId": "b1",
+        "agent": "coder-2",
+        "kind": "approval",
+        "tool": "bash",
+        "args": {
+          "command": "rm -rf build"
+        },
+        "taskId": "task:5ae46122",
+        "title": "Clean build",
+        "repo": "app"
+      },
+      "origin": {
+        "channel": "desktop"
+      },
+      "resolved": false
+    },
+    {
+      "seq": 5,
+      "at": 1794992400000,
+      "kind": "domo",
+      "body": "**Add feature file** is verified and ready to merge.",
+      "data": null,
+      "origin": {
+        "channel": "desktop"
+      },
+      "resolved": false
+    }
+  ],
+  "tasks": [
+    {
+      "id": "task:0e7d1f47",
+      "repo": "app",
+      "title": "Add feature file",
+      "status": "ready_to_merge",
+      "branch": "domo/0e7d1f47",
+      "receipt": {
+        "commit": "eba6d7d7b166750f266f92c94c6fd0356b349abb",
+        "cleanMerge": true,
+        "checks": [
+          {
+            "name": "has feature",
+            "passed": true,
+            "summary": "exit 0",
+            "durationMs": 3
+          }
+        ],
+        "artifacts": [],
+        "verdict": "verified",
+        "summary": "feature.txt exists"
+      },
+      "createdAt": 1794992400000,
+      "updatedAt": 1794992400000
+    },
+    {
+      "id": "task:5ae46122",
+      "repo": "app",
+      "title": "Clean build",
+      "status": "awaiting_user",
+      "branch": "domo/5ae46122",
+      "receipt": null,
+      "createdAt": 1794992400000,
+      "updatedAt": 1794992400000
+    }
+  ],
+  "typing": ""
+}

@@ -1,0 +1,94 @@
+#!/usr/bin/env bun
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { piClassifier, piRuntime } from "@aoa-dev/sdk/pi";
+import { sqliteStore } from "@aoa-dev/store-sqlite";
+import { loadConfig, type DomoConfig, type ModelConfig } from "./config.ts";
+import { createDomod } from "./app/domod.ts";
+import { DOMO_PROMPT } from "./app/domo-tools.ts";
+import { CODER_PROMPT, VERIFIER_PROMPT } from "./app/kitchen.ts";
+import { TelegramAdapter, parseButton } from "./channels/telegram.ts";
+import { serve } from "./transport/server.ts";
+
+/** Reads a key from the environment and removes it, so nothing the agents spawn inherits it. */
+function takeKey(name: string | undefined): string | undefined {
+  if (!name) return undefined;
+  const v = process.env[name];
+  delete process.env[name];
+  return v;
+}
+
+function runtimeFor(config: DomoConfig, role: string, m: ModelConfig, systemPrompt: string, apiKey: string | undefined) {
+  const dir = join(config.home, "pi", role);
+  mkdirSync(join(dir, "sessions"), { recursive: true });
+  return piRuntime({
+    provider: m.provider,
+    modelId: m.modelId,
+    ...(apiKey ? { apiKey } : {}),
+    agentDir: dir,
+    sessionsDir: join(dir, "sessions"),
+    cwd: config.home,
+    systemPrompt,
+  });
+}
+
+function token(home: string): string {
+  const file = join(home, "token");
+  if (!existsSync(file)) writeFileSync(file, crypto.randomUUID(), { mode: 0o600 });
+  return readFileSync(file, "utf8").trim();
+}
+
+async function main() {
+  const config = loadConfig();
+  mkdirSync(config.home, { recursive: true, mode: 0o700 });
+  const keys = {
+    domo: takeKey(config.models.domo.apiKeyEnv),
+    coder: takeKey(config.models.coder.apiKeyEnv),
+    verifier: takeKey(config.models.verifier.apiKeyEnv),
+    telegram: takeKey(config.telegram?.tokenEnv),
+    classifier: takeKey(config.models.classifier?.apiKeyEnv),
+  };
+  const c = config.models.classifier;
+  const telegram = config.telegram && keys.telegram ? new TelegramAdapter(keys.telegram, config.telegram.chatId) : null;
+  const store = sqliteStore(join(config.home, "domo.db"));
+  const d = createDomod({
+    store,
+    config,
+    adapters: telegram ? [telegram] : [],
+    ...(c ? { classify: piClassifier({ provider: c.provider, modelId: c.modelId, ...(keys.classifier ? { apiKey: keys.classifier } : {}) }) } : {}),
+    runtimes: {
+      domo: runtimeFor(config, "domo", config.models.domo, DOMO_PROMPT, keys.domo),
+      coder: (i) => runtimeFor(config, `coder-${i}`, config.models.coder, CODER_PROMPT, keys.coder),
+      verifier: runtimeFor(config, "verifier", config.models.verifier, VERIFIER_PROMPT, keys.verifier),
+    },
+  });
+  d.start();
+  const port = process.env.DOMO_PORT ? Number(process.env.DOMO_PORT) : null;
+  const server = port === null ? serve(d, { unix: join(config.home, "domo.sock") }) : serve(d, { port, token: token(config.home) });
+  console.error(`domod: serving on ${port === null ? join(config.home, "domo.sock") : `127.0.0.1:${port}`}`);
+
+  if (telegram) {
+    void telegram.listen(
+      {
+        text: (text, origin) => d.send(text, origin),
+        button: async (data) => {
+          const b = parseButton(data);
+          if (b?.kind === "answer") await d.answer({ callId: b.callId, verdict: b.verdict }, "telegram");
+          else if (b?.kind === "act") await d.act(b.taskId, { action: b.action });
+        },
+      },
+      (line) => console.error(line),
+    );
+  }
+
+  const shutdown = async () => {
+    telegram?.stop();
+    server.stop(true);
+    await d.stop();
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+if (import.meta.main) await main();

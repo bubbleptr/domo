@@ -1,0 +1,112 @@
+import type { Database } from "bun:sqlite";
+import type { Origin } from "../domain/task.ts";
+import type { FeedItem, FeedKind, ServerEvent } from "../protocol.ts";
+
+type Row = { seq: number; key: string; at: number; kind: string; body: string; data: string | null; origin: string | null; resolved: number };
+
+const toItem = (r: Row): FeedItem => ({
+  seq: r.seq,
+  at: r.at,
+  kind: r.kind as FeedKind,
+  body: r.body,
+  data: r.data === null ? null : JSON.parse(r.data),
+  origin: r.origin === null ? null : (JSON.parse(r.origin) as Origin),
+  resolved: r.resolved === 1,
+});
+
+/** The one stream the user sees (`domo_feed`): their messages, domo's, and the cards. Each item has a unique key. */
+export class Feed {
+  private readonly subscribers = new Set<(e: ServerEvent) => void>();
+
+  constructor(
+    private readonly db: Database,
+    private readonly now: () => number,
+  ) {}
+
+  /** Adds an item unless one with `key` exists; returns the new item, or null if it was there already. */
+  add(key: string, kind: FeedKind, body: string, o: { data?: unknown; origin?: Origin | null } = {}): FeedItem | null {
+    const r = this.db
+      .query<Row, [string, number, string, string, string | null, string | null]>(
+        "INSERT OR IGNORE INTO domo_feed (key, at, kind, body, data, origin) VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
+      )
+      .get(key, this.now(), kind, body, o.data === undefined ? null : JSON.stringify(o.data), o.origin ? JSON.stringify(o.origin) : null);
+    if (!r) return null;
+    const item = toItem(r);
+    this.emit({ type: "feed", item });
+    return item;
+  }
+
+  byKey(key: string): FeedItem | null {
+    const r = this.db.query<Row, [string]>("SELECT * FROM domo_feed WHERE key = ?").get(key);
+    return r ? toItem(r) : null;
+  }
+
+  /** Marks the item resolved; false if it was already, or does not exist. */
+  resolve(key: string): boolean {
+    const r = this.db.query<{ seq: number }, [string]>("UPDATE domo_feed SET resolved = 1 WHERE key = ? AND resolved = 0 RETURNING seq").get(key);
+    if (!r) return false;
+    this.emit({ type: "resolved", seq: r.seq });
+    return true;
+  }
+
+  /** The newest `limit` items, oldest first. */
+  recent(limit = 200): FeedItem[] {
+    return this.db
+      .query<Row, [number]>("SELECT * FROM (SELECT * FROM domo_feed ORDER BY seq DESC LIMIT ?) ORDER BY seq")
+      .all(limit)
+      .map(toItem);
+  }
+
+  /** Resolves every open receipt card of a task: its verified commit is no longer what is on offer. */
+  resolveReceipts(taskId: string): void {
+    const rows = this.db
+      .query<{ seq: number }, [string]>("UPDATE domo_feed SET resolved = 1 WHERE kind = 'receipt' AND resolved = 0 AND key LIKE 'receipt:' || ? || ':%' RETURNING seq")
+      .all(taskId);
+    for (const r of rows) this.emit({ type: "resolved", seq: r.seq });
+  }
+
+  /** Unresolved cards of one kind, whatever their age. */
+  open(kind: FeedKind): (FeedItem & { key: string })[] {
+    return this.db
+      .query<Row, [string]>("SELECT * FROM domo_feed WHERE kind = ? AND resolved = 0 ORDER BY seq")
+      .all(kind)
+      .map((r) => ({ ...toItem(r), key: r.key }));
+  }
+
+  /** User and domo messages since `seq`, oldest first. */
+  conversationSince(seq: number): FeedItem[] {
+    return this.db
+      .query<Row, [number]>("SELECT * FROM domo_feed WHERE seq > ? AND kind IN ('user', 'domo') ORDER BY seq")
+      .all(seq)
+      .map(toItem);
+  }
+
+  /** The last `limit` user and domo messages before `seq`, oldest first. */
+  conversationBefore(seq: number, limit: number): FeedItem[] {
+    return this.db
+      .query<Row, [number, number]>(
+        "SELECT * FROM (SELECT * FROM domo_feed WHERE seq < ? AND kind IN ('user', 'domo') ORDER BY seq DESC LIMIT ?) ORDER BY seq",
+      )
+      .all(seq, limit)
+      .map(toItem);
+  }
+
+  lastSeq(): number {
+    return this.db.query<{ s: number | null }, []>("SELECT max(seq) AS s FROM domo_feed").get()?.s ?? 0;
+  }
+
+  subscribe(fn: (e: ServerEvent) => void): () => void {
+    this.subscribers.add(fn);
+    return () => this.subscribers.delete(fn);
+  }
+
+  emit(e: ServerEvent): void {
+    for (const fn of this.subscribers) {
+      try {
+        fn(e);
+      } catch {
+        // A subscriber's failure is the subscriber's.
+      }
+    }
+  }
+}
