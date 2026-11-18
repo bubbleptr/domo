@@ -271,3 +271,46 @@ test("stopping domod kills a check in flight with everything it started", async 
   expect(alive()).toBe(false);
   rmSync(pidDir, { recursive: true, force: true });
 });
+
+test("a check expected to fail that times out is not counted as a pass", async () => {
+  const w = await world({
+    domo: [dispatch],
+    coders: [[implement()]],
+    classify: async () => "allow",
+    verifier: [
+      {
+        calls: [
+          { tool: "run_checks", callId: "r" },
+          { tool: "check_command", callId: "x", args: { name: "regression", cmd: "sleep 30", expect: "fail", timeoutMs: 100 } },
+          { tool: "issue_receipt", callId: "i", args: { verdict: "verified", summary: "proved" } },
+        ],
+      },
+    ],
+  });
+  w.d.send("go");
+  await w.settle();
+  const [, regression, issued] = w.runtimes.verifier.runs[0]!.results;
+  expect(regression).toMatchObject({ status: "ok", output: { passed: false } });
+  expect(issued).toMatchObject({ status: "error" });
+  expect(w.d.ctx.ledger.list()[0]!.status).toBe("verifying");
+});
+
+test("run_repo_checks removes exactly the files the checks made, odd names included, and sees tracked files .gitignore matches", async () => {
+  const w = await world({
+    repos: { app: { checks: [{ name: "odd", cmd: "printf x > ' README.md'" }, { name: "regen", cmd: "echo '{}' > gen.json" }] } },
+    domo: [dispatch],
+    coders: [[{ calls: [{ tool: "write", callId: "w", args: { path: "README.md", content: "coder's edit\n" } }, { tool: "run_repo_checks", callId: "r" }] }]],
+  });
+  const repo = w.config.repos.app!.path;
+  writeFileSync(join(repo, ".gitignore"), "gen.json\n");
+  writeFileSync(join(repo, "gen.json"), "[]\n");
+  await sh(["git", "add", "-f", ".gitignore", "gen.json"], repo);
+  await sh(["git", "commit", "-qm", "tracked but ignored"], repo);
+  w.d.send("go");
+  await w.settle();
+  const [, ran] = w.runtimes.coders[0]!.runs[0]!.results;
+  expect(ran).toMatchObject({ status: "ok", output: { removed: [" README.md"], changed: ["gen.json"] } });
+  const wt = join(w.config.home, "worktrees", "app", w.d.ctx.ledger.list()[0]!.id.slice(5));
+  expect(readFileSync(join(wt, "README.md"), "utf8")).toBe("coder's edit\n");
+  expect(existsSync(join(wt, " README.md"))).toBe(false);
+});

@@ -155,7 +155,7 @@ export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): Agen
         const checks: CheckItem[] = [];
         let removed: string[] = [];
         try {
-          for (const check of repo.checks) checks.push(await execCheck(check, c.workdir, c.signal));
+          for (const check of repo.checks) checks.push((await execCheck(check, c.workdir, c.signal)).item);
         } finally {
           // A report or screenshot a check leaves would end up in the next commit, or keep submit_for_review refusing.
           removed = (await untracked(c.workdir)).filter((f) => !before.has(f));
@@ -203,14 +203,18 @@ const MAX_CHECK_TIMEOUT_MS = 30 * 60_000;
 
 const seconds = (ms: number) => `${Number((ms / 1000).toFixed(1))} s`;
 
-/** Runs one check's command in `workdir`: passed on exit 0, its output's last lines as the summary. */
-async function execCheck(check: CheckConfig, workdir: string, signal: AbortSignal): Promise<CheckItem> {
+/**
+ * Runs one check's command in `workdir`: passed on exit 0, its output's last lines as the summary. `timedOut` is
+ * apart from `passed` so an expected failure can't turn a killed command into a pass.
+ */
+async function execCheck(check: CheckConfig, workdir: string, signal: AbortSignal): Promise<{ item: CheckItem; timedOut: boolean }> {
   const started = performance.now();
   const timeoutMs = check.timeoutMs ?? DEFAULTS.checkTimeoutMs;
   const r = await runShell(check.cmd, workdir, { timeoutMs, signal });
   const output = `${r.out}${r.err}`.trim().split("\n").slice(-12).join("\n");
   const summary = r.timedOut ? `timed out after ${seconds(timeoutMs)}\n${output}`.trim() : output || `exit ${r.code}`;
-  return { name: check.name, passed: r.code === 0 && !r.timedOut, summary, durationMs: Math.round(performance.now() - started) };
+  const item = { name: check.name, passed: r.code === 0 && !r.timedOut, summary, durationMs: Math.round(performance.now() - started) };
+  return { item, timedOut: r.timedOut };
 }
 
 async function runCheck(
@@ -219,7 +223,7 @@ async function runCheck(
   check: CheckConfig,
   signal: AbortSignal,
 ): Promise<RecordedCheck> {
-  const item = await execCheck(check, at.workdir, signal);
+  const { item } = await execCheck(check, at.workdir, signal);
   if (!check.artifacts?.length) return item;
   const { artifacts, problem } = collectArtifacts({ home: ctx.config.home, ...at, check: check.name }, check.artifacts);
   if (problem) return { ...item, passed: false, summary: `${problem}\n${item.summary}`.trim() };
@@ -277,8 +281,10 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       const commit = ctx.kv.get<string>(candidateKey(task.id));
       if (!commit || !c.workdir) throw new Error("Nothing to verify.");
       const want = a.expect ?? "pass";
-      const ran = await runCheck(ctx, { taskId: task.id, commit, workdir: c.workdir }, { name: a.name, cmd: a.cmd, timeoutMs: Math.min(a.timeoutMs ?? DEFAULTS.checkTimeoutMs, MAX_CHECK_TIMEOUT_MS) }, c.signal);
-      let result: RecordedCheck = { ...ran, passed: want === "pass" ? ran.passed : !ran.passed };
+      const timeoutMs = Math.min(a.timeoutMs ?? DEFAULTS.checkTimeoutMs, MAX_CHECK_TIMEOUT_MS);
+      const { item: ran, timedOut } = await execCheck({ name: a.name, cmd: a.cmd, timeoutMs }, c.workdir, c.signal);
+      // A killed command proved nothing, whichever outcome was expected.
+      let result: RecordedCheck = { ...ran, passed: !timedOut && (want === "pass" ? ran.passed : !ran.passed) };
       // Artifacts after the expectation: a missing screenshot fails the check either way.
       if (a.artifacts?.length) {
         const { artifacts, problem } = collectArtifacts({ home: ctx.config.home, taskId: task.id, commit, check: a.name, workdir: c.workdir }, a.artifacts);
@@ -308,9 +314,12 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
     idempotent: true,
     async execute(raw, c) {
       const a = raw as { verdict: "verified" | "rejected"; summary: string };
-      const { task, repo } = requireTask(ctx, VERIFIER_INBOX, c.sessionId);
-      const commit = ctx.kv.get<string>(candidateKey(task.id));
+      const { task: asked, repo } = requireTask(ctx, VERIFIER_INBOX, c.sessionId);
+      const commit = ctx.kv.get<string>(candidateKey(asked.id));
       if (!commit) throw new Error("Nothing to verify.");
+      // Before the status check, which then sees a Discard that landed while git ran.
+      const diff = await diffStat(repo.path, repo.base, commit, DIFF_FILES_SHOWN);
+      const task = ctx.ledger.get(asked.id)!;
       if (task.status !== "verifying") return { stale: true, note: `Task is ${task.status}; this verification is no longer wanted.` };
       const cleanMerge = ctx.kv.get<boolean>(mergeKey(task.id, commit));
       if (cleanMerge === null) throw new Error("Call run_checks first.");
@@ -324,7 +333,6 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       }
       // Only what the checks produced: a path the model names could be any file on the machine.
       const artifacts = recorded.flatMap((x) => x.artifacts ?? []);
-      const diff = await diffStat(repo.path, repo.base, commit, DIFF_FILES_SHOWN);
       const receipt: VerificationReceipt = { commit, cleanMerge, diff, checks, artifacts, verdict: a.verdict, summary: a.summary };
       const trusted = !sessionTainted(ctx.verifier, c.sessionId) && task.trusted;
       if (a.verdict === "verified") {
