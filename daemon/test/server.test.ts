@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { serve } from "../src/transport/server.ts";
-import type { ApprovalCard, ServerEvent, StateSnapshot } from "../src/protocol.ts";
+import type { ApprovalCard, FeedPage, ServerEvent, StateSnapshot } from "../src/protocol.ts";
 import { cleanup, implement, verifyScript, world } from "./support.ts";
 
 afterEach(cleanup);
@@ -79,6 +79,30 @@ test("the socket is the user's alone, and the five endpoints drive the whole loo
     expect((await post(`/tasks/${ready.id}/act`, { action: "merge" })).status).toBe(200);
     expect(existsSync(join(w.config.repos.app!.path, "feature.txt"))).toBe(true);
     expect((await call("/nope")).status).toBe(404);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("GET /feed pages back through history, its limit capped and its parameters checked", async () => {
+  const { w, server, call } = await served();
+  try {
+    for (let i = 0; i < 260; i++) w.d.ctx.feed.add(`old:${i}`, "notice", `notice ${i}`);
+    const last = w.d.ctx.feed.lastSeq();
+    const page = async (q: string) => (await call(`/feed${q}`)).json() as Promise<FeedPage>;
+
+    const newest = await page("");
+    expect(newest.feed.map((i) => i.seq)).toEqual(Array.from({ length: 50 }, (_, i) => last - 49 + i));
+    expect(newest.more).toBe(true);
+    const before = await page(`?before=${newest.feed[0]!.seq}&limit=10`);
+    expect(before.feed.at(-1)!.seq).toBe(newest.feed[0]!.seq - 1);
+    expect(before.feed).toHaveLength(10);
+    expect((await page("?limit=100000")).feed).toHaveLength(200);
+    expect(await page("?before=1")).toEqual({ feed: [], more: false });
+
+    for (const q of ["?before=abc", "?before=0", "?limit=0", "?limit=-3", "?limit=2.5"]) {
+      expect((await call(`/feed${q}`)).status).toBe(400);
+    }
   } finally {
     server.stop(true);
   }

@@ -5,7 +5,7 @@ import type { ActBody, AnswerBody, SendBody, ServerEvent } from "../protocol.ts"
 import type { EditableConfig } from "../app/settings.ts";
 
 /** What the endpoints use of a domod; a first-run domod in setup mode (`setupDomod`) offers the same. */
-export type Served = Pick<Domod, "state" | "subscribe" | "send" | "answer" | "act" | "settings"> & { desktop: Pick<Domod["desktop"], "attach"> };
+export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "answer" | "act" | "settings"> & { desktop: Pick<Domod["desktop"], "attach"> };
 
 export type ServeOptions = { unix: string } | { port: number; hostname?: string; token: string };
 
@@ -34,6 +34,19 @@ class HttpError extends Error {
   }
 }
 
+/** `GET /feed`'s page size when the client names none, and the most it may ask for. */
+const PAGE = 50;
+const MAX_PAGE = 200;
+
+/** A query parameter that must be a whole number of at least 1 when present. */
+function count(params: URLSearchParams, name: string): number | null {
+  const raw = params.get(name);
+  if (raw === null) return null;
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < 1) throw new HttpError(400, `${name} must be a whole number of at least 1`);
+  return n;
+}
+
 /** Lets a client notice a dead daemon: it fails a read that sees nothing for three of these. */
 const KEEPALIVE_MS = 8_000;
 
@@ -47,6 +60,11 @@ export function serve(d: Served, o: ServeOptions) {
     if ("token" in o && req.headers.get("authorization") !== `Bearer ${o.token}`) return bad("unauthorized", 401);
     try {
       if (req.method === "GET" && url.pathname === "/state") return json(d.state());
+      if (req.method === "GET" && url.pathname === "/feed") {
+        const before = count(url.searchParams, "before");
+        const limit = Math.min(count(url.searchParams, "limit") ?? PAGE, MAX_PAGE);
+        return json(d.history(before, limit));
+      }
       if (req.method === "GET" && url.pathname === "/events") return events(d, url.searchParams.get("focused") === "1", req.signal);
       if (req.method === "POST" && url.pathname === "/send") {
         const b = await body<SendBody>(req, (b) => (typeof b.text === "string" && b.text.trim() !== "" ? null : "text is required"));

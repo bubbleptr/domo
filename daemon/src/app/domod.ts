@@ -7,7 +7,7 @@ import { Feed } from "../infra/feed.ts";
 import { Kv, TaskLedger, migrate } from "../infra/tables.ts";
 import { DesktopAdapter } from "../channels/desktop.ts";
 import { RouterChannel, type Adapter } from "../channels/router.ts";
-import { type ActBody, type AnswerBody, type ServerEvent, type StateSnapshot } from "../protocol.ts";
+import { type ActBody, type AnswerBody, type FeedPage, type ServerEvent, type StateSnapshot } from "../protocol.ts";
 import { Canvas } from "./canvas.ts";
 import { replyFallback } from "./reply.ts";
 import { settings } from "./settings.ts";
@@ -143,6 +143,11 @@ export function createDomod(o: DomodOptions) {
 
     state(): StateSnapshot {
       return { feed: feed.recent(200), tasks: sync.tasks(), typing, ...(sync.activity !== null ? { activity: sync.activity } : {}) };
+    },
+
+    /** `GET /feed`: older history, a page at a time. */
+    history(before: number | null, limit: number): FeedPage {
+      return feed.page(before, limit);
     },
 
     subscribe(fn: (e: ServerEvent) => void): () => void {

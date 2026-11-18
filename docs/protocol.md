@@ -4,7 +4,8 @@
 
 | 端点 | 请求 | 响应 |
 | --- | --- | --- |
-| `GET /state` | | `StateSnapshot` |
+| `GET /state` | | `StateSnapshot`；`feed` 是最新的 200 条 |
+| `GET /feed?before=<seq>&limit=<n>` | | `FeedPage`：`seq < before` 的最近 `limit` 条，旧的在前；不带 `before` 是最新的。`limit` 默认 50，超过 200 按 200；参数不是正整数是 `400` |
 | `GET /events?focused=1` | | SSE，每帧 `data: <ServerEvent JSON>`；`: keepalive` 注释帧每 8 秒一次 |
 | `POST /send` | `{ text }` | `202 { ok: true }` |
 | `POST /answer` | `{ callId, verdict: "approve" \| "deny", text? }` | `200`；已经答过是 `409` |
@@ -87,6 +88,8 @@ type TaskPulse = {
   lastError: string | null;     // 上一个 run 失败的原因；被中断不算失败
 };
 
+type FeedPage = { feed: FeedItem[]; more: boolean };   // more：这页之前还有更早的
+
 type ServerEvent =
   | { type: "feed"; item: FeedItem }      // 新条目
   | { type: "resolved"; seq: number }     // 某张卡片已处理
@@ -99,6 +102,8 @@ type ServerEvent =
 ## 客户端约定
 
 - 启动先 `GET /state`，再连 `/events`；断线重连后再拉一次 `/state`，按 `seq` 合并。
+- 往上翻到最旧的几条时用 `GET /feed?before=<最旧的 seq>` 拉前一页，按 `seq` 合并，屏幕上的内容不跳；`more: false` 后不再拉。
+- 消息正文是 Markdown：代码块等宽显示、带复制按钮，不按语言着色（包括 diff）；链接只打开 `http`/`https`/`mailto`，本机绝对路径在 Finder 里显示出来，不打开；其他链接点了没反应。用户自己的消息按原样显示。
 - 窗口聚焦时用 `?focused=1` 连接：此时 domod 不发系统通知。焦点变化时重连。
 - `typing` 增量在下一条 `kind: "domo"` 的 `feed` 到达时清空。
 - `activity` 是聊天里 domo 回话前的一行临时状态，收到 `label: null` 或 `kind: "domo"` 的 `feed` 时清掉。

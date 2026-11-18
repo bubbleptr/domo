@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { Origin } from "../domain/task.ts";
-import type { FeedItem, FeedKind, ServerEvent } from "../protocol.ts";
+import type { FeedItem, FeedKind, FeedPage, ServerEvent } from "../protocol.ts";
 
 type Row = { seq: number; key: string; at: number; kind: string; body: string; data: string | null; origin: string | null; resolved: number };
 
@@ -55,6 +55,14 @@ export class Feed {
       .query<Row, [number]>("SELECT * FROM (SELECT * FROM domo_feed ORDER BY seq DESC LIMIT ?) ORDER BY seq")
       .all(limit)
       .map(toItem);
+  }
+
+  /** Up to `limit` items before `seq` (the newest without it), oldest first, and whether older ones remain. */
+  page(before: number | null, limit: number): FeedPage {
+    const rows = this.db
+      .query<Row, [number, number]>("SELECT * FROM domo_feed WHERE seq < ? ORDER BY seq DESC LIMIT ?")
+      .all(before ?? Number.MAX_SAFE_INTEGER, limit + 1);
+    return { feed: rows.slice(0, limit).reverse().map(toItem), more: rows.length > limit };
   }
 
   /** Resolves every open receipt card of a task: its verified commit is no longer what is on offer. */

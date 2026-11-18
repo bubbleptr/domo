@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use rune::TextEdit;
+use rune::{TextEdit, Tx};
 use serde_json::{Value, json};
 
 use crate::api::Answer;
@@ -386,7 +386,7 @@ impl Ui {
         if self.settings.load != Load::Ready {
             self.settings.load = Load::Loading;
         }
-        self.api.call("GET", "/settings", None, Box::new(|ui: &mut Ui, answer: Answer| match answer {
+        self.api.call("GET", "/settings", None, Box::new(|ui: &mut Ui, answer: Answer, _: &mut Tx| match answer {
             Ok((200, body)) => match serde_json::from_value::<SettingsView>(body) {
                 Ok(view) => ui.settings.loaded(view),
                 Err(e) => ui.settings.load = Load::Failed(format!("domod sent settings this window can't read: {e}")),
@@ -418,7 +418,7 @@ impl Ui {
         let paths = draft.wire_paths();
         s.saving = true;
         let body = serde_json::to_value(&sent).expect("config serialises");
-        self.api.call("PUT", "/settings", Some(body), Box::new(move |ui: &mut Ui, answer: Answer| {
+        self.api.call("PUT", "/settings", Some(body), Box::new(move |ui: &mut Ui, answer: Answer, _: &mut Tx| {
             ui.settings.saving = false;
             if let Ok((200, body)) = &answer {
                 ui.settings.baseline = Some(sent);
@@ -489,7 +489,7 @@ impl Ui {
         self.settings.banner.clear();
         let removed = value.is_empty();
         let body = json!({ "name": name, "value": value });
-        self.api.call("PUT", "/settings/keys", Some(body), Box::new(move |ui: &mut Ui, answer: Answer| match answer {
+        self.api.call("PUT", "/settings/keys", Some(body), Box::new(move |ui: &mut Ui, answer: Answer, _: &mut Tx| match answer {
             Ok((200, body)) => {
                 let verb = if removed { "removed" } else { "saved" };
                 ui.written(&format!("{name} {verb}"), &body, false);

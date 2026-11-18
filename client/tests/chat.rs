@@ -1,0 +1,172 @@
+//! The chat stream headless: domo's Markdown (code blocks with a copy button, lists, links), the multi-line composer,
+//! and older history loading as the stream is scrolled back.
+
+mod common;
+
+use std::path::PathBuf;
+
+use common::{click, press, render, runtime_with, settle, texts};
+use domo::protocol::Request;
+use domo::ui::Ui;
+use rune::render::write_png;
+use rune::{Key, KeyEvent, Mods, Runtime};
+
+fn snap(rt: &mut Runtime<Ui>, name: &str) {
+    let (w, h, px) = render(rt);
+    write_png(&PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name), w, h, &px).unwrap();
+}
+
+#[test]
+fn domo_s_markdown_shows_code_lists_and_links_without_their_markers() {
+    let (mut rt, api) = runtime_with(domo::markdown_chat);
+    snap(&mut rt, "chat-markdown.png");
+    let shown = texts(&rt);
+    let has = |s: &str| shown.iter().any(|t| t.contains(s));
+    for s in ["Traceback (most recent call last):", "KeyError: 'seq'", "feed.recent(limit)", "Check the cap", "Then the cursor", "nested step"] {
+        assert!(has(s), "shows {s:?} in {shown:?}");
+    }
+    for raw in ["```", "- Check", "**", "[the docs]"] {
+        assert!(!shown.iter().any(|t| t.contains(raw) && !t.contains("Traceback")), "no raw {raw:?} outside the user's own text");
+    }
+    let user = rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains("Traceback"))).expect("the traceback");
+    assert!(user.text.unwrap().contains("\n  File \"daemon/feed.py\", line 12, in recent\n"), "the user's lines stay as typed");
+
+    // The code block's copy button puts exactly the fence's source on the clipboard.
+    let reply = rt.state.model.feed.last().unwrap().seq;
+    click(&mut rt, &format!("copy:{reply}:0"));
+    assert_eq!(rt.copy_request.take().as_deref(), Some("def recent(limit=50):\n    return feed.recent(limit)"));
+
+    // A web link opens in the browser; a local file is revealed; neither asks domod anything.
+    click(&mut rt, "https://example.com/docs");
+    assert_eq!(rt.take_url_requests(), ["https://example.com/docs"]);
+    click(&mut rt, "/Users/me/code/app/daemon/feed.py");
+    assert_eq!(*api.revealed.lock().unwrap(), ["/Users/me/code/app/daemon/feed.py"]);
+    assert!(api.wire().is_empty());
+}
+
+#[test]
+fn an_unterminated_fence_in_domo_s_typing_is_already_a_code_block() {
+    let (rt, _) = runtime_with(|s| {
+        s.load_fixture();
+        s.apply(domo::protocol::ServerEvent::Typing { delta: "Run this:\n\n```sh\nbun test daemon".into() });
+    });
+    let code = rt.elements().into_iter().filter(|e| e.role == "code").count();
+    assert_eq!(code, 1, "the open fence draws as code");
+    assert!(texts(&rt).iter().any(|t| t == "bun test daemon"));
+}
+
+fn shift_enter(rt: &mut Runtime<Ui>) {
+    rt.key(KeyEvent { key: Key::Enter, mods: Mods { shift: true, ..Mods::default() } });
+    settle(rt);
+}
+
+#[test]
+fn shift_enter_starts_a_line_and_enter_sends_every_line() {
+    let (mut rt, api) = runtime_with(Ui::load_fixture);
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("first line".into()));
+    shift_enter(&mut rt);
+    press(&mut rt, Key::Text("second line".into()));
+    assert!(api.wire().is_empty(), "Shift+Enter sends nothing");
+    press(&mut rt, Key::Enter);
+    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "first line\nsecond line".into() }]);
+    assert_eq!(rt.state.composer.text, "");
+}
+
+#[test]
+fn a_pasted_traceback_keeps_its_lines_and_indentation() {
+    let (mut rt, api) = runtime_with(Ui::load_fixture);
+    click(&mut rt, "composer");
+    let traceback = "Traceback (most recent call last):\n  File \"a.py\", line 3, in <module>\n    main()\nKeyError: 'seq'";
+    rt.paste(traceback);
+    settle(&mut rt);
+    press(&mut rt, Key::Enter);
+    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: traceback.into() }]);
+}
+
+#[test]
+fn the_composer_grows_with_its_lines_then_scrolls() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    let height = |rt: &Runtime<Ui>| rt.presented("composer-box").expect("the composer").0[3];
+    let one = height(&rt);
+    click(&mut rt, "composer");
+    rt.paste("1\n2\n3");
+    settle(&mut rt);
+    let three = height(&rt);
+    assert!(three > one + 20.0, "three lines are taller than one: {one} → {three}");
+    rt.paste("\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20");
+    settle(&mut rt);
+    let many = height(&rt);
+    assert!(many < domo::SIZE.1 / 3.0, "twenty lines stop growing well short of the window: {many}");
+    snap(&mut rt, "chat-composer-tall.png");
+}
+
+fn message(seq: u64) -> serde_json::Value {
+    let kind = if seq.is_multiple_of(2) { "user" } else { "domo" };
+    serde_json::json!({ "seq": seq, "at": 0, "kind": kind, "body": format!("message {seq}"), "data": null, "origin": null, "resolved": false })
+}
+
+/// Sixty messages, seq 101 to 160, the newest at the bottom.
+fn long_history(s: &mut Ui) {
+    let feed: Vec<serde_json::Value> = (101..=160).map(message).collect();
+    s.load(serde_json::from_value(serde_json::json!({ "feed": feed, "tasks": [], "typing": "" })).unwrap());
+    s.conn = domo::ui::Conn::Up;
+}
+
+fn page(from: u64, to: u64, more: bool) -> serde_json::Value {
+    serde_json::json!({ "feed": (from..=to).map(message).collect::<Vec<_>>(), "more": more })
+}
+
+fn feed_calls(api: &common::Recorder) -> Vec<String> {
+    api.history.lock().unwrap().clone()
+}
+
+/// Wheels the stream back until its oldest item shows at the top.
+fn scroll_to_top(rt: &mut Runtime<Ui>) {
+    for _ in 0..200 {
+        rt.wheel(600.0, 400.0, 400.0);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(rt);
+}
+
+#[test]
+fn scrolling_back_loads_older_history_once_and_keeps_the_view_still() {
+    let (mut rt, api) = runtime_with(long_history);
+    assert!(feed_calls(&api).is_empty(), "nothing is asked while the newest messages are in view");
+
+    scroll_to_top(&mut rt);
+    assert_eq!(feed_calls(&api), ["GET /feed?before=101&limit=50"]);
+    scroll_to_top(&mut rt);
+    assert_eq!(feed_calls(&api).len(), 1, "one request at a time");
+
+    let y = |rt: &Runtime<Ui>| rt.presented("item:101").expect("the oldest message").0[1];
+    let before = y(&rt);
+    api.answer_history(&mut rt, Ok((200, page(51, 100, true))));
+    assert_eq!(rt.state.model.feed.first().map(|f| f.seq), Some(51));
+    assert!((y(&rt) - before).abs() < 1.0, "what was on screen stays put: {before} → {}", y(&rt));
+
+    scroll_to_top(&mut rt);
+    assert_eq!(feed_calls(&api).last().unwrap(), "GET /feed?before=51&limit=50");
+    api.answer_history(&mut rt, Ok((200, page(1, 50, false))));
+    scroll_to_top(&mut rt);
+    assert_eq!(feed_calls(&api).len(), 2, "nothing older to ask for");
+}
+
+#[test]
+fn one_jump_to_the_top_past_tall_oldest_messages_still_loads_older_history() {
+    let (mut rt, api) = runtime_with(|s| {
+        // The oldest four are pasted logs, each taller than the window, so one flick can carry the fifth past unseen.
+        let tall = (1..=80).map(|i| format!("log line {i}")).collect::<Vec<_>>().join("\n");
+        let mut feed: Vec<serde_json::Value> = (101..=160).map(message).collect();
+        for item in &mut feed[..4] {
+            item["body"] = tall.clone().into();
+        }
+        s.load(serde_json::from_value(serde_json::json!({ "feed": feed, "tasks": [], "typing": "" })).unwrap());
+        s.conn = domo::ui::Conn::Up;
+    });
+    rt.wheel(600.0, 400.0, 1_000_000.0);
+    settle(&mut rt);
+    assert!(rt.presented("item:101").is_some_and(|(r, _)| r[1] > 0.0 && r[1] < domo::SIZE.1), "at the top");
+    assert_eq!(feed_calls(&api), ["GET /feed?before=101&limit=50"]);
+}
