@@ -231,6 +231,6 @@ TaskRecord ≜ {
 
 ## 7. 开仓前底座 `@aoa-dev/sdk` 对接检查项
 
-1. **外部包安装与 Peer 依赖**：`domod` 直接依赖 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite`（`0.1.0`，已通过仓库外 tarball 独立安装测试，要求 Bun `>=1.3`）；因前厅 `domo` 使用 `@aoa-dev/sdk/pi`（后厨可选用 `@aoa-dev/sdk/tools/coding`），`domod` 需显式安装可选 peer 依赖 `@earendil-works/pi-ai`、`@earendil-works/pi-coding-agent` 与 `typebox`。
+1. **外部包安装与 Peer 依赖**：`domod` 直接依赖 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite`（npm 上的 `0.1.1`，要求 Bun `>=1.3`）；因前厅 `domo` 使用 `@aoa-dev/sdk/pi`（后厨可选用 `@aoa-dev/sdk/tools/coding`），`domod` 需显式安装可选 peer 依赖 `@earendil-works/pi-ai`、`@earendil-works/pi-coding-agent` 与 `typebox`。
 2. **单任务在途取消（`agent.abort(sessionId?)`）**：支持 A8 单独取消某个跑偏的后厨任务而不停掉整个 `domod`，且主动打断不计入 3 次失败死信上限。
 3. **画布 Taint 防连坐约定**：`dispatch_task` 判定新后厨任务的 `trusted` 时，依据触发本轮 `domo` Run 的事件批次是否全部可信，而非继承长寿画布历史 `Session.tainted`（或在消费不可信汇报后立即滚动 `canvas:k`）。
