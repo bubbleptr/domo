@@ -20,6 +20,9 @@ export type ApprovalCard = {
 
 export type ReceiptCard = { taskId: string; title: string; repo: string; branch: string; receipt: VerificationReceipt };
 
+/** A file the user attached to a message, kept by domod (`POST /uploads`); its bytes are at `GET /uploads/:id`. */
+export type Attachment = { id: string; name: string; mime: string; size: number };
+
 export type FeedItem = {
   seq: number;
   at: number;
@@ -30,6 +33,8 @@ export type FeedItem = {
   origin: Origin | null;
   /** A card that has been acted on (answered, merged, discarded, superseded). */
   resolved: boolean;
+  /** Files on a user's message; absent when there are none. */
+  attachments?: Attachment[];
 };
 
 /** What an open task is doing now, from its coder and verifier runs. Elapsed time is the client's to count. */
@@ -73,7 +78,8 @@ export type ServerEvent =
   | { type: "activity"; label: string | null }
   | { type: "tasks"; tasks: TaskView[] };
 
-export type SendBody = { text: string };
+/** `attachments`: ids from `POST /uploads`. `text` may be empty when there are some. */
+export type SendBody = { text: string; attachments?: string[] };
 export type AnswerBody = { callId: string; verdict: "approve" | "deny"; text?: string };
 export type ActBody = { action: "merge" | "discard" | "rework"; note?: string };
 

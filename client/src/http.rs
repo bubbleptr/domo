@@ -136,22 +136,31 @@ fn frame_end(buf: &[u8]) -> Option<(usize, usize)> {
     })
 }
 
-fn connect(sock: &Path, method: &str, path: &str, body: Option<&[u8]>) -> io::Result<BufReader<UnixStream>> {
+fn connect(sock: &Path, method: &str, path: &str, body: Option<(&str, &[u8])>) -> io::Result<BufReader<UnixStream>> {
     let mut stream = UnixStream::connect(sock)?;
     let mut req = format!("{method} {path} HTTP/1.1\r\nHost: domod\r\nConnection: close\r\n");
-    if let Some(body) = body {
-        req.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len()));
+    if let Some((kind, body)) = body {
+        req.push_str(&format!("Content-Type: {kind}\r\nContent-Length: {}\r\n", body.len()));
     }
     req.push_str("\r\n");
     stream.write_all(req.as_bytes())?;
-    if let Some(body) = body {
+    if let Some((_, body)) = body {
         stream.write_all(body)?;
     }
     Ok(BufReader::new(stream))
 }
 
-/// One request on its own connection; the status and the whole body.
+/// One request on its own connection, with a JSON body if any; the status and the whole body.
 pub fn request(sock: &Path, method: &str, path: &str, body: Option<&[u8]>) -> io::Result<(u16, Vec<u8>)> {
+    send(sock, method, path, body.map(|b| ("application/json", b)))
+}
+
+/// [`request`] with a body of another type (a file to upload).
+pub fn request_bytes(sock: &Path, method: &str, path: &str, kind: &str, body: &[u8]) -> io::Result<(u16, Vec<u8>)> {
+    send(sock, method, path, Some((kind, body)))
+}
+
+fn send(sock: &Path, method: &str, path: &str, body: Option<(&str, &[u8])>) -> io::Result<(u16, Vec<u8>)> {
     let mut r = connect(sock, method, path, body)?;
     r.get_ref().set_read_timeout(Some(Duration::from_secs(30)))?;
     let head = read_head(&mut r)?;
@@ -167,6 +176,16 @@ pub fn json(sock: &Path, method: &str, path: &str, body: Option<&serde_json::Val
     let (status, reply) = request(sock, method, path, bytes.as_deref())?;
     let value = serde_json::from_slice(&reply).unwrap_or_else(|_| String::from_utf8_lossy(&reply).into_owned().into());
     Ok((status, value))
+}
+
+/// `s` for a query string: unreserved bytes as they are, everything else `%XX`.
+pub fn query_escape(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// Opens `GET /events`. The stream is returned too, so another thread can shut it down to force a

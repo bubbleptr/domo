@@ -69,7 +69,7 @@ fn shift_enter_starts_a_line_and_enter_sends_every_line() {
     press(&mut rt, Key::Text("second line".into()));
     assert!(api.wire().is_empty(), "Shift+Enter sends nothing");
     press(&mut rt, Key::Enter);
-    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "first line\nsecond line".into() }]);
+    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "first line\nsecond line".into(), attachments: vec![] }]);
     assert_eq!(rt.state.composer.text, "");
 }
 
@@ -81,7 +81,7 @@ fn a_pasted_traceback_keeps_its_lines_and_indentation() {
     rt.paste(traceback);
     settle(&mut rt);
     press(&mut rt, Key::Enter);
-    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: traceback.into() }]);
+    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: traceback.into(), attachments: vec![] }]);
 }
 
 #[test]
@@ -169,4 +169,125 @@ fn one_jump_to_the_top_past_tall_oldest_messages_still_loads_older_history() {
     settle(&mut rt);
     assert!(rt.presented("item:101").is_some_and(|(r, _)| r[1] > 0.0 && r[1] < domo::SIZE.1), "at the top");
     assert_eq!(feed_calls(&api), ["GET /feed?before=101&limit=50"]);
+}
+
+fn fixtures() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures")
+}
+
+fn uploaded(id: &str, name: &str, mime: &str) -> serde_json::Value {
+    serde_json::json!({ "id": id, "name": name, "mime": mime, "size": 1 })
+}
+
+#[test]
+fn a_pasted_screenshot_and_a_dropped_log_go_with_the_next_message() {
+    let (mut rt, api) = runtime_with(Ui::load_fixture);
+    let log = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("build.log");
+    std::fs::write(&log, "error: build/ is stale\n").unwrap();
+    click(&mut rt, "composer");
+    let png = std::fs::read(fixtures().join("shot.png")).unwrap();
+    rt.paste_content(rune::ClipboardContent::default().with_image(rune::ClipboardImage::from_png(png).unwrap()));
+    settle(&mut rt);
+    rt.drop_files(vec![log.clone()], Some((600.0, 400.0)));
+    settle(&mut rt);
+    assert_eq!(*api.uploads.lock().unwrap(), ["Pasted image.png", "build.log"]);
+    assert_eq!(rt.state.composer.text, "", "a pasted image isn't text");
+    assert!(rt.find("staged:1").is_some() && rt.find("staged:2").is_some(), "a chip for each");
+
+    press(&mut rt, Key::Text("the stream is cut off".into()));
+    press(&mut rt, Key::Enter);
+    assert!(api.posts.lock().unwrap().is_empty(), "Send waits for the uploads");
+    assert_eq!(rt.state.composer.text, "the stream is cut off", "and keeps the text");
+
+    api.answer(&mut rt, Ok((201, uploaded("a1", "Pasted image.png", "image/png"))));
+    api.answer(&mut rt, Ok((201, uploaded("b2", "build.log", "text/plain"))));
+    assert_eq!(*api.downloads.lock().unwrap(), ["/uploads/a1"], "the screenshot's thumbnail comes from domod, by id");
+    snap(&mut rt, "chat-staged.png");
+    press(&mut rt, Key::Enter);
+    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "the stream is cut off".into(), attachments: vec!["a1".into(), "b2".into()] }]);
+    assert!(rt.find("staged:1").is_none(), "sent files leave the composer");
+}
+
+#[test]
+fn a_file_alone_is_a_message_and_a_removed_one_stays_behind() {
+    let (mut rt, api) = runtime_with(Ui::load_fixture);
+    let log = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("alone.log");
+    std::fs::write(&log, "x").unwrap();
+    rt.drop_files(vec![log.clone(), fixtures().join("shot.png")], Some((600.0, 400.0)));
+    settle(&mut rt);
+    api.answer(&mut rt, Ok((201, uploaded("a1", "alone.log", "text/plain"))));
+    click(&mut rt, "unstage:2");
+    api.answer(&mut rt, Ok((201, uploaded("b2", "shot.png", "image/png"))));
+    click(&mut rt, "send");
+    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: String::new(), attachments: vec!["a1".into()] }]);
+}
+
+#[test]
+fn a_users_screenshot_shows_on_their_bubble_and_opens_and_a_log_shows_by_name() {
+    let (mut rt, api) = runtime_with(domo::attachments_chat);
+    snap(&mut rt, "chat-attachments.png");
+    let user = rt.state.model.feed.iter().rev().find(|f| f.kind == domo::protocol::FeedKind::User).unwrap().seq;
+    let (thumb, _) = rt.presented(&format!("attachment:{user}:0")).expect("the screenshot is drawn");
+    assert!(thumb[3] > 60.0 && thumb[3] <= 220.0, "a thumbnail: {thumb:?}");
+    assert!((thumb[2] / thumb[3] - 800.0 / 520.0).abs() < 0.03, "keeps its shape: {thumb:?}");
+    assert!(texts(&rt).iter().any(|t| t == "build.log"), "a file shows by name");
+    click(&mut rt, &format!("attachment:{user}:0"));
+    click(&mut rt, &format!("attachment:{user}:1"));
+    assert_eq!(*api.opened_uploads.lock().unwrap(), ["5f0c1a2b3c4d5e6f.png"], "an image opens by id; another file only shows its name");
+    assert!(api.revealed.lock().unwrap().is_empty() && api.opened.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_late_answer_for_a_removed_file_never_lands_on_a_file_staged_after_a_send() {
+    let (mut rt, api) = runtime_with(Ui::load_fixture);
+    let png = std::fs::read(fixtures().join("shot.png")).unwrap();
+    let paste = |rt: &mut Runtime<Ui>| {
+        rt.paste_content(rune::ClipboardContent::default().with_image(rune::ClipboardImage::from_png(png.clone()).unwrap()));
+        settle(rt);
+    };
+    click(&mut rt, "composer");
+    paste(&mut rt);
+    click(&mut rt, "unstage:1");
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("never mind the picture".into()));
+    press(&mut rt, Key::Enter);
+    assert_eq!(api.posts.lock().unwrap().len(), 1, "sent without the picture");
+    click(&mut rt, "composer");
+    paste(&mut rt);
+    assert_eq!(api.uploads.lock().unwrap().len(), 2);
+
+    // The removed file's upload answers only now.
+    api.answer(&mut rt, Ok((201, uploaded("aaaa", "Pasted image.png", "image/png"))));
+    assert_eq!(rt.state.staging.ready(), None, "the new file is still uploading");
+    api.answer(&mut rt, Ok((201, uploaded("bbbb", "Pasted image.png", "image/png"))));
+    assert_eq!(rt.state.staging.ready(), Some(vec!["bbbb".to_owned()]));
+}
+
+#[test]
+fn a_thumbnail_that_failed_to_load_is_fetched_again_after_a_reconnect_not_before() {
+    let snapshot = || -> domo::protocol::StateSnapshot {
+        serde_json::from_value(serde_json::json!({ "feed": [{
+            "seq": 1, "at": 0, "kind": "user", "body": "look", "data": null, "origin": null, "resolved": false,
+            "attachments": [{ "id": "5f0c1a2b3c4d5e6f", "name": "shot.png", "mime": "image/png", "size": 1 }]
+        }], "tasks": [], "typing": "" }))
+        .unwrap()
+    };
+    let (mut rt, api) = runtime_with(|s| s.conn = domo::ui::Conn::Up);
+    rt.update(move |s, _| s.load(snapshot()));
+    settle(&mut rt);
+    assert_eq!(*api.downloads.lock().unwrap(), ["/uploads/5f0c1a2b3c4d5e6f"]);
+    api.answer_download(&mut rt, Err("connection refused".into()));
+    settle(&mut rt);
+    assert_eq!(api.downloads.lock().unwrap().len(), 1, "no retry while nothing new arrives");
+
+    // domod is back: the link reloads the snapshot.
+    rt.update(move |s, _| s.load(snapshot()));
+    settle(&mut rt);
+    assert_eq!(api.downloads.lock().unwrap().len(), 2);
+    let png = std::fs::read(fixtures().join("shot.png")).unwrap();
+    api.answer_download(&mut rt, Ok(png));
+    rt.state.images.wait();
+    rt.update(|_, _| {}); // what the decode's waker does in the window
+    settle(&mut rt);
+    assert!(rt.presented("attachment:1:0").is_some_and(|(r, _)| r[3] > 60.0), "the thumbnail shows");
 }

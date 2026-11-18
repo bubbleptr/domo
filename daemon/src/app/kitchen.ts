@@ -27,6 +27,7 @@ import {
   type Ctx,
 } from "./context.ts";
 import { Canvas } from "./canvas.ts";
+import { withAttachments } from "./attachments.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false });
 
@@ -136,7 +137,7 @@ export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): Agen
       name,
       description: "Implements a task in its own worktree.",
       inbox: name,
-      runtime: whileOpen(ctx, name, runtime(i + 1)),
+      runtime: whileOpen(ctx, name, withAttachments(ctx, runtime(i + 1))),
       debounceMs: ctx.config.debounceMs.coder,
       tools: (builtins) => [...builtins, ...codingTools(), commit, submit],
       policy: { rules: [protectHome(ctx.config.home), ...codingRules, outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },

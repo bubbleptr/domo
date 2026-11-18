@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use domo::api::{Answer, Api, Reply};
+use domo::api::{Answer, Api, Fetched, Reply, Upload};
 use domo::protocol::Request;
 use domo::ui::Ui;
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
@@ -16,6 +16,12 @@ pub struct Recorder {
     pub posts: Mutex<Vec<Request>>,
     pub opened: Mutex<Vec<String>>,
     pub revealed: Mutex<Vec<String>>,
+    /// The names of files sent to `POST /uploads`; their replies wait like `call`s.
+    pub uploads: Mutex<Vec<String>>,
+    /// Paths fetched (`GET /uploads/:id`), unanswered, and attachments opened.
+    pub downloads: Mutex<Vec<String>>,
+    fetches: Mutex<Vec<Fetched>>,
+    pub opened_uploads: Mutex<Vec<String>>,
     pub calls: Mutex<Vec<(String, String, Option<Value>)>>,
     /// History fetches (`GET /feed…`), apart from `calls`: the chat makes them whenever its oldest items show.
     pub history: Mutex<Vec<String>>,
@@ -31,6 +37,17 @@ impl Api for Recorder {
     }
     fn reveal_path(&self, path: &str) {
         self.revealed.lock().unwrap().push(path.to_owned());
+    }
+    fn download(&self, path: &str, reply: Fetched) {
+        self.downloads.lock().unwrap().push(path.to_owned());
+        self.fetches.lock().unwrap().push(reply);
+    }
+    fn open_upload(&self, id: &str, extension: &'static str) {
+        self.opened_uploads.lock().unwrap().push(format!("{id}.{extension}"));
+    }
+    fn upload(&self, file: Upload, reply: Reply) {
+        self.uploads.lock().unwrap().push(file.name());
+        self.replies.lock().unwrap().push(("/uploads".to_owned(), reply));
     }
     fn call(&self, method: &'static str, path: &str, body: Option<Value>, reply: Reply) {
         if path.starts_with("/feed") {
@@ -50,6 +67,13 @@ impl Recorder {
     /// Answers the oldest call still waiting, as domod would; history fetches (`/feed`) wait for [`Self::answer_history`].
     pub fn answer(&self, rt: &mut Runtime<Ui>, answer: Answer) {
         self.answer_where(rt, answer, |path| !path.starts_with("/feed"));
+    }
+
+    /// Answers the oldest download still waiting.
+    pub fn answer_download(&self, rt: &mut Runtime<Ui>, bytes: Result<Vec<u8>, String>) {
+        let reply = self.fetches.lock().unwrap().remove(0);
+        rt.update(move |s, tx| reply(s, bytes, tx));
+        settle(rt);
     }
 
     /// Answers the oldest `GET /feed` still waiting.

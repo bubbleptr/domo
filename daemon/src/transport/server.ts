@@ -1,11 +1,12 @@
 import { chmodSync, existsSync, rmSync } from "node:fs";
 import type { Domod } from "../app/domod.ts";
 import { errorText } from "../app/context.ts";
-import type { ActBody, AnswerBody, SendBody, ServerEvent } from "../protocol.ts";
+import { MAX_UPLOAD_BYTES, onWire, type Stored } from "../infra/uploads.ts";
+import type { ActBody, AnswerBody, Attachment, SendBody, ServerEvent } from "../protocol.ts";
 import type { EditableConfig } from "../app/settings.ts";
 
 /** What the endpoints use of a domod; a first-run domod in setup mode (`setupDomod`) offers the same. */
-export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "answer" | "act" | "settings"> & { desktop: Pick<Domod["desktop"], "attach"> };
+export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "answer" | "act" | "settings"> & { desktop: Pick<Domod["desktop"], "attach"> };
 
 export type ServeOptions = { unix: string } | { port: number; hostname?: string; token: string };
 
@@ -33,6 +34,9 @@ class HttpError extends Error {
     super(message);
   }
 }
+
+/** Bun stops reading a body past this; an upload over its own cap is refused before. */
+const MAX_BODY = MAX_UPLOAD_BYTES + 1024 * 1024;
 
 /** `GET /feed`'s page size when the client names none, and the most it may ask for. */
 const PAGE = 50;
@@ -66,9 +70,39 @@ export function serve(d: Served, o: ServeOptions) {
         return json(d.history(before, limit));
       }
       if (req.method === "GET" && url.pathname === "/events") return events(d, url.searchParams.get("focused") === "1", req.signal);
+      if (req.method === "POST" && url.pathname === "/uploads") {
+        const name = url.searchParams.get("name");
+        if (!name) return bad("name is required");
+        const tooBig = `files are limited to ${MAX_UPLOAD_BYTES / 1024 / 1024} MB`;
+        if (Number(req.headers.get("content-length") ?? 0) > MAX_UPLOAD_BYTES) return bad(tooBig, 413);
+        const bytes = new Uint8Array(await req.arrayBuffer());
+        if (bytes.length > MAX_UPLOAD_BYTES) return bad(tooBig, 413);
+        if (bytes.length === 0) return bad("the file is empty");
+        return json(d.upload(name, bytes), 201);
+      }
+      const fetched = /^\/uploads\/([0-9a-f]{16})$/.exec(url.pathname);
+      if (req.method === "GET" && fetched) {
+        const a = d.attachment(fetched[1]!);
+        return a ? uploaded(a) : bad("not found", 404);
+      }
+      if (req.method === "GET" && url.pathname.startsWith("/uploads/")) return bad("not found", 404);
       if (req.method === "POST" && url.pathname === "/send") {
-        const b = await body<SendBody>(req, (b) => (typeof b.text === "string" && b.text.trim() !== "" ? null : "text is required"));
-        d.send(b.text, { channel: "desktop" });
+        const b = await body<SendBody>(req, (b) =>
+          typeof b.text !== "string"
+            ? "text is required"
+            : b.attachments !== undefined && !(Array.isArray(b.attachments) && b.attachments.every((a) => typeof a === "string"))
+              ? "attachments is a list of upload ids"
+              : b.text.trim() === "" && !b.attachments?.length
+                ? "text is required"
+                : null,
+        );
+        const attachments: Attachment[] = [];
+        for (const id of b.attachments ?? []) {
+          const a = d.attachment(id);
+          if (!a) return bad(`no upload ${id}`);
+          attachments.push(onWire(a));
+        }
+        d.send(b.text, { channel: "desktop" }, true, attachments);
         return json({ ok: true }, 202);
       }
       if (req.method === "POST" && url.pathname === "/answer") {
@@ -112,11 +146,18 @@ export function serve(d: Served, o: ServeOptions) {
     if (existsSync(o.unix)) rmSync(o.unix);
     // Bun closes a request idle for 10 s by default, writes or not, which would cut every event stream. Its types leave
     // idleTimeout out for Unix sockets, but the runtime applies it there too.
-    const server = Bun.serve({ unix: o.unix, fetch: handle, idleTimeout: 0 } as unknown as Parameters<typeof Bun.serve>[0]);
+    const server = Bun.serve({ unix: o.unix, fetch: handle, idleTimeout: 0, maxRequestBodySize: MAX_BODY } as unknown as Parameters<typeof Bun.serve>[0]);
     chmodSync(o.unix, 0o600);
     return server;
   }
-  return Bun.serve({ port: o.port, hostname: o.hostname ?? "127.0.0.1", fetch: handle, idleTimeout: 0 });
+  return Bun.serve({ port: o.port, hostname: o.hostname ?? "127.0.0.1", fetch: handle, idleTimeout: 0, maxRequestBodySize: MAX_BODY });
+}
+
+/** An upload's bytes as stored: never sniffed into another type, and anything but an image is a download. */
+function uploaded(a: Stored): Response {
+  const headers: Record<string, string> = { "content-type": a.mime, "x-content-type-options": "nosniff", "cache-control": "private, max-age=31536000, immutable" };
+  if (!a.mime.startsWith("image/")) headers["content-disposition"] = `attachment; filename*=UTF-8''${encodeURIComponent(a.name)}`;
+  return new Response(Bun.file(a.path), { headers });
 }
 
 function events(d: Served, focused: boolean, signal: AbortSignal): Response {

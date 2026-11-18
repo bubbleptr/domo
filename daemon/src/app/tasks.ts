@@ -2,6 +2,7 @@ import { AwaitingApproval, type Agent } from "@aoa-dev/sdk";
 import { branchOf, isOpen, type Origin, type TaskId, type TaskRecord } from "../domain/task.ts";
 import { commitsAhead, currentBranch, isClean, mergeInto, revParse } from "../infra/git.ts";
 import { verifyThread, workerOf, type Ctx } from "./context.ts";
+import type { Forwarded } from "./attachments.ts";
 
 /** The task id for a dispatch, derived from the call so a re-executed call finds the task it made. */
 export function dispatchId(sessionId: string, callId: string): TaskId {
@@ -25,7 +26,7 @@ export function requireOpen(ctx: Ctx, taskId: string): TaskRecord {
 
 export function dispatch(
   ctx: Ctx,
-  a: { id: TaskId; repo: string; title: string; instruction: string; origin: Origin; trusted: boolean },
+  a: { id: TaskId; repo: string; title: string; instruction: string; attachments?: Forwarded[]; origin: Origin; trusted: boolean },
 ): { taskId: TaskId; branch: string } {
   if (!ctx.config.repos[a.repo]) throw new Error(`No repo ${a.repo}; known: ${Object.keys(ctx.config.repos).join(", ") || "none"}.`);
   const existing = ctx.ledger.get(a.id);
@@ -36,7 +37,7 @@ export function dispatch(
     source: "agent_message",
     dedupeKey: `dispatch:${a.id}`,
     thread: a.id,
-    payload: { type: "task", taskId: a.id, repo: a.repo, title: a.title, instruction: a.instruction },
+    payload: { type: "task", taskId: a.id, repo: a.repo, title: a.title, instruction: a.instruction, ...(a.attachments?.length ? { attachments: a.attachments } : {}) },
     trusted: a.trusted,
   });
   return { taskId: task.id, branch: task.branch };
@@ -49,13 +50,19 @@ export function dispatch(
  */
 export function appendTo(
   ctx: Ctx,
-  a: { taskId: string; instruction: string; interrupt?: boolean; trusted: boolean; key: string; kind?: "instruction" | "rework" },
+  a: { taskId: string; instruction: string; interrupt?: boolean; attachments?: Forwarded[]; trusted: boolean; key: string; kind?: "instruction" | "rework" },
 ): { queued: true; interrupted: boolean } {
   const task = requireOpen(ctx, a.taskId);
   const coder = workerOf(ctx, task);
   try {
     coder.append(
-      { source: "agent_message", dedupeKey: a.key, thread: task.id, payload: { type: a.kind ?? "instruction", text: a.instruction }, trusted: a.trusted },
+      {
+        source: "agent_message",
+        dedupeKey: a.key,
+        thread: task.id,
+        payload: { type: a.kind ?? "instruction", text: a.instruction, ...(a.attachments?.length ? { attachments: a.attachments } : {}) },
+        trusted: a.trusted,
+      },
       { refuseWhileAwaitingApproval: true },
     );
   } catch (err) {

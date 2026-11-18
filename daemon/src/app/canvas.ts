@@ -1,5 +1,6 @@
 import type { NewEvent } from "@aoa-dev/sdk";
 import type { Origin } from "../domain/task.ts";
+import type { Attachment, FeedItem } from "../protocol.ts";
 import { LAST_ORIGIN } from "../channels/router.ts";
 import type { Ctx } from "./context.ts";
 
@@ -7,6 +8,9 @@ const CURRENT = "current_canvas_thread";
 const EPOCH_START = "canvas_epoch_start_seq";
 const CARRY = "canvas_carry_pending";
 const LAST_ACTIVITY = "canvas_last_activity";
+
+/** A message's files as domo sees them: by id (`read_attachment`), as clients do. */
+const filesOf = (i: Pick<FeedItem, "attachments">) => (i.attachments?.length ? { attachments: i.attachments } : {});
 
 const epochOf = (thread: string) => Number(thread.slice("canvas:".length));
 
@@ -29,20 +33,22 @@ export class Canvas {
     if (kv.get<boolean>(CARRY)) {
       const start = kv.get<number>(EPOCH_START) ?? 0;
       const before = feed.conversationBefore(start + 1, config.rollover.carry);
-      payload = { ...payload, recent: before.map((i) => ({ from: i.kind, text: i.body })) };
+      payload = { ...payload, recent: before.map((i) => ({ from: i.kind, text: i.body, ...filesOf(i) })) };
       kv.delete(CARRY);
     }
     this.ctx.domo.append({ ...e, payload, thread: this.current() });
   }
 
-  /** A message from the user, from wherever they wrote it. */
-  user(text: string, origin: Origin, o: { trusted?: boolean; key?: string } = {}): void {
+  /** A message from the user, from wherever they wrote it, with any files they attached. */
+  user(text: string, origin: Origin, o: { trusted?: boolean; key?: string; attachments?: Attachment[] } = {}): void {
     const { kv, feed, clock } = this.ctx;
     const key = o.key ?? crypto.randomUUID();
+    const attachments = o.attachments ?? [];
     kv.set(LAST_ORIGIN, origin);
     kv.set(LAST_ACTIVITY, clock.now());
-    feed.add(`in:${key}`, "user", text, { origin });
-    this.append({ source: "user_message", dedupeKey: key, payload: { type: "user", text, origin }, trusted: o.trusted ?? true });
+    feed.add(`in:${key}`, "user", text, { origin, attachments });
+    const payload = { type: "user", text, origin, ...filesOf({ attachments }) };
+    this.append({ source: "user_message", dedupeKey: key, payload, trusted: o.trusted ?? true });
   }
 
   /** Rolls over if the epoch is due and idle (nothing waiting or running in it). True if it rolled. */
@@ -63,7 +69,10 @@ export class Canvas {
     // Information is conserved before the session closes (I-CTX-2): the epoch's conversation goes to memory.
     const k = epochOf(thread);
     const note = `notes/canvas-${k}.md`;
-    const lines = talk.slice(-60).map((i) => `- **${i.kind === "user" ? "user" : "domo"}** (${new Date(i.at).toISOString()}): ${i.body.replace(/\n+/g, " ")}`);
+    const lines = talk.slice(-60).map((i) => {
+      const files = (i.attachments ?? []).map((a) => ` [${a.name}, attachment ${a.id}]`).join("");
+      return `- **${i.kind === "user" ? "user" : "domo"}** (${new Date(i.at).toISOString()}): ${i.body.replace(/\n+/g, " ")}${files}`;
+    });
     await ctx.memory.write(note, `# Canvas epoch ${k} handoff\n\nThe last ${lines.length} messages of epoch ${k}.\n\n${lines.join("\n")}\n`);
     const index = (await ctx.memory.exists("index.md")) ? await ctx.memory.read("index.md") : "# Memory\n";
     await ctx.memory.write("index.md", `${index.trimEnd()}\n- ${note}: handoff from canvas epoch ${k}, ${new Date(clock.now()).toISOString().slice(0, 10)}\n`);

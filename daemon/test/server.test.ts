@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { serve } from "../src/transport/server.ts";
-import type { ApprovalCard, FeedPage, ServerEvent, StateSnapshot } from "../src/protocol.ts";
+import { MAX_UPLOAD_BYTES } from "../src/infra/uploads.ts";
+import type { ApprovalCard, Attachment, FeedPage, ServerEvent, StateSnapshot } from "../src/protocol.ts";
 import { cleanup, implement, verifyScript, world } from "./support.ts";
 
 afterEach(cleanup);
@@ -108,6 +109,60 @@ test("GET /feed pages back through history, its limit capped and its parameters 
   }
 });
 
+test("POST /uploads keeps a file under its own id and /send attaches it by that id alone", async () => {
+  const { w, server, call, post } = await served();
+  try {
+    const upload = (name: string, body: BodyInit) => call(`/uploads?name=${encodeURIComponent(name)}`, { method: "POST", body });
+    const res = await upload("../../shot.png", new Uint8Array([137, 80, 78, 71]));
+    expect(res.status).toBe(201);
+    const shot = (await res.json()) as Attachment;
+    expect(shot).toEqual({ id: shot.id, name: "shot.png", mime: "image/png", size: 4 });
+    expect(existsSync(join(w.config.home, "uploads", shot.id, "shot.png"))).toBe(true);
+
+    expect((await upload("big.bin", new Uint8Array(MAX_UPLOAD_BYTES + 1))).status).toBe(413);
+    expect((await upload("empty.txt", new Uint8Array())).status).toBe(400);
+    expect((await call("/uploads", { method: "POST", body: "x" })).status).toBe(400);
+
+    expect((await post("/send", { text: "", attachments: [shot.id] })).status).toBe(202);
+    expect((await post("/send", { text: "see", attachments: ["0123456789abcdef"] })).status).toBe(400);
+    expect((await post("/send", { text: "see", attachments: [join(w.config.home, "uploads", shot.id)] })).status).toBe(400);
+    expect((await post("/send", { text: "" })).status).toBe(400);
+    const sent = w.d.state().feed.filter((i) => i.kind === "user");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.attachments).toEqual([shot]);
+    expect(JSON.stringify(w.d.state())).not.toContain(w.config.home);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("GET /uploads/:id serves an upload's bytes by id: images inline, other files as downloads, never sniffed", async () => {
+  const { server, call } = await served();
+  try {
+    const up = async (name: string, body: Uint8Array<ArrayBuffer>) =>
+      (await (await call(`/uploads?name=${encodeURIComponent(name)}`, { method: "POST", body })).json()) as Attachment;
+    const shot = await up("shot.png", new Uint8Array([137, 80, 78, 71]));
+    const page = await up("notes.html", new TextEncoder().encode("<script>alert(1)</script>"));
+
+    const image = await call(`/uploads/${shot.id}`);
+    expect(image.status).toBe(200);
+    expect(image.headers.get("content-type")).toBe("image/png");
+    expect(image.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(image.headers.get("content-disposition")).toBeNull();
+    expect([...new Uint8Array(await image.arrayBuffer())]).toEqual([137, 80, 78, 71]);
+
+    const other = await call(`/uploads/${page.id}`);
+    expect(other.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(other.headers.get("content-disposition")).toBe(`attachment; filename*=UTF-8''notes.html`);
+
+    for (const id of ["0123456789abcdef", "..", "..%2F..%2Fconfig.json", `${shot.id}/shot.png`]) {
+      expect((await call(`/uploads/${id}`)).status).toBe(404);
+    }
+  } finally {
+    server.stop(true);
+  }
+});
+
 /** Same keys at every level, so a fixture cannot drift from what domod sends. */
 function shape(v: unknown): unknown {
   if (Array.isArray(v)) return v.length ? shape(v[0]) : [];
@@ -115,16 +170,34 @@ function shape(v: unknown): unknown {
   return v === null ? null : typeof v;
 }
 
+/**
+ * The snapshot with what changes from run to run pinned: task and upload ids (and so the tasks' order), the verified
+ * commit and check durations.
+ * The client's tests name these, so a rewrite of the fixture doesn't move them.
+ */
+function stable(state: StateSnapshot, uploadId: string): string {
+  const named: Record<string, string> = { "Add feature file": "c57a3762", "Clean build": "f20c258b" };
+  // Tasks made in the same fake millisecond come back in id order, and the ids are random.
+  const tasks = [...state.tasks].sort((a, b) => named[a.title]!.localeCompare(named[b.title]!));
+  let json = JSON.stringify({ ...state, tasks }, null, 2);
+  for (const t of state.tasks) {
+    json = json.replaceAll(t.id.slice("task:".length), named[t.title]!);
+    if (t.receipt) json = json.replaceAll(t.receipt.commit, "2349f56f25957d71cf41aaff5b437cf94bb59faf");
+  }
+  return json.replaceAll(uploadId, "0123456789abcdef").replace(/"durationMs": \d+/g, '"durationMs": 2');
+}
+
 test("the client fixtures have the shape domod sends (UPDATE_FIXTURES=1 rewrites them)", async () => {
   const { w, server } = await served();
   try {
-    w.d.send("add a feature file and clean the build");
+    const log = w.d.upload("build.log", new TextEncoder().encode("error: build/ is stale\n"));
+    w.d.send("add a feature file and clean the build", { channel: "desktop" }, true, [log]);
     await w.settle();
     const state = w.d.state();
     const path = join(FIXTURES, "state.json");
     if (process.env.UPDATE_FIXTURES === "1") {
       mkdirSync(FIXTURES, { recursive: true });
-      writeFileSync(path, `${JSON.stringify(state, null, 2)}\n`);
+      writeFileSync(path, `${stable(state, log.id)}\n`);
     }
     const fixture = JSON.parse(readFileSync(path, "utf8")) as StateSnapshot;
     for (const kind of ["user", "domo", "approval", "receipt"]) {

@@ -13,7 +13,7 @@ bun run domod
 cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo test` 含 A9，`-- --snap out.png --scene fixture` 不连 domod 渲染夹具
 ```
 
-`scripts/build-app.sh` 打包成 `~/Applications/Domo.app`，打开时自己拉起 domod。窗口左栏是 Chat · Tasks · Settings；Chat 里 Enter 发送、Shift+Enter 换行，往上翻会一页 50 条地拉更早的记录。Settings 改模型、key、仓库和检查、coder 数；多数改动保存即生效，不打断正在跑的任务，改 coder 数这类才需要重启 domod。key 写进 `~/.domo/env`（0600），界面只显示「已保存 / 来自环境 / 缺失」，不回显值。⌃⌥⌘D 从任意应用唤起窗口并聚焦输入框，在 Domo 里再按一次隐藏窗口；Settings 的 Window 一节可改键或关掉。这一项和侧栏的收起与宽度存在本机 `~/Library/Application Support/dev.domo.app/prefs.json`，不进 domod 的配置。
+`scripts/build-app.sh` 打包成 `~/Applications/Domo.app`，打开时自己拉起 domod。窗口左栏是 Chat · Tasks · Settings；Chat 里 Enter 发送、Shift+Enter 换行，往上翻会一页 50 条地拉更早的记录；截图可以直接粘贴，文件可以拖进窗口（单个最大 20 MB，存在 `~/.domo/uploads/`）。Settings 改模型、key、仓库和检查、coder 数；多数改动保存即生效，不打断正在跑的任务，改 coder 数这类才需要重启 domod。key 写进 `~/.domo/env`（0600），界面只显示「已保存 / 来自环境 / 缺失」，不回显值。⌃⌥⌘D 从任意应用唤起窗口并聚焦输入框，在 Domo 里再按一次隐藏窗口；Settings 的 Window 一节可改键或关掉。这一项和侧栏的收起与宽度存在本机 `~/Library/Application Support/dev.domo.app/prefs.json`，不进 domod 的配置。
 
 开机常驻（macOS LaunchAgent，登录时启动、退出自动拉起，日志在 `~/.domo/domod.log`）：
 
@@ -70,6 +70,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - `agent.abort(sessionId)` 是为 A8 加进 aoa SDK 的（bubbleptr/aoa#1）。
 - 丢弃（Tasks 页的 Stop、回执卡片的 Discard、`finish_task`）会先中断任务在途的 coder / verifier run，不等它跑完。SDK 中断后会把事件放回 inbox 重跑，没有丢弃事件的接口，所以后厨的 runtime 包了一层：任务已结束时这次 run 直接空跑结束，由同步循环关掉 session、删 worktree。
 - 后厨的 `bash` 是中风险：不配 `models.classifier` 时每条 shell 命令（包括 `bun test`）都会变成审批卡片。配上它由 `piClassifier` 先判一遍。
+- 附件：模型的输入只有文本，图片要等 domo 调 `read_attachment` 才以图片块交给它（缩到 1568 像素以内；模型不收图片时 pi-ai 换成一行占位）。转给 coder 的附件在每次 run 前复制进 worktree 的 `.domo-attachments/`（里面的 `.gitignore` 是 `*`，不会被提交）：后厨不能读 `~/.domo`，worktree 外的路径要审批。
 - `protectHome` 按参数里的路径字符串拦截，不是沙箱；`run_checks` 会以低风险执行 coder 写的代码（测试本来就是这样跑的）。
 
 ## 还没做
@@ -77,3 +78,4 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - IM 输入用单独的防抖（规范给 800–1200ms）：前厅只有一个 inbox，现在桌面和 IM 共用 `debounceMs.domo`。
 - coder 用第二档 harness（Codex / Claude Code）：现在只接了 pi + 编码工具。
 - Settings 页编辑 Telegram。
+- `~/.domo/uploads/` 不会自动清理；Telegram 发来的图片和文件还不收。

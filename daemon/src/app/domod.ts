@@ -4,10 +4,11 @@ import type { SqliteStore } from "@aoa-dev/store-sqlite";
 import type { DomoConfig } from "../config.ts";
 import type { Origin } from "../domain/task.ts";
 import { Feed } from "../infra/feed.ts";
+import { Uploads, onWire, type Stored } from "../infra/uploads.ts";
 import { Kv, TaskLedger, migrate } from "../infra/tables.ts";
 import { DesktopAdapter } from "../channels/desktop.ts";
 import { RouterChannel, type Adapter } from "../channels/router.ts";
-import { type ActBody, type AnswerBody, type FeedPage, type ServerEvent, type StateSnapshot } from "../protocol.ts";
+import { type ActBody, type AnswerBody, type Attachment, type FeedPage, type ServerEvent, type StateSnapshot } from "../protocol.ts";
 import { Canvas } from "./canvas.ts";
 import { replyFallback } from "./reply.ts";
 import { settings } from "./settings.ts";
@@ -50,6 +51,7 @@ export function createDomod(o: DomodOptions) {
   migrate(o.store.db);
   const now = () => clock.now();
   const feed = new Feed(o.store.db, now);
+  const uploads = new Uploads(join(o.config.home, "uploads"));
   const kv = new Kv(o.store.db);
   const ledger = new TaskLedger(o.store.db, now);
   const desktop = o.desktop ?? new DesktopAdapter();
@@ -58,7 +60,7 @@ export function createDomod(o: DomodOptions) {
   const memory = o.memory ?? dirMemory(join(o.config.home, "memory"));
 
   const models = liveModels({ runtimes: o.runtimes, ...(o.classify ? { classify: o.classify } : {}) }, o.config.coders);
-  const ctx = { host, store: o.store, clock, config: o.config, ledger, kv, feed, router, memory, log, ...(models.classify ? { classify: models.classify } : {}) } as Ctx;
+  const ctx = { host, store: o.store, clock, config: o.config, ledger, kv, feed, uploads, router, memory, log, ...(models.classify ? { classify: models.classify } : {}) } as Ctx;
   const canvas = new Canvas(ctx);
 
   ctx.domo = host.agent({
@@ -109,9 +111,19 @@ export function createDomod(o: DomodOptions) {
       return ctx.verifier;
     },
 
-    /** A message from the user (`POST /send`, an IM). */
-    send(text: string, origin: Origin = { channel: "desktop" }, trusted = true): void {
-      canvas.user(text, origin, { trusted });
+    /** A message from the user (`POST /send`, an IM), with files from `upload`. */
+    send(text: string, origin: Origin = { channel: "desktop" }, trusted = true, attachments: Attachment[] = []): void {
+      canvas.user(text, origin, { trusted, attachments });
+    },
+
+    /** `POST /uploads`: a file to attach to a message. */
+    upload(name: string, bytes: Uint8Array): Attachment {
+      return onWire(uploads.save(name, bytes));
+    },
+
+    /** An upload by id, with where it is on disk: for `/send` and `GET /uploads/:id`. */
+    attachment(id: string): Stored | null {
+      return uploads.get(id);
     },
 
     /** A card's button (`POST /answer`): straight to the kitchen agent that waits, never through the model. */

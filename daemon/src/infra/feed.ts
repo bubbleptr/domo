@@ -1,8 +1,18 @@
 import type { Database } from "bun:sqlite";
 import type { Origin } from "../domain/task.ts";
-import type { FeedItem, FeedKind, FeedPage, ServerEvent } from "../protocol.ts";
+import type { Attachment, FeedItem, FeedKind, FeedPage, ServerEvent } from "../protocol.ts";
 
-type Row = { seq: number; key: string; at: number; kind: string; body: string; data: string | null; origin: string | null; resolved: number };
+type Row = {
+  seq: number;
+  key: string;
+  at: number;
+  kind: string;
+  body: string;
+  data: string | null;
+  origin: string | null;
+  resolved: number;
+  attachments: string | null;
+};
 
 const toItem = (r: Row): FeedItem => ({
   seq: r.seq,
@@ -12,6 +22,7 @@ const toItem = (r: Row): FeedItem => ({
   data: r.data === null ? null : JSON.parse(r.data),
   origin: r.origin === null ? null : (JSON.parse(r.origin) as Origin),
   resolved: r.resolved === 1,
+  ...(r.attachments === null ? {} : { attachments: JSON.parse(r.attachments) as Attachment[] }),
 });
 
 /** The one stream the user sees (`domo_feed`): their messages, domo's, and the cards. Each item has a unique key. */
@@ -24,12 +35,20 @@ export class Feed {
   ) {}
 
   /** Adds an item unless one with `key` exists; returns the new item, or null if it was there already. */
-  add(key: string, kind: FeedKind, body: string, o: { data?: unknown; origin?: Origin | null } = {}): FeedItem | null {
+  add(key: string, kind: FeedKind, body: string, o: { data?: unknown; origin?: Origin | null; attachments?: Attachment[] } = {}): FeedItem | null {
     const r = this.db
-      .query<Row, [string, number, string, string, string | null, string | null]>(
-        "INSERT OR IGNORE INTO domo_feed (key, at, kind, body, data, origin) VALUES (?, ?, ?, ?, ?, ?) RETURNING *",
+      .query<Row, [string, number, string, string, string | null, string | null, string | null]>(
+        "INSERT OR IGNORE INTO domo_feed (key, at, kind, body, data, origin, attachments) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
-      .get(key, this.now(), kind, body, o.data === undefined ? null : JSON.stringify(o.data), o.origin ? JSON.stringify(o.origin) : null);
+      .get(
+        key,
+        this.now(),
+        kind,
+        body,
+        o.data === undefined ? null : JSON.stringify(o.data),
+        o.origin ? JSON.stringify(o.origin) : null,
+        o.attachments?.length ? JSON.stringify(o.attachments) : null,
+      );
     if (!r) return null;
     const item = toItem(r);
     this.emit({ type: "feed", item });

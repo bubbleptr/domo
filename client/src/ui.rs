@@ -5,21 +5,24 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rune::tok::{self, Theme, radius, space, type_};
-use rune::{Color, Cursor, El, ScrollSpec, SurfaceFit, TextEdit, Tx, col, edit_access, el, oklch, row, text, text_input};
+use rune::{ClipboardContent, Color, Cursor, El, ScrollSpec, SurfaceFit, TextEdit, Tx, col, edit_access, el, oklch, row, text, text_input};
 use rune_kit::{Markdown, MarkdownStyle};
 
-use crate::api::Api;
+use crate::api::{Api, Upload};
+use crate::attachments::Staging;
 use crate::images::{self, Images};
 use crate::link::Link;
 use crate::markdown::{LinkTarget, link_target};
 use crate::model::{Model, Older};
-use crate::protocol::{Action, ApprovalCard, ApprovalKind, Artifact, FeedItem, FeedKind, FeedPage, ReceiptCard, Request, ServerEvent, StateSnapshot, Verdict};
+use crate::protocol::{Action, ApprovalCard, ApprovalKind, Artifact, Attachment, FeedItem, FeedKind, FeedPage, ReceiptCard, Request, ServerEvent, StateSnapshot, Verdict};
 
 pub const FIXTURE: &str = include_str!("../fixtures/state.json");
 
 /// How many older items one `GET /feed` asks for, and how far from the oldest item shown it is asked.
 const OLDER_PAGE: usize = 50;
 const OLDER_AHEAD: usize = 4;
+
+const WAIT_FOR_UPLOADS: &str = "Wait for the files to finish uploading.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
@@ -44,6 +47,10 @@ pub struct Ui {
     pub api: Arc<dyn Api>,
     pub link: Option<Arc<Link>>,
     pub composer: TextEdit,
+    /// Files pasted or dropped for the next message.
+    pub staging: Staging,
+    /// A file drag is over the chat.
+    pub drop_over: bool,
     /// The typed answers of question cards, by call id.
     pub answers: HashMap<String, TextEdit>,
     /// The receipt whose "Send back…" note is open, and the notes typed so far, by task id.
@@ -55,7 +62,7 @@ pub struct Ui {
     pub daemon: Option<Daemon>,
     /// Whether AppKit took the window frame to remember (`rune_mac::remember_frame`).
     pub frame_remembered: bool,
-    /// Decoded screenshots of open receipt cards, by artifact path.
+    /// Decoded images in the chat (receipt screenshots, attachments), by path.
     pub images: Images,
     pub page: Page,
     pub sidebar: rune_kit::shell::PaneState,
@@ -94,6 +101,8 @@ impl Ui {
             api,
             link: None,
             composer: TextEdit::new(""),
+            staging: Staging::default(),
+            drop_over: false,
             answers: HashMap::new(),
             rework: None,
             notes: HashMap::new(),
@@ -142,12 +151,30 @@ impl Ui {
             _ => self.settings.setup = setup,
         }
         self.model.load(snapshot);
-        self.images.sync(&self.model);
+        self.sync_images();
     }
 
     pub fn apply(&mut self, ev: ServerEvent) {
         self.model.apply(ev);
+        self.sync_images();
+    }
+
+    /// Starts decoding receipt screenshots, and fetching from domod the images attached to messages and to the
+    /// composer, that aren't on their way yet.
+    fn sync_images(&mut self) {
         self.images.sync(&self.model);
+        let attached = self.model.feed.iter().flat_map(|i| i.attachments.iter());
+        let staged = self.staging.files.iter().filter_map(|f| f.uploaded.as_ref());
+        for id in self.images.to_fetch(attached.chain(staged)) {
+            let fetched = id.clone();
+            self.api.download(&format!("/uploads/{id}"), Box::new(move |s: &mut Ui, bytes, _| {
+                match bytes {
+                    Ok(bytes) => s.images.fetched(&fetched, bytes),
+                    // Asked again on the next snapshot or event (a reconnect reloads one), not in a loop while domod is down.
+                    Err(_) => s.images.failed(&fetched),
+                }
+            }));
+        }
     }
 
     /// The daemon test's snapshot, shown as if domod had sent it.
@@ -163,13 +190,48 @@ impl Ui {
     }
 
     fn send_composer(&mut self) {
+        let Some(attachments) = self.staging.ready() else {
+            self.error = Some(WAIT_FOR_UPLOADS.into());
+            return;
+        };
         // Only the ends: a pasted traceback keeps its inner lines and indentation.
         let text = self.composer.text.trim_end().trim_start_matches(['\n', '\r']).to_owned();
-        if text.trim().is_empty() {
+        if text.trim().is_empty() && attachments.is_empty() {
             return;
         }
-        self.post(Request::Send { text });
+        self.post(Request::Send { text, attachments });
         self.composer.clear();
+        // Only the files: local ids keep counting, so a late answer for a removed file finds no chip to land on.
+        self.staging.files.clear();
+    }
+
+    /// Uploads a pasted or dropped file at once; its chip shows until the message goes.
+    pub fn attach(&mut self, file: Upload) {
+        let local = self.staging.start(&file.name());
+        self.api.upload(file, Box::new(move |s: &mut Ui, answer, _| {
+            let result = answer.and_then(|(status, body)| match status {
+                200..=299 => serde_json::from_value::<Attachment>(body).map_err(|e| e.to_string()),
+                _ => Err(body["error"].as_str().map_or_else(|| format!("HTTP {status}"), str::to_owned)),
+            });
+            if let Some(e) = s.staging.finish(local, result) {
+                s.error = Some(e);
+            } else if s.staging.ready().is_some() && s.error.as_deref() == Some(WAIT_FOR_UPLOADS) {
+                s.error = None;
+            }
+            s.sync_images();
+        }));
+    }
+
+    /// A paste into the composer: an image or files are attached, text is left to the field.
+    fn paste_files(&mut self, content: &ClipboardContent) -> bool {
+        if let Some(image) = content.image() {
+            self.attach(Upload::Bytes { name: "Pasted image.png".into(), bytes: image.png().to_vec() });
+            return true;
+        }
+        for file in content.files() {
+            self.attach(Upload::File(file.clone()));
+        }
+        !content.files().is_empty()
     }
 
     /// A link pressed in a message: a web page opens in the browser, a local file is shown in Finder.
@@ -199,7 +261,7 @@ impl Ui {
                     // At the very top the viewport's scroll anchor lets new rows above show; hold the old first one.
                     tx.keep_on_screen(format!("item:{before}"));
                     s.model.older_page(page);
-                    s.images.sync(&s.model);
+                    s.sync_images();
                 }
                 Err(e) => {
                     s.model.older = Older::Idle;
@@ -286,7 +348,13 @@ pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
         );
     }
 
-    let mut root = col().key("chat").w_full().h_full();
+    let mut root = col().key("chat").w_full().h_full()
+        .on_drop_files(|s: &mut Ui, files, _| {
+            for f in files {
+                s.attach(Upload::File(f.clone()));
+            }
+        })
+        .on_drop_hover(|s: &mut Ui, over, _| s.drop_over = over);
     if let Some(line) = top_line(s) {
         root = root.child(
             row().key("status").w_full().h(28.0).px(space::S3).center().border_sides([0.0, 0.0, 1.0, 0.0], p.t.separator)
@@ -299,7 +367,7 @@ pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
     if let Some(err) = &s.error {
         root = root.child(row().key("error").w_full().px(space::S3).py(space::S1).child(text(err.clone()).font(type_::LABEL).color(p.fail).wrap()));
     }
-    root.child(composer(s, p))
+    root.child(composer(s, p, scale))
 }
 
 fn top_line(s: &Ui) -> Option<String> {
@@ -309,17 +377,86 @@ fn top_line(s: &Ui) -> Option<String> {
     }
 }
 
-/// The composer: Enter sends, Shift+Enter starts a new line; it grows with its lines up to eight, then scrolls.
-fn composer(s: &Ui, p: Palette) -> El {
+/// The composer: Enter sends, Shift+Enter starts a new line; it grows with its lines up to eight, then scrolls. Files
+/// pasted into it, or dropped anywhere on the chat, wait above it as chips.
+fn composer(s: &Ui, p: Palette, scale: f32) -> El {
     let input = text_input(&s.composer, type_::BODY).key("composer").label("Message domo").w_full().color(p.t.text)
         .placeholder("Message domo", p.t.text_secondary)
         .on_edit(|s: &mut Ui| &mut s.composer)
-        .on_submit(|s: &mut Ui, _| s.send_composer());
-    let field = el().key("composer-box").grow(1.0).min_h(34.0).px(space::S3).py(7.0).center_y().radius(radius::MD).fill(p.t.card).border(1.0, p.t.card_border)
+        .on_submit(|s: &mut Ui, _| s.send_composer())
+        .on_input_paste(|s: &mut Ui, content, _| s.paste_files(content));
+    let ring = if s.drop_over { p.accent } else { p.t.card_border };
+    let field = el().key("composer-box").grow(1.0).min_h(34.0).px(space::S3).py(7.0).center_y().radius(radius::MD).fill(p.t.card).border(1.0, ring)
         .child(rune::auto_grow(input, 1, 8));
-    row().key("composer-row").w_full().px(space::S3).py(space::S3).gap(space::S2).items_end().border_sides([1.0, 0.0, 0.0, 0.0], p.t.separator)
+    let row_ = row().w_full().gap(space::S2).items_end()
         .child(field)
-        .child(button("send".into(), "Send", true, p, |s| s.send_composer()).mb(3.0))
+        .child(button("send".into(), "Send", true, p, |s| s.send_composer()).mb(3.0));
+    let mut dock = col().key("composer-row").w_full().px(space::S3).py(space::S3).gap(space::S2).border_sides([1.0, 0.0, 0.0, 0.0], p.t.separator);
+    if !s.staging.files.is_empty() {
+        let mut chips = row().key("staged").w_full().gap(space::S2).flex_wrap();
+        for f in &s.staging.files {
+            chips = chips.child(staged_chip(s, f, p, scale));
+        }
+        dock = dock.child(chips);
+    }
+    dock.child(row_)
+}
+
+/// A file waiting for the next message: a small thumbnail or its name, "uploading…" until domod has it, and ×.
+fn staged_chip(s: &Ui, f: &crate::attachments::Staged, p: Palette, scale: f32) -> El {
+    let local = f.local;
+    let face = match f.uploaded.as_ref().and_then(|a| thumbnail(s.images.upload(&a.id)?, 40.0, 120.0, scale)) {
+        Some(thumb) => thumb,
+        None => {
+            let line = if f.uploaded.is_some() { f.name.clone() } else { format!("{} · uploading…", f.name) };
+            text(line).font(type_::LABEL).color(p.t.text).truncate().max_w(220.0)
+        }
+    };
+    let remove = row().key(format!("unstage:{local}")).role("button").label(format!("Remove {}", f.name)).focusable(true).cursor(Cursor::Pointer)
+        .size(18.0, 18.0).center().radius(radius::SM).hover(p.t.hover)
+        .on_press(move |s: &mut Ui| s.staging.remove(local))
+        .child(text("×").font(type_::LABEL).color(p.t.text_secondary));
+    row().key(format!("staged:{local}")).gap(space::S1).px(space::S1).py(space::S1).center_y().radius(radius::MD).fill(p.t.control_off)
+        .child(face)
+        .child(remove)
+}
+
+/// An image fitted within `max_h` × `max_w` points and never above its own size, once it has decoded.
+fn thumbnail(image: &rune::image::Image, max_h: f32, max_w: f32, scale: f32) -> Option<El> {
+    let [w, h] = image.size()?;
+    if w == 0 || h == 0 || image.error().is_some() {
+        return None;
+    }
+    Some(el().aspect_fit(w as f32 / h as f32).max_w((w as f32 / scale).min(max_w)).max_h(max_h).radius(radius::SM).pixels_fit(image.pixels(), SurfaceFit::Fill))
+}
+
+/// The files on a user's message: images as thumbnails that open in the default viewer, other files by name and size.
+/// Those are only listed: their bytes are on domod's machine, for domo and the coders.
+fn attachments_view(s: &Ui, item: &FeedItem, p: Palette, scale: f32) -> El {
+    let mut list = col().gap(space::S1);
+    for (i, a) in item.attachments.iter().enumerate() {
+        let key = format!("attachment:{}:{i}", item.seq);
+        let thumb = s.images.upload(&a.id).and_then(|image| thumbnail(image, 220.0, 316.0, scale));
+        let entry = match (thumb, images::image_extension(&a.mime)) {
+            (Some(thumb), Some(extension)) => {
+                let id = a.id.clone();
+                thumb.role("button").cursor(Cursor::Pointer).on_press(move |s: &mut Ui| s.api.open_upload(&id, extension))
+            }
+            _ => row().gap(space::S2).center_y()
+                .child(text(a.name.clone()).font(type_::LABEL).color(p.on_accent).truncate().shrink())
+                .child(text(size_label(a.size)).font(type_::LABEL).color(p.on_accent).opacity(0.75)),
+        };
+        list = list.child(entry.key(key).label(a.name.clone()));
+    }
+    list
+}
+
+fn size_label(bytes: u64) -> String {
+    match bytes {
+        b if b < 1024 => format!("{b} B"),
+        b if b < 1024 * 1024 => format!("{} KB", b / 1024),
+        b => format!("{:.1} MB", b as f64 / 1024.0 / 1024.0),
+    }
 }
 
 fn feed_item(s: &Ui, item: &FeedItem, p: Palette, scale: f32) -> El {
@@ -333,7 +470,16 @@ fn feed_item(s: &Ui, item: &FeedItem, p: Palette, scale: f32) -> El {
         return card.key(key);
     }
     match item.kind {
-        FeedKind::User => bubble_row(true, text(item.body.clone()).font(type_::BODY).color(p.on_accent).wrap(), p),
+        FeedKind::User => {
+            let mut content = col().gap(space::S2);
+            if !item.body.is_empty() {
+                content = content.child(text(item.body.clone()).font(type_::BODY).color(p.on_accent).wrap());
+            }
+            if !item.attachments.is_empty() {
+                content = content.child(attachments_view(s, item, p, scale));
+            }
+            bubble_row(true, content, p)
+        }
         FeedKind::Domo => bubble_row(false, markdown_text(&item.body, &item.seq.to_string(), p.t.text, p), p),
         // Notices, unknown kinds and cards whose data didn't decode: one small centred line.
         _ => muted_line(&item.body, p),

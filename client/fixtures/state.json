@@ -9,7 +9,15 @@
       "origin": {
         "channel": "desktop"
       },
-      "resolved": false
+      "resolved": false,
+      "attachments": [
+        {
+          "id": "0123456789abcdef",
+          "name": "build.log",
+          "mime": "text/plain",
+          "size": 23
+        }
+      ]
     },
     {
       "seq": 2,

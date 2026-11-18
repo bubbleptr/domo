@@ -35,6 +35,9 @@ export function migrate(db: Database): void {
     origin TEXT,
     resolved INTEGER NOT NULL DEFAULT 0
   )`);
+  // Added after the table: a database from before has no such column yet.
+  const feedColumns = db.query<{ name: string }, []>("PRAGMA table_info(domo_feed)").all().map((c) => c.name);
+  if (!feedColumns.includes("attachments")) db.run("ALTER TABLE domo_feed ADD COLUMN attachments TEXT");
 }
 
 type TaskRow = {

@@ -1,6 +1,7 @@
 //! `domo`, the native window of Domo (spec §5): a thin client of the daemon `domod` over its local socket.
 
 pub mod api;
+pub mod attachments;
 pub mod domod;
 pub mod http;
 pub mod images;
@@ -32,6 +33,7 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             ("busy", busy),
             ("receipt-image", receipt_image),
             ("markdown", markdown_chat),
+            ("attachments", attachments_chat),
             ("tasks", |s| {
                 s.load_fixture();
                 s.page = ui::Page::Tasks;
@@ -91,15 +93,40 @@ pub fn busy(s: &mut ui::Ui) {
 
 /// A traceback pasted by the user and domo's Markdown answer: a code block, a nested list, a web and a file link.
 pub fn markdown_chat(s: &mut ui::Ui) {
+    chat_with(s, serde_json::json!([]));
+}
+
+/// [`markdown_chat`] with a screenshot and a log attached to the traceback: issue #11's "done looks like".
+pub fn attachments_chat(s: &mut ui::Ui) {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    chat_with(s, serde_json::json!([
+        { "id": "5f0c1a2b3c4d5e6f", "name": "Pasted image.png", "mime": "image/png", "size": 48213 },
+        { "id": "0a1b2c3d4e5f6071", "name": "build.log", "mime": "text/plain", "size": 2311 },
+    ]));
+    // The next message's files: a screenshot that is in, a log still uploading.
+    let shot = s.staging.start("Pasted image.png");
+    s.staging.finish(shot, Ok(protocol::Attachment { id: "6b7c8d9e0f1a2b3c".into(), name: "Pasted image.png".into(), mime: "image/png".into(), size: 48213 }));
+    s.staging.start("server.log");
+    // What domod would send for `GET /uploads/:id`.
+    let png = std::fs::read(fixtures.join("shot.png")).expect("fixtures/shot.png");
+    for id in ["5f0c1a2b3c4d5e6f", "6b7c8d9e0f1a2b3c"] {
+        s.images.fetched(id, png.clone());
+    }
+    s.images.wait();
+}
+
+fn chat_with(s: &mut ui::Ui, attachments: serde_json::Value) {
     s.load_fixture();
     let traceback = "Why does this fail?\n\nTraceback (most recent call last):\n  File \"daemon/feed.py\", line 12, in recent\n    return rows[limit]\nKeyError: 'seq'";
     let reply = "The *cap* is missing in `recent`; see [the docs](https://example.com/docs) and [feed.py](/Users/me/code/app/daemon/feed.py).\n\n\
                  ```python\ndef recent(limit=50):\n    return feed.recent(limit)\n```\n\n\
                  1. Check the cap\n   - nested step\n2. Then the cursor";
-    for (seq, kind, body) in [(6, "user", traceback), (7, "domo", reply)] {
-        s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(serde_json::json!({
-            "seq": seq, "at": 0, "kind": kind, "body": body, "data": null, "origin": null, "resolved": false
-        })).expect("chat item") });
+    let items = serde_json::json!([
+        { "seq": 6, "at": 0, "kind": "user", "body": traceback, "data": null, "origin": null, "resolved": false, "attachments": attachments },
+        { "seq": 7, "at": 0, "kind": "domo", "body": reply, "data": null, "origin": null, "resolved": false },
+    ]);
+    for item in items.as_array().expect("items") {
+        s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(item.clone()).expect("chat item") });
     }
 }
 
