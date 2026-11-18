@@ -21,6 +21,13 @@ export type SettingsView = {
 
 export type SettingsError = { path: string; message: string };
 
+/** What the endpoints use: domod decides whether a change applies now or needs it to restart. */
+export type SettingsPort = {
+  view(): SettingsView;
+  save(c: EditableConfig): { errors: SettingsError[]; restartRequired: boolean };
+  setKey(name: string, value: string): { restartRequired: boolean };
+};
+
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ROLES = ["domo", "coder", "verifier", "classifier"] as const;
 
@@ -86,8 +93,8 @@ export function validate(c: EditableConfig): SettingsError[] {
 }
 
 /**
- * The settings screen's side of domod: the editable part of `config.json` and the keys in `env`. Changes take effect
- * when domod restarts; the app does that after saving.
+ * The settings screen's side of domod: the editable part of `config.json` and the keys in `env`. Writing them is all
+ * this does; a running domod applies them (`liveSettings`), a setup-mode one restarts.
  */
 export function settings(home: string, keysAtStart: ReadonlySet<string> = new Set()) {
   const configFile = join(home, "config.json");
@@ -108,9 +115,9 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
       return { config, keys, providers: catalog() };
     },
 
-    /** Writes the editable fields over config.json, or returns why not. */
-    save(c: EditableConfig): SettingsError[] {
-      const errors = validate(c);
+    /** Writes the editable fields over config.json, or returns why not; `refused` adds the caller's own reasons. */
+    save(c: EditableConfig, refused: SettingsError[] = []): SettingsError[] {
+      const errors = [...validate(c), ...refused];
       if (errors.length) return errors;
       const models = { ...c.models };
       if (models.classifier == null) delete models.classifier;

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { dirMemory, type Clock, type KernelRuntime, type RunInput, type RunResult, type ToolResult } from "@aoa-dev/sdk";
 import { sqliteStore } from "@aoa-dev/store-sqlite";
 import { DEFAULTS, type DomoConfig, type RepoConfig } from "../src/config.ts";
-import { createDomod, type Domod } from "../src/app/domod.ts";
+import { createDomod, type Domod, type DomodOptions } from "../src/app/domod.ts";
 import { DesktopAdapter } from "../src/channels/desktop.ts";
 import type { Adapter } from "../src/channels/router.ts";
 import type { Origin } from "../src/domain/task.ts";
@@ -127,6 +127,8 @@ export async function world(o: {
   /** Real time and real loops (`start()`), instead of the fake clock and `settle()`. */
   live?: boolean;
   classify?: (call: { tool: string; args: unknown }) => Promise<"allow" | "block" | "unsure">;
+  /** Builds the models again after Settings changes them; without it a model change needs a restart. */
+  rebuild?: DomodOptions["rebuild"];
 }) {
   const home = mkdtempSync(join(tmpdir(), "domo-test-"));
   const store = sqliteStore(":memory:");
@@ -148,6 +150,10 @@ export async function world(o: {
     models: { domo: { provider: "x", modelId: "x" }, coder: { provider: "x", modelId: "x" }, verifier: { provider: "x", modelId: "x" } },
     ...o.config,
   };
+  // The file a real domod started from, so Settings compares a save against what is running.
+  mkdirSync(config.home, { recursive: true });
+  const { home: _, ...file } = config;
+  writeFileSync(join(config.home, "config.json"), JSON.stringify(file));
   const clock = new FakeClock();
   const domo = new Scripted(o.domo);
   const coders = Array.from({ length: config.coders }, (_, i) => new Scripted(o.coders?.[i] ?? []));
@@ -163,6 +169,7 @@ export async function world(o: {
     desktop,
     adapters: o.adapters ?? [],
     ...(o.classify ? { classify: o.classify } : {}),
+    ...(o.rebuild ? { rebuild: o.rebuild } : {}),
     memory: dirMemory(join(config.home, "memory")),
     runtimes: { domo, coder: (i) => coders[i - 1]!, verifier },
   });

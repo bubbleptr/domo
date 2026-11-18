@@ -39,14 +39,17 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[]): ToolDef[] {
       description:
         "Hand a fully agreed piece of coding work to the kitchen: a coder gets its own worktree and branch in the repo. " +
         "Only once the user's intent is complete; one task per independent piece of work. Returns { taskId, branch }.",
-      schema: obj(
-        {
-          repo: str(`One of: ${Object.keys(ctx.config.repos).join(", ") || "(none configured)"}.`),
-          title: str("A few words naming the task."),
-          instruction: str("Everything the coder needs: goal, constraints, what done looks like."),
-        },
-        ["repo", "title", "instruction"],
-      ),
+      // A getter: the repo list changes when Settings adds one, and each run reads the schema afresh.
+      get schema() {
+        return obj(
+          {
+            repo: str(`One of: ${Object.keys(ctx.config.repos).join(", ") || "(none configured)"}.`),
+            title: str("A few words naming the task."),
+            instruction: str("Everything the coder needs: goal, constraints, what done looks like."),
+          },
+          ["repo", "title", "instruction"],
+        );
+      },
       risk: "low",
       idempotent: true,
       async execute(raw, c) {

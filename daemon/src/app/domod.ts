@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { createHost, dirMemory, systemClock, type Agent, type AgentRuntime, type Clock, type Memory, type PolicyConfig } from "@aoa-dev/sdk";
+import { createHost, dirMemory, systemClock, type Agent, type Clock, type Memory, type PolicyConfig } from "@aoa-dev/sdk";
 import type { SqliteStore } from "@aoa-dev/store-sqlite";
 import type { DomoConfig } from "../config.ts";
 import type { Origin } from "../domain/task.ts";
@@ -18,7 +18,9 @@ import { Sync, cardKey } from "./sync.ts";
 import { appendTo, finish } from "./tasks.ts";
 import type { ApprovalCard } from "../protocol.ts";
 
-export type Runtimes = { domo: AgentRuntime; coder: (i: number) => AgentRuntime; verifier: AgentRuntime };
+import { liveModels, liveSettings, type Models, type Runtimes } from "./live-config.ts";
+
+export type { Runtimes };
 
 export type DomodOptions = {
   store: SqliteStore;
@@ -33,6 +35,8 @@ export type DomodOptions = {
   keysAtStart?: ReadonlySet<string>;
   /** Judges the kitchen's medium-risk calls; without it they all wait for the user. */
   classify?: PolicyConfig["classify"];
+  /** Builds the models for a config Settings saved, with their keys as they are now; without it a model change needs a restart. */
+  rebuild?: (config: DomoConfig) => Models;
 };
 
 /** How often the sync pass runs without a store change, for idle rollover and retried closes. */
@@ -53,14 +57,15 @@ export function createDomod(o: DomodOptions) {
   const host = createHost({ store: o.store, clock, log });
   const memory = o.memory ?? dirMemory(join(o.config.home, "memory"));
 
-  const ctx = { host, store: o.store, clock, config: o.config, ledger, kv, feed, router, memory, log, ...(o.classify ? { classify: o.classify } : {}) } as Ctx;
+  const models = liveModels({ runtimes: o.runtimes, ...(o.classify ? { classify: o.classify } : {}) }, o.config.coders);
+  const ctx = { host, store: o.store, clock, config: o.config, ledger, kv, feed, router, memory, log, ...(models.classify ? { classify: models.classify } : {}) } as Ctx;
   const canvas = new Canvas(ctx);
 
   ctx.domo = host.agent({
     name: DOMO_INBOX,
     description: "The front of house: talks with the user and runs the kitchen.",
     inbox: DOMO_INBOX,
-    runtime: replyFallback(o.runtimes.domo),
+    runtime: replyFallback(models.runtimes.domo),
     tools: (builtins) => domoTools(ctx, builtins),
     memory,
     channel: router,
@@ -68,8 +73,8 @@ export function createDomod(o: DomodOptions) {
     rate: { maxMsgs: 1_000_000, windowMs: 60_000, minIntervalMs: 0 },
     debounceMs: o.config.debounceMs.domo,
   });
-  ctx.coders = coderSpecs(ctx, o.runtimes.coder).map((spec) => host.agent(spec));
-  ctx.verifier = host.agent(verifierSpec(ctx, o.runtimes.verifier));
+  ctx.coders = coderSpecs(ctx, models.runtimes.coder).map((spec) => host.agent(spec));
+  ctx.verifier = host.agent(verifierSpec(ctx, models.runtimes.verifier));
   const sync = new Sync(ctx, canvas);
 
   let typing = "";
@@ -86,7 +91,7 @@ export function createDomod(o: DomodOptions) {
   return {
     ctx,
     host,
-    settings: settings(o.config.home, o.keysAtStart),
+    settings: liveSettings(ctx, settings(o.config.home, o.keysAtStart), models, o.rebuild),
     canvas,
     desktop,
     get domo() {

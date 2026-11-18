@@ -265,6 +265,10 @@ pub struct Settings {
     pub errors: HashMap<String, Vec<String>>,
     pub banner: Vec<String>,
     pub notice: Option<String>,
+    /// A saved change waits for domod to restart; later changes that apply at once don't settle it.
+    pub restart_pending: bool,
+    /// Why domod is in setup mode, from `/state`; none once it runs its agents.
+    pub setup: Option<String>,
     pub saving: bool,
     /// The secure key fields, by role index. Cleared when their value is sent.
     pub key_values: HashMap<usize, TextEdit>,
@@ -416,10 +420,9 @@ impl Ui {
         let body = serde_json::to_value(&sent).expect("config serialises");
         self.api.call("PUT", "/settings", Some(body), Box::new(move |ui: &mut Ui, answer: Answer| {
             ui.settings.saving = false;
-            if let Ok((200, _)) = answer {
-                let restarting = ui.restart_domod();
+            if let Ok((200, body)) = &answer {
                 ui.settings.baseline = Some(sent);
-                ui.settings.notice = Some(if restarting { "Saved. Restarting domod…" } else { "Saved. Restart domod to apply." }.into());
+                ui.written("Saved", body, true);
                 return;
             }
             let s = &mut ui.settings;
@@ -436,6 +439,23 @@ impl Ui {
                 Err(e) => s.banner = vec![e],
             }
         }));
+    }
+
+    /// Says how a write took effect. domod applies most changes as it runs; one it can't (more coders, say) needs a
+    /// restart, which this window does itself on Save (`auto`) unless tasks are running and would stop with it.
+    fn written(&mut self, done: &str, body: &Value, auto: bool) {
+        let restart = body.get("restartRequired").and_then(Value::as_bool).unwrap_or(true) || self.settings.restart_pending;
+        let busy = self.model.status_line().is_some();
+        self.settings.restart_pending = restart;
+        self.settings.notice = Some(if !restart {
+            format!("{done}.")
+        } else if busy {
+            format!("{done}. Restart domod to apply; the running tasks stop with it.")
+        } else if auto && self.restart_domod() {
+            format!("{done}. Restarting domod…")
+        } else {
+            format!("{done}. Restart domod to apply.")
+        });
     }
 
     /// Sends the typed key for a role's variable and clears the field at once: the request is the only copy.
@@ -470,9 +490,9 @@ impl Ui {
         let removed = value.is_empty();
         let body = json!({ "name": name, "value": value });
         self.api.call("PUT", "/settings/keys", Some(body), Box::new(move |ui: &mut Ui, answer: Answer| match answer {
-            Ok((200, _)) => {
+            Ok((200, body)) => {
                 let verb = if removed { "removed" } else { "saved" };
-                ui.settings.notice = Some(format!("{name} {verb}. Restart domod to apply."));
+                ui.written(&format!("{name} {verb}"), &body, false);
                 ui.load_settings();
             }
             Ok((status, body)) => ui.settings.banner = vec![format!("{name}: {}", reason(status, &body))],

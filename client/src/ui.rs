@@ -98,6 +98,7 @@ impl Ui {
         let Some(Daemon { managed: Some(m), sock, home, report }) = &self.daemon else { return false };
         let (m, sock, home, report) = (m.clone(), sock.clone(), home.clone(), report.clone());
         self.error = None;
+        self.settings.restart_pending = false;
         std::thread::spawn(move || {
             if let Err(e) = crate::domod::restart(&m, &sock, &home) {
                 report(e);
@@ -108,6 +109,19 @@ impl Ui {
 
     /// Merges a `/state` snapshot and starts decoding any new receipt screenshots.
     pub fn load(&mut self, snapshot: StateSnapshot) {
+        // Only the change moves the page: every reconnect reloads, and the user may have gone elsewhere since.
+        let setup = snapshot.setup_required.clone();
+        match (self.settings.setup.is_some(), setup.is_some()) {
+            (false, true) => {
+                self.settings.setup = setup;
+                self.open_settings();
+            }
+            (true, false) => {
+                self.settings.setup = None;
+                self.page = Page::Chat;
+            }
+            _ => self.settings.setup = setup,
+        }
         self.model.load(snapshot);
         self.images.sync(&self.model);
     }

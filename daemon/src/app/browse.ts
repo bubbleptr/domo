@@ -27,7 +27,8 @@ function inside(root: string, path: string): string {
  * refuse any path or glob that leads out of it.
  */
 export function browseTools(config: DomoConfig): ToolDef[] {
-  const repos = Object.keys(config.repos);
+  // Read on every use: Settings may add or remove repos while domod runs.
+  const repos = () => Object.keys(config.repos).join(", ");
   return codingTools()
     .filter((t) => (READ_ONLY as readonly string[]).includes(t.name))
     .map((t): ToolDef => {
@@ -35,17 +36,19 @@ export function browseTools(config: DomoConfig): ToolDef[] {
       return {
         name: `repo_${t.name}`,
         description: `${t.description} Runs in the main checkout of one configured repo (read-only).`,
-        schema: {
-          ...schema,
-          properties: { repo: { type: "string", description: `One of: ${repos.join(", ") || "(none configured)"}.` }, ...schema.properties },
-          required: ["repo", ...(schema.required ?? [])],
+        get schema() {
+          return {
+            ...schema,
+            properties: { repo: { type: "string", description: `One of: ${repos() || "(none configured)"}.` }, ...schema.properties },
+            required: ["repo", ...(schema.required ?? [])],
+          };
         },
         risk: "low",
         idempotent: true,
         async execute(raw, ctx) {
           const { repo, ...args } = raw as { repo: string } & Record<string, unknown>;
           const r = config.repos[repo];
-          if (!r) throw new Error(`No repo ${repo}; known: ${repos.join(", ") || "none"}.`);
+          if (!r) throw new Error(`No repo ${repo}; known: ${repos() || "none"}.`);
           if (typeof args.path === "string") inside(r.path, args.path);
           // A glob is resolved against the path, so it must not climb out either.
           for (const key of ["glob", "pattern"] as const) {

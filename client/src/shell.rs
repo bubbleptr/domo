@@ -483,13 +483,16 @@ fn settings(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut page = col().w_full().max_w(680.0).gap(28.0);
 
     let mut notes: Vec<El> = Vec::new();
+    if let Some(why) = &st.setup {
+        notes.push(text(format!("{why}. Choose the models and save to start domod.")).font(k.ty.small).color(c.text_base).wrap());
+    }
     if let Load::Failed(why) = &st.load {
         notes.push(text(format!("Couldn't refresh from domod: {why}")).font(k.ty.small).color(c.danger.fg).wrap());
     }
     notes.extend(st.banner.iter().map(|b| text(b.clone()).font(k.ty.small).color(c.danger.fg).wrap()));
     if let Some(n) = &st.notice {
         let mut line = row().w_full().gap(8.0).center_y().child(text(n.clone()).font(k.ty.small).color(c.text_base).grow(1.0).shrink().wrap());
-        if n.contains("Restart domod to apply") && s.daemon.as_ref().is_some_and(|d| d.managed.is_some()) {
+        if st.restart_pending && s.daemon.as_ref().is_some_and(|d| d.managed.is_some()) {
             line = line.child(
                 Button::new("Restart now").control_size(ControlSize::Small).on_press(|s: &mut Ui| {
                     if s.restart_domod() {

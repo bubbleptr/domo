@@ -34,7 +34,13 @@ export type FeedItem = {
 
 export type TaskView = Pick<TaskRecord, "id" | "repo" | "title" | "status" | "branch" | "receipt" | "createdAt" | "updatedAt">;
 
-export type StateSnapshot = { feed: FeedItem[]; tasks: TaskView[]; typing: string };
+export type StateSnapshot = {
+  feed: FeedItem[];
+  tasks: TaskView[];
+  typing: string;
+  /** Only from a domod in setup mode: why it can't run its agents yet. The app opens Settings on it. */
+  setupRequired?: string;
+};
 
 export type ServerEvent =
   | { type: "feed"; item: FeedItem }
