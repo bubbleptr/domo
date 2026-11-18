@@ -1,7 +1,7 @@
 import type { AgentRuntime, HarnessRuntime, KernelRuntime, PolicyConfig } from "@aoa-dev/sdk";
 import { resolve } from "node:path";
 import { loadConfig, type DomoConfig } from "../config.ts";
-import type { Ctx } from "./context.ts";
+import { errorText, type Ctx } from "./context.ts";
 import type { SettingsError, SettingsPort, settings } from "./settings.ts";
 
 export type Runtimes = { domo: AgentRuntime; coder: (i: number) => AgentRuntime; verifier: AgentRuntime };
@@ -58,7 +58,16 @@ const hot = (c: DomoConfig) => ({ ...c, repos: null, models: { ...c.models, domo
  */
 export function liveSettings(ctx: Ctx, files: ReturnType<typeof settings>, models: ReturnType<typeof liveModels>, rebuild?: (c: DomoConfig) => Models): SettingsPort {
   /** Models built for `c`, now in use; false when that needs a restart. */
-  const swapTo = (c: DomoConfig) => !!rebuild && models.take(rebuild(c));
+  const swapTo = (c: DomoConfig) => {
+    if (!rebuild) return false;
+    try {
+      return models.take(rebuild(c));
+    } catch (err) {
+      // The file is written; a restart builds them from it and says what is wrong.
+      ctx.log(`settings: could not build the new models (${errorText(err)}); domod needs a restart`);
+      return false;
+    }
+  };
 
   /** A repo whose open tasks would lose their checkout or base. */
   const inUse = (next: DomoConfig["repos"]): SettingsError[] => {
@@ -101,4 +110,4 @@ export function liveSettings(ctx: Ctx, files: ReturnType<typeof settings>, model
 
 /** The repos of `c` as `loadConfig` would read them (`base` defaulted), to compare against the running ones. */
 const loadedRepos = (c: { repos: DomoConfig["repos"] }): DomoConfig["repos"] =>
-  Object.fromEntries(Object.entries(c.repos ?? {}).map(([n, r]) => [n, { ...r, path: resolve(r.path), base: r.base ?? "main" }]));
+  Object.fromEntries(Object.entries(c.repos ?? {}).map(([n, r]) => [n, { ...r, path: typeof r?.path === "string" ? resolve(r.path) : r?.path, base: r?.base ?? "main" }]));

@@ -73,8 +73,8 @@ async function main() {
     return;
   }
   const config = loadConfig(home);
-  const named = [config.models.domo, config.models.coder, config.models.verifier, config.models.classifier].map((m) => m?.apiKeyEnv);
-  const keysAtStart = new Set([...named, config.telegram?.tokenEnv].filter((n): n is string => !!n && process.env[n] !== undefined));
+  // Names only: lets Settings tell a key the shell provides from a missing one, also for a role switched to it later.
+  const keysAtStart = new Set(Object.keys(shellEnv));
   // Out of the environment before any agent starts; the models read them through keyNow, now and on every rebuild.
   const keys = takeKeys({
     domo: config.models.domo.apiKeyEnv,
@@ -112,7 +112,11 @@ async function main() {
     keysAtStart,
     ...(atStart.classify ? { classify: atStart.classify } : {}),
     runtimes: atStart.runtimes,
-    rebuild: (c) => models(c, keyOf),
+    rebuild: (c) => {
+      // The env file filled process.env at start; a role now naming one of its keys must not leave it to the kitchen.
+      for (const m of Object.values(c.models)) if (m?.apiKeyEnv) delete process.env[m.apiKeyEnv];
+      return models(c, keyOf);
+    },
   });
   d.start();
   run(config.home, d, async () => {

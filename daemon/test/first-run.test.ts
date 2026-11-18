@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SettingsView } from "../src/app/settings.ts";
 import type { StateSnapshot } from "../src/protocol.ts";
+import { gitRepo } from "./support.ts";
 
 const MAIN = join(import.meta.dir, "..", "src", "main.ts");
 const dirs: string[] = [];
@@ -90,6 +91,19 @@ test("once Settings saves the models, the restarted domod comes up whole", async
     expect(((await (await second.call("/state")).json()) as StateSnapshot).setupRequired).toBeUndefined();
     const send = await second.call("/send", { method: "POST", body: JSON.stringify({ text: "hi" }), headers: { "content-type": "application/json" } });
     expect(send.status).toBe(202);
+
+    // The real model builder: what this domod can take as it runs, and what waits for the next start.
+    const put = async (path: string, b: unknown) => {
+      const r = await second.call(path, { method: "PUT", body: JSON.stringify(b), headers: { "content-type": "application/json" } });
+      expect(r.status).toBe(200);
+      return ((await r.json()) as { restartRequired: boolean }).restartRequired;
+    };
+    const repos = { app: { path: await gitRepo(join(root, "app")), base: "main", checks: [{ name: "tests", cmd: "bun test" }] } };
+    const flash = { ...model, modelId: "deepseek-v4-pro" };
+    expect(await put("/settings", { repos, coders: 1, models: { domo: model, coder: model, verifier: model } })).toBe(false);
+    expect(await put("/settings", { repos, coders: 1, models: { domo: model, coder: flash, verifier: model } })).toBe(false);
+    expect(await put("/settings/keys", { name: "DEEPSEEK_API_KEY", value: "sk-1" })).toBe(false);
+    expect(await put("/settings", { repos, coders: 2, models: { domo: model, coder: flash, verifier: model } })).toBe(true);
   } finally {
     second.p.kill("SIGTERM");
     await second.p.exited;
