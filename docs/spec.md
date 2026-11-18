@@ -176,7 +176,7 @@ TaskRecord ≜ {
 ### 4.4 后厨 worktree 的跨仓生命周期
 
 `coder` 的 `AgentSpec.session` 接线方式：
-- **`prepare(session)`**：通过 `coder.read.threads(session.id)[0]` 取出 `taskId`，查 `TaskLedger` 得到目标 `repo` 路径与 `base` 分支，在 `~/.domo/worktrees/<repo>/<taskId>` 下切出分支 `domo/<taskId>`，返回 `{ workdir }`（幂等：目录已存在则直接返回）。
+- **`prepare(session)`**：通过 `coder.read.threads(session.id)[0]` 取出 `taskId`，查 `TaskLedger` 得到目标 `repo` 路径与 `base` 分支，在 `<workspacesDir>/tasks/<repo>/<taskId>`（默认 `~/.domo/workspaces/tasks/…`）下切出分支 `domo/<taskId>`，返回 `{ workdir }`（幂等：目录已存在则直接返回）。
 - **`cleanup(session, workdir)`**：任务经 `finish_task` 关闭时，由 SDK 保证当前无活跃 Run 占用后移除该 worktree 目录（保留本地 git 分支防误丢代码）。若关闭瞬间正好有 Run 在跑，`coder.closeSession` 返回 `"busy"`，记入待回收标记，待下次空闲时自动收尾。
 
 ---

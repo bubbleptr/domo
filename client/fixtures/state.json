@@ -141,6 +141,7 @@
         "verdict": "verified",
         "summary": "feature.txt exists"
       },
+      "worker": "coder-1",
       "createdAt": 1794992400000,
       "updatedAt": 1794992400000,
       "pulse": {
@@ -158,6 +159,7 @@
       "status": "awaiting_user",
       "branch": "domo/f20c258b",
       "receipt": null,
+      "worker": "coder-2",
       "createdAt": 1794992400000,
       "updatedAt": 1794992400000,
       "pulse": {

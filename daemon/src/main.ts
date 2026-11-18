@@ -8,6 +8,7 @@ import { createDomod } from "./app/domod.ts";
 import type { Models } from "./app/live-config.ts";
 import { DOMO_PROMPT } from "./app/domo-tools.ts";
 import { setupDomod } from "./app/setup.ts";
+import { migrateWorktrees } from "./app/workspaces.ts";
 import { CODER_PROMPT, VERIFIER_PROMPT } from "./app/kitchen.ts";
 import { TelegramAdapter, parseButton } from "./channels/telegram.ts";
 import { serve, type Served } from "./transport/server.ts";
@@ -25,13 +26,16 @@ function takeKeys<K extends string>(names: Record<K, string | undefined>): Recor
 function runtimeFor(config: DomoConfig, role: string, m: ModelConfig, systemPrompt: string, apiKey: string | undefined) {
   const dir = join(config.home, "pi", role);
   mkdirSync(join(dir, "sessions"), { recursive: true });
+  // domo works in its own workspace, away from the home's control files; kitchen sessions each get a worktree.
+  const cwd = role === "domo" ? join(config.workspacesDir, "domo") : config.workspacesDir;
+  mkdirSync(cwd, { recursive: true });
   return piRuntime({
     provider: m.provider,
     modelId: m.modelId,
     ...(apiKey ? { apiKey } : {}),
     agentDir: dir,
     sessionsDir: join(dir, "sessions"),
-    cwd: config.home,
+    cwd,
     systemPrompt,
   });
 }
@@ -105,6 +109,7 @@ async function main() {
   const atStart = models(config, keyOf);
   const telegram = config.telegram && keys.telegram ? new TelegramAdapter(keys.telegram, config.telegram.chatId) : null;
   const store = sqliteStore(join(config.home, "domo.db"));
+  await migrateWorktrees(store.db, config, (line) => console.error(`domod: ${line}`));
   const d = createDomod({
     store,
     config,

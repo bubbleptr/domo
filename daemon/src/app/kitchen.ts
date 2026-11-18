@@ -38,19 +38,23 @@ import { withAttachments } from "./attachments.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false });
 
+/** `p` is `dir` or inside it, compared by path segment. */
+const within = (dir: string, p: string) => {
+  const rel = relative(dir, p);
+  return rel === "" || !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
+};
+
 /**
- * Nothing in the kitchen touches domo's own data (database, socket, config, memory): from there a coder could answer
- * its own approvals or rewrite the ledger. The worktree directories inside the home are the exception.
+ * Nothing in the kitchen touches domo's own data (database, socket, config, memory) or domo's workspace: from there a
+ * coder could answer its own approvals or rewrite the ledger. The kitchen's worktree directories are the exception
+ * when the workspaces live inside the home; outside it there is none.
  */
-export function protectHome(home: string): Rule {
+export function protectHome(home: string, workspacesDir: string): Rule {
   const root = resolve(home);
+  const ws = resolve(workspacesDir);
+  const open = [join(ws, "tasks"), join(ws, "verify")];
   const userHome = homedir();
-  const forbidden = (p: string) => {
-    const rel = relative(root, p);
-    if (rel === "") return true;
-    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return false;
-    return !["worktrees", "verify"].includes(rel.split(sep)[0]!);
-  };
+  const forbidden = (p: string) => (within(root, p) || within(ws, p)) && !open.some((d) => p !== d && within(d, p));
   /** Paths named in free text (a shell command): every absolute or `~` path. */
   const named = (text: string) =>
     [...text.matchAll(/(?:~|\$HOME)?\/[^\s'"`;|&<>()]*/g)].map((m) => resolve(m[0].replace(/^(~|\$HOME)/, userHome)));
@@ -173,14 +177,14 @@ export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): Agen
       runtime: whileOpen(ctx, name, withAttachments(ctx, runtime(i + 1))),
       debounceMs: ctx.config.debounceMs.coder,
       tools: (builtins) => [...builtins, ...codingTools(), commit, runRepoChecks, submit],
-      policy: { rules: [protectHome(ctx.config.home), ...codingRules, outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },
+      policy: { rules: [protectHome(ctx.config.home, ctx.config.workspacesDir), ...codingRules, outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },
       session: {
         async prepare(s) {
           const agent = ctx.coders.find((c) => c.name === name)!;
           const task = taskOfSession(ctx, agent, s.id);
           if (!task) throw new Error(`Session ${s.id} of ${name} serves no task.`);
           const repo = ctx.config.repos[task.repo]!;
-          const dir = join(ctx.config.home, "worktrees", task.repo, hexOf(task.id));
+          const dir = join(ctx.config.workspacesDir, "tasks", task.repo, hexOf(task.id));
           await addWorktree(repo.path, dir, task.branch, repo.base);
           ctx.ledger.update(task.id, { sessionId: s.id });
           return { workdir: dir };
@@ -373,13 +377,13 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
     runtime: whileOpen(ctx, VERIFIER_INBOX, runtime),
     debounceMs: ctx.config.debounceMs.verifier,
     tools: (builtins) => [...builtins.filter((t) => t.name !== "ask_user"), ...readOnly, runChecks, checkCommand, issue],
-    policy: { rules: [protectHome(ctx.config.home), outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },
+    policy: { rules: [protectHome(ctx.config.home, ctx.config.workspacesDir), outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },
     session: {
       async prepare(s) {
         const task = taskOfSession(ctx, ctx.verifier, s.id);
         if (!task) throw new Error(`Verifier session ${s.id} serves no task.`);
         const repo = ctx.config.repos[task.repo]!;
-        const dir = join(ctx.config.home, "verify", task.repo, hexOf(task.id));
+        const dir = join(ctx.config.workspacesDir, "verify", task.repo, hexOf(task.id));
         await addDetachedWorktree(repo.path, dir, ctx.kv.get<string>(candidateKey(task.id)) ?? repo.base);
         return { workdir: dir };
       },

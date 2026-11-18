@@ -48,7 +48,7 @@ test("A1: three quick lines and a later constraint make one task, one session, o
   expect(coder.read.sessions()).toHaveLength(1);
   expect(coder.read.runs()).toHaveLength(2);
   expect(new Set(coder.read.runs().map((r) => r.sessionId)).size).toBe(1);
-  expect(readdirSync(join(w.config.home, "worktrees", "app"))).toHaveLength(1);
+  expect(readdirSync(join(w.config.workspacesDir, "tasks", "app"))).toHaveLength(1);
   expect(await sh(["git", "rev-list", "--count", `main..${task!.branch}`], w.config.repos.app!.path)).toBe("2");
 });
 
@@ -198,8 +198,8 @@ test("A7: two repos get separate worktrees; finishing a task mid-run leaves its 
   const runningA = coderA.step.worker();
   await w.runtimes.coders[w.d.coders.indexOf(coderA)]!.started(1);
   await coderB.step.worker();
-  const dirA = join(w.config.home, "worktrees", "a", ta!.id.slice(5));
-  const dirB = join(w.config.home, "worktrees", "b", tb!.id.slice(5));
+  const dirA = join(w.config.workspacesDir, "tasks", "a", ta!.id.slice(5));
+  const dirB = join(w.config.workspacesDir, "tasks", "b", tb!.id.slice(5));
   expect(existsSync(dirA) && existsSync(dirB)).toBe(true);
   expect(await sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], dirA)).toBe(ta!.branch);
   expect(await sh(["git", "worktree", "list"], w.config.repos.b!.path)).not.toContain(dirA);

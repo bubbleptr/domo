@@ -23,8 +23,13 @@ export type RepoConfig = {
 export type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string };
 
 export type DomoConfig = {
-  /** Data directory: database, memory, worktrees, socket. */
+  /** Data directory: database, memory, socket, keys. Nothing in the kitchen may touch it. */
   home: string;
+  /**
+   * Where agents work (`workspacesDir`, default `<home>/workspaces`): `domo/` is domo's own working directory,
+   * `tasks/<repo>/<hex>` and `verify/<repo>/<hex>` the coder's and verifier's worktrees.
+   */
+  workspacesDir: string;
   repos: Record<string, RepoConfig>;
   /** How many coders run tasks side by side; one inbox runs one task at a time. */
   coders: number;
@@ -54,6 +59,10 @@ export const DEFAULTS = {
 
 export const defaultHome = () => process.env.DOMO_HOME ?? join(homedir(), ".domo");
 
+/** `workspacesDir` as config.json gives it (absolute, or `~/…`), resolved; `<home>/workspaces` when unset. */
+export const workspacesDirOf = (home: string, raw: string | undefined) =>
+  raw ? resolve(raw.replace(/^~(?=\/|$)/, homedir())) : join(home, "workspaces");
+
 /**
  * Why domod can't run its agents yet, or null when it can: a first run has no config.json, or one whose models the
  * Settings page has not filled in. domod then serves only what the app needs to reach Settings.
@@ -79,6 +88,7 @@ export function loadConfig(home = defaultHome()): DomoConfig {
   }
   return {
     home,
+    workspacesDir: workspacesDirOf(home, raw.workspacesDir),
     repos,
     coders: raw.coders ?? DEFAULTS.coders,
     debounceMs: { ...DEFAULTS.debounceMs, ...raw.debounceMs },
