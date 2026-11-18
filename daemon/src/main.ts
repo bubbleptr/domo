@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { piClassifier, piRuntime } from "@aoa-dev/sdk/pi";
-import { sqliteStore } from "@aoa-dev/store-sqlite";
+import { sqliteStore } from "@aoa-dev/sdk";
 import { defaultHome, loadConfig, loadEnvFile, needsSetup, type DomoConfig, type ModelConfig } from "./config.ts";
 import { createDomod } from "./app/domod.ts";
 import type { Models } from "./app/live-config.ts";

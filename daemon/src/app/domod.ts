@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { createHost, dirMemory, systemClock, type Agent, type Clock, type Memory, type PolicyConfig } from "@aoa-dev/sdk";
-import type { SqliteStore } from "@aoa-dev/store-sqlite";
+import type { SqliteStore } from "@aoa-dev/sdk";
 import type { DomoConfig } from "../config.ts";
 import type { Origin } from "../domain/task.ts";
 import { Feed } from "../infra/feed.ts";

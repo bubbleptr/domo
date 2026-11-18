@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dirMemory, type Clock, type KernelRuntime, type RunInput, type RunResult, type ToolResult } from "@aoa-dev/sdk";
-import { sqliteStore } from "@aoa-dev/store-sqlite";
+import { sqliteStore } from "@aoa-dev/sdk";
 import { DEFAULTS, type DomoConfig, type RepoConfig } from "../src/config.ts";
 import { createDomod, type Domod, type DomodOptions } from "../src/app/domod.ts";
 import { DesktopAdapter } from "../src/channels/desktop.ts";

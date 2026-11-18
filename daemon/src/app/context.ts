@@ -1,5 +1,5 @@
 import type { Agent, Clock, Event, Host, Memory, PolicyConfig } from "@aoa-dev/sdk";
-import type { SqliteStore } from "@aoa-dev/store-sqlite";
+import type { SqliteStore } from "@aoa-dev/sdk";
 import type { DomoConfig } from "../config.ts";
 import type { Origin, TaskRecord } from "../domain/task.ts";
 import type { Feed } from "../infra/feed.ts";
