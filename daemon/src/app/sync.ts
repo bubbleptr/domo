@@ -49,6 +49,7 @@ export class Sync {
   front(a: RunActivity): void {
     if (a.kind === "text") this.setActivity(null);
     else if (a.kind === "tool_start") this.setActivity(toolLabel(a.tool, a.args));
+    else if (a.kind === "reasoning" && this.activity === null) this.setActivity("Thinking");
   }
 
   setActivity(label: string | null): void {
