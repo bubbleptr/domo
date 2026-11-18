@@ -111,6 +111,9 @@ pub struct ReceiptCard {
 pub struct VerificationReceipt {
     pub commit: String,
     pub clean_merge: bool,
+    /// Absent on receipts from before domod recorded it.
+    #[serde(default)]
+    pub diff: Option<DiffStat>,
     #[serde(default)]
     pub checks: Vec<Check>,
     #[serde(default)]
@@ -119,6 +122,24 @@ pub struct VerificationReceipt {
     pub verdict: String,
     #[serde(default)]
     pub summary: String,
+}
+
+/// What the commit changes against its base; `files` may list fewer than `changed`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct DiffStat {
+    pub changed: u64,
+    pub added: u64,
+    pub removed: u64,
+    #[serde(default)]
+    pub files: Vec<DiffFile>,
+}
+
+/// Line counts are absent for a binary file.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct DiffFile {
+    pub path: String,
+    pub added: Option<u64>,
+    pub removed: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

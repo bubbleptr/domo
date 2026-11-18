@@ -1,7 +1,7 @@
 //! The window: one stream of bubbles and cards over a composer, with a status line on top (spec §5.2, §5.3).
 //! Every control has a stable key (`approve:<callId>`, `merge:<taskId>`, `composer`, …) for the headless tree.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rune::tok::{self, Theme, radius, space, type_};
@@ -14,7 +14,7 @@ use crate::images::{self, Images};
 use crate::link::Link;
 use crate::markdown::{LinkTarget, link_target};
 use crate::model::{Model, Older};
-use crate::protocol::{Action, ApprovalCard, ApprovalKind, Artifact, Attachment, FeedItem, FeedKind, FeedPage, ReceiptCard, Request, ServerEvent, StateSnapshot, Verdict};
+use crate::protocol::{Action, ApprovalCard, ApprovalKind, Artifact, Attachment, FeedItem, FeedKind, FeedPage, ReceiptCard, Request, ServerEvent, StateSnapshot, Verdict, VerificationReceipt};
 
 pub const FIXTURE: &str = include_str!("../fixtures/state.json");
 
@@ -56,6 +56,8 @@ pub struct Ui {
     /// The receipt whose "Send back…" note is open, and the notes typed so far, by task id.
     pub rework: Option<String>,
     pub notes: HashMap<String, TextEdit>,
+    /// Unfolded parts of receipts: `log:<taskId>:<check>` and `diff:<taskId>`.
+    pub unfolded: HashSet<String>,
     /// The last request domod refused or that couldn't reach it.
     pub error: Option<String>,
     /// The app's hold on domod itself (its log, and restarting it when the app manages it); none headless.
@@ -106,6 +108,7 @@ impl Ui {
             answers: HashMap::new(),
             rework: None,
             notes: HashMap::new(),
+            unfolded: HashSet::new(),
             error: None,
             daemon: None,
             frame_remembered: false,
@@ -655,6 +658,69 @@ pub(crate) fn check_row(passed: bool, label: String, detail: String, p: Palette)
         .child(text(detail).font(type_::LABEL).color(p.t.text_secondary))
 }
 
+/// Folds or unfolds `key` when pressed, labelled `label` for the accessibility tree.
+fn folding(content: El, key: String, label: String) -> El {
+    content.key(key.clone()).role("button").label(label).cursor(Cursor::Pointer).on_press(move |s: &mut Ui| {
+        if !s.unfolded.remove(&key) {
+            s.unfolded.insert(key.clone());
+        }
+    })
+}
+
+fn line_counts(added: Option<u64>, removed: Option<u64>) -> String {
+    match (added, removed) {
+        (Some(a), Some(r)) => format!("+{a} −{r}"),
+        _ => "binary".into(),
+    }
+}
+
+/// A receipt's evidence, on its card and on the Tasks page: what the commit touched (files folded), each check with
+/// its output folded, and the merge preflight.
+pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, p: Palette) -> El {
+    let mut body = col().w_full().gap(space::S1);
+    if let Some(d) = &r.diff {
+        let key = format!("diff:{task_id}");
+        let files = if d.changed == 1 { "1 file changed".to_owned() } else { format!("{} files changed", d.changed) };
+        let line = row().w_full().gap(space::S2).center_y()
+            .child(text("±").font(type_::TITLE).color(p.t.text_secondary).w(14.0))
+            .child(text(files).font(type_::BODY).color(p.t.text).grow(1.0))
+            .child(text(line_counts(Some(d.added), Some(d.removed))).font(type_::LABEL.mono()).color(p.t.text_secondary));
+        body = body.child(folding(line, key.clone(), "Files changed".into()));
+        if s.unfolded.contains(&key) {
+            let mut list = col().w_full().gap(2.0).pl(14.0 + space::S2);
+            for f in &d.files {
+                list = list.child(
+                    row().w_full().gap(space::S2).center_y()
+                        .child(text(f.path.clone()).font(type_::LABEL.mono()).color(p.t.text).truncate().grow(1.0).shrink())
+                        .child(text(line_counts(f.added, f.removed)).font(type_::LABEL.mono()).color(p.t.text_secondary)),
+                );
+            }
+            let hidden = d.changed.saturating_sub(d.files.len() as u64);
+            if hidden > 0 {
+                list = list.child(text(format!("and {hidden} more")).font(type_::LABEL).color(p.t.text_secondary));
+            }
+            body = body.child(list);
+        }
+    }
+    for (i, check) in r.checks.iter().enumerate() {
+        let line = check_row(check.passed, check.name.clone(), duration(check.duration_ms), p);
+        if check.summary.is_empty() {
+            body = body.child(line);
+            continue;
+        }
+        let key = format!("log:{task_id}:{i}");
+        body = body.child(folding(line, key.clone(), format!("{} output", check.name)));
+        if s.unfolded.contains(&key) {
+            // Plain monospace: a test runner's output, not Markdown.
+            let output = el().w_full().px(space::S2).py(space::S2).radius(radius::SM).fill(p.t.bg).border(1.0, p.t.card_border)
+                .child(text(check.summary.clone()).font(type_::LABEL.mono()).color(p.t.text_secondary).wrap().wrap_anywhere());
+            body = body.child(col().w_full().pl(14.0 + space::S2).child(output));
+        }
+    }
+    let merge_label = if r.clean_merge { "Clean merge into main" } else { "Conflicts with main" };
+    body.child(check_row(r.clean_merge, merge_label.into(), String::new(), p))
+}
+
 /// Opens the artifact's file when pressed; keyed `artifact:<taskId>:<index>` and labelled with its label.
 fn artifact_link(task_id: &str, index: usize, a: &Artifact, content: El) -> El {
     let path = a.path.clone();
@@ -691,13 +757,7 @@ fn receipt(s: &Ui, item: &FeedItem, c: &ReceiptCard, p: Palette, scale: f32) -> 
     let sub = format!("{} · {} · {commit}", c.repo, c.branch);
     let mut card = card(p).child(card_header(if verified { "VERIFIED" } else { "REJECTED" }, if verified { p.pass } else { p.fail }, &c.title, &sub, p));
 
-    let mut checks = col().w_full().gap(space::S1);
-    for check in &r.checks {
-        checks = checks.child(check_row(check.passed, check.name.clone(), duration(check.duration_ms), p));
-    }
-    let merge_label = if r.clean_merge { "Clean merge into main" } else { "Conflicts with main" };
-    checks = checks.child(check_row(r.clean_merge, merge_label.into(), String::new(), p));
-    card = card.child(checks);
+    card = card.child(receipt_body(s, &c.task_id, r, p));
 
     if !r.summary.is_empty() {
         card = card.child(markdown_text(&r.summary, &item.seq.to_string(), p.t.text_secondary, p));

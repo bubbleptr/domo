@@ -157,3 +157,28 @@ fn chat_shows_what_domo_is_looking_at_until_it_starts_to_answer() {
     common::settle(&mut rt);
     assert!(!shown(&rt));
 }
+
+#[test]
+fn a_receipt_shows_what_the_commit_touched_and_opens_a_check_s_output_on_click() {
+    for page in [domo::ui::Page::Chat, domo::ui::Page::Tasks] {
+        let (mut rt, api) = fixture_runtime();
+        rt.state.page = page;
+        common::settle(&mut rt);
+        let texts = |rt: &mut Runtime<Ui>| rt.elements().iter().filter_map(|e| e.text.clone()).collect::<Vec<String>>();
+        let shown = texts(&mut rt);
+        assert!(shown.iter().any(|t| t == "1 file changed"), "{page:?}: the diffstat line");
+        assert!(shown.iter().any(|t| t == "+1 −0"), "{page:?}: its line counts");
+        assert!(!shown.iter().any(|t| t == "feature.txt"), "{page:?}: files stay folded");
+        assert!(!shown.iter().any(|t| t == "exit 0"), "{page:?}: output stays folded");
+
+        click(&mut rt, "diff:task:c57a3762");
+        click(&mut rt, "log:task:c57a3762:0");
+        let shown = texts(&mut rt);
+        assert!(shown.iter().any(|t| t == "feature.txt"), "{page:?}: the touched file");
+        assert!(shown.iter().any(|t| t == "exit 0"), "{page:?}: the check's output");
+
+        click(&mut rt, "log:task:c57a3762:0");
+        assert!(!texts(&mut rt).iter().any(|t| t == "exit 0"), "{page:?}: a second click folds it");
+        assert!(api.wire().is_empty(), "{page:?}: unfolding asks nothing of domod");
+    }
+}
