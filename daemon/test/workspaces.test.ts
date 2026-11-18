@@ -34,13 +34,15 @@ test("an open task's worktree in the old layout moves into the workspaces direct
   expect(logs.join("\n")).toContain(now);
 });
 
-test("without workspacesDir in config.json the workspaces live in <home>/workspaces; ~ means the user's home", async () => {
+test("without workspacesDir the workspaces sit beside domo's home; ~ means the user's home; inside the home is refused", async () => {
   const w = await world({});
   const file = join(w.config.home, "config.json");
   const raw = JSON.parse(readFileSync(file, "utf8"));
   delete raw.workspacesDir;
   await Bun.write(file, JSON.stringify(raw));
-  expect(loadConfig(w.config.home).workspacesDir).toBe(join(w.config.home, "workspaces"));
+  expect(loadConfig(w.config.home).workspacesDir).toBe(`${w.config.home}-workspaces`);
   await Bun.write(file, JSON.stringify({ ...raw, workspacesDir: "~/work" }));
   expect(loadConfig(w.config.home).workspacesDir).toBe(join(process.env.HOME!, "work"));
+  await Bun.write(file, JSON.stringify({ ...raw, workspacesDir: join(w.config.home, "workspaces") }));
+  expect(() => loadConfig(w.config.home)).toThrow("outside");
 });

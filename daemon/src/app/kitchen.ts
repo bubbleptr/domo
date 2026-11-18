@@ -1,9 +1,9 @@
 import { rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import type { AgentRuntime, AgentSpec, Rule, RunResult, ToolDef } from "@aoa-dev/sdk";
 import { codingRules, codingTools, outsideWorktree } from "@aoa-dev/sdk/tools/coding";
-import { DEFAULTS, type CheckConfig } from "../config.ts";
+import { DEFAULTS, within, type CheckConfig } from "../config.ts";
 import { canVerify, isOpen, type CheckItem, type RecordedCheck, type VerificationReceipt } from "../domain/task.ts";
 import { runShell } from "../infra/shell.ts";
 import { collectArtifacts } from "./artifacts.ts";
@@ -38,23 +38,14 @@ import { withAttachments } from "./attachments.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false });
 
-/** `p` is `dir` or inside it, compared by path segment. */
-const within = (dir: string, p: string) => {
-  const rel = relative(dir, p);
-  return rel === "" || !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
-};
-
 /**
- * Nothing in the kitchen touches domo's own data (database, socket, config, memory) or domo's workspace: from there a
- * coder could answer its own approvals or rewrite the ledger. The kitchen's worktree directories are the exception
- * when the workspaces live inside the home; outside it there is none.
+ * Nothing in the kitchen touches domo's home (database, socket, config, keys, memory), with no exception, nor domo's
+ * own workspace: from there a coder could answer its own approvals, rewrite the ledger, or leave domo files to read.
  */
 export function protectHome(home: string, workspacesDir: string): Rule {
-  const root = resolve(home);
-  const ws = resolve(workspacesDir);
-  const open = [join(ws, "tasks"), join(ws, "verify")];
+  const closed = [resolve(home), join(resolve(workspacesDir), "domo")];
   const userHome = homedir();
-  const forbidden = (p: string) => (within(root, p) || within(ws, p)) && !open.some((d) => p !== d && within(d, p));
+  const forbidden = (p: string) => closed.some((d) => within(d, p));
   /** Paths named in free text (a shell command): every absolute or `~` path. */
   const named = (text: string) =>
     [...text.matchAll(/(?:~|\$HOME)?\/[^\s'"`;|&<>()]*/g)].map((m) => resolve(m[0].replace(/^(~|\$HOME)/, userHome)));

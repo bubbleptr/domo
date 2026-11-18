@@ -91,12 +91,12 @@ test("an invalid config is refused with every problem by field, and nothing is w
   }
 });
 
-test("the workspaces directory shows its default and must be an absolute path that keeps clear of domo's home", async () => {
+test("the workspaces directory defaults to beside domo's home and must be an absolute path outside it", async () => {
   const { w, server, put, view, models } = await setup();
   try {
-    expect((await view()).config.workspacesDir).toBe(join(w.config.home, "workspaces"));
+    expect((await view()).config.workspacesDir).toBe(`${w.config.home}-workspaces`);
     const base = { repos: {}, coders: 2, models };
-    for (const bad of ["relative/dir", w.config.home, join(w.config.home, "..")]) {
+    for (const bad of ["relative/dir", w.config.home, join(w.config.home, ".."), join(w.config.home, "workspaces")]) {
       const r = await put("/settings", { ...base, workspacesDir: bad });
       expect(r.status).toBe(400);
       expect(((await r.json()) as { errors: { path: string }[] }).errors.map((e) => e.path)).toEqual(["workspacesDir"]);

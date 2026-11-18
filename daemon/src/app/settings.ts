@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
-import { workspacesDirOf, type CheckConfig, type ModelConfig } from "../config.ts";
+import { workspacesDirOf, workspacesProblem, type CheckConfig, type ModelConfig } from "../config.ts";
 
 /** What the settings screen edits; everything else in config.json is kept as it is. */
 export type EditableConfig = {
@@ -63,10 +63,8 @@ export function validate(c: EditableConfig, home: string): SettingsError[] {
   const err = (path: string, message: string) => errors.push({ path, message });
   if (c.workspacesDir !== undefined) {
     const w = c.workspacesDir;
-    // Holding domo's home would put its database inside the kitchen's reach.
-    const rel = isAbsolute(w) || w.startsWith("~/") ? relative(workspacesDirOf(home, w), home) : null;
-    if (rel === null) err("workspacesDir", "an absolute path");
-    else if (rel === "" || !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))) err("workspacesDir", "must not be domo's home or a folder that holds it");
+    const problem = isAbsolute(w) || w.startsWith("~/") ? workspacesProblem(home, workspacesDirOf(home, w)) : "an absolute path";
+    if (problem) err("workspacesDir", problem);
   }
   if (!Number.isInteger(c.coders) || c.coders < 1 || c.coders > 8) err("coders", "between 1 and 8");
   for (const [name, r] of Object.entries(c.repos ?? {})) {
@@ -118,7 +116,7 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
         repos: Object.fromEntries(Object.entries(r.repos ?? {}).map(([n, x]) => [n, { path: x.path, base: x.base ?? "main", checks: x.checks ?? [] }])),
         coders: r.coders ?? 2,
         models: r.models ?? ({} as EditableConfig["models"]),
-        workspacesDir: r.workspacesDir ?? join(home, "workspaces"),
+        workspacesDir: r.workspacesDir ?? workspacesDirOf(home, undefined),
       };
       const saved = readEnvFile(envFile);
       const names = new Set([...saved.keys(), ...Object.values(config.models ?? {}).flatMap((m) => (m?.apiKeyEnv ? [m.apiKeyEnv] : []))]);

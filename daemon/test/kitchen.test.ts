@@ -61,32 +61,20 @@ test("merge takes the verified commit into the base and removes the worktree; a 
   expect(w.d.ctx.feed.open("receipt")).toEqual([]);
 });
 
-test("the kitchen cannot reach domo's own data, but works freely in its worktree", () => {
-  const rule = protectHome("/Users/u/.domo", "/Users/u/.domo/workspaces");
-  const ctx = { tainted: false, workdir: "/Users/u/.domo/workspaces/tasks/app/abcd1234" } as Parameters<typeof rule.match>[1];
+test("the kitchen cannot reach any of domo's home or domo's own workspace, but works freely in its worktree", () => {
+  const rule = protectHome("/Users/u/.domo", "/Users/u/.domo-workspaces");
+  const ctx = { tainted: false, workdir: "/Users/u/.domo-workspaces/tasks/app/abcd1234" } as Parameters<typeof rule.match>[1];
   const m = (tool: string, args: object) => rule.match({ tool, args }, ctx);
   expect(m("bash", { command: "sqlite3 /Users/u/.domo/domo.db 'update deferred'" })).toBe("block");
-  expect(m("read", { path: "../../../../config.json" })).toBe("block");
   expect(m("write", { path: "/Users/u/.domo/memory/index.md", content: "x" })).toBe("block");
   expect(m("write", { path: "src/a.ts", content: "/Users/u/.domo is where domo lives" })).toBe("block");
-  expect(m("read", { path: "src/a.ts" })).toBeNull();
-  expect(m("bash", { command: "bun test /Users/u/.domo/workspaces/tasks/app/abcd1234/test" })).toBeNull();
-  expect(m("read", { path: "/Users/u/.domo/workspaces/verify/app/abcd1234/a.ts" })).toBeNull();
-  // domo's own workspace, the workspaces root, a look-alike sibling, and the old layout stay out of reach.
-  expect(m("read", { path: "/Users/u/.domo/workspaces/domo/notes.md" })).toBe("block");
-  expect(m("bash", { command: "ls /Users/u/.domo/workspaces" })).toBe("block");
-  expect(m("read", { path: "/Users/u/.domo/workspaces/tasks-x/a" })).toBe("block");
+  // No subpath of the home is open, the old worktree folders included.
   expect(m("read", { path: "/Users/u/.domo/worktrees/app/abcd1234/a.ts" })).toBe("block");
-});
-
-test("with the workspaces outside domo's home, nothing inside the home is open to the kitchen", () => {
-  const rule = protectHome("/Users/u/.domo", "/Volumes/fast/domo");
-  const ctx = { tainted: false, workdir: "/Volumes/fast/domo/tasks/app/abcd1234" } as Parameters<typeof rule.match>[1];
-  const m = (tool: string, args: object) => rule.match({ tool, args }, ctx);
-  expect(m("read", { path: "src/a.ts" })).toBeNull();
   expect(m("read", { path: "/Users/u/.domo/workspaces/tasks/app/abcd1234/a.ts" })).toBe("block");
-  expect(m("read", { path: "/Users/u/.domo/verify/app/abcd1234/a.ts" })).toBe("block");
-  expect(m("read", { path: "/Volumes/fast/domo/domo/notes.md" })).toBe("block");
+  expect(m("read", { path: "../../../domo/notes.md" })).toBe("block");
+  expect(m("read", { path: "src/a.ts" })).toBeNull();
+  expect(m("bash", { command: "bun test /Users/u/.domo-workspaces/tasks/app/abcd1234/test" })).toBeNull();
+  expect(m("read", { path: "/Users/u/.domo-workspaces/verify/app/abcd1234/a.ts" })).toBeNull();
 });
 
 test("a task sent back and verified again gets a fresh receipt card for the new commit", async () => {

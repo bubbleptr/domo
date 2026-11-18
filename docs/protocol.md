@@ -34,7 +34,7 @@ type EditableConfig = {
   repos: Record<string, { path: string; base: string; checks: { name: string; cmd: string; artifacts?: string[]; timeoutMs?: number }[] }>;
   coders: number;                     // 1..8
   models: { domo: ModelConfig; coder: ModelConfig; verifier: ModelConfig; classifier?: ModelConfig | null };
-  workspacesDir?: string;             // 绝对路径或 ~/…，不能是 home 或它的上级；视图里未设时给默认的 <home>/workspaces，保存时缺省则不动
+  workspacesDir?: string;             // 绝对路径或 ~/…，必须在 home 外（不在里面也不包含它）；视图里未设时给默认的 <home>-workspaces，保存时缺省则不动
 };
 type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string };
 

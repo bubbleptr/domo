@@ -46,7 +46,7 @@ test("a declared screenshot that never appears fails its check, and the commit c
 
 test("artifacts only come from inside the worktree, never from the model", async () => {
   const w = await world({
-    repos: { app: { checks: [{ name: "leak", cmd: "true", artifacts: ["../../../../../src/app/README.md"] }, { name: "has feature", cmd: "test -f feature.txt" }] } },
+    repos: { app: { checks: [{ name: "leak", cmd: "true", artifacts: ["../../../../src/app/README.md"] }, { name: "has feature", cmd: "test -f feature.txt" }] } },
     domo: [dispatch],
     coders: [[implement()]],
     verifier: [
