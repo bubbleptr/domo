@@ -31,6 +31,7 @@
       }
     },
     "coders": 2,
+    "workspacesDir": "/Users/me/.domo/workspaces",
     "models": {
       "domo": {
         "provider": "anthropic",

@@ -390,6 +390,9 @@ pub struct EditableConfig {
     pub coders: i64,
     #[serde(default)]
     pub models: Models,
+    /// Where agents work; domod fills it in when unset and keeps it when a save leaves it out.
+    #[serde(rename = "workspacesDir", default, skip_serializing_if = "Option::is_none")]
+    pub workspaces_dir: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

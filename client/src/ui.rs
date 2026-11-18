@@ -30,7 +30,6 @@ pub enum Page {
     Chat,
     Tasks,
     Agents,
-    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,9 +73,14 @@ pub struct Ui {
     /// The window's own preferences; in memory only for headless runs and tests.
     pub prefs: rune::prefs::Prefs,
     pub summon: crate::summon::Summon,
-    /// The key of the one open select (Settings), if any.
+    /// The Settings dialog's category while it is open over the page.
+    pub settings_open: Option<crate::settings::Category>,
+    /// The category it opens on next: the one it was left on.
+    pub settings_category: crate::settings::Category,
+    pub send_key: crate::prefs::SendKey,
+    /// The key of the one open select (Agents, Settings), if any.
     pub open_select: Option<String>,
-    /// Each role's searchable model list (Settings).
+    /// Each role's searchable model list (Agents, Settings).
     pub model_pickers: [rune_kit::ComboboxState; 4],
     pub settings: crate::settings::Settings,
 }
@@ -118,6 +122,9 @@ impl Ui {
             sidebar,
             saved_sidebar: crate::prefs::Sidebar::of(&sidebar),
             summon: crate::summon::Summon::new(crate::prefs::summon(&prefs)),
+            settings_open: None,
+            settings_category: Default::default(),
+            send_key: crate::prefs::send_key(&prefs),
             prefs,
             open_select: None,
             model_pickers: Default::default(),
@@ -399,14 +406,25 @@ static ARROW_UP: Icon = Icon {
     body: r#"<path d="M8 12.5V3.5M4 7.5L8 3.5L12 7.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
 
-/// The composer: one rounded bar with + (pick files) on the left and send on the right. Enter sends, Shift+Enter starts
-/// a new line; it grows with its lines up to eight, then scrolls. Files picked, pasted into it, or dropped anywhere on
+/// The composer: one rounded bar with + (pick files) on the left and send on the right. Enter sends and Shift+Enter
+/// starts a new line, or with ⌘↵ set in Settings, ⌘Enter sends and Enter starts one; it grows with its lines up to eight, then scrolls. Files picked, pasted into it, or dropped anywhere on
 /// the chat wait above it as chips.
 fn composer(s: &Ui, p: Palette, scale: f32) -> El {
     let input = text_input(&s.composer, type_::BODY).key("composer").label("Message domo").w_full().color(p.t.text)
         .placeholder("Message domo", p.t.text_secondary)
         .on_edit(|s: &mut Ui| &mut s.composer)
-        .on_submit(|s: &mut Ui, _| s.send_composer())
+        // ⌘Return sends whichever key is set; plain Return sends or breaks the line as set.
+        .on_input_key(|s: &mut Ui, ev, _| {
+            let send = ev.key == rune::Key::Enter && ev.mods.cmd;
+            if send {
+                s.send_composer();
+            }
+            send
+        })
+        .on_submit(|s: &mut Ui, _| match s.send_key {
+            crate::prefs::SendKey::Enter => s.send_composer(),
+            crate::prefs::SendKey::CommandEnter => s.composer.insert("\n"),
+        })
         .on_input_paste(|s: &mut Ui, content, _| s.paste_files(content));
     let ring = if s.drop_over { p.accent } else { p.t.card_border };
     let ready = !s.composer.text.trim().is_empty() || !s.staging.files.is_empty();

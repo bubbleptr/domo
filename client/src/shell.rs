@@ -1,15 +1,16 @@
-//! The window's frame: an inset split view whose sidebar picks Chat, Tasks, Agents or Settings (pinned at its foot),
-//! with each page's title and actions in the toolbar inside the panel.
+//! The window's frame: an inset split view whose sidebar picks Chat, Tasks or Agents, with each page's title and
+//! actions in the toolbar inside the panel; Settings, at the sidebar's foot or ⌘,, opens as a dialog over the page.
 
 use rune::{Cx, El, Icon, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarToggle, SplitView, Toolbar};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, Kit, SegmentedControl, Select, SelectAppearance, ShortcutRecorder,
-    Switch, TextInput, Toast,
+    Badge, BadgeVariant, Button, ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, Select,
+    SelectAppearance, ShortcutRecorder, Switch, TextInput, Toast,
 };
 
 use crate::protocol::{Action, KeyStatus, TaskPulse, TaskStatus, TaskView};
-use crate::settings::{FieldRef, Load, ROLES, Surface};
+use crate::prefs::SendKey;
+use crate::settings::{Category, FieldRef, Load, ROLES, Surface};
 use crate::ui::{self, Conn, Page, Palette, Ui};
 
 static ALERT: Icon = Icon {
@@ -48,7 +49,6 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
         Page::Chat => ("Chat", ui::chat(s, p, scale), None),
         Page::Tasks => ("Tasks", tasks(s, &k, p), None),
         Page::Agents => ("Agents", agents(s, &k, &mut layer), Some(save_button(s, &k, "agents-save"))),
-        Page::Settings => ("Settings", settings(s, &k, &mut layer), Some(save_button(s, &k, "settings-save"))),
     };
     let mut toolbar = Toolbar::new().title(title);
     if let Some(t) = trailing {
@@ -66,6 +66,9 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
         .build(&k);
     if s.conn == Conn::Down {
         layer.push(domod_down(s, &k));
+    }
+    if let Some(at) = s.settings_open {
+        settings_dialog(s, &k, at, &mut layer);
     }
     rune_kit::root(split, layer)
 }
@@ -101,7 +104,15 @@ fn sidebar(s: &Ui, k: &Kit) -> El {
         .child(page_row("Chat", &CHAT, Page::Chat, "page-chat", |s| s.page = Page::Chat))
         .child(page_row("Tasks", &TASKS, Page::Tasks, "page-tasks", |s| s.page = Page::Tasks))
         .child(page_row("Agents", &AGENTS, Page::Agents, "page-agents", Ui::open_agents))
-        .footer(page_row("Settings", &SLIDERS, Page::Settings, "page-settings", Ui::open_settings))
+        .footer(
+            SidebarRow::new("Settings")
+                .icon(&SLIDERS)
+                .height(32.0)
+                .selected(s.settings_open.is_some())
+                .on_select(|s: &mut Ui, _: &mut Tx| s.open_settings())
+                .build(k)
+                .key("page-settings"),
+        )
         .build(k)
 }
 
@@ -264,21 +275,6 @@ fn save_button(s: &Ui, k: &Kit, key: &str) -> El {
         .key(key.to_owned())
 }
 
-fn section(k: &Kit, key: &str, title: &str, desc: &str, inner: Vec<El>) -> El {
-    let c = &k.c;
-    col()
-        .key(key.to_owned())
-        .w_full()
-        .gap(10.0)
-        .child(
-            col()
-                .gap(2.0)
-                .child(text(title.to_owned()).font(k.ty.body_medium).color(c.text_base))
-                .child(text(desc.to_owned()).font(k.ty.small).color(c.text_muted).wrap()),
-        )
-        .children(inner)
-}
-
 fn group(k: &Kit) -> El {
     let c = &k.c;
     col().w_full().gap(12.0).px(16.0).py(14.0).radius(8.0).fill(c.layer_01).border(0.5, c.border_muted)
@@ -395,7 +391,7 @@ const ROLE_TEXT: [(&str, &str); 4] = [
     ("Domo", "Talks with you and plans the work."),
     ("Coder", "Writes the code, each task in its own worktree."),
     ("Verifier", "Runs the checks and issues receipts."),
-    ("Classifier", "Optional: sorts incoming messages before domo reads them."),
+    ("Classifier", "Judges the coders' shell commands and lets the safe ones run. Without it, each one asks you first."),
 ];
 
 fn role_head(k: &Kit, i: usize) -> El {
@@ -443,53 +439,6 @@ fn role(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize) -> El {
             }))
             .child(model_picker(s, k, layer, i, &models, &r.model_id)),
     )
-}
-
-/// Where a role's key comes from: the variable it reads, whether that is set, and a field to set it.
-fn role_key(s: &Ui, k: &Kit, i: usize) -> El {
-    let c = &k.c;
-    let st = &s.settings;
-    let default_env = st.draft.as_ref().and_then(|d| st.provider(&d.roles[i].provider)).map(|p| p.key_env.clone()).unwrap_or_default();
-    let mut block = group(k)
-        .key(format!("keys:{}", ROLES[i]))
-        .child(text(ROLE_TEXT[i].0).font(k.ty.ui_medium).color(c.text_base))
-        .child(input(s, k, "API key variable", FieldRef::KeyEnv(i), &format!("role:{i}:keyEnv"), Some(200.0), &default_env));
-    if let Some((name, status)) = st.key_status(i) {
-        let (label, variant) = match status {
-            KeyStatus::Saved => ("saved", BadgeVariant::Accent),
-            KeyStatus::Environment => ("from environment", BadgeVariant::Neutral),
-            KeyStatus::Missing | KeyStatus::Other => ("missing", BadgeVariant::Subtle),
-        };
-        let value = st.key_values.get(&i).cloned().unwrap_or_else(|| rune::TextEdit::new("").secure());
-        let mut actions = row()
-            .w_full()
-            .gap(8.0)
-            .flex_wrap()
-            .center_y()
-            .child(text(name.clone()).font(k.ty.small_medium).color(c.text_muted))
-            .child(Badge::new(label).variant(variant).build(k).key(format!("key-status:{i}")))
-            .child(
-                TextInput::new(&value)
-                    .secure()
-                    .label(format!("New value for {name}"))
-                    .placeholder("Paste a new key")
-                    .width(None)
-                    .on_edit(rune::edit_access(move |s: &mut Ui| s.settings.field(FieldRef::KeyValue(i))))
-                    .on_submit(move |s: &mut Ui, _: &mut Tx| s.save_key(i))
-                    .build(k)
-                    .key(format!("key-value:{i}"))
-                    .grow(1.0)
-                    .min_w(200.0),
-            )
-            .child(Button::new("Save key").on_press(move |s: &mut Ui| s.save_key(i)).build(k).key(format!("save-key:{i}")));
-        if status == KeyStatus::Saved {
-            actions = actions.child(
-                Button::new("Remove").variant(ButtonVariant::GhostMuted).on_press(move |s: &mut Ui| s.remove_key(i)).build(k).key(format!("remove-key:{i}")),
-            );
-        }
-        block = block.child(actions);
-    }
-    block
 }
 
 fn repo(s: &Ui, k: &Kit, index: usize) -> El {
@@ -573,9 +522,9 @@ fn banner(s: &Ui, k: &Kit, here: Surface) -> Option<El> {
         let mut line = row().w_full().gap(8.0).center_y();
         line = match here {
             Surface::Agents => line
-                .child(text(format!("{why}. Choose the models, add their keys in Settings, and save to start domod.")).font(k.ty.small).color(c.text_base).grow(1.0).shrink().wrap())
-                .child(Button::new("Open Settings").control_size(ControlSize::Small).on_press(|s: &mut Ui| s.open_settings()).build(k).key("setup-keys")),
-            Surface::Settings => line.child(text(format!("{why}. Add the models' keys here, then save on Agents to start domod.")).font(k.ty.small).color(c.text_base).wrap()),
+                .child(text(format!("{why}. Choose the models, add their keys in Settings → Vault, and save to start domod.")).font(k.ty.small).color(c.text_base).grow(1.0).shrink().wrap())
+                .child(Button::new("Open Vault").control_size(ControlSize::Small).on_press(|s: &mut Ui| s.open_settings_at(Category::Vault)).build(k).key("setup-keys")),
+            Surface::Settings(_) => line.child(text(format!("{why}. Add the models' keys in Vault, then save to start domod.")).font(k.ty.small).color(c.text_base).wrap()),
         };
         notes.push(line);
     }
@@ -701,25 +650,223 @@ fn pool(s: &Ui, k: &Kit) -> El {
 
 // Settings
 
-fn settings(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
-    let st = &s.settings;
-    // The window's own section needs no domod, so it shows whether or not domod's settings load.
-    let window = section(k, "window", "Window", "This Mac's own settings for the window, not part of domod's config.", vec![summon(s, k)]);
-    let mut page = col().w_full().max_w(680.0).gap(28.0);
-    let Some(d) = st.draft.as_ref() else {
-        return scroll_page("settings", page.child(settings_status(s, k)).child(window));
-    };
-    if let Some(b) = banner(s, k, Surface::Settings) {
-        page = page.child(b);
-    }
-    let keyed: Vec<El> = (0..ROLES.len()).filter(|&i| d.roles[i].enabled).map(|i| role_key(s, k, i)).collect();
-    page = page.child(section(k, "keys", "Keys", "Where each agent's API key comes from. Keys are stored in domod's env file and never shown again.", keyed));
-    page = page.child(role(s, k, layer, 3));
+/// The Settings dialog: categories on the left, the chosen one's cards on the right, Save in its header while the
+/// draft has changes. Lists opened in it are built into their own layer and go on top of the dialog, which would
+/// otherwise cover them.
+fn settings_dialog(s: &Ui, k: &Kit, at: Category, layer: &mut Vec<El>) {
+    let c = &k.c;
+    let mut popovers = Vec::new();
+    let pills = Category::ALL.map(|cat| {
+        let mut r = SidebarRow::new(cat.label()).height(30.0).selected(cat == at);
+        let errors = s.settings.errors_on(Surface::Settings(cat));
+        if errors > 0 {
+            r = r.detail(errors.to_string());
+        }
+        r.on_select(move |s: &mut Ui, _: &mut Tx| s.open_settings_at(cat)).build(k).key(format!("settings-cat:{}", cat.id()))
+    });
+    let nav = col().key("settings-categories").w(176.0).h_full().gap(2.0).px(10.0).py(4.0).children(pills);
 
-    let mut repos: Vec<El> = (0..d.repos.len()).map(|i| repo(s, k, i)).collect();
-    repos.push(row().child(Button::new("Add repo").variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.add_repo()).build(k).key("add-repo")));
-    page = page.child(section(k, "repos", "Repos", "The repositories tasks run in, and the checks the verifier runs on each candidate commit.", repos));
-    scroll_page("settings", page.child(window))
+    let mut cards = col().w_full().gap(16.0).child(text(at.label()).font(k.ty.body_medium).color(c.text_base));
+    if let Some(b) = banner(s, k, Surface::Settings(at)) {
+        cards = cards.child(b);
+    }
+    cards = cards.children(category(s, k, at, &mut popovers));
+    let body = col()
+        .key("settings-body")
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(col().w_full().pl(12.0).pr(24.0).pt(4.0).pb(24.0).child(cards));
+
+    let mut header = row().key("settings-header").w_full().gap(8.0).pl(20.0).pr(12.0).py(12.0).center_y().child(
+        text("Settings").font(k.ty.ui_medium).color(c.text_base).grow(1.0),
+    );
+    if s.settings.dirty() || s.settings.saving {
+        header = header.child(save_button(s, k, "settings-save"));
+    }
+    header = header.child(
+        IconButton::new(k.glyph.close)
+            .variant(IconButtonVariant::Ghost)
+            .label("Close")
+            .on_press(|s: &mut Ui| s.close_settings())
+            .build(k)
+            .key("settings-close"),
+    );
+    let panel = col()
+        .key("settings-dialog")
+        .role("dialog")
+        .label("Settings")
+        .w_full()
+        .max_w(760.0)
+        .h_full()
+        .max_h(600.0)
+        .radius(10.0)
+        .fill(c.layer_01)
+        .child(header)
+        .child(row().w_full().grow(1.0).min_h(0.0).child(nav).child(body))
+        .token_motion(k.motion.overlay);
+    let panel = k.elevate(panel, &k.elevation.overlay).modal(true, |s: &mut Ui| s.close_settings()).modal_click_outside(true);
+    layer.push(el().key("settings-scrim").absolute(0.0, 0.0).w_full().h_full().fill(c.scrim).token_motion(k.motion.overlay).a11y_hidden());
+    layer.push(el().key("settings-layer").absolute(0.0, 0.0).w_full().h_full().padding(24.0).center().child(panel));
+    layer.extend(popovers);
+}
+
+fn category(s: &Ui, k: &Kit, at: Category, layer: &mut Vec<El>) -> Vec<El> {
+    // General and domod's status need no domod settings; the rest edit the draft.
+    match at {
+        Category::General => return vec![summon(s, k), send_key(s, k)],
+        Category::Computer if s.settings.draft.is_none() => return vec![settings_status(s, k), domod_status(s, k)],
+        _ if s.settings.draft.is_none() => return vec![settings_status(s, k)],
+        _ => {}
+    }
+    match at {
+        Category::General => unreachable!("returned above"),
+        Category::Computer => vec![workspaces(s, k), domod_status(s, k)],
+        Category::Repositories => {
+            let d = s.settings.draft.as_ref().expect("checked above");
+            let mut repos: Vec<El> = (0..d.repos.len()).map(|i| repo(s, k, i)).collect();
+            repos.push(row().child(Button::new("Add repo").variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.add_repo()).build(k).key("add-repo")));
+            repos
+        }
+        Category::Permissions => vec![role(s, k, layer, 3)],
+        Category::Vault => {
+            let mut out = vec![text("API keys live in domod's env file, readable only by you. A value is never shown again once saved.").font(k.ty.small).color(k.c.text_muted).wrap()];
+            let keys = s.settings.vault();
+            if keys.is_empty() {
+                out.push(text("No keys yet: each agent's provider on Agents names the key it needs.").key("vault-empty").font(k.ty.body).color(k.c.text_faint).wrap());
+            }
+            out.extend(keys.into_iter().map(|(name, status)| vault_key(k, s, name, status)));
+            out
+        }
+    }
+}
+
+/// A card's title and what it is for, beside its control.
+fn card_head(k: &Kit, title: &str, desc: &str) -> El {
+    col()
+        .grow(1.0)
+        .shrink()
+        .gap(1.0)
+        .child(text(title.to_owned()).font(k.ty.ui_medium).color(k.c.text_base))
+        .child(text(desc.to_owned()).font(k.ty.small).color(k.c.text_muted).wrap())
+}
+
+fn send_key(s: &Ui, k: &Kit) -> El {
+    let picked = match s.send_key {
+        SendKey::Enter => 0,
+        SendKey::CommandEnter => 1,
+    };
+    let picker = SegmentedControl::new(&["Return", "⌘ Return"], Some(picked))
+        .label("Send messages with")
+        .fit()
+        .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| s.set_send_key(if i == 0 { SendKey::Enter } else { SendKey::CommandEnter }))
+        .build(k)
+        .key("send-key");
+    let desc = match s.send_key {
+        SendKey::Enter => "Return sends a message; Shift+Return starts a new line.",
+        SendKey::CommandEnter => "⌘Return sends a message; Return starts a new line.",
+    };
+    group(k).key("send-key-card").child(row().w_full().gap(12.0).center_y().child(card_head(k, "Send messages with", desc)).child(picker))
+}
+
+/// `~/…` as the shell would read it, for `open`.
+fn expand_home(path: &str) -> String {
+    match (path.strip_prefix("~/"), std::env::var("HOME")) {
+        (Some(rest), Ok(home)) => format!("{home}/{rest}"),
+        _ => path.to_owned(),
+    }
+}
+
+fn workspaces(s: &Ui, k: &Kit) -> El {
+    let field = input(s, k, "Workspaces folder", FieldRef::WorkspacesDir, "workspacesDir", None, "~/.domo/workspaces");
+    let open = Button::new("Open in Finder")
+        .variant(ButtonVariant::Outline)
+        .on_press(|s: &mut Ui| {
+            let path = expand_home(s.settings.get(FieldRef::WorkspacesDir).text.trim());
+            s.api.open_path(&path);
+        })
+        .build(k)
+        .key("open-workspaces")
+        // Down past the field's label, level with its input.
+        .mt(24.0);
+    group(k)
+        .key("workspaces")
+        .child(card_head(k, "Workspaces", "Where the agents work: domo's own folder, and a worktree for each task's coder and verifier. Changing it restarts domod, once no task is open."))
+        .child(row().w_full().gap(8.0).items_start().child(field).child(open))
+}
+
+fn domod_status(s: &Ui, k: &Kit) -> El {
+    let (label, variant) = match (s.conn, &s.settings.setup) {
+        (Conn::Up, Some(_)) => ("Setup", BadgeVariant::Accent),
+        (Conn::Up, None) => ("Running", BadgeVariant::Accent),
+        (Conn::Connecting, _) => ("Connecting", BadgeVariant::Subtle),
+        (Conn::Down, _) => ("Not running", BadgeVariant::Subtle),
+    };
+    let mut actions = row().gap(8.0).center_y().child(Button::new("Open log").variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.open_domod_log()).build(k).key("open-log"));
+    if s.daemon.as_ref().is_some_and(|d| d.managed.is_some()) {
+        actions = actions.child(Button::new("Restart").variant(ButtonVariant::GhostMuted).on_press(|s: &mut Ui| {
+            s.restart_domod();
+        }).build(k).key("restart-domod"));
+    }
+    group(k)
+        .key("domod")
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .child(card_head(k, "domod", &format!("The service the agents run in, at {}.", s.sock)))
+                .child(Badge::new(label).variant(variant).build(k).key("domod-status")),
+        )
+        .child(actions)
+}
+
+fn vault_key(k: &Kit, s: &Ui, name: String, status: KeyStatus) -> El {
+    let c = &k.c;
+    let (label, variant) = match status {
+        KeyStatus::Saved => ("Saved", BadgeVariant::Accent),
+        KeyStatus::Environment => ("From environment", BadgeVariant::Neutral),
+        KeyStatus::Missing | KeyStatus::Other => ("Missing", BadgeVariant::Subtle),
+    };
+    let saved = status == KeyStatus::Saved;
+    let value = s.settings.key_values.get(&name).cloned().unwrap_or_else(|| rune::TextEdit::new("").secure());
+    let (edit, submit, press) = (name.clone(), name.clone(), name.clone());
+    let mut actions = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            TextInput::new(&value)
+                .secure()
+                .label(format!("New value for {name}"))
+                .placeholder(if saved { "Paste a new key" } else { "Paste the key" })
+                .width(None)
+                .on_edit(rune::edit_access(move |s: &mut Ui| s.settings.key_value(&edit)))
+                .on_submit(move |s: &mut Ui, _: &mut Tx| s.save_key(&submit))
+                .build(k)
+                .key(format!("vault-value:{name}"))
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(Button::new(if saved { "Replace" } else { "Save" }).on_press(move |s: &mut Ui| s.save_key(&press)).build(k).key(format!("vault-save:{name}")));
+    if saved {
+        let remove = name.clone();
+        actions = actions.child(
+            Button::new("Remove").variant(ButtonVariant::GhostMuted).on_press(move |s: &mut Ui| s.remove_key(&remove)).build(k).key(format!("vault-remove:{name}")),
+        );
+    }
+    group(k)
+        .key(format!("vault:{name}"))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(text(name.clone()).font(k.ty.ui_medium).color(c.text_base).grow(1.0).shrink().truncate())
+                .child(Badge::new(label).variant(variant).build(k).key(format!("vault-status:{name}"))),
+        )
+        .child(actions)
 }
 
 /// The summon shortcut: a switch, the chord (recorded in place), and why it isn't registered if it couldn't be.
@@ -784,6 +931,12 @@ impl Ui {
         }
     }
 
+    /// Opens domod's log in the app for `.log` files.
+    fn open_domod_log(&mut self) {
+        let home = self.daemon.as_ref().map_or_else(crate::domod::home, |d| d.home.clone());
+        self.api.open_path(&crate::domod::log_path(&home).display().to_string());
+    }
+
     fn add_repo(&mut self) {
         if let Some(d) = self.settings.draft.as_mut() {
             d.add_repo();
@@ -809,10 +962,14 @@ impl Ui {
     }
 }
 
-/// The app's key handler: ⇧⌘B (and ⌃⌘S) shows or hides the sidebar.
+/// The app's key handler: ⇧⌘B (and ⌃⌘S) shows or hides the sidebar, ⌘, opens Settings.
 pub fn on_key(s: &mut Ui, ev: &rune::KeyEvent, _: &mut Tx) -> bool {
     if rune_kit::shell::is_sidebar_toggle(ev) {
         s.sidebar.toggle();
+        return true;
+    }
+    if ev.is_command(',') && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl {
+        s.open_settings();
         return true;
     }
     false
