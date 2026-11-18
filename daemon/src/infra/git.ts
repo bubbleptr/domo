@@ -60,6 +60,31 @@ export async function diffStat(repo: string, base: string, rev: string, limit: n
   return { changed: files.length, added: sum("added"), removed: sum("removed"), files: files.slice(0, limit) };
 }
 
+/**
+ * The worktree as it is now, as a tree object: tracked and untracked files, ignored ones left out. Built in a scratch
+ * index, so the real one (what the coder staged) is untouched.
+ */
+export async function workingTree(cwd: string): Promise<string> {
+  const index = await git(["rev-parse", "--path-format=absolute", "--git-path", "domo-snapshot.index"], cwd);
+  const run = async (args: string[]) => {
+    const p = Bun.spawn(["git", ...args], { cwd, env: { ...process.env, GIT_INDEX_FILE: index }, stdout: "pipe", stderr: "pipe" });
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    if (code !== 0) throw new Error(`git ${args.join(" ")} failed: ${err.trim()}`);
+    return out.trim();
+  };
+  try {
+    await run(["add", "-A"]);
+    return await run(["write-tree"]);
+  } finally {
+    rmSync(index, { force: true });
+  }
+}
+
+/** Paths that differ between two trees. */
+export async function changedPaths(cwd: string, a: string, b: string): Promise<string[]> {
+  return (await git(["diff-tree", "-r", "--name-only", "--no-renames", "-z", a, b], cwd)).split("\0").filter(Boolean);
+}
+
 /** Untracked files that aren't ignored, relative to `cwd`. */
 export async function untracked(cwd: string): Promise<string[]> {
   return (await git(["ls-files", "--others", "--exclude-standard", "-z"], cwd)).split("\0").filter(Boolean);

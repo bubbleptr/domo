@@ -395,6 +395,16 @@ static PLUS: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
 };
+static CHEVRON_RIGHT: Icon = Icon {
+    name: "domo-chevron-right",
+    view: 16.0,
+    body: r#"<path d="M6 4L10 8L6 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+static CHEVRON_DOWN: Icon = Icon {
+    name: "domo-chevron-down",
+    view: 16.0,
+    body: r#"<path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
 static ARROW_UP: Icon = Icon {
     name: "domo-arrow-up",
     view: 16.0,
@@ -658,9 +668,11 @@ pub(crate) fn check_row(passed: bool, label: String, detail: String, p: Palette)
         .child(text(detail).font(type_::LABEL).color(p.t.text_secondary))
 }
 
-/// Folds or unfolds `key` when pressed, labelled `label` for the accessibility tree.
-fn folding(content: El, key: String, label: String) -> El {
-    content.key(key.clone()).role("button").label(label).cursor(Cursor::Pointer).on_press(move |s: &mut Ui| {
+/// `line` with a chevron that says whether `key` is unfolded, folding or unfolding it when pressed.
+fn folding(s: &Ui, line: El, key: String, label: String, p: Palette) -> El {
+    let chevron = if s.unfolded.contains(&key) { &CHEVRON_DOWN } else { &CHEVRON_RIGHT };
+    let line = line.child(icon(chevron, 12.0).color(p.t.text_secondary));
+    line.key(key.clone()).role("button").label(label).cursor(Cursor::Pointer).on_press(move |s: &mut Ui| {
         if !s.unfolded.remove(&key) {
             s.unfolded.insert(key.clone());
         }
@@ -685,7 +697,7 @@ pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, p: Pa
             .child(text("±").font(type_::TITLE).color(p.t.text_secondary).w(14.0))
             .child(text(files).font(type_::BODY).color(p.t.text).grow(1.0))
             .child(text(line_counts(Some(d.added), Some(d.removed))).font(type_::LABEL.mono()).color(p.t.text_secondary));
-        body = body.child(folding(line, key.clone(), "Files changed".into()));
+        body = body.child(folding(s, line, key.clone(), "Files changed".into(), p));
         if s.unfolded.contains(&key) {
             let mut list = col().w_full().gap(2.0).pl(14.0 + space::S2);
             for f in &d.files {
@@ -704,12 +716,13 @@ pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, p: Pa
     }
     for (i, check) in r.checks.iter().enumerate() {
         let line = check_row(check.passed, check.name.clone(), duration(check.duration_ms), p);
-        if check.summary.is_empty() {
+        // A command that passed and printed nothing has nothing to unfold.
+        if check.summary.is_empty() || check.summary == "exit 0" {
             body = body.child(line);
             continue;
         }
         let key = format!("log:{task_id}:{i}");
-        body = body.child(folding(line, key.clone(), format!("{} output", check.name)));
+        body = body.child(folding(s, line, key.clone(), format!("{} output", check.name), p));
         if s.unfolded.contains(&key) {
             // Plain monospace: a test runner's output, not Markdown.
             let output = el().w_full().px(space::S2).py(space::S2).radius(radius::SM).fill(p.t.bg).border(1.0, p.t.card_border)

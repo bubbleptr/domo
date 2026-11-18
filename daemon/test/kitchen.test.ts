@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { protectHome } from "../src/app/kitchen.ts";
 import { cleanup, implement, sh, verifyScript, world } from "./support.ts";
@@ -178,7 +179,15 @@ test("a hung check is killed with everything it started and fails with a timeout
 
 test("the coder runs the repo's own checks without an approval card, and what they write is cleared from its worktree", async () => {
   const w = await world({
-    repos: { app: { checks: [{ name: "has feature", cmd: "test -f feature.txt" }, { name: "report", cmd: "echo ok > report.log" }] } },
+    repos: {
+      app: {
+        checks: [
+          { name: "has feature", cmd: "test -f feature.txt" },
+          { name: "report", cmd: "echo ok > report.log" },
+          { name: "format", cmd: "echo formatted >> README.md" },
+        ],
+      },
+    },
     domo: [dispatch],
     coders: [[{ calls: [{ tool: "write", callId: "w", args: { path: "feature.txt", content: "x\n" } }, { tool: "run_repo_checks", callId: "r" }] }]],
   });
@@ -187,8 +196,11 @@ test("the coder runs the repo's own checks without an approval card, and what th
   expect(w.d.ctx.feed.open("approval")).toEqual([]);
   const [, ran] = w.runtimes.coders[0]!.runs[0]!.results;
   expect(ran).toMatchObject({ status: "ok" });
-  const checks = (ran as { output: { checks: { name: string; passed: boolean }[] } }).output.checks;
-  expect(checks.map((c) => [c.name, c.passed])).toEqual([["has feature", true], ["report", true]]);
+  const output = (ran as { output: { checks: { name: string; passed: boolean }[]; removed: string[]; changed: string[] } }).output;
+  expect(output.checks.map((c) => [c.name, c.passed])).toEqual([["has feature", true], ["report", true], ["format", true]]);
+  expect(output.removed).toEqual(["report.log"]);
+  // A tracked file a check rewrote stays as it is (it may hold the coder's own edits), named so the coder can decide.
+  expect(output.changed).toEqual(["README.md"]);
 
   const [task] = w.d.ctx.ledger.list();
   const wt = join(w.config.home, "worktrees", "app", task!.id.slice(5));
@@ -230,4 +242,32 @@ test("the receipt lists the files the commit touches with their line counts, non
       { path: "notes/résumé.md", added: 2, removed: 0 },
     ],
   });
+});
+
+test("stopping domod kills a check in flight with everything it started", async () => {
+  const pidDir = mkdtempSync(join(tmpdir(), "domo-pid-"));
+  const pidFile = join(pidDir, "pid");
+  const w = await world({
+    repos: { app: { checks: [{ name: "hang", cmd: `echo $$ > ${pidFile}; sleep 30 & wait` }] } },
+    domo: [dispatch],
+    coders: [[implement()]],
+    verifier: [verifyScript()],
+    live: true,
+  });
+  w.d.start();
+  w.d.send("go");
+  while (!existsSync(pidFile) || readFileSync(pidFile, "utf8").trim() === "") await Bun.sleep(20);
+  const pid = Number(readFileSync(pidFile, "utf8"));
+  await w.d.stop();
+  const alive = () => {
+    try {
+      process.kill(-pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  for (let i = 0; i < 50 && alive(); i++) await Bun.sleep(20);
+  expect(alive()).toBe(false);
+  rmSync(pidDir, { recursive: true, force: true });
 });

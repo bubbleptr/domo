@@ -19,6 +19,8 @@ import {
   removeWorktree,
   sh,
   untracked,
+  workingTree,
+  changedPaths,
 } from "../infra/git.ts";
 import {
   VERIFIER_INBOX,
@@ -149,12 +151,19 @@ export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): Agen
         const { repo } = requireTask(ctx, name, c.sessionId);
         if (!c.workdir) throw new Error("No worktree.");
         if (repo.checks.length === 0) return { checks: [], note: "The repo configures no checks; run its tests with bash." };
-        const before = new Set(await untracked(c.workdir));
+        const [tree, before] = [await workingTree(c.workdir), new Set(await untracked(c.workdir))];
         const checks: CheckItem[] = [];
-        for (const check of repo.checks) checks.push(await execCheck(check, c.workdir, c.signal));
-        // A report or screenshot a check leaves would end up in the next commit, or keep submit_for_review refusing.
-        for (const f of await untracked(c.workdir)) if (!before.has(f)) rmSync(join(c.workdir, f), { force: true });
-        return { checks };
+        let removed: string[] = [];
+        try {
+          for (const check of repo.checks) checks.push(await execCheck(check, c.workdir, c.signal));
+        } finally {
+          // A report or screenshot a check leaves would end up in the next commit, or keep submit_for_review refusing.
+          removed = (await untracked(c.workdir)).filter((f) => !before.has(f));
+          for (const f of removed) rmSync(join(c.workdir, f), { force: true });
+        }
+        // Tracked files a check rewrote (a formatter, snapshots) may also hold the coder's edits: named, not undone.
+        const changed = (await changedPaths(c.workdir, tree, await workingTree(c.workdir))).filter((f) => !removed.includes(f));
+        return { checks, removed, changed, ...(changed.length ? { note: "The checks changed these files; keep or revert them before you commit." } : {}) };
       },
     };
     return {

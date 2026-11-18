@@ -175,26 +175,33 @@ pub fn with_artifacts(s: &mut ui::Ui) {
     s.conn = ui::Conn::Up;
 }
 
-/// The fixture's receipt touching more files, with a check's output and the file list unfolded.
-fn receipt_unfolded(s: &mut ui::Ui) {
+/// The fixture with its receipt touching more files and a check that printed something, on its card and its task.
+pub fn busier_receipt(s: &mut ui::Ui) {
     let mut snapshot: protocol::StateSnapshot = serde_json::from_str(ui::FIXTURE).expect("fixture decodes");
-    let mut task = None;
-    for item in &mut snapshot.feed {
-        if item.kind == protocol::FeedKind::Receipt {
-            let r = &mut item.data["receipt"];
-            r["diff"] = serde_json::json!({ "changed": 4, "added": 58, "removed": 9, "files": [
-                { "path": "daemon/src/app/feed.ts", "added": 31, "removed": 7 },
-                { "path": "daemon/test/feed.test.ts", "added": 27, "removed": 0 },
-                { "path": "docs/feed-latency.png", "added": null, "removed": null },
-                { "path": "README.md", "added": 0, "removed": 2 },
-            ] });
-            r["checks"][0]["summary"] = "bun test v1.3.12\n\ndaemon/test/feed.test.ts:\n✓ pages older history [4.1ms]\n✓ keeps the cursor across reloads [2.0ms]\n\n 2 pass\n 0 fail".into();
-            task = item.data["taskId"].as_str().map(str::to_owned);
-        }
+    let busier = |r: &mut serde_json::Value| {
+        r["diff"] = serde_json::json!({ "changed": 4, "added": 58, "removed": 9, "files": [
+            { "path": "daemon/src/app/feed.ts", "added": 31, "removed": 7 },
+            { "path": "daemon/test/feed.test.ts", "added": 27, "removed": 0 },
+            { "path": "docs/feed-latency.png", "added": null, "removed": null },
+            { "path": "README.md", "added": 0, "removed": 2 },
+        ] });
+        r["checks"][0]["summary"] =
+            "bun test v1.3.12\n\ndaemon/test/feed.test.ts:\n✓ pages older history [4.1ms]\n✓ keeps the cursor across reloads [2.0ms]\n\n 2 pass\n 0 fail".into();
+    };
+    for item in snapshot.feed.iter_mut().filter(|i| i.kind == protocol::FeedKind::Receipt) {
+        busier(&mut item.data["receipt"]);
+    }
+    for task in snapshot.tasks.iter_mut().filter(|t| !t.receipt.is_null()) {
+        busier(&mut task.receipt);
     }
     s.load(snapshot);
     s.conn = ui::Conn::Up;
-    let task = task.expect("the fixture has a receipt");
+}
+
+/// [`busier_receipt`] with the touched files and the check's output unfolded.
+fn receipt_unfolded(s: &mut ui::Ui) {
+    busier_receipt(s);
+    let task = s.model.feed.iter().find_map(protocol::FeedItem::receipt).expect("the fixture has a receipt").task_id;
     s.unfolded.insert(format!("diff:{task}"));
     s.unfolded.insert(format!("log:{task}:0"));
 }
