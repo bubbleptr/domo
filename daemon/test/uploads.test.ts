@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { MAX_UPLOAD_BYTES, Uploads, safeName } from "../src/infra/uploads.ts";
+import { MAX_UPLOAD_BYTES, Uploads, onWire, safeName } from "../src/infra/uploads.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -28,10 +28,11 @@ test("a file name keeps only its last part, without control characters, and neve
 test("an upload is stored under its own id and read back by it", () => {
   const u = uploads();
   const a = u.save("../shot.png", new Uint8Array([1, 2, 3]));
-  expect(a).toMatchObject({ name: "shot.png", mime: "image/png", size: 3 });
-  expect(relative(u.dir, a.path)).toBe(join(a.id, "shot.png"));
-  expect([...readFileSync(a.path)]).toEqual([1, 2, 3]);
-  expect(u.get(a.id)).toEqual(a);
+  expect(onWire(a)).toEqual({ id: a.id, name: "shot.png", mime: "image/png", size: 3 });
+  const kept = u.get(a.id)!;
+  expect(relative(u.dir, kept.path)).toBe(join(a.id, "shot.png"));
+  expect([...readFileSync(kept.path)]).toEqual([1, 2, 3]);
+  expect(kept).toMatchObject(a);
   expect(u.save("log.txt", new TextEncoder().encode("hi")).mime).toBe("text/plain");
 });
 
@@ -49,5 +50,5 @@ test("a file Finder leaves beside an upload doesn't change what the id names", (
   const a = u.save("shot.png", new Uint8Array([1]));
   writeFileSync(join(u.dir, a.id, ".DS_Store"), "x");
   writeFileSync(join(u.dir, a.id, "..DS"), "x");
-  expect(u.get(a.id)).toEqual(a);
+  expect(u.get(a.id)).toMatchObject(a);
 });

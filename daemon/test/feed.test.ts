@@ -39,7 +39,7 @@ test("a user's attachments are kept on their item, and items without any carry n
   migrate(db);
   migrate(db);
   const feed = new Feed(db, () => 0);
-  const shot = { id: "0123456789abcdef", name: "shot.png", mime: "image/png", size: 3, path: "/u/0123456789abcdef/shot.png" };
+  const shot = { id: "0123456789abcdef", name: "shot.png", mime: "image/png", size: 3 };
   feed.add("new", "user", "", { attachments: [shot] });
   const [old, fresh] = feed.page(null, 10).feed;
   expect(old).not.toHaveProperty("attachments");

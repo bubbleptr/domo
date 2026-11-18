@@ -20,8 +20,8 @@ export type ApprovalCard = {
 
 export type ReceiptCard = { taskId: string; title: string; repo: string; branch: string; receipt: VerificationReceipt };
 
-/** A file the user attached to a message, kept by domod (`POST /uploads`). `path` is on domod's machine. */
-export type Attachment = { id: string; name: string; mime: string; size: number; path: string };
+/** A file the user attached to a message, kept by domod (`POST /uploads`); its bytes are at `GET /uploads/:id`. */
+export type Attachment = { id: string; name: string; mime: string; size: number };
 
 export type FeedItem = {
   seq: number;

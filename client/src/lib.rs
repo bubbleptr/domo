@@ -72,13 +72,13 @@ pub fn busy(s: &mut ui::Ui) {
     s.load_fixture();
     let question = serde_json::json!({
         "seq": 6, "at": 0, "kind": "approval", "body": "Should the feature file be **Markdown** or plain text?", "origin": null, "resolved": false,
-        "data": { "callId": "q1", "agent": "coder-1", "kind": "question", "tool": "ask_user", "args": {}, "taskId": "task:8a95699b", "title": "Add feature file", "repo": "app" }
+        "data": { "callId": "q1", "agent": "coder-1", "kind": "question", "tool": "ask_user", "args": {}, "taskId": "task:c57a3762", "title": "Add feature file", "repo": "app" }
     });
     s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(question).expect("question item") });
     let long = serde_json::json!({
         "seq": 7, "at": 0, "kind": "approval", "body": "Clean build: bash rm", "origin": null, "resolved": false,
-        "data": { "callId": "b2", "agent": "coder-2", "kind": "approval", "tool": "bash", "taskId": "task:8863b5f6", "title": "Clean build", "repo": "app",
-                  "args": { "command": "rm -rf /Users/me/code/app/.domo/worktrees/task-8863b5f6/build/intermediates/generated/cache-0123456789abcdef" } }
+        "data": { "callId": "b2", "agent": "coder-2", "kind": "approval", "tool": "bash", "taskId": "task:f20c258b", "title": "Clean build", "repo": "app",
+                  "args": { "command": "rm -rf /Users/me/code/app/.domo/worktrees/task-f20c258b/build/intermediates/generated/cache-0123456789abcdef" } }
     });
     s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(long).expect("long approval") });
     let reply = "Both tasks are moving. **Add feature file** passed its checks and can merge whenever you like; **Clean build** is waiting on your approval for a `rm -rf` inside its own worktree, which is safe to allow.";
@@ -87,8 +87,8 @@ pub fn busy(s: &mut ui::Ui) {
     })).expect("domo item") });
     s.conn = ui::Conn::Down;
     s.sock = "/Users/someone-with-a-long-name/Library/Application Support/domo/home/domo.sock".into();
-    s.apply(protocol::ServerEvent::Typing { delta: "Merging `domo/8a95699b` now".into() });
-    s.rework = Some("task:8a95699b".into());
+    s.apply(protocol::ServerEvent::Typing { delta: "Merging `domo/c57a3762` now".into() });
+    s.rework = Some("task:c57a3762".into());
 }
 
 /// A traceback pasted by the user and domo's Markdown answer: a code block, a nested list, a web and a file link.
@@ -100,15 +100,18 @@ pub fn markdown_chat(s: &mut ui::Ui) {
 pub fn attachments_chat(s: &mut ui::Ui) {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     chat_with(s, serde_json::json!([
-        { "id": "5f0c1a2b3c4d5e6f", "name": "Pasted image.png", "mime": "image/png", "size": 48213, "path": fixtures.join("shot.png") },
-        { "id": "0a1b2c3d4e5f6071", "name": "build.log", "mime": "text/plain", "size": 2311, "path": fixtures.join("build.log") },
+        { "id": "5f0c1a2b3c4d5e6f", "name": "Pasted image.png", "mime": "image/png", "size": 48213 },
+        { "id": "0a1b2c3d4e5f6071", "name": "build.log", "mime": "text/plain", "size": 2311 },
     ]));
     // The next message's files: a screenshot that is in, a log still uploading.
     let shot = s.staging.start("Pasted image.png");
-    let shot_path = fixtures.join("shot.png").display().to_string();
-    s.staging.finish(shot, Ok(protocol::Attachment { id: "6b7c8d9e0f1a2b3c".into(), name: "Pasted image.png".into(), mime: "image/png".into(), size: 48213, path: shot_path.clone() }));
-    s.images.want(&shot_path);
+    s.staging.finish(shot, Ok(protocol::Attachment { id: "6b7c8d9e0f1a2b3c".into(), name: "Pasted image.png".into(), mime: "image/png".into(), size: 48213 }));
     s.staging.start("server.log");
+    // What domod would send for `GET /uploads/:id`.
+    let png = std::fs::read(fixtures.join("shot.png")).expect("fixtures/shot.png");
+    for id in ["5f0c1a2b3c4d5e6f", "6b7c8d9e0f1a2b3c"] {
+        s.images.fetched(id, png.clone());
+    }
     s.images.wait();
 }
 

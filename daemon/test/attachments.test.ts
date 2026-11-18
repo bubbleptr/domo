@@ -19,6 +19,8 @@ test("a screenshot sent with a message reaches domo as an image and its coder as
         calls: [
           { tool: "read_attachment", callId: "r", args: (i) => ({ id: attached(i)[0]!.id }) },
           { tool: "read_attachment", callId: "bad", args: { id: "../../config.json" } },
+          { tool: "read_attachment", callId: "env", args: { id: "../env" } },
+          { tool: "read_attachment", callId: "home", args: { id: "../../domo/env" } },
           {
             tool: "dispatch_task",
             callId: "d",
@@ -36,7 +38,8 @@ test("a screenshot sent with a message reaches domo as an image and its coder as
   const front = w.runtimes.domo.runs[0]!;
   expect(attached(front.input)).toEqual([{ id: shot.id, name: "shot.png", mime: "image/png", size: SHOT.length }]);
   expect(JSON.stringify(front.input.events[0]!.payload)).not.toContain(w.config.home);
-  const [seen, refused, dispatched] = front.results;
+  const [seen, refused, env, home, dispatched] = front.results;
+  expect([env!.status, home!.status]).toEqual(["error", "error"]);
   expect(seen!.status).toBe("ok");
   const content = (seen as { output: { content: { type: string; mimeType?: string }[] } }).output.content;
   expect(content.some((c) => c.type === "image" && c.mimeType === "image/png")).toBe(true);
@@ -53,14 +56,30 @@ test("a screenshot sent with a message reaches domo as an image and its coder as
   expect(files).toBe("feature.txt");
 });
 
-test("dispatching with an id that isn't an upload fails the call", async () => {
+test("dispatching or appending with an id that isn't an upload fails the call", async () => {
+  const dispatchWith = (callId: string, id: string) => ({ tool: "dispatch_task", callId, args: { repo: "app", title: "t", instruction: "i", attachments: [id] } });
   const w = await world({
-    domo: [{ calls: [{ tool: "dispatch_task", callId: "d", args: { repo: "app", title: "t", instruction: "i", attachments: ["0123456789abcdef"] } }] }],
+    domo: [
+      { calls: [dispatchWith("a", "0123456789abcdef"), dispatchWith("b", "../env"), dispatchWith("c", "../../domo/env")] },
+      { calls: [{ tool: "dispatch_task", callId: "ok", args: { repo: "app", title: "t", instruction: "i" } }] },
+      {
+        calls: ["../env", "../../domo/env"].map((id, i) => ({
+          tool: "append_task",
+          callId: `ap${i}`,
+          args: () => ({ taskId: w.d.ctx.ledger.list()[0]!.id, instruction: "more", attachments: [id] }),
+        })),
+      },
+    ],
   });
   w.d.send("go");
   await w.settle();
-  expect(w.runtimes.domo.runs[0]!.results[0]!.status).toBe("error");
+  expect(w.runtimes.domo.runs[0]!.results.map((r) => r.status)).toEqual(["error", "error", "error"]);
   expect(w.d.ctx.ledger.list()).toEqual([]);
+  w.d.send("just the task");
+  await w.settle();
+  w.d.send("and more");
+  await w.settle();
+  expect(w.runtimes.domo.runs[2]!.results.map((r) => r.status)).toEqual(["error", "error"]);
 });
 
 test("after a rollover the new epoch still knows the files of the messages it carries over", async () => {

@@ -151,12 +151,28 @@ impl Ui {
             _ => self.settings.setup = setup,
         }
         self.model.load(snapshot);
-        self.images.sync(&self.model);
+        self.sync_images();
     }
 
     pub fn apply(&mut self, ev: ServerEvent) {
         self.model.apply(ev);
+        self.sync_images();
+    }
+
+    /// Starts decoding receipt screenshots, and fetching from domod the images attached to messages and to the
+    /// composer, that aren't on their way yet.
+    fn sync_images(&mut self) {
         self.images.sync(&self.model);
+        let attached = self.model.feed.iter().flat_map(|i| i.attachments.iter());
+        let staged = self.staging.files.iter().filter_map(|f| f.uploaded.as_ref());
+        for id in self.images.to_fetch(attached.chain(staged)) {
+            let fetched = id.clone();
+            self.api.download(&format!("/uploads/{id}"), Box::new(move |s: &mut Ui, bytes, _| {
+                if let Ok(bytes) = bytes {
+                    s.images.fetched(&fetched, bytes);
+                }
+            }));
+        }
     }
 
     /// The daemon test's snapshot, shown as if domod had sent it.
@@ -194,14 +210,12 @@ impl Ui {
                 200..=299 => serde_json::from_value::<Attachment>(body).map_err(|e| e.to_string()),
                 _ => Err(body["error"].as_str().map_or_else(|| format!("HTTP {status}"), str::to_owned)),
             });
-            if let Ok(a) = &result {
-                s.images.want(&a.path);
-            }
             if let Some(e) = s.staging.finish(local, result) {
                 s.error = Some(e);
             } else if s.staging.ready().is_some() && s.error.as_deref() == Some(WAIT_FOR_UPLOADS) {
                 s.error = None;
             }
+            s.sync_images();
         }));
     }
 
@@ -244,7 +258,7 @@ impl Ui {
                     // At the very top the viewport's scroll anchor lets new rows above show; hold the old first one.
                     tx.keep_on_screen(format!("item:{before}"));
                     s.model.older_page(page);
-                    s.images.sync(&s.model);
+                    s.sync_images();
                 }
                 Err(e) => {
                     s.model.older = Older::Idle;
@@ -388,7 +402,7 @@ fn composer(s: &Ui, p: Palette, scale: f32) -> El {
 /// A file waiting for the next message: a small thumbnail or its name, "uploading…" until domod has it, and ×.
 fn staged_chip(s: &Ui, f: &crate::attachments::Staged, p: Palette, scale: f32) -> El {
     let local = f.local;
-    let face = match f.uploaded.as_ref().and_then(|a| thumbnail(s, &a.path, 40.0, 120.0, scale)) {
+    let face = match f.uploaded.as_ref().and_then(|a| thumbnail(s.images.upload(&a.id)?, 40.0, 120.0, scale)) {
         Some(thumb) => thumb,
         None => {
             let line = if f.uploaded.is_some() { f.name.clone() } else { format!("{} · uploading…", f.name) };
@@ -404,9 +418,8 @@ fn staged_chip(s: &Ui, f: &crate::attachments::Staged, p: Palette, scale: f32) -
         .child(remove)
 }
 
-/// An image file fitted within `max_h` × `max_w` points and never above its own size, once it has decoded.
-fn thumbnail(s: &Ui, path: &str, max_h: f32, max_w: f32, scale: f32) -> Option<El> {
-    let image = s.images.get(path)?;
+/// An image fitted within `max_h` × `max_w` points and never above its own size, once it has decoded.
+fn thumbnail(image: &rune::image::Image, max_h: f32, max_w: f32, scale: f32) -> Option<El> {
     let [w, h] = image.size()?;
     if w == 0 || h == 0 || image.error().is_some() {
         return None;
@@ -414,20 +427,23 @@ fn thumbnail(s: &Ui, path: &str, max_h: f32, max_w: f32, scale: f32) -> Option<E
     Some(el().aspect_fit(w as f32 / h as f32).max_w((w as f32 / scale).min(max_w)).max_h(max_h).radius(radius::SM).pixels_fit(image.pixels(), SurfaceFit::Fill))
 }
 
-/// The files on a user's message: images as thumbnails that open, other files by name, shown in Finder when pressed.
+/// The files on a user's message: images as thumbnails that open in the default viewer, other files by name and size.
+/// Those are only listed: their bytes are on domod's machine, for domo and the coders.
 fn attachments_view(s: &Ui, item: &FeedItem, p: Palette, scale: f32) -> El {
     let mut list = col().gap(space::S1);
     for (i, a) in item.attachments.iter().enumerate() {
         let key = format!("attachment:{}:{i}", item.seq);
-        let path = a.path.clone();
-        let entry = match thumbnail(s, &a.path, 220.0, 316.0, scale) {
-            Some(thumb) => thumb.on_press(move |s: &mut Ui| s.api.open_path(&path)),
-            None => row().gap(space::S2).center_y()
+        let thumb = s.images.upload(&a.id).and_then(|image| thumbnail(image, 220.0, 316.0, scale));
+        let entry = match (thumb, images::image_extension(&a.mime)) {
+            (Some(thumb), Some(extension)) => {
+                let id = a.id.clone();
+                thumb.role("button").cursor(Cursor::Pointer).on_press(move |s: &mut Ui| s.api.open_upload(&id, extension))
+            }
+            _ => row().gap(space::S2).center_y()
                 .child(text(a.name.clone()).font(type_::LABEL).color(p.on_accent).truncate().shrink())
-                .child(text(size_label(a.size)).font(type_::LABEL).color(p.on_accent).opacity(0.75))
-                .on_press(move |s: &mut Ui| s.api.reveal_path(&path)),
+                .child(text(size_label(a.size)).font(type_::LABEL).color(p.on_accent).opacity(0.75)),
         };
-        list = list.child(entry.key(key).role("button").label(a.name.clone()).cursor(Cursor::Pointer));
+        list = list.child(entry.key(key).label(a.name.clone()));
     }
     list
 }

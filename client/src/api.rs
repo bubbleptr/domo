@@ -16,6 +16,9 @@ pub type Answer = Result<(u16, Value), String>;
 /// Runs on the UI thread with the answer.
 pub type Reply = Box<dyn FnOnce(&mut Ui, Answer, &mut Tx) + Send>;
 
+/// Runs on the UI thread with the bytes of a download, or why there are none.
+pub type Fetched = Box<dyn FnOnce(&mut Ui, Result<Vec<u8>, String>, &mut Tx) + Send>;
+
 /// Hands a change to the UI thread (`AppHandle::update` in the window).
 pub type Update = Arc<dyn Fn(Box<dyn FnOnce(&mut Ui, &mut Tx) + Send>) + Send + Sync>;
 
@@ -62,6 +65,13 @@ pub trait Api: Send + Sync {
     /// Shows a local file in Finder without opening it (a link in a message).
     fn reveal_path(&self, path: &str);
 
+    /// The bytes at a path of domod's (an attachment's `GET /uploads/:id`); `reply` runs on the UI thread with them.
+    fn download(&self, path: &str, reply: Fetched);
+
+    /// Opens an image the user attached in the default viewer: fetched from domod into a temporary file named by its
+    /// id and the image type's extension, so nothing but an image viewer can take it.
+    fn open_upload(&self, id: &str, extension: &'static str);
+
     /// Sends a file to `POST /uploads`; `reply` runs on the UI thread with domod's answer.
     fn upload(&self, file: Upload, reply: Reply);
 
@@ -77,6 +87,8 @@ impl Api for NoApi {
     fn open_path(&self, _: &str) {}
     fn reveal_path(&self, _: &str) {}
     fn upload(&self, _: Upload, _: Reply) {}
+    fn download(&self, _: &str, _: Fetched) {}
+    fn open_upload(&self, _: &str, _: &'static str) {}
     fn call(&self, _: &'static str, _: &str, _: Option<Value>, _: Reply) {}
 }
 
@@ -138,6 +150,34 @@ impl Api for SocketApi {
         });
     }
 
+    fn download(&self, path: &str, reply: Fetched) {
+        let (sock, path, update) = (self.sock.clone(), path.to_owned(), self.update.clone());
+        std::thread::spawn(move || {
+            let bytes = fetch(&sock, &path);
+            update(Box::new(move |ui, tx| reply(ui, bytes, tx)));
+        });
+    }
+
+    fn open_upload(&self, id: &str, extension: &'static str) {
+        let (sock, id, on_error) = (self.sock.clone(), id.to_owned(), self.on_error.clone());
+        std::thread::spawn(move || {
+            let opened = fetch(&sock, &format!("/uploads/{id}")).and_then(|bytes| {
+                let dir = std::env::temp_dir().join("domo-attachments");
+                std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+                let file = dir.join(format!("{id}.{extension}"));
+                std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
+                match std::process::Command::new("/usr/bin/open").arg(&file).status() {
+                    Ok(status) if status.success() => Ok(()),
+                    Ok(_) => Err("open failed".to_owned()),
+                    Err(e) => Err(e.to_string()),
+                }
+            });
+            if let Err(e) = opened {
+                on_error(format!("couldn't open the attachment: {e}"));
+            }
+        });
+    }
+
     fn upload(&self, file: Upload, reply: Reply) {
         let (sock, update) = (self.sock.clone(), self.update.clone());
         std::thread::spawn(move || {
@@ -157,6 +197,15 @@ impl Api for SocketApi {
             let answer = http::json(&sock, method, &path, body.as_ref()).map_err(|e| format!("{method} {path}: {e}"));
             update(Box::new(move |ui, tx| reply(ui, answer, tx)));
         });
+    }
+}
+
+/// `GET path`'s body when domod answers 200.
+fn fetch(sock: &std::path::Path, path: &str) -> Result<Vec<u8>, String> {
+    match http::request(sock, "GET", path, None) {
+        Ok((200, bytes)) => Ok(bytes),
+        Ok((status, _)) => Err(format!("GET {path}: HTTP {status}")),
+        Err(e) => Err(format!("GET {path}: {e}")),
     }
 }
 

@@ -42,7 +42,7 @@ pub struct FeedItem {
     pub attachments: Vec<Attachment>,
 }
 
-/// A file attached to a message, kept by domod; `path` is on domod's machine.
+/// A file attached to a message, kept by domod; its bytes are at `GET /uploads/:id`.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Attachment {
     pub id: String,
@@ -52,8 +52,6 @@ pub struct Attachment {
     pub mime: String,
     #[serde(default)]
     pub size: u64,
-    #[serde(default)]
-    pub path: String,
 }
 
 impl FeedItem {

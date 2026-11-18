@@ -22,6 +22,12 @@ export function safeName(raw: string): string {
 
 const mimeOf = (path: string) => Bun.file(path).type.split(";")[0]!;
 
+/** An upload as domod keeps it: what clients see, and where it is on this machine (never sent). */
+export type Stored = Attachment & { path: string };
+
+/** What a client and a model are told of an upload. */
+export const onWire = ({ path: _, ...a }: Stored): Attachment => a;
+
 /**
  * Files the user attached to a message (`~/.domo/uploads/<id>/<name>`), one directory per upload so the name stays
  * as given. Only ids made here are read back; a path never comes from a client.
@@ -29,7 +35,7 @@ const mimeOf = (path: string) => Bun.file(path).type.split(";")[0]!;
 export class Uploads {
   constructor(readonly dir: string) {}
 
-  save(name: string, bytes: Uint8Array): Attachment {
+  save(name: string, bytes: Uint8Array): Stored {
     if (bytes.length === 0) throw new Error("The file is empty.");
     if (bytes.length > MAX_UPLOAD_BYTES) throw new Error(`Files are limited to ${MAX_UPLOAD_BYTES / 1024 / 1024} MB.`);
     const id = Buffer.from(crypto.getRandomValues(new Uint8Array(8))).toString("hex");
@@ -40,7 +46,7 @@ export class Uploads {
     return { id, name: safe, mime: mimeOf(path), size: bytes.length, path };
   }
 
-  get(id: string): Attachment | null {
+  get(id: string): Stored | null {
     if (!ID.test(id)) return null;
     const dir = join(this.dir, id);
     if (!existsSync(dir)) return null;

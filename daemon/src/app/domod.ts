@@ -4,7 +4,7 @@ import type { SqliteStore } from "@aoa-dev/store-sqlite";
 import type { DomoConfig } from "../config.ts";
 import type { Origin } from "../domain/task.ts";
 import { Feed } from "../infra/feed.ts";
-import { Uploads } from "../infra/uploads.ts";
+import { Uploads, onWire, type Stored } from "../infra/uploads.ts";
 import { Kv, TaskLedger, migrate } from "../infra/tables.ts";
 import { DesktopAdapter } from "../channels/desktop.ts";
 import { RouterChannel, type Adapter } from "../channels/router.ts";
@@ -118,10 +118,11 @@ export function createDomod(o: DomodOptions) {
 
     /** `POST /uploads`: a file to attach to a message. */
     upload(name: string, bytes: Uint8Array): Attachment {
-      return uploads.save(name, bytes);
+      return onWire(uploads.save(name, bytes));
     },
 
-    attachment(id: string): Attachment | null {
+    /** An upload by id, with where it is on disk: for `/send` and `GET /uploads/:id`. */
+    attachment(id: string): Stored | null {
       return uploads.get(id);
     },
 

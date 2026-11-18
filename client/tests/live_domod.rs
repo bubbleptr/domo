@@ -71,6 +71,8 @@ fn every_server_event_from_a_real_domod_decodes_and_requests_round_trip() {
             assert_eq!(status, 202);
             let state: StateSnapshot = serde_json::from_slice(&request(&sock, "GET", "/state", None).unwrap().1).unwrap();
             assert!(state.feed.iter().any(|i| i.attachments == [shot.clone()]));
+            let (status, bytes) = request(&sock, "GET", &format!("/uploads/{}", shot.id), None).unwrap();
+            assert_eq!((status, bytes.as_slice()), (200, &b"\x89PNG"[..]));
             return;
         }
     }

@@ -9,9 +9,8 @@ const EPOCH_START = "canvas_epoch_start_seq";
 const CARRY = "canvas_carry_pending";
 const LAST_ACTIVITY = "canvas_last_activity";
 
-/** A message's files as domo sees them: by id, never by where they are on disk. */
-const filesOf = (i: Pick<FeedItem, "attachments">) =>
-  i.attachments?.length ? { attachments: i.attachments.map(({ id, name, mime, size }) => ({ id, name, mime, size })) } : {};
+/** A message's files as domo sees them: by id (`read_attachment`), as clients do. */
+const filesOf = (i: Pick<FeedItem, "attachments">) => (i.attachments?.length ? { attachments: i.attachments } : {});
 
 const epochOf = (thread: string) => Number(thread.slice("canvas:".length));
 

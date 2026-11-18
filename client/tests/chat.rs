@@ -175,8 +175,8 @@ fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures")
 }
 
-fn uploaded(id: &str, name: &str, mime: &str, path: &std::path::Path) -> serde_json::Value {
-    serde_json::json!({ "id": id, "name": name, "mime": mime, "size": 1, "path": path })
+fn uploaded(id: &str, name: &str, mime: &str) -> serde_json::Value {
+    serde_json::json!({ "id": id, "name": name, "mime": mime, "size": 1 })
 }
 
 #[test]
@@ -199,8 +199,9 @@ fn a_pasted_screenshot_and_a_dropped_log_go_with_the_next_message() {
     assert!(api.posts.lock().unwrap().is_empty(), "Send waits for the uploads");
     assert_eq!(rt.state.composer.text, "the stream is cut off", "and keeps the text");
 
-    api.answer(&mut rt, Ok((201, uploaded("a1", "Pasted image.png", "image/png", &fixtures().join("shot.png")))));
-    api.answer(&mut rt, Ok((201, uploaded("b2", "build.log", "text/plain", &log))));
+    api.answer(&mut rt, Ok((201, uploaded("a1", "Pasted image.png", "image/png"))));
+    api.answer(&mut rt, Ok((201, uploaded("b2", "build.log", "text/plain"))));
+    assert_eq!(*api.downloads.lock().unwrap(), ["/uploads/a1"], "the screenshot's thumbnail comes from domod, by id");
     snap(&mut rt, "chat-staged.png");
     press(&mut rt, Key::Enter);
     assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "the stream is cut off".into(), attachments: vec!["a1".into(), "b2".into()] }]);
@@ -214,15 +215,15 @@ fn a_file_alone_is_a_message_and_a_removed_one_stays_behind() {
     std::fs::write(&log, "x").unwrap();
     rt.drop_files(vec![log.clone(), fixtures().join("shot.png")], Some((600.0, 400.0)));
     settle(&mut rt);
-    api.answer(&mut rt, Ok((201, uploaded("a1", "alone.log", "text/plain", &log))));
+    api.answer(&mut rt, Ok((201, uploaded("a1", "alone.log", "text/plain"))));
     click(&mut rt, "unstage:2");
-    api.answer(&mut rt, Ok((201, uploaded("b2", "shot.png", "image/png", &fixtures().join("shot.png")))));
+    api.answer(&mut rt, Ok((201, uploaded("b2", "shot.png", "image/png"))));
     click(&mut rt, "send");
     assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: String::new(), attachments: vec!["a1".into()] }]);
 }
 
 #[test]
-fn a_users_screenshot_and_log_show_on_their_bubble_and_open() {
+fn a_users_screenshot_shows_on_their_bubble_and_opens_and_a_log_shows_by_name() {
     let (mut rt, api) = runtime_with(domo::attachments_chat);
     snap(&mut rt, "chat-attachments.png");
     let user = rt.state.model.feed.iter().rev().find(|f| f.kind == domo::protocol::FeedKind::User).unwrap().seq;
@@ -232,6 +233,6 @@ fn a_users_screenshot_and_log_show_on_their_bubble_and_open() {
     assert!(texts(&rt).iter().any(|t| t == "build.log"), "a file shows by name");
     click(&mut rt, &format!("attachment:{user}:0"));
     click(&mut rt, &format!("attachment:{user}:1"));
-    assert_eq!(*api.opened.lock().unwrap(), [fixtures().join("shot.png").display().to_string()]);
-    assert_eq!(api.revealed.lock().unwrap().len(), 1, "other files are shown in Finder, not run");
+    assert_eq!(*api.opened_uploads.lock().unwrap(), ["5f0c1a2b3c4d5e6f.png"], "an image opens by id; another file only shows its name");
+    assert!(api.revealed.lock().unwrap().is_empty() && api.opened.lock().unwrap().is_empty());
 }

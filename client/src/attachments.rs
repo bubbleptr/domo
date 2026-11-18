@@ -54,7 +54,7 @@ mod tests {
     use super::*;
 
     fn attachment(id: &str, name: &str) -> Attachment {
-        Attachment { id: id.into(), name: name.into(), mime: "image/png".into(), size: 3, path: format!("/u/{id}/{name}") }
+        Attachment { id: id.into(), name: name.into(), mime: "image/png".into(), size: 3 }
     }
 
     #[test]
