@@ -181,3 +181,14 @@ test("the last error is the latest run's across coder and verifier: a failed rew
 
   expect(w.d.state().tasks.find((t) => t.id === task!.id)!.pulse!.lastError).toContain("no_such_tool");
 });
+
+test("domo thinking before it calls a tool or speaks shows as Thinking, and its reply clears it", async () => {
+  const w = await world({ domo: [{ reasoning: "the user wants", text: "Hello." }] });
+  const events = record(w);
+  w.d.send("hi");
+  await w.settle();
+  const [thinking, cleared] = labels(events);
+  expect(thinking).toBe("Thinking");
+  expect(cleared).toBeNull();
+  expect(labels(events)).toHaveLength(2);
+});

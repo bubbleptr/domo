@@ -38,7 +38,7 @@ export class FakeClock implements Clock {
 }
 
 export type Call = { tool: string; callId: string; args?: object | ((input: RunInput) => object) };
-export type Script = { text?: string; calls?: Call[]; hang?: boolean; gate?: Promise<void> };
+export type Script = { reasoning?: string; text?: string; calls?: Call[]; hang?: boolean; gate?: Promise<void> };
 
 /** One script per run, in order; runs past the end do nothing. Records what each run saw and got. */
 export class Scripted implements KernelRuntime {
@@ -53,6 +53,7 @@ export class Scripted implements KernelRuntime {
     this.runs.push(observed);
     for (const w of this.waiters.filter((w) => this.runs.length >= w.n)) w.resolve();
     await script.gate;
+    if (script.reasoning !== undefined) input.emit?.({ kind: "reasoning", delta: script.reasoning });
     if (script.text !== undefined) input.emit?.({ kind: "text", delta: script.text });
     for (const call of script.calls ?? []) {
       const tool = input.tools.find((t) => t.name === call.tool);

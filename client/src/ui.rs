@@ -346,7 +346,8 @@ pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
     if let Some(label) = &s.model.activity {
         // Where domo's reply will appear, until it does.
         stream = stream.child(
-            row().key("activity").w_full().px(space::S1)
+            row().key("activity").w_full().gap(space::S2).center_y()
+                .child(icon(&DOMO, 28.0).color(p.t.text))
                 .child(text(format!("{label}…")).font(type_::LABEL).color(p.t.text_secondary).truncate().shrink()),
         );
     }
@@ -380,6 +381,12 @@ fn top_line(s: &Ui) -> Option<String> {
     }
 }
 
+/// domo's face: a round head with two eyes cut out, so they show whatever it sits on.
+static DOMO: Icon = Icon {
+    name: "domo-avatar",
+    view: 24.0,
+    body: r#"<path fill-rule="evenodd" fill="currentColor" d="M12 1.5a10.5 10.5 0 1 1 0 21a10.5 10.5 0 1 1 0-21ZM8.6 7.6c-1.2 0-2 1.1-2 2.6s.8 2.6 2 2.6s2-1.1 2-2.6s-.8-2.6-2-2.6ZM15.4 7.6c-1.2 0-2 1.1-2 2.6s.8 2.6 2 2.6s2-1.1 2-2.6s-.8-2.6-2-2.6Z"/>"#,
+};
 static PLUS: Icon = Icon {
     name: "domo-plus",
     view: 16.0,
