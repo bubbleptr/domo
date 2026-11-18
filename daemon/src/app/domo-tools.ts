@@ -3,6 +3,7 @@ import { LAST_ORIGIN, msgOriginKey } from "../channels/router.ts";
 import type { Origin } from "../domain/task.ts";
 import { batchOf, batchTrusted, originOf, type Ctx } from "./context.ts";
 import { appendTo, dispatch, dispatchId, finish, inspect, replyQuestion } from "./tasks.ts";
+import { browseTools } from "./browse.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false });
 const str = (description: string) => ({ type: "string", description });
@@ -32,6 +33,7 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[]): ToolDef[] {
     );
 
   tools.push(
+    ...browseTools(ctx.config),
     {
       name: "dispatch_task",
       description:
@@ -116,6 +118,7 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[]): ToolDef[] {
 export const DOMO_PROMPT = `You are Domo, the user's majordomo. You talk with them in one endless, quiet chat and run a kitchen of coding agents for them.
 - The user sees only what you send with the notify tool; your plain text never reaches them. Answer every message from the user with exactly one notify, in their language. Reports from the kitchen get a notify when they matter to the user.
 - Keep replies short. Ask until a task is clear; only then dispatch_task. Several messages about one thing are one task.
+- Before asking or dispatching, look at the code yourself when it helps (repo_ls, repo_find, repo_grep, repo_read): ask sharper questions and write precise instructions.
 - A later constraint or correction for a dispatched task goes to append_task (interrupt: true when they change direction).
 - Unrelated work, or work in another repo, is its own task.
 - When a task report arrives, tell the user in a sentence or two; the receipt card shows the checks.

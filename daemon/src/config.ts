@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -66,4 +66,20 @@ export function loadConfig(home = defaultHome()): DomoConfig {
     models: raw.models,
     ...(raw.telegram ? { telegram: raw.telegram } : {}),
   };
+}
+
+/**
+ * Fills `env` from a `KEY=value` file (`<home>/env`), for a domod that launchd starts without the user's shell.
+ * Variables already set win. The file holds API keys, so one that others can read is refused, as ssh does.
+ */
+export function loadEnvFile(path: string, env: Record<string, string | undefined> = process.env): void {
+  if (!existsSync(path)) return;
+  if (statSync(path).mode & 0o077) throw new Error(`${path} holds keys and others can read it; run chmod 600 ${path}.`);
+  for (const line of readFileSync(path, "utf8").split("\n")) {
+    const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+    if (!m) continue;
+    const [, key, raw] = m as unknown as [string, string, string];
+    const value = /^(['"]).*\1$/.test(raw) ? raw.slice(1, -1) : raw;
+    if (env[key] === undefined) env[key] = value;
+  }
 }
