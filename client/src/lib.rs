@@ -1,6 +1,7 @@
 //! `domo`, the native window of Domo (spec §5): a thin client of the daemon `domod` over its local socket.
 
 pub mod api;
+pub mod domod;
 pub mod http;
 pub mod link;
 pub mod markdown;
@@ -12,11 +13,7 @@ use std::path::PathBuf;
 
 /// `$DOMO_HOME/domo.sock`, or `~/.domo/domo.sock`.
 pub fn socket_path() -> PathBuf {
-    let home = std::env::var_os("DOMO_HOME").map(PathBuf::from).unwrap_or_else(|| {
-        let user = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        user.join(".domo")
-    });
-    home.join("domo.sock")
+    domod::home().join("domo.sock")
 }
 
 pub const SIZE: (f32, f32) = (460.0, 760.0);

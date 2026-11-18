@@ -1,26 +1,83 @@
 use std::sync::Arc;
 
 use domo::api::SocketApi;
+use domo::domod;
 use domo::link::Link;
-use domo::ui::Ui;
+use domo::ui::{Daemon, Ui};
+use rune::{MenuItem, Tx};
+
+const FRAME: &str = "main";
 
 fn main() {
+    rune_mac::launch();
     let sock = domo::socket_path();
-    let mut app = rune::App::new(domo::spec()).on_focus(|s: &mut Ui, focused, _| {
-        if let Some(link) = &s.link {
-            link.set_focused(focused);
-        }
-    });
+    let home = domod::home();
+    // `--domod-root` and `--bun` (from scripts/build-app.sh): the app starts domod when none answers.
+    let managed = domod::managed(rune::tooling::extra_args());
+    let spec = rune::AppSpec {
+        size: rune_mac::saved_size(FRAME).unwrap_or(domo::SIZE),
+        poll: Some(remember_frame),
+        ..domo::spec()
+    };
+    let mut app = rune::App::new(spec)
+        .on_focus(|s: &mut Ui, focused, _| {
+            if let Some(link) = &s.link {
+                link.set_focused(focused);
+            }
+        })
+        .menu_item(MenuItem::new("Open domod log", open_log).menu("Domod"));
+    if managed.is_some() {
+        app = app.menu_item(MenuItem::new("Restart domod", restart).menu("Domod"));
+    }
     // Headless renders (`--snap`, `--tree`, scripts) draw scenes; only a window talks to domod.
     if !rune::tooling::is_headless() {
         let handle = app.handle();
         app = app.init(move || {
             let errors = handle.clone();
-            let api = SocketApi::new(sock.clone(), move |e| errors.update(move |s: &mut Ui, _| s.error = Some(e)));
+            let report: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |e| errors.update(move |s: &mut Ui, _| s.error = Some(e)));
+            if let Some(m) = managed.clone() {
+                let (sock, home, report) = (sock.clone(), home.clone(), report.clone());
+                // Probing the socket can take a moment; the events thread connects once domod is up.
+                std::thread::spawn(move || {
+                    if let Err(e) = domod::ensure(&m, &sock, &home) {
+                        report(format!("starting domod: {e}"));
+                    }
+                });
+            }
+            let api_report = report.clone();
+            let api = SocketApi::new(sock.clone(), move |e| api_report(e));
             let mut ui = Ui::new(Arc::new(api), sock.display().to_string());
+            ui.daemon = Some(Daemon { managed, sock: sock.clone(), home, report });
             ui.link = Some(Link::spawn(sock, handle));
             ui
         });
     }
     app.run();
+}
+
+/// Has AppKit save the window frame and restore it next launch, once the window exists.
+fn remember_frame(s: &mut Ui, _: f64, _: &mut Tx) -> bool {
+    if !s.frame_remembered {
+        s.frame_remembered = rune_mac::remember_frame(FRAME);
+    }
+    false
+}
+
+fn open_log(s: &mut Ui, _: &mut Tx) {
+    if let Some(d) = &s.daemon
+        && let Err(e) = domod::open_log(&d.home)
+    {
+        s.error = Some(e);
+    }
+}
+
+fn restart(s: &mut Ui, _: &mut Tx) {
+    let Some(Daemon { managed: Some(m), sock, home, report }) = &s.daemon else { return };
+    let (m, sock, home, report) = (m.clone(), sock.clone(), home.clone(), report.clone());
+    s.error = None;
+    std::thread::spawn(move || {
+        if let Err(e) = domod::restart(&m, &sock, &home) {
+            report(e);
+        }
+    });
 }

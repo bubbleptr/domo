@@ -33,15 +33,14 @@ fn every_server_event_from_a_real_domod_decodes_and_requests_round_trip() {
         assert!(n > 0, "the event stream closed");
         for data in split.push(&buf[..n]) {
             let e: ServerEvent = serde_json::from_str(&data).unwrap_or_else(|err| panic!("{err}: {data}"));
-            if let ServerEvent::Feed { item } = &e {
-                if item.kind == FeedKind::Approval && !answered {
+            if let ServerEvent::Feed { item } = &e
+                && item.kind == FeedKind::Approval && !answered {
                     let call_id = item.data["callId"].as_str().unwrap().to_string();
                     let answer = format!(r#"{{"callId":"{call_id}","verdict":"deny","text":"not now"}}"#);
                     let (status, _) = request(&sock, "POST", "/answer", Some(answer.as_bytes())).unwrap();
                     assert_eq!(status, 200);
                     answered = true;
                 }
-            }
             seen.push(e);
         }
         let kinds = |k: FeedKind| seen.iter().any(|e| matches!(e, ServerEvent::Feed { item } if item.kind == k));
