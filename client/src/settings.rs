@@ -265,6 +265,8 @@ pub struct Settings {
     pub errors: HashMap<String, Vec<String>>,
     pub banner: Vec<String>,
     pub notice: Option<String>,
+    /// Why domod is in setup mode, from `/state`; none once it runs its agents.
+    pub setup: Option<String>,
     pub saving: bool,
     /// The secure key fields, by role index. Cleared when their value is sent.
     pub key_values: HashMap<usize, TextEdit>,

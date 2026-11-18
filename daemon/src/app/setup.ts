@@ -10,7 +10,7 @@ export function setupDomod(home: string, reason: string, keysAtStart: ReadonlySe
     throw new Error(`${reason}. Choose the models in Settings; domod restarts with them.`);
   };
   return {
-    state: () => ({ feed: [], tasks: [], typing: "" }),
+    state: () => ({ feed: [], tasks: [], typing: "", setupRequired: reason }),
     subscribe: () => () => {},
     desktop: { attach: () => () => {} },
     send: refuse,

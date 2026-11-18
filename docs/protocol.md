@@ -20,7 +20,7 @@
 
 设置页只改 `~/.domo/config.json` 里的 `repos`、`coders`、`models`，其他字段（`rollover`、`debounceMs`、`telegram`）原样保留。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。改动在 domod 重启后生效，客户端保存后负责重启它。
 
-首次运行时 `config.json` 不存在，或 `models` 缺 domo/coder/verifier 中任何一个，domod 进入设置模式：`/state` 返回空快照、`/events` 只发 keepalive（客户端靠这两个判断 domod 在线），`/settings` 与 `/settings/keys` 照常可用，其余端点返回 409 并提示去设置页。保存后客户端照常重启 domod，它就以完整模式起来。
+首次运行时 `config.json` 不存在，或 `models` 缺 domo/coder/verifier 中任何一个，domod 进入设置模式：`/state` 返回空快照并带上 `setupRequired`（原因），客户端据此直接打开设置页，`/events` 只发 keepalive（客户端靠这两个判断 domod 在线），`/settings` 与 `/settings/keys` 照常可用，其余端点返回 409 并提示去设置页。保存后客户端照常重启 domod，它就以完整模式起来。
 
 ```ts
 type EditableConfig = {
@@ -42,7 +42,7 @@ type SettingsView = {
 ## 数据
 
 ```ts
-type StateSnapshot = { feed: FeedItem[]; tasks: TaskView[]; typing: string };
+type StateSnapshot = { feed: FeedItem[]; tasks: TaskView[]; typing: string; setupRequired?: string };  // setupRequired 只在设置模式出现
 
 type FeedItem = {
   seq: number;              // 单调递增，客户端按它排序、去重

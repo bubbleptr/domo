@@ -483,6 +483,9 @@ fn settings(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut page = col().w_full().max_w(680.0).gap(28.0);
 
     let mut notes: Vec<El> = Vec::new();
+    if let Some(why) = &st.setup {
+        notes.push(text(format!("{why}. Choose the models and save to start domod.")).font(k.ty.small).color(c.text_base).wrap());
+    }
     if let Load::Failed(why) = &st.load {
         notes.push(text(format!("Couldn't refresh from domod: {why}")).font(k.ty.small).color(c.danger.fg).wrap());
     }

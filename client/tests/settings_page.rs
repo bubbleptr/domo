@@ -174,3 +174,38 @@ fn a_long_model_list_is_searched_and_the_full_id_is_chosen() {
     press(&mut rt, Key::Enter);
     assert_eq!(rt.state.settings.draft.as_ref().unwrap().roles[0].model_id, long);
 }
+
+fn setup_snapshot(reason: Option<&str>) -> domo::protocol::StateSnapshot {
+    let mut v = json!({ "feed": [], "tasks": [], "typing": "" });
+    if let Some(r) = reason {
+        v["setupRequired"] = json!(r);
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+#[test]
+fn a_domod_in_setup_mode_opens_settings_and_a_whole_one_returns_to_chat() {
+    let (mut rt, api) = runtime_themed(|s| s.conn = domo::ui::Conn::Up, false);
+    assert_eq!(rt.state.page, Page::Chat);
+
+    rt.update(|s, _| s.load(setup_snapshot(Some("No config at /home/.domo/config.json"))));
+    common::settle(&mut rt);
+    assert_eq!(rt.state.page, Page::Settings, "straight to the page that can fix it");
+    assert_eq!(api.calls.lock().unwrap().last().map(|c| (c.0.clone(), c.1.clone())), Some(("GET".into(), "/settings".into())));
+    api.answer(&mut rt, Ok((200, settings_fixture())));
+    assert!(texts(&rt).iter().any(|t| t.contains("No config at /home/.domo/config.json")), "the banner says why");
+
+    // A reconnect to the same setup-mode domod leaves the user where they are.
+    rt.update(|s, _| s.page = Page::Tasks);
+    rt.update(|s, _| s.load(setup_snapshot(Some("No config at /home/.domo/config.json"))));
+    assert_eq!(rt.state.page, Page::Tasks);
+
+    // domod restarted with models: back to the stream.
+    rt.update(|s, _| s.load(setup_snapshot(None)));
+    common::settle(&mut rt);
+    assert_eq!(rt.state.page, Page::Chat);
+    rt.update(|s, _| s.load(setup_snapshot(None)));
+    rt.update(|s, _| s.page = Page::Settings);
+    rt.update(|s, _| s.load(setup_snapshot(None)));
+    assert_eq!(rt.state.page, Page::Settings, "only the change out of setup moves the page");
+}

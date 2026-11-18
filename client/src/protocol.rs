@@ -166,6 +166,9 @@ pub struct StateSnapshot {
     pub tasks: Vec<TaskView>,
     #[serde(default)]
     pub typing: String,
+    /// Only from a domod in setup mode: why it can't run its agents yet.
+    #[serde(default, rename = "setupRequired")]
+    pub setup_required: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

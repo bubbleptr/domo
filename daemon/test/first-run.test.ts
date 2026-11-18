@@ -45,7 +45,8 @@ for (const [name, config] of [
       // The app's liveness probe and its event link.
       const state = await call("/state");
       expect(state.status).toBe(200);
-      expect((await state.json()) as StateSnapshot).toEqual({ feed: [], tasks: [], typing: "" });
+      // Empty, and says why, so the app opens on Settings instead of a chat that refuses.
+      expect((await state.json()) as StateSnapshot).toEqual({ feed: [], tasks: [], typing: "", setupRequired: expect.stringContaining("config") });
       const events = await call("/events");
       expect(events.status).toBe(200);
       await events.body!.cancel();
@@ -86,6 +87,7 @@ test("once Settings saves the models, the restarted domod comes up whole", async
 
   const second = await start(home);
   try {
+    expect(((await (await second.call("/state")).json()) as StateSnapshot).setupRequired).toBeUndefined();
     const send = await second.call("/send", { method: "POST", body: JSON.stringify({ text: "hi" }), headers: { "content-type": "application/json" } });
     expect(send.status).toBe(202);
   } finally {

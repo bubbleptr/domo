@@ -100,7 +100,7 @@ mod tests {
         assert_eq!(seqs(&m), [1, 2, 3]);
 
         // A reconnect re-fetches the snapshot, which overlaps what the stream already delivered.
-        m.load(StateSnapshot { feed: vec![item(2, "user"), item(4, "notice")], tasks: vec![], typing: String::new() });
+        m.load(StateSnapshot { feed: vec![item(2, "user"), item(4, "notice")], tasks: vec![], typing: String::new(), setup_required: None });
         assert_eq!(seqs(&m), [1, 2, 3, 4]);
     }
 
@@ -110,7 +110,7 @@ mod tests {
         m.apply(ServerEvent::Feed { item: item(5, "approval") });
         m.apply(ServerEvent::Resolved { seq: 5 });
         assert!(m.feed[0].resolved);
-        m.load(StateSnapshot { feed: vec![item(5, "approval")], tasks: vec![], typing: String::new() });
+        m.load(StateSnapshot { feed: vec![item(5, "approval")], tasks: vec![], typing: String::new(), setup_required: None });
         assert!(m.feed[0].resolved);
         // Resolving an item the window never saw changes nothing.
         m.apply(ServerEvent::Resolved { seq: 99 });

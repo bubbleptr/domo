@@ -35,6 +35,10 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             }),
             ("settings", settings_scene),
             ("settings-errors", settings_errors),
+            ("setup", |s| {
+                settings_scene(s);
+                s.settings.setup = Some("No config at /Users/me/.domo/config.json".into());
+            }),
             ("settings-select", |s| {
                 settings_scene(s);
                 s.model_pickers[1].step(rune_kit::ComboboxEvent::Toggle { current: None });
