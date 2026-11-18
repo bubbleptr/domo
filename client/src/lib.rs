@@ -37,7 +37,7 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             ("settings-errors", settings_errors),
             ("settings-select", |s| {
                 settings_scene(s);
-                s.open_select = Some("model-1".into());
+                s.model_pickers[1].step(rune_kit::ComboboxEvent::Toggle { current: None });
             }),
         ],
         setup: Some(|s, waker| s.images.set_waker(waker)),

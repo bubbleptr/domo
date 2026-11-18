@@ -56,6 +56,8 @@ pub struct Ui {
     pub sidebar: rune_kit::shell::PaneState,
     /// The key of the one open select (Settings), if any.
     pub open_select: Option<String>,
+    /// Each role's searchable model list (Settings).
+    pub model_pickers: [rune_kit::ComboboxState; 4],
     pub settings: crate::settings::Settings,
 }
 
@@ -86,6 +88,7 @@ impl Ui {
             page: Page::Chat,
             sidebar: rune_kit::shell::PaneState::new(200.0).range(160.0, 320.0),
             open_select: None,
+            model_pickers: Default::default(),
             settings: Default::default(),
         }
     }
