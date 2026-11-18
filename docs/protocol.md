@@ -11,14 +11,18 @@
 | `POST /tasks/:id/act` | `{ action: "merge" \| "discard" \| "rework", note? }` | `200` 和结果；做不了（没有通过的回执、主仓有未提交改动、分支已经动过）是 `409 { error }` |
 
 | `GET /settings` | | `SettingsView` |
-| `PUT /settings` | `EditableConfig` | `200 { ok: true, restartRequired: true }`；校验不过是 `400 { errors: { path, message }[] }`，文件不动 |
-| `PUT /settings/keys` | `{ name, value }` | `200 { ok: true, restartRequired: true }`；`value` 为空串时删除这个 key |
+| `PUT /settings` | `EditableConfig` | `200 { ok: true, restartRequired: boolean }`；校验不过是 `400 { errors: { path, message }[] }`，文件不动 |
+| `PUT /settings/keys` | `{ name, value }` | `200 { ok: true, restartRequired: boolean }`；`value` 为空串时删除这个 key |
 
 错误统一是 `{ error: string }`：`400` 请求不对，`404` 没有这个端点，`409` 状态不允许。
 
 ## 设置
 
-设置页只改 `~/.domo/config.json` 里的 `repos`、`coders`、`models`，其他字段（`rollover`、`debounceMs`、`telegram`）原样保留。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。改动在 domod 重启后生效，客户端保存后负责重启它。
+设置页只改 `~/.domo/config.json` 里的 `repos`、`coders`、`models`，其他字段（`rollover`、`debounceMs`、`telegram`）原样保留。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 domod 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
+
+- 立即生效（`restartRequired: false`）：仓库的增删和检查、模型、这些模型用到的 key。
+- 要重启（`restartRequired: true`，内存里一项都不改，文件已写好）：`coders`、加上或去掉 classifier、Telegram 的 token、手改过的 `rollover` / `debounceMs` / `telegram`，以及没写 `apiKeyEnv` 的角色所用的 key。客户端在没有任务运行时自己重启 domod，有任务时提示用户。
+- 拒绝（`400`，`path` 是 `repos.<name>`）：删掉还有未完成任务的仓库，或改它的 `path` / `base`。
 
 首次运行时 `config.json` 不存在，或 `models` 缺 domo/coder/verifier 中任何一个，domod 进入设置模式：`/state` 返回空快照并带上 `setupRequired`（原因），客户端据此直接打开设置页，`/events` 只发 keepalive（客户端靠这两个判断 domod 在线），`/settings` 与 `/settings/keys` 照常可用，其余端点返回 409 并提示去设置页。保存后客户端照常重启 domod，它就以完整模式起来。
 

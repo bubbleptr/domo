@@ -5,6 +5,7 @@ import { piClassifier, piRuntime } from "@aoa-dev/sdk/pi";
 import { sqliteStore } from "@aoa-dev/store-sqlite";
 import { defaultHome, loadConfig, loadEnvFile, needsSetup, type DomoConfig, type ModelConfig } from "./config.ts";
 import { createDomod } from "./app/domod.ts";
+import type { Models } from "./app/live-config.ts";
 import { DOMO_PROMPT } from "./app/domo-tools.ts";
 import { setupDomod } from "./app/setup.ts";
 import { CODER_PROMPT, VERIFIER_PROMPT } from "./app/kitchen.ts";
@@ -61,6 +62,8 @@ function run(home: string, d: Served, stop: () => Promise<void>) {
 
 async function main() {
   const home = defaultHome();
+  // What the shell gave, before the env file fills in; keys are read again from both when Settings changes them.
+  const shellEnv = { ...process.env };
   loadEnvFile(join(home, "env"));
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const setup = needsSetup(home);
@@ -72,6 +75,7 @@ async function main() {
   const config = loadConfig(home);
   const named = [config.models.domo, config.models.coder, config.models.verifier, config.models.classifier].map((m) => m?.apiKeyEnv);
   const keysAtStart = new Set([...named, config.telegram?.tokenEnv].filter((n): n is string => !!n && process.env[n] !== undefined));
+  // Out of the environment before any agent starts; the models read them through keyNow, now and on every rebuild.
   const keys = takeKeys({
     domo: config.models.domo.apiKeyEnv,
     coder: config.models.coder.apiKeyEnv,
@@ -79,7 +83,26 @@ async function main() {
     telegram: config.telegram?.tokenEnv,
     classifier: config.models.classifier?.apiKeyEnv,
   });
-  const c = config.models.classifier;
+  /** A key as a restart would read it: the shell's first, then the env file's. Never put back into process.env. */
+  const keyNow = (name: string | undefined) => {
+    if (!name) return undefined;
+    const file: Record<string, string | undefined> = {};
+    loadEnvFile(join(home, "env"), file);
+    return shellEnv[name] ?? file[name];
+  };
+  const models = (c: DomoConfig, key: (m: ModelConfig | undefined) => string | undefined): Models => {
+    const k = c.models.classifier;
+    return {
+      ...(k ? { classify: piClassifier({ provider: k.provider, modelId: k.modelId, ...(key(k) ? { apiKey: key(k)! } : {}) }) } : {}),
+      runtimes: {
+        domo: runtimeFor(c, "domo", c.models.domo, DOMO_PROMPT, key(c.models.domo)),
+        coder: (i) => runtimeFor(c, `coder-${i}`, c.models.coder, CODER_PROMPT, key(c.models.coder)),
+        verifier: runtimeFor(c, "verifier", c.models.verifier, VERIFIER_PROMPT, key(c.models.verifier)),
+      },
+    };
+  };
+  const keyOf = (m: ModelConfig | undefined) => keyNow(m?.apiKeyEnv);
+  const atStart = models(config, keyOf);
   const telegram = config.telegram && keys.telegram ? new TelegramAdapter(keys.telegram, config.telegram.chatId) : null;
   const store = sqliteStore(join(config.home, "domo.db"));
   const d = createDomod({
@@ -87,12 +110,9 @@ async function main() {
     config,
     adapters: telegram ? [telegram] : [],
     keysAtStart,
-    ...(c ? { classify: piClassifier({ provider: c.provider, modelId: c.modelId, ...(keys.classifier ? { apiKey: keys.classifier } : {}) }) } : {}),
-    runtimes: {
-      domo: runtimeFor(config, "domo", config.models.domo, DOMO_PROMPT, keys.domo),
-      coder: (i) => runtimeFor(config, `coder-${i}`, config.models.coder, CODER_PROMPT, keys.coder),
-      verifier: runtimeFor(config, "verifier", config.models.verifier, VERIFIER_PROMPT, keys.verifier),
-    },
+    ...(atStart.classify ? { classify: atStart.classify } : {}),
+    runtimes: atStart.runtimes,
+    rebuild: (c) => models(c, keyOf),
   });
   d.start();
   run(config.home, d, async () => {

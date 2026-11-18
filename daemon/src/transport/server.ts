@@ -63,17 +63,18 @@ export function serve(d: Served, o: ServeOptions) {
       if (req.method === "GET" && url.pathname === "/settings") return json(d.settings.view());
       if (req.method === "PUT" && url.pathname === "/settings") {
         const b = await body<EditableConfig>(req, (b) => (typeof b.repos === "object" && typeof b.models === "object" ? null : "repos and models are required"));
-        const errors = d.settings.save(b);
-        return errors.length ? json({ errors }, 400) : json({ ok: true, restartRequired: true });
+        const r = d.settings.save(b);
+        return r.errors.length ? json({ errors: r.errors }, 400) : json({ ok: true, restartRequired: r.restartRequired });
       }
       if (req.method === "PUT" && url.pathname === "/settings/keys") {
         const b = await body<{ name: string; value: string }>(req, (b) => (typeof b.name === "string" && typeof b.value === "string" ? null : "name and value are required"));
+        let r: { restartRequired: boolean };
         try {
-          d.settings.setKey(b.name, b.value);
+          r = d.settings.setKey(b.name, b.value);
         } catch (err) {
           throw new HttpError(400, errorText(err));
         }
-        return json({ ok: true, restartRequired: true });
+        return json({ ok: true, restartRequired: r.restartRequired });
       }
       const act = /^\/tasks\/(task:[0-9a-f]{8})\/act$/.exec(url.pathname);
       if (req.method === "POST" && act) {

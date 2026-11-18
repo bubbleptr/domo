@@ -6,6 +6,7 @@ import { settings } from "./settings.ts";
  * fill them in. Everything that needs an agent refuses; the app restarts domod after saving, and it comes up whole.
  */
 export function setupDomod(home: string, reason: string, keysAtStart: ReadonlySet<string> = new Set()): Served {
+  const files = settings(home, keysAtStart);
   const refuse = (): never => {
     throw new Error(`${reason}. Choose the models in Settings; domod restarts with them.`);
   };
@@ -16,6 +17,10 @@ export function setupDomod(home: string, reason: string, keysAtStart: ReadonlySe
     send: refuse,
     answer: async () => refuse(),
     act: async () => refuse(),
-    settings: settings(home, keysAtStart),
+    settings: {
+      view: files.view,
+      save: (c) => ({ errors: files.save(c), restartRequired: true }),
+      setKey: (name, value) => (files.setKey(name, value), { restartRequired: true }),
+    },
   };
 }

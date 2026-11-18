@@ -59,6 +59,7 @@ fn save_sends_the_whole_draft_and_shows_refusals_under_their_fields() {
 #[test]
 fn a_saved_draft_becomes_the_baseline_and_says_how_to_apply_it() {
     let (mut rt, api) = opened();
+    rt.update(|s, _| s.apply(domo::protocol::ServerEvent::Tasks { tasks: vec![] }));
     rt.update(|s, _| s.settings.draft.as_mut().unwrap().coders = 3);
     common::settle(&mut rt);
     click(&mut rt, "settings-save");
@@ -70,6 +71,7 @@ fn a_saved_draft_becomes_the_baseline_and_says_how_to_apply_it() {
 #[test]
 fn a_key_leaves_only_in_its_own_request_and_the_field_is_cleared() {
     let (mut rt, api) = opened();
+    rt.update(|s, _| s.apply(domo::protocol::ServerEvent::Tasks { tasks: vec![] }));
     let secret = "sk-ant-test-0123456789";
     let field = rt.elements().into_iter().find(|e| e.path.contains("key-value:0") && e.role == "textbox").expect("the key field");
     click(&mut rt, &field.path);
@@ -208,4 +210,33 @@ fn a_domod_in_setup_mode_opens_settings_and_a_whole_one_returns_to_chat() {
     rt.update(|s, _| s.page = Page::Settings);
     rt.update(|s, _| s.load(setup_snapshot(None)));
     assert_eq!(rt.state.page, Page::Settings, "only the change out of setup moves the page");
+}
+
+#[test]
+fn a_change_domod_applied_at_once_says_saved_and_asks_for_no_restart() {
+    let (mut rt, api) = opened();
+    rt.update(|s, _| s.settings.draft.as_mut().unwrap().coders = 3);
+    common::settle(&mut rt);
+    click(&mut rt, "settings-save");
+    api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": false }))));
+    assert!(texts(&rt).iter().any(|t| t == "Saved."));
+    assert!(rt.find("restart-now").is_none());
+
+    let field = rt.elements().into_iter().find(|e| e.path.contains("key-value:0") && e.role == "textbox").unwrap();
+    click(&mut rt, &field.path);
+    press(&mut rt, Key::Text("sk-1".into()));
+    click(&mut rt, "save-key:0");
+    api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": false }))));
+    assert!(texts(&rt).iter().any(|t| t == "ANTHROPIC_API_KEY saved."));
+}
+
+#[test]
+fn a_restart_while_tasks_run_waits_for_the_user() {
+    let (mut rt, api) = opened();
+    assert!(rt.state.model.status_line().is_some(), "the fixture has work in flight");
+    rt.update(|s, _| s.settings.draft.as_mut().unwrap().coders = 3);
+    common::settle(&mut rt);
+    click(&mut rt, "settings-save");
+    api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
+    assert!(texts(&rt).iter().any(|t| t == "Saved. Restart domod to apply; the running tasks stop with it."));
 }
