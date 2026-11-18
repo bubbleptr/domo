@@ -1,0 +1,111 @@
+import { chmodSync, existsSync, rmSync } from "node:fs";
+import type { Domod } from "../app/domod.ts";
+import { errorText } from "../app/context.ts";
+import type { ActBody, AnswerBody, SendBody, ServerEvent } from "../protocol.ts";
+
+export type ServeOptions = { unix: string } | { port: number; hostname?: string; token: string };
+
+const json = (body: unknown, status = 200) => Response.json(body, { status });
+const bad = (message: string, status = 400) => json({ error: message }, status);
+
+async function body<T>(req: Request, check: (b: Record<string, unknown>) => string | null): Promise<T> {
+  let b: unknown;
+  try {
+    b = await req.json();
+  } catch {
+    throw new HttpError(400, "body must be JSON");
+  }
+  if (typeof b !== "object" || b === null) throw new HttpError(400, "body must be an object");
+  const problem = check(b as Record<string, unknown>);
+  if (problem) throw new HttpError(400, problem);
+  return b as T;
+}
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+// Under the default idle timeout of a connection (10 s), so an idle stream stays open.
+const KEEPALIVE_MS = 8_000;
+
+/**
+ * The five endpoints of spec §5.1, on a Unix socket only the user can open (or loopback TCP with a bearer token).
+ * Closing every client leaves the kitchen running.
+ */
+export function serve(d: Domod, o: ServeOptions) {
+  const handle = async (req: Request): Promise<Response> => {
+    const url = new URL(req.url);
+    if ("token" in o && req.headers.get("authorization") !== `Bearer ${o.token}`) return bad("unauthorized", 401);
+    try {
+      if (req.method === "GET" && url.pathname === "/state") return json(d.state());
+      if (req.method === "GET" && url.pathname === "/events") return events(d, url.searchParams.get("focused") === "1", req.signal);
+      if (req.method === "POST" && url.pathname === "/send") {
+        const b = await body<SendBody>(req, (b) => (typeof b.text === "string" && b.text.trim() !== "" ? null : "text is required"));
+        d.send(b.text, { channel: "desktop" });
+        return json({ ok: true }, 202);
+      }
+      if (req.method === "POST" && url.pathname === "/answer") {
+        const b = await body<AnswerBody>(req, (b) =>
+          typeof b.callId !== "string" ? "callId is required" : b.verdict !== "approve" && b.verdict !== "deny" ? "verdict is approve or deny" : null,
+        );
+        const r = await d.answer(b);
+        return r.status === "dropped" ? bad("already answered", 409) : json({ ok: true });
+      }
+      const act = /^\/tasks\/(task:[0-9a-f]{8})\/act$/.exec(url.pathname);
+      if (req.method === "POST" && act) {
+        const b = await body<ActBody>(req, (b) => (["merge", "discard", "rework"].includes(b.action as string) ? null : "action is merge, discard or rework"));
+        return json(await d.act(act[1]!, b));
+      }
+      return bad("not found", 404);
+    } catch (err) {
+      if (err instanceof HttpError) return bad(err.message, err.status);
+      return bad(errorText(err), 409);
+    }
+  };
+
+  if ("unix" in o) {
+    // sun_path holds 104 bytes on macOS, 108 on Linux; a longer path binds somewhere no client can reach.
+    if (Buffer.byteLength(o.unix) > 103) throw new Error(`Socket path too long for a Unix socket (${Buffer.byteLength(o.unix)} bytes): ${o.unix}; use a shorter DOMO_HOME or DOMO_PORT.`);
+    if (existsSync(o.unix)) rmSync(o.unix);
+    const server = Bun.serve({ unix: o.unix, fetch: handle });
+    chmodSync(o.unix, 0o600);
+    return server;
+  }
+  return Bun.serve({ port: o.port, hostname: o.hostname ?? "127.0.0.1", fetch: handle, idleTimeout: 0 });
+}
+
+function events(d: Domod, focused: boolean, signal: AbortSignal): Response {
+  const encoder = new TextEncoder();
+  let stop = () => {};
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const send = (e: ServerEvent) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(e)}\n\n`));
+      const unsubscribe = d.subscribe(send);
+      const detach = d.desktop.attach(focused);
+      const keepalive = setInterval(() => controller.enqueue(encoder.encode(": keepalive\n\n")), KEEPALIVE_MS);
+      stop = () => {
+        unsubscribe();
+        detach();
+        clearInterval(keepalive);
+      };
+      signal.addEventListener("abort", () => {
+        stop();
+        try {
+          controller.close();
+        } catch {
+          // Already closed.
+        }
+      });
+      controller.enqueue(encoder.encode(": connected\n\n"));
+    },
+    cancel() {
+      stop();
+    },
+  });
+  return new Response(stream, { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
+}

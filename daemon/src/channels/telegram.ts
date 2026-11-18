@@ -36,6 +36,20 @@ export function keyboardFor(item: FeedItem): Button[][] {
   return [];
 }
 
+export type ButtonAction =
+  | { kind: "answer"; callId: string; verdict: "approve" | "deny" }
+  | { kind: "act"; taskId: string; action: "merge" | "discard" };
+
+/** Reads a button's `callback_data` back; null for anything this adapter did not make. */
+export function parseButton(data: string): ButtonAction | null {
+  const m = /^([at]):(.+):([a-z]+)$/.exec(data);
+  if (!m) return null;
+  const [, kind, id, verb] = m as unknown as [string, string, string, string];
+  if (kind === "a" && (verb === "approve" || verb === "deny")) return { kind: "answer", callId: id, verdict: verb };
+  if (kind === "t" && (verb === "merge" || verb === "discard")) return { kind: "act", taskId: id, action: verb };
+  return null;
+}
+
 export type TelegramInbound = {
   /** A message from the allowed chat. */
   text(text: string, origin: Origin): void;
