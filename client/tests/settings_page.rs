@@ -258,3 +258,18 @@ fn a_restart_still_owed_stays_offered_after_a_change_that_applied_at_once() {
     assert!(rt.state.settings.restart_pending, "the coder count still waits for domod to restart");
     assert!(texts(&rt).iter().any(|t| t.starts_with("ANTHROPIC_API_KEY saved. Restart domod to apply")));
 }
+
+#[test]
+fn the_summon_shortcut_takes_typing_from_a_settings_field_to_the_composer() {
+    let (mut rt, _) = opened();
+    let field = rt.elements().into_iter().find(|e| e.path.contains("key-value:0") && e.role == "textbox").unwrap();
+    click(&mut rt, &field.path);
+    rt.update(|s, _| {
+        s.summon_pressed();
+    });
+    common::settle(&mut rt);
+    press(&mut rt, Key::Text("hi".into()));
+    assert_eq!(rt.state.page, Page::Chat);
+    assert_eq!(rt.state.composer.text, "hi");
+    assert!(rt.state.settings.key_values.get(&0).is_none_or(|e| e.text.is_empty()), "the key field got none of it");
+}

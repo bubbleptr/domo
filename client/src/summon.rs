@@ -33,7 +33,11 @@ pub enum Press {
 
 impl Ui {
     /// The shortcut was pressed: a focused window hides, any other comes forward on Chat with the composer focused.
-    pub fn summon_pressed(&mut self) -> Press {
+    /// None while the recorder captures a chord, which may be this one (the desktop takes it first).
+    pub fn summon_pressed(&mut self) -> Option<Press> {
+        if self.summon.recorder.is_recording() {
+            return None;
+        }
         let press = if self.summon.focused {
             // A hidden window's blur may come late or not at all; the next press must still show it.
             self.summon.focused = false;
@@ -49,7 +53,7 @@ impl Ui {
                 Press::Hide => handle.hide(),
             }
         }
-        press
+        Some(press)
     }
 
     /// Takes the running app's handle and registers the shortcut as set. A refusal shows on the Settings page.
@@ -129,15 +133,25 @@ mod tests {
     fn pressing_from_another_app_lands_on_the_composer_and_pressing_again_hides() {
         let mut s = ui();
         s.page = Page::Settings;
-        assert_eq!(s.summon_pressed(), Press::Show);
+        assert_eq!(s.summon_pressed(), Some(Press::Show));
         assert_eq!(s.page, Page::Chat, "the composer is on Chat");
         assert!(s.composer.focused);
 
         // The window came forward and took focus; the next press puts it away.
         s.summon.focused = true;
-        assert_eq!(s.summon_pressed(), Press::Hide);
+        assert_eq!(s.summon_pressed(), Some(Press::Hide));
         // No blur arrived for the hidden window: the press after still brings it back.
-        assert_eq!(s.summon_pressed(), Press::Show);
+        assert_eq!(s.summon_pressed(), Some(Press::Show));
+    }
+
+    #[test]
+    fn pressing_the_chord_while_recording_a_new_one_leaves_the_window_be() {
+        let mut s = ui();
+        s.page = Page::Settings;
+        s.summon.focused = true;
+        s.summon.recorder.begin();
+        assert_eq!(s.summon_pressed(), None, "the desktop takes the chord before the recorder can");
+        assert_eq!(s.page, Page::Settings);
     }
 
     #[test]
