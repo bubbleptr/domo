@@ -1,5 +1,6 @@
-//! Starting and restarting domod from the app bundle. Only an app launched with `--domod-root` and `--bun`
-//! manages domod; a plain `cargo run` only connects. domod runs in its own process group, so closing the app
+//! Starting and restarting domod from the app bundle. Only an app that knows where domod lives manages it:
+//! `--domod-root` and `--bun`, or `DOMO_ROOT` and `DOMO_BUN` baked in at build time (`scripts/build-app.sh`), so a
+//! launch from Finder or the Dock, which passes no arguments, manages it too. A plain `cargo run` only connects. domod runs in its own process group, so closing the app
 //! leaves it (and the kitchen) running.
 
 use std::ffi::OsString;
@@ -17,10 +18,20 @@ pub struct Managed {
     pub bun: PathBuf,
 }
 
-/// `--domod-root <repo root> --bun <path>` from the app's own arguments; both, or the app doesn't manage domod.
-pub fn managed(args: &[String]) -> Option<Managed> {
+/// `DOMO_ROOT` and `DOMO_BUN` as they were when this binary was built, when both were set and non-empty.
+pub const BAKED: Option<(&str, &str)> = match (option_env!("DOMO_ROOT"), option_env!("DOMO_BUN")) {
+    (Some(root), Some(bun)) if !root.is_empty() && !bun.is_empty() => Some((root, bun)),
+    _ => None,
+};
+
+/// Where domod lives: `--domod-root <repo root> --bun <path>` when both are given (they win, for testing),
+/// else the `baked` build-time values ([`BAKED`]), else nothing and the app doesn't manage domod.
+pub fn managed(args: &[String], baked: Option<(&str, &str)>) -> Option<Managed> {
     let value = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).filter(|v| !v.starts_with("--"));
-    Some(Managed { root: value("--domod-root")?.into(), bun: value("--bun")?.into() })
+    match (value("--domod-root"), value("--bun")) {
+        (Some(root), Some(bun)) => Some(Managed { root: root.into(), bun: bun.into() }),
+        _ => baked.map(|(root, bun)| Managed { root: root.into(), bun: bun.into() }),
+    }
 }
 
 /// `$DOMO_HOME`, or `~/.domo`.
@@ -143,15 +154,20 @@ mod tests {
     }
 
     #[test]
-    fn only_both_flags_make_the_app_manage_domod() {
-        assert_eq!(
-            managed(&args(&["--domod-root", "/src/domo", "--bun", "/opt/homebrew/bin/bun"])),
-            Some(Managed { root: "/src/domo".into(), bun: "/opt/homebrew/bin/bun".into() })
-        );
-        assert_eq!(managed(&args(&[])), None, "cargo run only connects");
-        assert_eq!(managed(&args(&["--domod-root", "/src/domo"])), None);
-        assert_eq!(managed(&args(&["--bun", "/bin/bun", "--domod-root"])), None, "a flag without its value");
-        assert_eq!(managed(&args(&["--domod-root", "--bun", "/bin/bun"])), None, "a flag swallowed as a value");
+    fn arguments_win_over_baked_values_which_win_over_nothing() {
+        let given = args(&["--domod-root", "/src/domo", "--bun", "/opt/homebrew/bin/bun"]);
+        let baked = Some(("/baked/domo", "/baked/bun"));
+        let from_args = Some(Managed { root: "/src/domo".into(), bun: "/opt/homebrew/bin/bun".into() });
+        let from_build = Some(Managed { root: "/baked/domo".into(), bun: "/baked/bun".into() });
+
+        assert_eq!(managed(&given, None), from_args);
+        assert_eq!(managed(&given, baked), from_args, "arguments win, for testing");
+        assert_eq!(managed(&args(&[]), baked), from_build, "a Finder launch has no arguments");
+        assert_eq!(managed(&args(&["--domod-root", "/src/domo"]), baked), from_build, "half the arguments don't count");
+        assert_eq!(managed(&args(&[]), None), None, "cargo run only connects");
+        assert_eq!(managed(&args(&["--domod-root", "/src/domo"]), None), None);
+        assert_eq!(managed(&args(&["--bun", "/bin/bun", "--domod-root"]), None), None, "a flag without its value");
+        assert_eq!(managed(&args(&["--domod-root", "--bun", "/bin/bun"]), None), None, "a flag swallowed as a value");
     }
 
     #[test]

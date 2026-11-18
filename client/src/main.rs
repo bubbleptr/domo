@@ -12,8 +12,8 @@ fn main() {
     rune_mac::launch();
     let sock = domo::socket_path();
     let home = domod::home();
-    // `--domod-root` and `--bun` (from scripts/build-app.sh): the app starts domod when none answers.
-    let managed = domod::managed(rune::tooling::extra_args());
+    // From `--domod-root`/`--bun` or the build (scripts/build-app.sh): the app starts domod when none answers.
+    let managed = domod::managed(rune::tooling::extra_args(), domod::BAKED);
     let spec = rune::AppSpec {
         size: rune_mac::saved_size(FRAME).unwrap_or(domo::SIZE),
         poll: Some(remember_frame),
