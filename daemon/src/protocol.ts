@@ -61,6 +61,9 @@ export type StateSnapshot = {
   setupRequired?: string;
 };
 
+/** `GET /feed`: a page of older history. */
+export type FeedPage = { feed: FeedItem[]; more: boolean };
+
 export type ServerEvent =
   | { type: "feed"; item: FeedItem }
   | { type: "resolved"; seq: number }

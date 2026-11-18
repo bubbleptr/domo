@@ -12,6 +12,7 @@ export function setupDomod(home: string, reason: string, keysAtStart: ReadonlySe
   };
   return {
     state: () => ({ feed: [], tasks: [], typing: "", setupRequired: reason }),
+    history: () => ({ feed: [], more: false }),
     subscribe: () => () => {},
     desktop: { attach: () => () => {} },
     send: refuse,

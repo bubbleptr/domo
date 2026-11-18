@@ -5,16 +5,21 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use rune::tok::{self, Theme, radius, space, type_};
-use rune::{Color, Cursor, El, ScrollSpec, Span, SurfaceFit, TextEdit, col, edit_access, el, oklch, rich, row, text, text_input};
+use rune::{Color, Cursor, El, ScrollSpec, SurfaceFit, TextEdit, Tx, col, edit_access, el, oklch, row, text, text_input};
+use rune_kit::{Markdown, MarkdownStyle};
 
 use crate::api::Api;
 use crate::images::{self, Images};
 use crate::link::Link;
-use crate::markdown::{self, Style};
-use crate::model::Model;
-use crate::protocol::{Action, ApprovalCard, ApprovalKind, Artifact, FeedItem, FeedKind, ReceiptCard, Request, ServerEvent, StateSnapshot, Verdict};
+use crate::markdown::{LinkTarget, link_target};
+use crate::model::{Model, Older};
+use crate::protocol::{Action, ApprovalCard, ApprovalKind, Artifact, FeedItem, FeedKind, FeedPage, ReceiptCard, Request, ServerEvent, StateSnapshot, Verdict};
 
 pub const FIXTURE: &str = include_str!("../fixtures/state.json");
+
+/// How many older items one `GET /feed` asks for, and how far from the oldest item shown it is asked.
+const OLDER_PAGE: usize = 50;
+const OLDER_AHEAD: usize = 4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
@@ -158,12 +163,51 @@ impl Ui {
     }
 
     fn send_composer(&mut self) {
-        let text = self.composer.text.trim().to_owned();
-        if text.is_empty() {
+        // Only the ends: a pasted traceback keeps its inner lines and indentation.
+        let text = self.composer.text.trim_end().trim_start_matches(['\n', '\r']).to_owned();
+        if text.trim().is_empty() {
             return;
         }
         self.post(Request::Send { text });
         self.composer.clear();
+    }
+
+    /// A link pressed in a message: a web page opens in the browser, a local file is shown in Finder.
+    fn follow_link(&mut self, url: &str, tx: &mut Tx) {
+        match link_target(url, std::env::var("HOME").ok().as_deref()) {
+            LinkTarget::Web(url) => {
+                if let Err(e) = tx.open_url(&url) {
+                    self.error = Some(e.to_string());
+                }
+            }
+            LinkTarget::File(path) => self.api.reveal_path(&path.display().to_string()),
+            LinkTarget::Inert => {}
+        }
+    }
+
+    /// Fetches the page of history before the oldest item shown, unless one is on its way or there is none.
+    fn load_older(&mut self) {
+        let Some(before) = self.model.older_wanted() else { return };
+        self.model.older = Older::Loading;
+        let reply = move |s: &mut Ui, answer: crate::api::Answer, tx: &mut Tx| {
+            let page = answer.and_then(|(status, body)| match status {
+                200 => serde_json::from_value::<FeedPage>(body).map_err(|e| e.to_string()),
+                _ => Err(body["error"].as_str().map_or_else(|| format!("HTTP {status}"), str::to_owned)),
+            });
+            match page {
+                Ok(page) => {
+                    // At the very top the viewport's scroll anchor lets new rows above show; hold the old first one.
+                    tx.keep_on_screen(format!("item:{before}"));
+                    s.model.older_page(page);
+                    s.images.sync(&s.model);
+                }
+                Err(e) => {
+                    s.model.older = Older::Idle;
+                    s.error = Some(format!("Couldn't load older messages: {e}"));
+                }
+            }
+        };
+        self.api.call("GET", &format!("/feed?before={before}&limit={OLDER_PAGE}"), None, Box::new(reply));
     }
 
     fn answer(&mut self, call_id: &str, verdict: Verdict) {
@@ -194,6 +238,7 @@ impl Ui {
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
     pub(crate) t: Theme,
+    dark: bool,
     pub(crate) accent: Color,
     on_accent: Color,
     pub(crate) pass: Color,
@@ -207,6 +252,7 @@ pub(crate) fn palette(dark: bool) -> Palette {
     let t = tok::theme(dark);
     Palette {
         t,
+        dark,
         accent: tok::accent(0, dark),
         on_accent: oklch(0.99, 0.0, 0.0),
         pass: if dark { oklch(0.74, 0.16, 150.0) } else { oklch(0.55, 0.15, 150.0) },
@@ -219,11 +265,17 @@ pub(crate) fn palette(dark: bool) -> Palette {
 /// The chat page: status line, the stream of bubbles and cards, the composer.
 pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
     let mut stream = col().key("stream").w_full().px(space::S3).py(space::S3).gap(space::S3);
-    for item in &s.model.feed {
-        stream = stream.child(feed_item(s, item, p, scale));
+    // Reaching the item a few from the oldest fetches the page before it, so it is usually there before the top is.
+    let trigger = OLDER_AHEAD.min(s.model.feed.len().saturating_sub(1));
+    for (i, item) in s.model.feed.iter().enumerate() {
+        let mut item = feed_item(s, item, p, scale);
+        if i == trigger {
+            item = item.on_visible(|s: &mut Ui, shown, _| if shown { s.load_older() });
+        }
+        stream = stream.child(item);
     }
     if !s.model.typing.is_empty() {
-        stream = stream.child(bubble_row(false, markdown_text(&s.model.typing, p.t.text_secondary, p), p).key("typing").opacity(0.6));
+        stream = stream.child(bubble_row(false, markdown_text(&s.model.typing, "typing", p.t.text_secondary, p), p).key("typing").opacity(0.6));
     }
     if let Some(label) = &s.model.activity {
         // Where domo's reply will appear, until it does.
@@ -241,7 +293,7 @@ pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
         );
     }
     root = root.child(
-        col().key("viewport").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).child(stream),
+        col().key("viewport").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream),
     );
     if let Some(err) = &s.error {
         root = root.child(row().key("error").w_full().px(space::S3).py(space::S1).child(text(err.clone()).font(type_::LABEL).color(p.fail).wrap()));
@@ -256,17 +308,17 @@ fn top_line(s: &Ui) -> Option<String> {
     }
 }
 
+/// The composer: Enter sends, Shift+Enter starts a new line; it grows with its lines up to eight, then scrolls.
 fn composer(s: &Ui, p: Palette) -> El {
-    let field = el().key("composer-box").grow(1.0).h(34.0).px(space::S3).center_y().radius(radius::MD).fill(p.t.card).border(1.0, p.t.card_border)
-        .child(
-            text_input(&s.composer, type_::BODY).key("composer").label("Message domo").single_line().w_full().color(p.t.text)
-                .placeholder("Message domo", p.t.text_secondary)
-                .on_edit(|s: &mut Ui| &mut s.composer)
-                .on_submit(|s: &mut Ui, _| s.send_composer()),
-        );
-    row().key("composer-row").w_full().px(space::S3).py(space::S3).gap(space::S2).center_y().border_sides([1.0, 0.0, 0.0, 0.0], p.t.separator)
+    let input = text_input(&s.composer, type_::BODY).key("composer").label("Message domo").w_full().color(p.t.text)
+        .placeholder("Message domo", p.t.text_secondary)
+        .on_edit(|s: &mut Ui| &mut s.composer)
+        .on_submit(|s: &mut Ui, _| s.send_composer());
+    let field = el().key("composer-box").grow(1.0).min_h(34.0).px(space::S3).py(7.0).center_y().radius(radius::MD).fill(p.t.card).border(1.0, p.t.card_border)
+        .child(rune::auto_grow(input, 1, 8));
+    row().key("composer-row").w_full().px(space::S3).py(space::S3).gap(space::S2).items_end().border_sides([1.0, 0.0, 0.0, 0.0], p.t.separator)
         .child(field)
-        .child(button("send".into(), "Send", true, p, |s| s.send_composer()))
+        .child(button("send".into(), "Send", true, p, |s| s.send_composer()).mb(3.0))
 }
 
 fn feed_item(s: &Ui, item: &FeedItem, p: Palette, scale: f32) -> El {
@@ -281,7 +333,7 @@ fn feed_item(s: &Ui, item: &FeedItem, p: Palette, scale: f32) -> El {
     }
     match item.kind {
         FeedKind::User => bubble_row(true, text(item.body.clone()).font(type_::BODY).color(p.on_accent).wrap(), p),
-        FeedKind::Domo => bubble_row(false, markdown_text(&item.body, p.t.text, p), p),
+        FeedKind::Domo => bubble_row(false, markdown_text(&item.body, &item.seq.to_string(), p.t.text, p), p),
         // Notices, unknown kinds and cards whose data didn't decode: one small centred line.
         _ => muted_line(&item.body, p),
     }
@@ -292,16 +344,32 @@ fn muted_line(body: &str, p: Palette) -> El {
     row().w_full().justify_center().child(text(body.to_owned()).font(type_::LABEL).color(p.t.text_secondary).wrap())
 }
 
-fn markdown_text(src: &str, color: Color, p: Palette) -> El {
-    let (plain, ranges) = markdown::inline(src);
-    let spans = ranges
-        .into_iter()
-        .map(|(a, b, style)| match style {
-            Style::Bold => Span::new(a, b).bold(),
-            Style::Code => Span::new(a, b).mono().bg(p.code_bg, 2.0),
+/// Model-written Markdown: paragraphs, lists, links, and code blocks with a copy button keyed `copy:<at>:<n>`. Code
+/// is plain monospace whatever its language, a diff fence included: this is a chat, not a code viewer (spec §1.2).
+fn markdown_text(src: &str, at: &str, color: Color, p: Palette) -> El {
+    let style = MarkdownStyle::neutral(p.dark)
+        .text(color)
+        .link(p.accent)
+        .inline_code_bg(p.code_bg)
+        .code_block(p.code_bg, p.t.card_border)
+        .syntax_highlight(false)
+        .diff(Color::TRANSPARENT, Color::TRANSPARENT)
+        .diff_text(color, color)
+        .diff_hunk(color)
+        .body_font(type_::BODY);
+    let at = at.to_owned();
+    Markdown::new(src)
+        .scroll_wide(true)
+        .on_link_tx(|s: &mut Ui, url, tx| s.follow_link(url, tx))
+        .code_frame(move |card, c| {
+            let source = c.source.to_owned();
+            let copy = row().key(format!("copy:{at}:{}", c.index)).role("button").label("Copy").focusable(true).cursor(Cursor::Pointer)
+                .pin(None, Some(4.0), Some(4.0), None).h(22.0).px(space::S2).center().radius(radius::SM).fill(p.t.card).hover(p.t.hover)
+                .on_press_tx(move |_: &mut Ui, tx| tx.copy(source.clone()))
+                .child(text("Copy").font(type_::LABEL).color(p.t.text_secondary));
+            col().w_full().child(card).child(copy)
         })
-        .collect();
-    rich(plain, spans).font(type_::BODY).color(color)
+        .render(&style)
 }
 
 /// A bubble on its side of the stream: the user's on the right in the accent colour, domo's on the left.
@@ -349,7 +417,7 @@ fn approval(s: &Ui, item: &FeedItem, c: &ApprovalCard, p: Palette) -> El {
     let mut card = card(p).child(card_header(if question { "QUESTION" } else { "APPROVAL" }, p.accent, &title, &sub, p));
 
     if question {
-        card = card.child(markdown_text(&item.body, p.t.text, p));
+        card = card.child(markdown_text(&item.body, &item.seq.to_string(), p.t.text, p));
     } else {
         let command = c.args.get("command").and_then(|v| v.as_str()).map(str::to_owned);
         let args = command.unwrap_or_else(|| {
@@ -447,7 +515,7 @@ fn receipt(s: &Ui, item: &FeedItem, c: &ReceiptCard, p: Palette, scale: f32) -> 
     card = card.child(checks);
 
     if !r.summary.is_empty() {
-        card = card.child(markdown_text(&r.summary, p.t.text_secondary, p));
+        card = card.child(markdown_text(&r.summary, &item.seq.to_string(), p.t.text_secondary, p));
     }
     let artifacts = r.artifacts.iter().enumerate();
     for (i, a) in artifacts.clone().filter(|(_, a)| images::is_image(&a.path)) {

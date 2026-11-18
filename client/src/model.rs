@@ -1,7 +1,18 @@
 //! What the window knows about domod: the feed ordered by `seq`, the task list and domo's in-progress text.
 //! Snapshots and events both merge into it, so a reconnect that re-fetches `/state` never duplicates items.
 
-use crate::protocol::{FeedItem, ServerEvent, StateSnapshot, TaskStatus, TaskView};
+use crate::protocol::{FeedItem, FeedPage, ServerEvent, StateSnapshot, TaskStatus, TaskView};
+
+/// Whether history older than the window's first item may still be fetched (`GET /feed`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Older {
+    /// There may be some; nothing is being fetched.
+    #[default]
+    Idle,
+    Loading,
+    /// domod said there is no more.
+    Exhausted,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Model {
@@ -10,6 +21,7 @@ pub struct Model {
     pub typing: String,
     /// What domo is doing before it answers: a transient line, gone once it speaks.
     pub activity: Option<String>,
+    pub older: Older,
 }
 
 impl Model {
@@ -52,6 +64,22 @@ impl Model {
             ServerEvent::Activity { label } => self.activity = label,
             ServerEvent::Other => {}
         }
+    }
+
+    /// The seq to fetch older history before, when there may be some and no fetch is out.
+    pub fn older_wanted(&self) -> Option<u64> {
+        if self.older != Older::Idle {
+            return None;
+        }
+        self.feed.first().map(|f| f.seq)
+    }
+
+    /// Merges a page of older history.
+    pub fn older_page(&mut self, page: FeedPage) {
+        for item in page.feed {
+            self.upsert(item);
+        }
+        self.older = if page.more { Older::Idle } else { Older::Exhausted };
     }
 
     /// Replaces the item with the same `seq` or inserts it in order. A card once resolved stays resolved,

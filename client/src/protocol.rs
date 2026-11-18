@@ -188,6 +188,15 @@ pub struct StateSnapshot {
     pub setup_required: Option<String>,
 }
 
+/// `GET /feed`: a page of older history, oldest first.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct FeedPage {
+    pub feed: Vec<FeedItem>,
+    /// Older items remain before this page.
+    #[serde(default)]
+    pub more: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {

@@ -15,8 +15,11 @@ use serde_json::Value;
 pub struct Recorder {
     pub posts: Mutex<Vec<Request>>,
     pub opened: Mutex<Vec<String>>,
+    pub revealed: Mutex<Vec<String>>,
     pub calls: Mutex<Vec<(String, String, Option<Value>)>>,
-    replies: Mutex<Vec<Reply>>,
+    /// History fetches (`GET /feed…`), apart from `calls`: the chat makes them whenever its oldest items show.
+    pub history: Mutex<Vec<String>>,
+    replies: Mutex<Vec<(String, Reply)>>,
 }
 
 impl Api for Recorder {
@@ -26,9 +29,16 @@ impl Api for Recorder {
     fn open_path(&self, path: &str) {
         self.opened.lock().unwrap().push(path.to_owned());
     }
+    fn reveal_path(&self, path: &str) {
+        self.revealed.lock().unwrap().push(path.to_owned());
+    }
     fn call(&self, method: &'static str, path: &str, body: Option<Value>, reply: Reply) {
-        self.calls.lock().unwrap().push((method.to_owned(), path.to_owned(), body));
-        self.replies.lock().unwrap().push(reply);
+        if path.starts_with("/feed") {
+            self.history.lock().unwrap().push(format!("{method} {path}"));
+        } else {
+            self.calls.lock().unwrap().push((method.to_owned(), path.to_owned(), body));
+        }
+        self.replies.lock().unwrap().push((path.to_owned(), reply));
     }
 }
 
@@ -37,10 +47,23 @@ impl Recorder {
         self.posts.lock().unwrap().iter().map(|r| (r.path(), r.body())).collect()
     }
 
-    /// Answers the oldest call still waiting, as domod would.
+    /// Answers the oldest call still waiting, as domod would; history fetches (`/feed`) wait for [`Self::answer_history`].
     pub fn answer(&self, rt: &mut Runtime<Ui>, answer: Answer) {
-        let reply = self.replies.lock().unwrap().remove(0);
-        rt.update(move |s, _| reply(s, answer));
+        self.answer_where(rt, answer, |path| !path.starts_with("/feed"));
+    }
+
+    /// Answers the oldest `GET /feed` still waiting.
+    pub fn answer_history(&self, rt: &mut Runtime<Ui>, answer: Answer) {
+        self.answer_where(rt, answer, |path| path.starts_with("/feed"));
+    }
+
+    fn answer_where(&self, rt: &mut Runtime<Ui>, answer: Answer, which: fn(&str) -> bool) {
+        let reply = {
+            let mut replies = self.replies.lock().unwrap();
+            let i = replies.iter().position(|(path, _)| which(path)).expect("a call waiting for that answer");
+            replies.remove(i).1
+        };
+        rt.update(move |s, tx| reply(s, answer, tx));
         settle(rt);
     }
 }

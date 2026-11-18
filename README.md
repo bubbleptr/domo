@@ -13,7 +13,7 @@ bun run domod
 cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo test` 含 A9，`-- --snap out.png --scene fixture` 不连 domod 渲染夹具
 ```
 
-`scripts/build-app.sh` 打包成 `~/Applications/Domo.app`，打开时自己拉起 domod。窗口左栏是 Chat · Tasks · Settings；Settings 改模型、key、仓库和检查、coder 数；多数改动保存即生效，不打断正在跑的任务，改 coder 数这类才需要重启 domod。key 写进 `~/.domo/env`（0600），界面只显示「已保存 / 来自环境 / 缺失」，不回显值。⌃⌥⌘D 从任意应用唤起窗口并聚焦输入框，在 Domo 里再按一次隐藏窗口；Settings 的 Window 一节可改键或关掉。这一项和侧栏的收起与宽度存在本机 `~/Library/Application Support/dev.domo.app/prefs.json`，不进 domod 的配置。
+`scripts/build-app.sh` 打包成 `~/Applications/Domo.app`，打开时自己拉起 domod。窗口左栏是 Chat · Tasks · Settings；Chat 里 Enter 发送、Shift+Enter 换行，往上翻会一页 50 条地拉更早的记录。Settings 改模型、key、仓库和检查、coder 数；多数改动保存即生效，不打断正在跑的任务，改 coder 数这类才需要重启 domod。key 写进 `~/.domo/env`（0600），界面只显示「已保存 / 来自环境 / 缺失」，不回显值。⌃⌥⌘D 从任意应用唤起窗口并聚焦输入框，在 Domo 里再按一次隐藏窗口；Settings 的 Window 一节可改键或关掉。这一项和侧栏的收起与宽度存在本机 `~/Library/Application Support/dev.domo.app/prefs.json`，不进 domod 的配置。
 
 开机常驻（macOS LaunchAgent，登录时启动、退出自动拉起，日志在 `~/.domo/domod.log`）：
 

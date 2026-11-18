@@ -31,6 +31,7 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             ("fixture", |s| s.load_fixture()),
             ("busy", busy),
             ("receipt-image", receipt_image),
+            ("markdown", markdown_chat),
             ("tasks", |s| {
                 s.load_fixture();
                 s.page = ui::Page::Tasks;
@@ -86,6 +87,20 @@ pub fn busy(s: &mut ui::Ui) {
     s.sock = "/Users/someone-with-a-long-name/Library/Application Support/domo/home/domo.sock".into();
     s.apply(protocol::ServerEvent::Typing { delta: "Merging `domo/c57a3762` now".into() });
     s.rework = Some("task:c57a3762".into());
+}
+
+/// A traceback pasted by the user and domo's Markdown answer: a code block, a nested list, a web and a file link.
+pub fn markdown_chat(s: &mut ui::Ui) {
+    s.load_fixture();
+    let traceback = "Why does this fail?\n\nTraceback (most recent call last):\n  File \"daemon/feed.py\", line 12, in recent\n    return rows[limit]\nKeyError: 'seq'";
+    let reply = "The *cap* is missing in `recent`; see [the docs](https://example.com/docs) and [feed.py](/Users/me/code/app/daemon/feed.py).\n\n\
+                 ```python\ndef recent(limit=50):\n    return feed.recent(limit)\n```\n\n\
+                 1. Check the cap\n   - nested step\n2. Then the cursor";
+    for (seq, kind, body) in [(6, "user", traceback), (7, "domo", reply)] {
+        s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(serde_json::json!({
+            "seq": seq, "at": 0, "kind": kind, "body": body, "data": null, "origin": null, "resolved": false
+        })).expect("chat item") });
+    }
 }
 
 /// The fixture's tasks plus two at work: one editing, one verifying after a failed run.

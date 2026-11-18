@@ -53,7 +53,7 @@ fn main() {
             }
             let api_report = report.clone();
             let updates = handle.clone();
-            let update: domo::api::Update = Arc::new(move |f| updates.update(move |s: &mut Ui, _| f(s)));
+            let update: domo::api::Update = Arc::new(move |f| updates.update(move |s: &mut Ui, tx| f(s, tx)));
             let api = SocketApi::new(sock.clone(), move |e| api_report(e), update);
             let mut ui = Ui::with_prefs(Arc::new(api), sock.display().to_string(), Prefs::open(domo::prefs::APP_ID));
             ui.daemon = Some(Daemon { managed, sock: sock.clone(), home, report });

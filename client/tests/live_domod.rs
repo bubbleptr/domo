@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use domo::http::{SseSplitter, open_events, request};
-use domo::protocol::{FeedKind, ServerEvent, StateSnapshot};
+use domo::protocol::{FeedKind, FeedPage, ServerEvent, StateSnapshot};
 
 #[test]
 fn every_server_event_from_a_real_domod_decodes_and_requests_round_trip() {
@@ -53,6 +53,13 @@ fn every_server_event_from_a_real_domod_decodes_and_requests_round_trip() {
             && has(|e| matches!(e, ServerEvent::Activity { label: Some(_) }))
             && has(|e| matches!(e, ServerEvent::Resolved { .. }))
         {
+            // History pages decode too, and end where the feed began.
+            let newest: FeedPage = serde_json::from_slice(&request(&sock, "GET", "/feed?limit=2", None).unwrap().1).unwrap();
+            let before = newest.feed[0].seq;
+            let (status, body) = request(&sock, "GET", &format!("/feed?before={before}&limit=200"), None).unwrap();
+            assert_eq!(status, 200);
+            let older: FeedPage = serde_json::from_slice(&body).unwrap();
+            assert!(!older.more && older.feed.iter().all(|i| i.seq < before));
             return;
         }
     }
@@ -79,7 +86,7 @@ fn settings_round_trip_through_a_real_domod() {
         return;
     };
     let home = PathBuf::from(home);
-    type Job = Box<dyn FnOnce(&mut Ui) + Send>;
+    type Job = Box<dyn FnOnce(&mut Ui, &mut rune::Tx) + Send>;
     let (tx, rx) = mpsc::channel::<Job>();
     let tx = std::sync::Mutex::new(tx);
     let api = SocketApi::new(PathBuf::from(&sock), |e| panic!("{e}"), Arc::new(move |job| tx.lock().unwrap().send(job).unwrap()));
@@ -89,7 +96,7 @@ fn settings_round_trip_through_a_real_domod() {
         while !done(&rt.state) {
             assert!(Instant::now() < deadline, "timed out waiting for {what}: banner {:?} errors {:?} saving {}", rt.state.settings.banner, rt.state.settings.errors, rt.state.settings.saving);
             if let Ok(job) = rx.recv_timeout(Duration::from_millis(50)) {
-                rt.update(move |s, _| job(s));
+                rt.update(move |s, tx| job(s, tx));
             }
             common::settle(rt);
         }
