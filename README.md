@@ -4,7 +4,6 @@
 
 - `daemon/`：`domod`，Bun + TypeScript，建在 `@aoa-dev/sdk` 上。
 - `client/`：`domo` 桌面客户端，Rust + Rune。
-- `vendor/aoa/`：从 aoa 仓库打出的 SDK tarball（`scripts/pack-aoa.sh`，来源记在 `vendor/aoa/SOURCE`）。
 
 ## 运行
 
@@ -68,7 +67,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - verifier 不能自己宣布通过：`issue_receipt` 只有在 `run_checks`（配置的命令 + 合并预检）和 `check_command` 记下的检查全部通过时才接受 `verified`。
 - 换代时的交接摘要由 domod 直接把这个 epoch 的对话写进 `memory/notes/canvas-<k>.md`，不另起一次模型运行；新 epoch 的第一个事件带上最近 `rollover.carry` 条对话。
 - 前厅没有 `ask_user`：它会让画布 session 停下等答复，单流就卡住了。前厅用普通消息问。
-- `agent.abort(sessionId)` 是为 A8 加进 aoa SDK 的（bubbleptr/aoa#1）；`vendor/aoa/` 的 tarball 从 aoa `main` 打出。
+- `agent.abort(sessionId)` 是为 A8 加进 aoa SDK 的（bubbleptr/aoa#1）。
 - 后厨的 `bash` 是中风险：不配 `models.classifier` 时每条 shell 命令（包括 `bun test`）都会变成审批卡片。配上它由 `piClassifier` 先判一遍。
 - `protectHome` 按参数里的路径字符串拦截，不是沙箱；`run_checks` 会以低风险执行 coder 写的代码（测试本来就是这样跑的）。
 
