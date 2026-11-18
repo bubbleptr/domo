@@ -36,18 +36,19 @@ impl Upload {
         }
     }
 
+    /// The bytes to send, refused here when domod would refuse them; a dropped file is measured before it is read.
     fn bytes(self) -> Result<Vec<u8>, String> {
-        let bytes = match self {
-            Upload::Bytes { bytes, .. } => bytes,
+        let too_big = || format!("files are limited to {} MB", MAX_UPLOAD_BYTES / 1024 / 1024);
+        match self {
+            Upload::Bytes { bytes, .. } if bytes.len() as u64 > MAX_UPLOAD_BYTES => Err(too_big()),
+            Upload::Bytes { bytes, .. } => Ok(bytes),
             Upload::File(path) => {
-                let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-                if size > MAX_UPLOAD_BYTES {
-                    return Err(format!("files are limited to {} MB", MAX_UPLOAD_BYTES / 1024 / 1024));
+                if std::fs::metadata(&path).map_err(|e| e.to_string())?.len() > MAX_UPLOAD_BYTES {
+                    return Err(too_big());
                 }
-                std::fs::read(&path).map_err(|e| e.to_string())?
+                std::fs::read(&path).map_err(|e| e.to_string())
             }
-        };
-        Ok(bytes)
+        }
     }
 }
 
@@ -156,5 +157,23 @@ impl Api for SocketApi {
             let answer = http::json(&sock, method, &path, body.as_ref()).map_err(|e| format!("{method} {path}: {e}"));
             update(Box::new(move |ui, tx| reply(ui, answer, tx)));
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_over_domod_s_cap_is_refused_here_whether_pasted_or_dropped() {
+        let too_big = (MAX_UPLOAD_BYTES + 1) as usize;
+        let pasted = Upload::Bytes { name: "Pasted image.png".into(), bytes: vec![0; too_big] };
+        assert!(pasted.bytes().unwrap_err().contains("20 MB"));
+        let path = std::env::temp_dir().join(format!("domo-upload-cap-{}.bin", std::process::id()));
+        std::fs::File::create(&path).unwrap().set_len(MAX_UPLOAD_BYTES + 1).unwrap();
+        let dropped = Upload::File(path.clone());
+        assert!(dropped.bytes().unwrap_err().contains("20 MB"));
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(Upload::Bytes { name: "a".into(), bytes: vec![1, 2] }.bytes(), Ok(vec![1, 2]));
     }
 }

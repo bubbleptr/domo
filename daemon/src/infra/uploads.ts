@@ -7,10 +7,13 @@ export const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const MAX_NAME = 120;
 const ID = /^[0-9a-f]{16}$/;
 
-/** The last part of a client's file name, without control characters; `file` when nothing usable is left. */
+/**
+ * The last part of a client's file name, without control characters or leading dots (an upload's directory holds
+ * one visible file; Finder may add its own dotfiles); `file` when nothing usable is left.
+ */
 export function safeName(raw: string): string {
-  const base = (raw.split(/[\\/]/).pop() ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim();
-  if (base === "" || base === "." || base === "..") return "file";
+  const base = (raw.split(/[\\/]/).pop() ?? "").replace(/[\u0000-\u001f\u007f]/g, "").trim().replace(/^\.+/, "");
+  if (base === "") return "file";
   if (base.length <= MAX_NAME) return base;
   const dot = base.lastIndexOf(".");
   const ext = dot > 0 && base.length - dot <= 16 ? base.slice(dot) : "";
@@ -41,7 +44,7 @@ export class Uploads {
     if (!ID.test(id)) return null;
     const dir = join(this.dir, id);
     if (!existsSync(dir)) return null;
-    const name = readdirSync(dir)[0];
+    const name = readdirSync(dir).find((n) => !n.startsWith("."));
     if (name === undefined) return null;
     const path = join(dir, name);
     return { id, name, mime: mimeOf(path), size: statSync(path).size, path };

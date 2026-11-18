@@ -62,3 +62,19 @@ test("dispatching with an id that isn't an upload fails the call", async () => {
   expect(w.runtimes.domo.runs[0]!.results[0]!.status).toBe("error");
   expect(w.d.ctx.ledger.list()).toEqual([]);
 });
+
+test("after a rollover the new epoch still knows the files of the messages it carries over", async () => {
+  const say = (id: string) => ({ calls: [{ tool: "notify", callId: id, args: { body: "ok" } }] });
+  const w = await world({ config: { rollover: { maxMessages: 3, idleMs: 12 * 3_600_000, carry: 10 } }, domo: [say("a"), say("b"), say("c")] });
+  const shot = w.d.upload("shot.png", SHOT);
+  w.d.send("this is broken", { channel: "desktop" }, true, [shot]);
+  await w.settle();
+  w.d.send("thanks");
+  await w.settle();
+  expect(w.d.canvas.current()).toBe("canvas:2");
+  expect(await w.d.ctx.memory.read("notes/canvas-1.md")).toContain(shot.id);
+  w.d.send("and the other screen?");
+  await w.settle();
+  const recent = (w.runtimes.domo.runs.at(-1)!.input.events[0]!.payload as { recent: { text: string; attachments?: Sent[] }[] }).recent;
+  expect(recent.find((r) => r.text === "this is broken")!.attachments).toEqual([{ id: shot.id, name: "shot.png", mime: "image/png", size: SHOT.length }]);
+});
