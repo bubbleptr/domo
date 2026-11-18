@@ -1,0 +1,70 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { SettingsView } from "../src/app/settings.ts";
+import type { StateSnapshot } from "../src/protocol.ts";
+
+const MAIN = join(import.meta.dir, "..", "src", "main.ts");
+const dirs: string[] = [];
+afterEach(() => {
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+/** Starts the real domod on `home` and resolves once it says it is serving. */
+async function start(home: string) {
+  const p = Bun.spawn(["bun", MAIN], { env: { ...process.env, DOMO_HOME: home, DOMO_PORT: "" }, stdout: "ignore", stderr: "pipe" });
+  const reader = p.stderr.getReader();
+  const decoder = new TextDecoder();
+  let log = "";
+  while (!log.includes("domod: serving on")) {
+    const { value, done } = await reader.read();
+    if (done) throw new Error(`domod exited before serving:\n${log}`);
+    log += decoder.decode(value, { stream: true });
+  }
+  reader.releaseLock();
+  const sock = join(home, "domo.sock");
+  const call = (path: string, init?: RequestInit) => fetch(`http://d${path}`, { ...init, unix: sock } as RequestInit);
+  return { p, call };
+}
+
+for (const [name, config] of [
+  ["no config.json", null],
+  ["a config.json whose models are not all set", { models: { domo: { provider: "deepseek", modelId: "deepseek-flash" } } }],
+] as const) {
+  test(`with ${name}, domod still serves what the app needs to reach Settings, and stops on SIGTERM`, async () => {
+    const root = mkdtempSync(join(tmpdir(), "domo-first-"));
+    dirs.push(root);
+    const home = join(root, "home");
+    if (config) {
+      mkdirSync(home);
+      writeFileSync(join(home, "config.json"), JSON.stringify(config));
+    }
+    const { p, call } = await start(home);
+    try {
+      // The app's liveness probe and its event link.
+      const state = await call("/state");
+      expect(state.status).toBe(200);
+      expect((await state.json()) as StateSnapshot).toEqual({ feed: [], tasks: [], typing: "" });
+      const events = await call("/events");
+      expect(events.status).toBe(200);
+      await events.body!.cancel();
+
+      const settings = await call("/settings");
+      expect(settings.status).toBe(200);
+      expect(((await settings.json()) as SettingsView).providers.length).toBeGreaterThan(0);
+
+      const send = await call("/send", { method: "POST", body: JSON.stringify({ text: "hi" }), headers: { "content-type": "application/json" } });
+      expect(send.status).toBe(409);
+      expect(((await send.json()) as { error: string }).error).toContain("Settings");
+
+      // The app restarts domod after saving by the pid file.
+      expect(existsSync(join(home, "domod.pid"))).toBe(true);
+      p.kill("SIGTERM");
+      expect(await p.exited).toBe(0);
+      expect(existsSync(join(home, "domod.pid"))).toBe(false);
+    } finally {
+      p.kill();
+    }
+  });
+}

@@ -4,6 +4,9 @@ import { errorText } from "../app/context.ts";
 import type { ActBody, AnswerBody, SendBody, ServerEvent } from "../protocol.ts";
 import type { EditableConfig } from "../app/settings.ts";
 
+/** What the endpoints use of a domod; a first-run domod in setup mode (`setupDomod`) offers the same. */
+export type Served = Pick<Domod, "state" | "subscribe" | "send" | "answer" | "act" | "settings"> & { desktop: Pick<Domod["desktop"], "attach"> };
+
 export type ServeOptions = { unix: string } | { port: number; hostname?: string; token: string };
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
@@ -38,7 +41,7 @@ const KEEPALIVE_MS = 8_000;
  * The five endpoints of spec §5.1, on a Unix socket only the user can open (or loopback TCP with a bearer token).
  * Closing every client leaves the kitchen running.
  */
-export function serve(d: Domod, o: ServeOptions) {
+export function serve(d: Served, o: ServeOptions) {
   const handle = async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
     if ("token" in o && req.headers.get("authorization") !== `Bearer ${o.token}`) return bad("unauthorized", 401);
@@ -97,7 +100,7 @@ export function serve(d: Domod, o: ServeOptions) {
   return Bun.serve({ port: o.port, hostname: o.hostname ?? "127.0.0.1", fetch: handle, idleTimeout: 0 });
 }
 
-function events(d: Domod, focused: boolean, signal: AbortSignal): Response {
+function events(d: Served, focused: boolean, signal: AbortSignal): Response {
   const encoder = new TextEncoder();
   let stop = () => {};
   const stream = new ReadableStream<Uint8Array>({
