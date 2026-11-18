@@ -126,3 +126,33 @@ test("with a classifier, the coder's ordinary shell commands run without a card;
   await unjudged.settle();
   expect(unjudged.d.ctx.feed.open("approval")).toHaveLength(1);
 });
+
+test("a repo without configured checks is verified once the verifier records a check of its own", async () => {
+  const w = await world({
+    repos: { app: { checks: [] } },
+    domo: [dispatch],
+    coders: [[implement()]],
+    verifier: [
+      {
+        calls: [
+          { tool: "run_checks", callId: "r" },
+          { tool: "issue_receipt", callId: "i1", args: { verdict: "verified", summary: "merges" } },
+          { tool: "check_command", callId: "x", args: { name: "has feature", cmd: "test -f feature.txt" } },
+        ],
+      },
+      { calls: [{ tool: "issue_receipt", callId: "i2", args: { verdict: "verified", summary: "ok" } }] },
+    ],
+  });
+  w.d.send("go");
+  await w.settle();
+  const refused = w.runtimes.verifier.runs[0]!.results[1]!;
+  expect(refused.status).toBe("error");
+  // The refusal points at the way out, not at rejecting a change that may be fine.
+  expect(JSON.stringify(refused)).toContain("check_command");
+  const card = w.d.ctx.feed.open("approval")[0]!;
+  await w.d.answer({ callId: (card.data as { callId: string }).callId, verdict: "approve" });
+  await w.settle();
+  const [task] = w.d.ctx.ledger.list();
+  expect(task!.status).toBe("ready_to_merge");
+  expect(task!.receipt!.checks.map((c) => c.name)).toEqual(["has feature"]);
+});

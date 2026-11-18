@@ -51,6 +51,18 @@ export const DEFAULTS = {
 
 export const defaultHome = () => process.env.DOMO_HOME ?? join(homedir(), ".domo");
 
+/**
+ * Why domod can't run its agents yet, or null when it can: a first run has no config.json, or one whose models the
+ * Settings page has not filled in. domod then serves only what the app needs to reach Settings.
+ */
+export function needsSetup(home = defaultHome()): string | null {
+  const file = join(home, "config.json");
+  if (!existsSync(file)) return `No config at ${file}`;
+  const models = (JSON.parse(readFileSync(file, "utf8")) as { models?: Partial<DomoConfig["models"]> }).models;
+  const missing = (["domo", "coder", "verifier"] as const).filter((r) => !models?.[r]);
+  return missing.length ? `${file} has no model for ${missing.join(", ")}` : null;
+}
+
 /** Reads `<home>/config.json`, filling in defaults. */
 export function loadConfig(home = defaultHome()): DomoConfig {
   const file = join(home, "config.json");

@@ -3,12 +3,13 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { piClassifier, piRuntime } from "@aoa-dev/sdk/pi";
 import { sqliteStore } from "@aoa-dev/store-sqlite";
-import { defaultHome, loadConfig, loadEnvFile, type DomoConfig, type ModelConfig } from "./config.ts";
+import { defaultHome, loadConfig, loadEnvFile, needsSetup, type DomoConfig, type ModelConfig } from "./config.ts";
 import { createDomod } from "./app/domod.ts";
 import { DOMO_PROMPT } from "./app/domo-tools.ts";
+import { setupDomod } from "./app/setup.ts";
 import { CODER_PROMPT, VERIFIER_PROMPT } from "./app/kitchen.ts";
 import { TelegramAdapter, parseButton } from "./channels/telegram.ts";
-import { serve } from "./transport/server.ts";
+import { serve, type Served } from "./transport/server.ts";
 
 /**
  * Reads every named key from the environment, then removes them all, so nothing the agents spawn inherits them.
@@ -40,10 +41,35 @@ function token(home: string): string {
   return readFileSync(file, "utf8").trim();
 }
 
+/** Serves `d` on the socket (or `DOMO_PORT`), writes the pid file the app restarts by, and stops cleanly on a signal. */
+function run(home: string, d: Served, stop: () => Promise<void>) {
+  const port = process.env.DOMO_PORT ? Number(process.env.DOMO_PORT) : null;
+  const server = port === null ? serve(d, { unix: join(home, "domo.sock") }) : serve(d, { port, token: token(home) });
+  console.error(`domod: serving on ${port === null ? join(home, "domo.sock") : `127.0.0.1:${port}`}`);
+  // Lets the Domo app restart this process; written once serving, removed on a clean exit.
+  const pidFile = join(home, "domod.pid");
+  writeFileSync(pidFile, `${process.pid}\n`);
+  const shutdown = async () => {
+    server.stop(true);
+    await stop();
+    if (existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() === String(process.pid)) rmSync(pidFile);
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
 async function main() {
-  loadEnvFile(join(defaultHome(), "env"));
-  const config = loadConfig();
-  mkdirSync(config.home, { recursive: true, mode: 0o700 });
+  const home = defaultHome();
+  loadEnvFile(join(home, "env"));
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const setup = needsSetup(home);
+  if (setup) {
+    console.error(`domod: ${setup}; serving Settings only until it is set up.`);
+    run(home, setupDomod(home, setup, new Set(Object.keys(process.env))), async () => {});
+    return;
+  }
+  const config = loadConfig(home);
   const named = [config.models.domo, config.models.coder, config.models.verifier, config.models.classifier].map((m) => m?.apiKeyEnv);
   const keysAtStart = new Set([...named, config.telegram?.tokenEnv].filter((n): n is string => !!n && process.env[n] !== undefined));
   const keys = takeKeys({
@@ -69,12 +95,10 @@ async function main() {
     },
   });
   d.start();
-  const port = process.env.DOMO_PORT ? Number(process.env.DOMO_PORT) : null;
-  const server = port === null ? serve(d, { unix: join(config.home, "domo.sock") }) : serve(d, { port, token: token(config.home) });
-  console.error(`domod: serving on ${port === null ? join(config.home, "domo.sock") : `127.0.0.1:${port}`}`);
-  // Lets the Domo app restart this process; written once serving, removed on a clean exit.
-  const pidFile = join(config.home, "domod.pid");
-  writeFileSync(pidFile, `${process.pid}\n`);
+  run(config.home, d, async () => {
+    telegram?.stop();
+    await d.stop();
+  });
 
   if (telegram) {
     void telegram.listen(
@@ -90,15 +114,6 @@ async function main() {
     );
   }
 
-  const shutdown = async () => {
-    telegram?.stop();
-    server.stop(true);
-    await d.stop();
-    if (existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() === String(process.pid)) rmSync(pidFile);
-    process.exit(0);
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
 }
 
 if (import.meta.main) await main();

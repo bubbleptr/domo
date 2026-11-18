@@ -44,7 +44,7 @@ scripts/launchd.sh status
 ```
 
 - 检查可以声明 `"artifacts": ["shot.png"]`：命令在工作树里留下的文件（截图、报告）会被复制到 `~/.domo/artifacts/` 并挂到回执上；声明了却没生成，这项检查算失败。例如给 Rune 客户端加一项 `{ "name": "ui", "cmd": "cd client && cargo run --release -- --snap shot.png --scene fixture", "artifacts": ["client/shot.png"] }`。
-- `checks` 是 verifier 在候选提交上跑的命令；只有全部通过且 `git merge-tree` 能无冲突合入 `base`，回执才能是 `verified`。
+- `checks` 是 verifier 在候选提交上跑的命令；只有全部通过且 `git merge-tree` 能无冲突合入 `base`，回执才能是 `verified`。不配 `checks` 的仓库，verifier 得先用 `check_command` 自己记一条检查（比如跑测试或构建）才能签 `verified`。
 - 密钥从 `apiKeyEnv` 指的环境变量读出后即从环境里删掉，后厨的子进程拿不到。
 - `telegram` 可选：只听 `chatId` 这个会话，消息按用户本人处理；审批和回执卡片变成按钮。
 

@@ -1,0 +1,21 @@
+import type { Served } from "../transport/server.ts";
+import { settings } from "./settings.ts";
+
+/**
+ * domod before it has models: an empty, quiet stream so the app connects, and the settings endpoints so the user can
+ * fill them in. Everything that needs an agent refuses; the app restarts domod after saving, and it comes up whole.
+ */
+export function setupDomod(home: string, reason: string, keysAtStart: ReadonlySet<string> = new Set()): Served {
+  const refuse = (): never => {
+    throw new Error(`${reason}. Choose the models in Settings; domod restarts with them.`);
+  };
+  return {
+    state: () => ({ feed: [], tasks: [], typing: "" }),
+    subscribe: () => () => {},
+    desktop: { attach: () => () => {} },
+    send: refuse,
+    answer: async () => refuse(),
+    act: async () => refuse(),
+    settings: settings(home, keysAtStart),
+  };
+}
