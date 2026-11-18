@@ -245,7 +245,7 @@ fn a_change_domod_applied_at_once_says_saved_and_asks_for_no_restart() {
 #[test]
 fn a_restart_while_tasks_run_waits_for_the_user() {
     let (mut rt, api) = opened();
-    assert!(rt.state.model.status_line().is_some(), "the fixture has work in flight");
+    assert!(rt.state.model.tasks_running(), "the fixture has work in flight");
     rt.update(|s, _| s.settings.draft.as_mut().unwrap().coders = 3);
     common::settle(&mut rt);
     click(&mut rt, "settings-save");

@@ -1,4 +1,4 @@
-//! The window: one stream of bubbles and cards over a composer, with a status line on top (spec §5.2, §5.3).
+//! The window: one stream of bubbles and cards over a composer, with a warning on top while domod is down (spec §5.2, §5.3).
 //! Every control has a stable key (`approve:<callId>`, `merge:<taskId>`, `composer`, …) for the headless tree.
 
 use std::collections::{HashMap, HashSet};
@@ -330,7 +330,7 @@ pub(crate) fn palette(dark: bool) -> Palette {
 /// How wide the chat column gets; a wider window centers it instead of stretching lines across.
 const CHAT_MAX_W: f32 = 760.0;
 
-/// The chat page: status line, the stream of bubbles and cards, the composer.
+/// The chat page: the domod-down warning, the stream of bubbles and cards, the composer.
 pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
     let mut stream = col().key("stream").w_full().max_w(CHAT_MAX_W).self_center().px(space::S3).py(space::S3).gap(space::S3);
     // Reaching the item a few from the oldest fetches the page before it, so it is usually there before the top is. The
@@ -362,7 +362,8 @@ pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
             }
         })
         .on_drop_hover(|s: &mut Ui, over, _| s.drop_over = over);
-    if let Some(line) = top_line(s) {
+    if s.conn == Conn::Down {
+        let line = format!("domod is not running at {}", s.sock);
         root = root.child(
             row().key("status").w_full().h(28.0).px(space::S3).center().border_sides([0.0, 0.0, 1.0, 0.0], p.t.separator)
                 .child(text(line).font(type_::LABEL).color(p.t.text_secondary).truncate().shrink()),
@@ -375,13 +376,6 @@ pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
         root = root.child(row().key("error").w_full().max_w(CHAT_MAX_W).self_center().px(space::S3).py(space::S1).child(text(err.clone()).font(type_::LABEL).color(p.fail).wrap()));
     }
     root.child(composer(s, p, scale))
-}
-
-fn top_line(s: &Ui) -> Option<String> {
-    match s.conn {
-        Conn::Down => Some(format!("domod is not running at {}", s.sock)),
-        Conn::Connecting | Conn::Up => s.model.status_line(),
-    }
 }
 
 /// domo's face: a round head with two eyes cut out, so they show whatever it sits on.

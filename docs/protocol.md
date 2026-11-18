@@ -120,4 +120,3 @@ type ServerEvent =
 - `receipt.artifacts[].path` 是 domod 所在机器上的本地文件（`~/.domo/artifacts/…`），由仓库配置里检查的 `artifacts` 或 verifier 的 `check_command` 产出，模型不能自己指定。图片（png/jpg/gif/webp）在卡片上内联显示，点开看原图；其他文件列出标签。
 - `receipt.diff` 是候选提交相对 `base` 的 diffstat（`git diff --numstat base...commit`）：`changed`、`added`、`removed` 计全部文件，`files` 按路径排序、最多 50 个；二进制文件的行数是 `null`。之前签发的回执没有这个字段。`checks[].summary` 是命令输出的最后 12 行（超时时以 `timed out after …` 开头），卡片上点检查行展开。
 - 回执卡片（`kind: "receipt"`、`resolved: false`）的三个按钮：合入 → `merge`，打回 → `rework`（`note` 是补充说明），丢弃 → `discard`。
-- 顶部状态条从 `tasks` 算：`active` + `awaiting_user` 是运行中，`verifying` 是验证中。

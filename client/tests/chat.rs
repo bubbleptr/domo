@@ -310,3 +310,17 @@ fn the_plus_button_attaches_a_chosen_file_and_a_cancel_attaches_nothing() {
     assert_eq!(*api.uploads.lock().unwrap(), ["picked.log"]);
     assert!(rt.find("staged:1").is_some());
 }
+
+#[test]
+fn the_chat_top_line_only_warns_that_domod_is_down() {
+    let (rt, _) = runtime_with(domo::ui::Ui::load_fixture);
+    assert!(rt.find("status").is_none(), "no task counts over the chat while domod is up");
+
+    let (rt, _) = runtime_with(|s| {
+        s.load_fixture();
+        s.conn = domo::ui::Conn::Down;
+    });
+    let sock = rt.state.sock.clone();
+    assert!(rt.find("status").is_some());
+    assert!(texts(&rt).iter().any(|t| *t == format!("domod is not running at {sock}")));
+}

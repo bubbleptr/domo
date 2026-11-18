@@ -35,7 +35,7 @@ fn a9_the_fixture_renders_its_cards_and_their_buttons_reach_domod() {
         assert_eq!(label(key).as_deref(), Some(name), "{key}");
     }
     let texts: Vec<String> = elements.iter().filter_map(|e| e.text.clone()).collect();
-    for shown in ["add a feature file and clean the build", "Two tasks are underway.", "rm -rf build", "has feature", "1 running"] {
+    for shown in ["add a feature file and clean the build", "Two tasks are underway.", "rm -rf build", "has feature"] {
         assert!(texts.iter().any(|t| t.contains(shown)), "shows {shown:?}");
     }
 
