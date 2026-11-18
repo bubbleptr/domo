@@ -429,7 +429,7 @@ fn repo(s: &Ui, k: &Kit, index: usize) -> El {
         .child(input(s, k, "Path", FieldRef::RepoPath(id), &format!("repo:{id}:path"), None, "/Users/you/code/app"));
     block = block.child(text("Checks").font(k.ty.small_medium).color(c.text_muted));
     if r.checks.is_empty() {
-        block = block.child(text("No checks: the verifier only checks that the branch merges cleanly.").font(k.ty.small).color(c.text_faint).wrap());
+        block = block.child(text("No checks: the verifier picks one of its own (tests, a build) before it can verify, and may ask you to approve it.").font(k.ty.small).color(c.text_faint).wrap());
     }
     for check in &r.checks {
         let cid = check.id;

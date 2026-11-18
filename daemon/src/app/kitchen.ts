@@ -225,8 +225,8 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
   const issue: ToolDef = {
     name: "issue_receipt",
     description:
-      "Issue the verification receipt for the candidate commit. 'verified' is only accepted when every recorded check " +
-      "passed and it merges cleanly; otherwise 'rejected' sends it back to the coder with your summary of what to fix. " +
+      "Issue the verification receipt for the candidate commit. 'verified' is only accepted when at least one check " +
+      "was recorded, every recorded check passed, and it merges cleanly; otherwise 'rejected' sends it back to the coder with your summary of what to fix. " +
       "Screenshots and other files come from the checks' artifacts; they are attached for you.",
     schema: obj(
       {
@@ -248,10 +248,10 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       const recorded = ctx.ledger.checks(task.id, commit);
       const checks = recorded.map(({ artifacts: _, ...item }) => item);
       if (a.verdict === "verified" && !canVerify(cleanMerge, checks)) {
+        // The repo configures no checks: the change may be fine, it just has nothing to show yet.
+        if (cleanMerge && checks.length === 0) throw new Error("Cannot verify: no checks ran. Record one with check_command, then issue the receipt.");
         const failed = checks.filter((x) => !x.passed).map((x) => x.name);
-        throw new Error(
-          `Cannot verify: ${!cleanMerge ? "it does not merge cleanly" : checks.length === 0 ? "no checks ran" : `failed: ${failed.join(", ")}`}. Issue 'rejected'.`,
-        );
+        throw new Error(`Cannot verify: ${!cleanMerge ? "it does not merge cleanly" : `failed: ${failed.join(", ")}`}. Issue 'rejected'.`);
       }
       // Only what the checks produced: a path the model names could be any file on the machine.
       const artifacts = recorded.flatMap((x) => x.artifacts ?? []);
@@ -318,4 +318,5 @@ export const CODER_PROMPT = `You implement one task in your own git worktree. Wo
 If the verifier sends the work back, fix what failed and submit again. Ask the user (ask_user) only when you cannot proceed without them.`;
 
 export const VERIFIER_PROMPT = `You verify one candidate commit. Call run_checks, read the change if needed, optionally add check_command proofs (e.g. the new test fails on the base), then issue_receipt.
+If run_checks returned no checks (the repo configures none), you must record at least one with check_command, e.g. the repo's tests or build.
 You cannot mark a commit verified unless every check passed and it merges cleanly; summarize what was proved in one or two sentences.`;
