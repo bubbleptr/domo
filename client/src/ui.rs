@@ -421,8 +421,9 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         .child(rune::auto_grow(input, 1, 8));
     let bar = col().key("composer-box").w_full().min_h(48.0).padding(space::SM)
         .radius(24.0).fill(bar_fill).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color)
-        .child(field)
+        // + first, as Tab reaches it; pinned, it takes no room in the column.
         .child(attach.pin(Some(space::SM), None, None, Some(space::SM)))
+        .child(field)
         .child(send.pin(None, None, Some(space::SM), Some(space::SM)));
     let mut dock = col().key("composer-row").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).pt(space::SM).pb(space::LG).gap(space::SM);
     if !s.staging.files.is_empty() {
@@ -438,17 +439,23 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
 /// The composer's + and send buttons, in points.
 const BUTTON: f32 = 32.0;
 
-/// Whether the composer's text needs more than the one line between + and send: a line break, or text (with any
-/// IME composition) that wraps at that width. Measured at the narrow width in both layouts, so text that fits the wide
-/// one doesn't flip it back. Before the bar's first layout there is no width, and one line is assumed.
+/// Whether the composer's text takes the wide layout, above + and send: a line break, or text (with any IME
+/// composition) that wraps at the narrow width between them. Measured at that width in both layouts, so text that fits
+/// the wide one doesn't flip it back. Once wide it stays wide until the text is cleared: pinyin is wider than the hanzi it
+/// becomes, so a composition at the line end would otherwise widen the bar and its commit narrow it again, every word.
+/// Before the bar's first layout there is no width, and one line is assumed.
 fn composer_wraps(s: &Ui, font: rune::TextStyle, cx: &Cx<Ui>) -> bool {
     let (shown, _) = s.composer.display();
     if shown.contains('\n') {
         return true;
     }
     let Some(bar) = cx.layout_with("composer-box", |r| r[2]) else { return false };
-    // The bar's border and padding, then the field's insets beside each button.
-    let narrow = bar - 2.0 * (1.0 + space::SM) - 2.0 * (BUTTON + space::SM);
+    // The bar's padding, then the field's insets beside each button.
+    let narrow = bar - 2.0 * space::SM - 2.0 * (BUTTON + space::SM);
+    let was_wide = cx.layout_with("composer", move |r| r[2] > narrow + 1.0).unwrap_or(false);
+    if was_wide && !shown.is_empty() {
+        return true;
+    }
     let (_, h) = rune::text::measure(&shown, &[], font, Some(narrow.max(1.0)));
     h > font.line_px() * 1.5
 }
