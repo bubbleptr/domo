@@ -1,5 +1,5 @@
-//! The window's frame: an inset split view whose sidebar picks Chat, Tasks or Settings (pinned at its foot), with
-//! each page's title and actions in the toolbar inside the panel.
+//! The window's frame: an inset split view whose sidebar picks Chat, Tasks, Agents or Settings (pinned at its foot),
+//! with each page's title and actions in the toolbar inside the panel.
 
 use rune::{Cx, El, Icon, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarToggle, SplitView, Toolbar};
@@ -9,7 +9,7 @@ use rune_kit::{
 };
 
 use crate::protocol::{Action, KeyStatus, TaskPulse, TaskStatus, TaskView};
-use crate::settings::{FieldRef, Load, ROLES};
+use crate::settings::{FieldRef, Load, ROLES, Surface};
 use crate::ui::{self, Conn, Page, Palette, Ui};
 
 static ALERT: Icon = Icon {
@@ -27,6 +27,11 @@ static TASKS: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M3.5 5L5 6.5L7.5 3.5M3.5 11L5 12.5L7.5 9.5M9.5 5H13M9.5 11H13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };
+static AGENTS: Icon = Icon {
+    name: "domo-agents",
+    view: 16.0,
+    body: r#"<circle cx="6" cy="5.5" r="2.2" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M2 13C2 10.8 3.8 9.5 6 9.5S10 10.8 10 13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/><circle cx="11.2" cy="6" r="1.7" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M11.5 9.6C13 9.8 14 10.9 14 12.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#,
+};
 static SLIDERS: Icon = Icon {
     name: "domo-sliders",
     view: 16.0,
@@ -42,7 +47,8 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     let (title, main, trailing) = match s.page {
         Page::Chat => ("Chat", ui::chat(s, p, scale), None),
         Page::Tasks => ("Tasks", tasks(s, &k, p), None),
-        Page::Settings => ("Settings", settings(s, &k, &mut layer), Some(save_button(s, &k))),
+        Page::Agents => ("Agents", agents(s, &k, &mut layer), Some(save_button(s, &k, "agents-save"))),
+        Page::Settings => ("Settings", settings(s, &k, &mut layer), Some(save_button(s, &k, "settings-save"))),
     };
     let mut toolbar = Toolbar::new().title(title);
     if let Some(t) = trailing {
@@ -79,26 +85,23 @@ fn domod_down(s: &Ui, k: &Kit) -> El {
 }
 
 fn sidebar(s: &Ui, k: &Kit) -> El {
-    let page_row = |label: &str, icon: &'static Icon, page: Page, key: &str| {
-        let r = SidebarRow::new(label).icon(icon).height(32.0).selected(s.page == page);
-        let r = if page == Page::Settings {
-            r.on_select(|s: &mut Ui, _: &mut Tx| s.open_settings())
-        } else {
-            r.on_select(move |s: &mut Ui, _: &mut Tx| s.page = page)
-        };
-        r.build(k).key(key.to_owned())
+    let page_row = |label: &str, icon: &'static Icon, page: Page, key: &str, open: fn(&mut Ui)| {
+        let mut r = SidebarRow::new(label).icon(icon).height(32.0).selected(s.page == page);
+        let open_tasks = s.model.tasks.iter().filter(|t| is_open(t.status)).count();
+        if page == Page::Tasks && open_tasks > 0 {
+            r = r.detail(open_tasks.to_string());
+        }
+        r.on_select(move |s: &mut Ui, _: &mut Tx| open(s)).build(k).key(key.to_owned())
     };
-    let tasks = SidebarRow::new("Tasks").icon(&TASKS).height(32.0).selected(s.page == Page::Tasks);
-    let open = s.model.tasks.iter().filter(|t| is_open(t.status)).count();
-    let tasks = if open > 0 { tasks.detail(open.to_string()) } else { tasks };
     Sidebar::new()
         .label("Pages")
         .inset(0.0)
         .header_padding(0.0, 8.0)
         .row_gap(2.0)
-        .child(page_row("Chat", &CHAT, Page::Chat, "page-chat"))
-        .child(tasks.on_select(|s: &mut Ui, _: &mut Tx| s.page = Page::Tasks).build(k).key("page-tasks"))
-        .footer(page_row("Settings", &SLIDERS, Page::Settings, "page-settings"))
+        .child(page_row("Chat", &CHAT, Page::Chat, "page-chat", |s| s.page = Page::Chat))
+        .child(page_row("Tasks", &TASKS, Page::Tasks, "page-tasks", |s| s.page = Page::Tasks))
+        .child(page_row("Agents", &AGENTS, Page::Agents, "page-agents", Ui::open_agents))
+        .footer(page_row("Settings", &SLIDERS, Page::Settings, "page-settings", Ui::open_settings))
         .build(k)
 }
 
@@ -250,7 +253,7 @@ fn task_card(s: &Ui, t: &TaskView, k: &Kit, p: Palette, now: f64) -> El {
 
 // Settings
 
-fn save_button(s: &Ui, k: &Kit) -> El {
+fn save_button(s: &Ui, k: &Kit, key: &str) -> El {
     let st = &s.settings;
     let label = if st.saving { "Saving…" } else { "Save" };
     Button::new(label)
@@ -258,7 +261,7 @@ fn save_button(s: &Ui, k: &Kit) -> El {
         .disabled(st.saving || !st.dirty())
         .on_press(|s: &mut Ui| s.save_settings())
         .build(k)
-        .key("settings-save")
+        .key(key.to_owned())
 }
 
 fn section(k: &Kit, key: &str, title: &str, desc: &str, inner: Vec<El>) -> El {
@@ -390,25 +393,30 @@ fn model_picker(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize, models: &[String
 
 const ROLE_TEXT: [(&str, &str); 4] = [
     ("Domo", "Talks with you and plans the work."),
-    ("Coder", "Writes the code in each task's worktree."),
+    ("Coder", "Writes the code, each task in its own worktree."),
     ("Verifier", "Runs the checks and issues receipts."),
     ("Classifier", "Optional: sorts incoming messages before domo reads them."),
 ];
 
-fn role(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize) -> El {
+fn role_head(k: &Kit, i: usize) -> El {
     let c = &k.c;
-    let st = &s.settings;
-    let r = &st.draft.as_ref().expect("drawn with a draft").roles[i];
     let (name, desc) = ROLE_TEXT[i];
-    let mut head = row().w_full().gap(12.0).center_y().child(
-        col()
-            .grow(1.0)
-            .shrink()
-            .gap(1.0)
-            .child(text(name).font(k.ty.ui_medium).color(c.text_base))
-            .child(text(desc).font(k.ty.small).color(c.text_muted).wrap()),
-    );
-    if ROLES[i] == "classifier" {
+    col()
+        .grow(1.0)
+        .shrink()
+        .gap(1.0)
+        .child(text(name).font(k.ty.ui_medium).color(c.text_base))
+        .child(text(desc).font(k.ty.small).color(c.text_muted).wrap())
+}
+
+/// A role's card: what it does, and once settings load, its provider and model.
+fn role(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize) -> El {
+    let st = &s.settings;
+    let r = st.draft.as_ref().and_then(|d| d.roles.get(i));
+    let mut head = row().w_full().gap(12.0).center_y().child(role_head(k, i));
+    if ROLES[i] == "classifier"
+        && let Some(r) = r
+    {
         head = head.child(
             Switch::new(r.enabled)
                 .label("Use a classifier")
@@ -419,14 +427,12 @@ fn role(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize) -> El {
                 .key("classifier-switch"),
         );
     }
-    let mut block = group(k).key(format!("role:{}", ROLES[i])).child(head);
-    if !r.enabled {
-        return block;
-    }
+    let block = group(k).key(format!("role:{}", ROLES[i])).child(head);
+    let Some(r) = r.filter(|r| r.enabled) else { return block };
     let providers: Vec<String> = st.providers.iter().map(|p| p.id.clone()).collect();
     let models: Vec<String> = st.provider(&r.provider).map(|p| p.models.clone()).unwrap_or_default();
-    let default_env = st.provider(&r.provider).map(|p| p.key_env.clone()).unwrap_or_default();
-    block = block.child(
+    // #14: the coder's harness (Pi | Codex) picker goes first in this row.
+    block.child(
         row()
             .w_full()
             .gap(12.0)
@@ -435,9 +441,19 @@ fn role(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize) -> El {
             .child(select(s, k, layer, format!("provider-{i}"), "Provider", 140.0, &providers, &r.provider, &format!("role:{i}:provider"), move |s, v| {
                 s.settings.choose_provider(i, v)
             }))
-            .child(model_picker(s, k, layer, i, &models, &r.model_id))
-            .child(input(s, k, "API key variable", FieldRef::KeyEnv(i), &format!("role:{i}:keyEnv"), Some(200.0), &default_env)),
-    );
+            .child(model_picker(s, k, layer, i, &models, &r.model_id)),
+    )
+}
+
+/// Where a role's key comes from: the variable it reads, whether that is set, and a field to set it.
+fn role_key(s: &Ui, k: &Kit, i: usize) -> El {
+    let c = &k.c;
+    let st = &s.settings;
+    let default_env = st.draft.as_ref().and_then(|d| st.provider(&d.roles[i].provider)).map(|p| p.key_env.clone()).unwrap_or_default();
+    let mut block = group(k)
+        .key(format!("keys:{}", ROLES[i]))
+        .child(text(ROLE_TEXT[i].0).font(k.ty.ui_medium).color(c.text_base))
+        .child(input(s, k, "API key variable", FieldRef::KeyEnv(i), &format!("role:{i}:keyEnv"), Some(200.0), &default_env));
     if let Some((name, status)) = st.key_status(i) {
         let (label, variant) = match status {
             KeyStatus::Saved => ("saved", BadgeVariant::Accent),
@@ -527,37 +543,48 @@ fn repo(s: &Ui, k: &Kit, index: usize) -> El {
     )
 }
 
-fn settings(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
+fn scroll_page(key: &str, page: El) -> El {
+    col().key(key.to_owned()).w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(
+        col().w_full().px(24.0).pt(20.0).pb(40.0).items_center().child(page),
+    )
+}
+
+/// Until domod's settings are in: loading, or why they aren't, with a retry.
+fn settings_status(s: &Ui, k: &Kit) -> El {
+    let c = &k.c;
+    let status = match &s.settings.load {
+        Load::Failed(why) => col()
+            .gap(12.0)
+            .items_center()
+            .child(text(format!("Couldn't load settings: {why}")).font(k.ty.body).color(c.text_muted).wrap())
+            .child(Button::new("Retry").on_press(|s: &mut Ui| s.load_settings()).build(k).key("settings-retry")),
+        _ => col().items_center().child(text("Loading settings…").font(k.ty.body).color(c.text_muted)),
+    };
+    status.w_full().py(24.0)
+}
+
+/// What the last load or write said, errors to look at, and why domod waits in setup; shared by both surfaces of the
+/// one draft.
+fn banner(s: &Ui, k: &Kit, here: Surface) -> Option<El> {
     let c = &k.c;
     let st = &s.settings;
-    // The window's own section needs no domod, so it shows whether or not domod's settings load.
-    let window = section(k, "window", "Window", "This Mac's own settings for the window, not part of domod's config.", vec![summon(s, k)]);
-    let scroll = |page: El| {
-        col().key("settings").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(
-            col().w_full().px(24.0).pt(20.0).pb(40.0).items_center().child(page),
-        )
-    };
-    let mut page = col().w_full().max_w(680.0).gap(28.0);
-    let Some(d) = st.draft.as_ref() else {
-        let status = match &st.load {
-            Load::Failed(why) => col()
-                .gap(12.0)
-                .items_center()
-                .child(text(format!("Couldn't load settings: {why}")).font(k.ty.body).color(c.text_muted).wrap())
-                .child(Button::new("Retry").on_press(|s: &mut Ui| s.load_settings()).build(k).key("settings-retry")),
-            _ => col().items_center().child(text("Loading settings…").font(k.ty.body).color(c.text_muted)),
-        };
-        return scroll(page.child(status.w_full().py(24.0)).child(window));
-    };
-
     let mut notes: Vec<El> = Vec::new();
     if let Some(why) = &st.setup {
-        notes.push(text(format!("{why}. Choose the models and save to start domod.")).font(k.ty.small).color(c.text_base).wrap());
+        let mut line = row().w_full().gap(8.0).center_y();
+        line = match here {
+            Surface::Agents => line
+                .child(text(format!("{why}. Choose the models, add their keys in Settings, and save to start domod.")).font(k.ty.small).color(c.text_base).grow(1.0).shrink().wrap())
+                .child(Button::new("Open Settings").control_size(ControlSize::Small).on_press(|s: &mut Ui| s.open_settings()).build(k).key("setup-keys")),
+            Surface::Settings => line.child(text(format!("{why}. Add the models' keys here, then save on Agents to start domod.")).font(k.ty.small).color(c.text_base).wrap()),
+        };
+        notes.push(line);
     }
-    if let Load::Failed(why) = &st.load {
+    if st.draft.is_some()
+        && let Load::Failed(why) = &st.load
+    {
         notes.push(text(format!("Couldn't refresh from domod: {why}")).font(k.ty.small).color(c.danger.fg).wrap());
     }
-    notes.extend(st.banner.iter().map(|b| text(b.clone()).font(k.ty.small).color(c.danger.fg).wrap()));
+    notes.extend(st.attention(here).into_iter().chain(st.banner.iter().cloned()).map(|b| text(b).font(k.ty.small).color(c.danger.fg).wrap()));
     if let Some(n) = &st.notice {
         let mut line = row().w_full().gap(8.0).center_y().child(text(n.clone()).font(k.ty.small).color(c.text_base).grow(1.0).shrink().wrap());
         if st.restart_pending && s.daemon.as_ref().is_some_and(|d| d.managed.is_some()) {
@@ -573,38 +600,126 @@ fn settings(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
         }
         notes.push(line);
     }
-    if !notes.is_empty() {
-        page = page.child(col().key("settings-banner").w_full().gap(6.0).px(14.0).py(10.0).radius(8.0).fill(c.layer_02).children(notes));
-    }
+    (!notes.is_empty()).then(|| col().key("settings-banner").w_full().gap(6.0).px(14.0).py(10.0).radius(8.0).fill(c.layer_02).children(notes))
+}
 
-    page = page.child(section(
-        k,
-        "models",
-        "Models",
-        "Which model plays each role, and where its API key comes from. Keys are stored in domod's env file and never shown again.",
-        (0..ROLES.len()).map(|i| role(s, k, layer, i)).collect(),
-    ));
+// Agents
+
+fn agents(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
+    let mut page = col().w_full().max_w(680.0).gap(16.0);
+    if let Some(b) = banner(s, k, Surface::Agents) {
+        page = page.child(b);
+    }
+    if s.settings.draft.is_none() {
+        page = page.child(settings_status(s, k));
+    }
+    let coder = role(s, k, layer, 1).child(pool(s, k));
+    scroll_page("agents", page.child(role(s, k, layer, 0)).child(coder).child(role(s, k, layer, 2)))
+}
+
+/// The coder pool: how many run side by side, and what each is on now.
+fn pool(s: &Ui, k: &Kit) -> El {
+    let c = &k.c;
+    let mut block = col().key("pool").w_full().gap(10.0);
+    if let Some(d) = s.settings.draft.as_ref() {
+        let picker = SegmentedControl::new(&["1", "2", "3", "4", "5", "6", "7", "8"], usize::try_from(d.coders - 1).ok().filter(|i| *i < 8))
+            .label("Concurrency")
+            .fit()
+            .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| {
+                if let Some(d) = s.settings.draft.as_mut() {
+                    d.coders = i as i64 + 1;
+                }
+            })
+            .build(k)
+            .key("coders-picker");
+        block = block.child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .shrink()
+                        .gap(1.0)
+                        .child(text("Concurrency").font(k.ty.small_medium).color(c.text_base))
+                        .child(text("How many tasks run side by side.").font(k.ty.small).color(c.text_muted).wrap()),
+                )
+                .child(picker),
+        );
+        if let Some(errors) = field_errors(s, k, "coders") {
+            block = block.child(errors);
+        }
+    }
+    let open: Vec<&TaskView> = s.model.tasks.iter().filter(|t| is_open(t.status)).collect();
+    let slot_of = |t: &TaskView| t.worker.as_deref().and_then(|w| w.strip_prefix("coder-")).and_then(|n| n.parse::<usize>().ok());
+    // A task on a coder past the draft's count is still on it: domod runs the pool it started with until it restarts.
+    // The count itself is capped at the picker's 8: config.json is hand-editable and domod doesn't bound it on read.
+    let pool = s.settings.draft.as_ref().map_or(0, |d| d.coders.clamp(0, 8) as usize);
+    let slots: std::collections::BTreeSet<usize> = (1..=pool).chain(open.iter().filter_map(|t| slot_of(t))).collect();
+    let now = now_ms();
+    for n in slots {
+        let name = format!("coder-{n}");
+        let mut on = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
+        let mine: Vec<&&TaskView> = open.iter().filter(|t| slot_of(t) == Some(n)).collect();
+        if mine.is_empty() {
+            on = on.child(text("Idle").font(k.ty.small).color(c.text_faint));
+        }
+        for t in mine {
+            let mut entry = col().w_full().gap(2.0).child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(text(t.title.clone()).font(k.ty.small_medium).color(c.text_base).truncate().grow(1.0).shrink())
+                    .child(status_badge(t.status, k)),
+            );
+            if let Some(p) = &t.pulse
+                && let Some(doing) = &p.doing
+            {
+                let since = p.run_started_at.map(|at| format!(" · started {}", ago(now, at))).unwrap_or_default();
+                entry = entry.child(text(format!("{doing}…{since}")).font(k.ty.small).color(c.text_muted).truncate());
+            }
+            on = on.child(entry);
+        }
+        block = block.child(
+            row()
+                .key(format!("slot:{name}"))
+                .w_full()
+                .gap(12.0)
+                .items_start()
+                .px(12.0)
+                .py(8.0)
+                .radius(6.0)
+                .fill(c.layer_02)
+                .child(text(name).font(k.ty.small_medium).color(c.text_muted).w(64.0))
+                .child(on),
+        );
+    }
+    block
+}
+
+// Settings
+
+fn settings(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
+    let st = &s.settings;
+    // The window's own section needs no domod, so it shows whether or not domod's settings load.
+    let window = section(k, "window", "Window", "This Mac's own settings for the window, not part of domod's config.", vec![summon(s, k)]);
+    let mut page = col().w_full().max_w(680.0).gap(28.0);
+    let Some(d) = st.draft.as_ref() else {
+        return scroll_page("settings", page.child(settings_status(s, k)).child(window));
+    };
+    if let Some(b) = banner(s, k, Surface::Settings) {
+        page = page.child(b);
+    }
+    let keyed: Vec<El> = (0..ROLES.len()).filter(|&i| d.roles[i].enabled).map(|i| role_key(s, k, i)).collect();
+    page = page.child(section(k, "keys", "Keys", "Where each agent's API key comes from. Keys are stored in domod's env file and never shown again.", keyed));
+    page = page.child(role(s, k, layer, 3));
 
     let mut repos: Vec<El> = (0..d.repos.len()).map(|i| repo(s, k, i)).collect();
     repos.push(row().child(Button::new("Add repo").variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.add_repo()).build(k).key("add-repo")));
     page = page.child(section(k, "repos", "Repos", "The repositories tasks run in, and the checks the verifier runs on each candidate commit.", repos));
-
-    let coders = SegmentedControl::new(&["1", "2", "3", "4", "5", "6", "7", "8"], usize::try_from(d.coders - 1).ok().filter(|i| *i < 8))
-        .label("Coders")
-        .fit()
-        .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| {
-            if let Some(d) = s.settings.draft.as_mut() {
-                d.coders = i as i64 + 1;
-            }
-        })
-        .build(k)
-        .key("coders-picker");
-    let mut coders_group = group(k).child(coders);
-    if let Some(errors) = field_errors(s, k, "coders") {
-        coders_group = coders_group.child(errors);
-    }
-    page = page.child(section(k, "coders", "Coders", "How many tasks run side by side.", vec![coders_group]));
-    scroll(page.child(window))
+    scroll_page("settings", page.child(window))
 }
 
 /// The summon shortcut: a switch, the chord (recorded in place), and why it isn't registered if it couldn't be.

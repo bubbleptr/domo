@@ -317,7 +317,7 @@ fn while_domod_is_down_a_toast_says_so_on_every_page_and_offers_a_restart_when_t
     assert!(rt.find("domod-down").is_none(), "nothing while domod is up");
     assert!(rt.find("status").is_none(), "no bar over the chat");
 
-    for page in [domo::ui::Page::Chat, domo::ui::Page::Tasks, domo::ui::Page::Settings] {
+    for page in [domo::ui::Page::Chat, domo::ui::Page::Tasks, domo::ui::Page::Agents, domo::ui::Page::Settings] {
         let (mut rt, _) = runtime_with(|s| {
             s.load_fixture();
             s.conn = domo::ui::Conn::Down;
