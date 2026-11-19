@@ -135,8 +135,8 @@ async function checkedOutAt(repo: string, ref: string): Promise<string | null> {
 /**
  * Lands `rev` on `base` as a merge commit, as `merge --no-ff` would, without merging in anyone's checkout: the merge
  * is built from objects (`merge-tree`, `commit-tree`). Where `base` is checked out in `repo`, that checkout is then
- * fast-forwarded, which git refuses, changing nothing, when local changes touch a file the merge brings in. Where
- * nothing has it checked out, only the ref moves, and only if it still points where the merge was built from.
+ * fast-forwarded, never autostashed: git refuses, changing nothing, when local changes touch a file the merge brings
+ * in. Where nothing has it checked out, only the ref moves, and only if it still points where the merge was built from.
  */
 export async function landMerge(repo: string, base: string, rev: string, message: string): Promise<string> {
   const ref = `refs/heads/${base}`;
@@ -154,7 +154,7 @@ export async function landMerge(repo: string, base: string, rev: string, message
   if (at !== realpathSync(await git(["rev-parse", "--show-toplevel"], repo))) {
     throw new Error(`${base} is checked out in ${at}; not merging into another checkout.`);
   }
-  const ff = await sh(["git", "merge", "--ff-only", "--quiet", merged], at);
+  const ff = await sh(["git", "merge", "--ff-only", "--no-autostash", "--quiet", merged], at);
   if (ff.code !== 0) throw new Error(`Not merging into ${base}: ${(ff.err.trim() || ff.out.trim()).replace(/\n\s*/g, " ")}`);
   return merged;
 }

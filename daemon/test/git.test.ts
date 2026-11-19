@@ -119,6 +119,18 @@ for (const [name, prepare] of [
   });
 }
 
+test("on the base, an overlapping edit refuses even when the user's git autostashes merges", async () => {
+  const r = await mergeRepo();
+  await r.git("config", "merge.autoStash", "true");
+  writeFileSync(join(r.repo, "shared.txt"), "mine\n");
+  const base = await r.git("rev-parse", "main");
+
+  await expect(landMerge(r.repo, "main", r.commit, "domo: task")).rejects.toThrow("shared.txt");
+  expect(await r.git("rev-parse", "main")).toBe(base);
+  expect(r.read("shared.txt")).toBe("mine\n");
+  expect(await r.git("stash", "list")).toBe("");
+});
+
 test("a base checked out in another worktree refuses", async () => {
   const { repo, git, commit } = await mergeRepo();
   await git("switch", "-q", "domo/task");
