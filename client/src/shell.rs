@@ -222,7 +222,9 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
     }
     let mut actions: Vec<El> = Vec::new();
     if let Some(r) = tv.receipt() {
-        card = card.child(ui::receipt_body(s, &tv.id, &r, t));
+        // A task back at work still holds the receipt from before; domod clears it once the new commit goes to the verifier.
+        let stale = matches!(tv.status, TaskStatus::Active | TaskStatus::AwaitingUser);
+        card = card.child(ui::receipt_body(s, &tv.id, &r, stale, t));
         // The receipt decision card in the stream, if the feed still holds it.
         let seq = s.model.feed.iter().rev().find(|f| {
             f.decision().is_some_and(|d| matches!(d.evidence, DecisionEvidence::Receipt { .. }) && d.task_id.as_deref() == Some(tv.id.as_str()))

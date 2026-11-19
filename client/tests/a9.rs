@@ -40,7 +40,7 @@ fn a9_the_fixture_renders_its_cards_and_their_buttons_reach_domod() {
         assert_eq!(label(key).as_deref(), Some(name), "{key}");
     }
     let texts: Vec<String> = elements.iter().filter_map(|e| e.text.clone()).collect();
-    for shown in ["add a feature file and clean the build", "Two tasks are underway.", "rm -rf build", "has feature"] {
+    for shown in ["add a feature file and clean the build", "Two tasks are underway.", "rm -rf build", "1 check passed · clean merge into main"] {
         assert!(texts.iter().any(|t| t.contains(shown)), "shows {shown:?}");
     }
 
@@ -219,7 +219,11 @@ fn a_receipt_shows_what_the_commit_touched_and_opens_a_check_s_output_on_click()
         assert!(!shown.iter().any(|t| t == "docs/feed-latency.png"), "{page:?}: files stay folded");
         assert!(!shown.iter().any(|t| t.contains("2 pass")), "{page:?}: output stays folded");
 
+        assert!(!shown.iter().any(|t| t == "has feature"), "{page:?}: checks stay folded");
+
         click(&mut rt, "diff:task:c57a3762");
+        click(&mut rt, "checks:task:c57a3762");
+        assert!(texts(&mut rt).iter().any(|t| t == "Clean merge into main"), "{page:?}: the merge preflight");
         click(&mut rt, "log:task:c57a3762:0");
         let shown = texts(&mut rt);
         assert!(shown.iter().any(|t| t == "docs/feed-latency.png"), "{page:?}: a touched file");
@@ -234,7 +238,9 @@ fn a_receipt_shows_what_the_commit_touched_and_opens_a_check_s_output_on_click()
 
 #[test]
 fn a_check_that_passed_silently_has_nothing_to_unfold() {
-    let (rt, _) = fixture_runtime();
+    let (mut rt, _) = fixture_runtime();
+    click(&mut rt, "checks:task:c57a3762");
+    assert!(common::texts(&rt).iter().any(|t| t == "has feature"), "the check row is shown");
     assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("log:task:c57a3762:0")), "\"exit 0\" is not worth a click");
 }
 
@@ -268,4 +274,34 @@ fn stale_base_shows_commits_ahead_and_in_review_task_offers_open_pr_link() {
     assert!(rt.find("pr:task:pr420000").is_some(), "Open PR button present");
     click(&mut rt, "pr:task:pr420000");
     assert_eq!(rt.take_url_requests(), ["https://github.com/org/app/pull/42"]);
+}
+
+#[test]
+fn a_failed_check_stays_in_sight_while_the_rest_fold() {
+    let (mut rt, _) = runtime_with(|s| {
+        s.load_fixture();
+        let task = s.model.tasks.iter_mut().find(|t| t.id == "task:c57a3762").unwrap();
+        task.receipt["checks"].as_array_mut().unwrap().push(serde_json::json!({
+            "name": "lint", "passed": false, "summary": "1 error", "durationMs": 1500
+        }));
+        s.page = domo::ui::Page::Tasks;
+    });
+    let shown = common::texts(&rt);
+    assert!(shown.iter().any(|t| t == "1 of 2 checks failed · clean merge into main"), "{shown:?}");
+    assert!(shown.iter().any(|t| t == "lint"), "the failure is listed while folded");
+    assert!(!shown.iter().any(|t| t == "has feature"), "the passing check folds away");
+    click(&mut rt, "log:task:c57a3762:1");
+    assert!(common::texts(&rt).iter().any(|t| t == "1 error"), "the failure's output keeps its own index");
+}
+
+#[test]
+fn a_receipt_left_from_before_a_rework_says_so_on_the_tasks_page() {
+    let (rt, _) = runtime_with(|s| {
+        s.load_fixture();
+        let task = s.model.tasks.iter_mut().find(|t| t.id == "task:c57a3762").unwrap();
+        task.status = domo::protocol::TaskStatus::Active;
+        s.page = domo::ui::Page::Tasks;
+    });
+    let shown = common::texts(&rt);
+    assert!(shown.iter().any(|t| t == "Before rework · 1 check passed · clean merge into main"), "{shown:?}");
 }

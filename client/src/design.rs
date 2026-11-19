@@ -1160,8 +1160,7 @@ pub fn gallery(t: &Theme) -> El {
                     .child(el().grow(1.0))
                     .child(text("+58 −9").font(t.mono_small()).color(c.text_muted)),
             )
-            .child(check_line(true, "cargo test", "1.4 s"))
-            .child(check_line(true, "Clean merge into main", ""))],
+            .child(check_line(true, "1 check passed · clean merge into main", "1.4 s"))],
         row()
             .w_full()
             .gap(space::SM)
