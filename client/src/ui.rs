@@ -748,11 +748,13 @@ pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, stale
     let total = r.checks.len();
     let merge = if r.clean_merge { format!("clean merge into {target}") } else { format!("conflicts with {target}") };
     let mut summary = match (total, failed) {
-        (0, _) => String::new(),
-        (1, 0) => "1 check passed · ".to_owned(),
-        (n, 0) => format!("{n} checks passed · "),
-        (n, f) => format!("{f} of {n} checks failed · "),
-    } + &merge;
+        // Receipts from before domod recorded checks hold only the merge preflight.
+        (0, _) if r.clean_merge => format!("Clean merge into {target}"),
+        (0, _) => format!("Conflicts with {target}"),
+        (1, 0) => format!("1 check passed · {merge}"),
+        (n, 0) => format!("{n} checks passed · {merge}"),
+        (n, f) => format!("{f} of {n} checks failed · {merge}"),
+    };
     if stale {
         summary = format!("Before rework · {summary}");
     }
