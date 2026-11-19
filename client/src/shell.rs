@@ -10,7 +10,7 @@ use rune_kit::{
 
 use crate::design::{self, Theme, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
-use crate::protocol::{Action, CodexAuth, CodexState, CoderRuntime, KeyStatus, TaskPulse, TaskStatus, TaskView};
+use crate::protocol::{CodexAuth, CodexState, CoderRuntime, DecisionEvidence, KeyStatus, TaskPulse, TaskStatus, TaskView};
 use crate::settings::{Category, CodexCheck, FieldRef, Load, ROLES, Surface};
 use crate::ui::{self, Conn, Page, Ui};
 
@@ -222,8 +222,10 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
     let mut actions: Vec<El> = Vec::new();
     if let Some(r) = tv.receipt() {
         card = card.child(ui::receipt_body(s, &tv.id, &r, t));
-        // The receipt card in the stream, if the feed still holds it.
-        let seq = s.model.feed.iter().rev().find(|f| f.receipt().is_some_and(|rc| rc.task_id == tv.id)).map(|f| f.seq);
+        // The receipt decision card in the stream, if the feed still holds it.
+        let seq = s.model.feed.iter().rev().find(|f| {
+            f.decision().is_some_and(|d| matches!(d.evidence, DecisionEvidence::Receipt { .. }) && d.task_id.as_deref() == Some(tv.id.as_str()))
+        }).map(|f| f.seq);
         if let Some(seq) = seq {
             actions.push(
                 Button::new("Show receipt")
@@ -246,7 +248,7 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
             Button::new(if running { "Stop" } else { "Discard" })
                 .variant(ButtonVariant::Danger)
                 .control_size(ControlSize::Small)
-                .on_press(move |s: &mut Ui| s.act(&id, Action::Discard, None))
+                .on_press(move |s: &mut Ui| s.discard_task(&id))
                 .build(k)
                 .key(format!("stop:{}", tv.id)),
         );

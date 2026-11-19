@@ -15,7 +15,10 @@ use crate::images::{self, Images};
 use crate::link::Link;
 use crate::markdown::{LinkTarget, link_target};
 use crate::model::{Model, Older};
-use crate::protocol::{Action, ApprovalCard, ApprovalKind, Artifact, Attachment, FeedItem, FeedKind, FeedPage, ReceiptCard, Request, ServerEvent, StateSnapshot, Verdict, VerificationReceipt};
+use crate::protocol::{
+    Artifact, Attachment, DecisionCard, DecisionEvidence, DecisionOutcome, DecisionTone, FeedItem, FeedKind, FeedPage, Request,
+    ServerEvent, StateSnapshot, VerificationReceipt,
+};
 
 pub const FIXTURE: &str = include_str!("../fixtures/state.json");
 
@@ -52,11 +55,9 @@ pub struct Ui {
     pub staging: Staging,
     /// A file drag is over the chat.
     pub drop_over: bool,
-    /// The typed answers of question cards, by call id.
-    pub answers: HashMap<String, TextEdit>,
-    /// The receipt whose "Send back…" note is open, and the notes typed so far, by task id.
-    pub rework: Option<String>,
-    pub notes: HashMap<String, TextEdit>,
+    /// The decision whose inline reply field is open, and any typed replies by decision id.
+    pub reply_open: Option<String>,
+    pub replies: HashMap<String, TextEdit>,
     /// Unfolded parts of receipts: `log:<taskId>:<check>` and `diff:<taskId>`.
     pub unfolded: HashSet<String>,
     /// The last request domod refused or that couldn't reach it.
@@ -114,9 +115,8 @@ impl Ui {
             composer: TextEdit::new(""),
             staging: Staging::default(),
             drop_over: false,
-            answers: HashMap::new(),
-            rework: None,
-            notes: HashMap::new(),
+            reply_open: None,
+            replies: HashMap::new(),
             unfolded: HashSet::new(),
             error: None,
             daemon: None,
@@ -289,27 +289,24 @@ impl Ui {
         self.api.call("GET", &format!("/feed?before={before}&limit={OLDER_PAGE}"), None, Box::new(reply));
     }
 
-    fn answer(&mut self, call_id: &str, verdict: Verdict) {
-        self.post(Request::Answer { call_id: call_id.to_owned(), verdict, text: None });
+    pub(crate) fn decide(&mut self, id: &str, outcome: DecisionOutcome, text: Option<String>) {
+        self.post(Request::Decide { id: id.to_owned(), outcome, text });
     }
 
-    fn reply(&mut self, call_id: &str) {
-        let text = self.answers.get(call_id).map(|e| e.text.trim().to_owned()).unwrap_or_default();
-        if text.is_empty() {
+    fn submit_reply(&mut self, id: &str, optional: bool) {
+        let text = self.replies.get(id).map(|e| e.text.trim().to_owned()).unwrap_or_default();
+        if !optional && text.is_empty() {
             return;
         }
-        self.post(Request::Answer { call_id: call_id.to_owned(), verdict: Verdict::Approve, text: Some(text) });
-        self.answers.remove(call_id);
+        self.replies.remove(id);
+        if self.reply_open.as_deref() == Some(id) {
+            self.reply_open = None;
+        }
+        self.decide(id, DecisionOutcome::Reply, (!text.is_empty()).then_some(text));
     }
 
-    pub(crate) fn act(&mut self, task_id: &str, action: Action, note: Option<String>) {
-        self.post(Request::Act { task_id: task_id.to_owned(), action, note });
-    }
-
-    fn send_back(&mut self, task_id: &str) {
-        let note = self.notes.remove(task_id).map(|e| e.text.trim().to_owned()).filter(|n| !n.is_empty());
-        self.rework = None;
-        self.act(task_id, Action::Rework, note);
+    pub(crate) fn discard_task(&mut self, task_id: &str) {
+        self.post(Request::DiscardTask { task_id: task_id.to_owned() });
     }
 }
 
@@ -500,13 +497,8 @@ fn size_label(bytes: u64) -> String {
 
 fn feed_item(s: &Ui, item: &FeedItem, t: &Theme, scale: f32) -> El {
     let key = format!("item:{}", item.seq);
-    let card = match item.kind {
-        FeedKind::Approval => item.approval().map(|c| approval(s, item, &c, t)),
-        FeedKind::Receipt => item.receipt().map(|c| receipt(s, item, &c, t, scale)),
-        _ => None,
-    };
-    if let Some(card) = card {
-        return card.key(key);
+    if let Some(card) = item.decision() {
+        return decision(s, item, &card, t, scale).key(key);
     }
     match item.kind {
         FeedKind::User => {
@@ -577,93 +569,33 @@ fn resolved_line(verb: &str, body: &str, t: &Theme) -> El {
     )
 }
 
-fn approval(s: &Ui, item: &FeedItem, c: &ApprovalCard, t: &Theme) -> El {
-    if item.resolved {
-        return resolved_line("Answered", &item.body, t);
-    }
+fn call_evidence(tool: &str, args: &Value, t: &Theme) -> El {
     let k = &t.kit;
-    let question = c.kind == ApprovalKind::Question;
-    let title = c.title.clone().unwrap_or_else(|| c.agent.clone());
-    let sub = [c.repo.as_deref(), Some(c.agent.as_str())].into_iter().flatten().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-
-    let body = if question {
-        markdown_text(&item.body, &item.seq.to_string(), k.c.text_base, t)
-    } else {
-        let mono = |s: String| text(s).font(k.ty.mono).color(k.c.text_base).wrap().wrap_anywhere();
-        let muted = |s: String| text(s).font(t.mono_small()).color(k.c.text_muted).wrap().wrap_anywhere();
-        let mut call = design::code_well(t).child(text(c.tool.clone()).font(k.ty.small_medium).color(k.c.text_muted));
-        let command = c.args.get("command").and_then(Value::as_str);
-        let moves = c.args.get("moves").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-        let moved = |p: &Value| moves.iter().any(|m| m["from"] == *p);
-        let paths = c.args.get("paths").and_then(Value::as_array).filter(|p| c.tool == "patch" && !(p.is_empty() && moves.is_empty()));
-        if let Some(command) = command {
-            call = call.child(mono(command.to_owned())).children(permission_lines(&c.args["permissions"]).into_iter().map(muted));
-            if let Some(cwd) = c.args.get("cwd").and_then(Value::as_str) {
-                call = call.child(muted(format!("in {cwd}")));
-            }
-        } else if let Some(paths) = paths {
-            // A moved file is one of `paths` too: it shows once, as its move.
-            call = call.children(paths.iter().filter(|p| !moved(p)).map(|v| mono(v.as_str().map_or_else(|| v.to_string(), str::to_owned))));
-            for m in moves {
-                let end = |k: &str| m[k].as_str().unwrap_or("?").to_owned();
-                call = call.child(mono(format!("{} → {}", end("from"), end("to"))));
-            }
-        } else {
-            let json = c.args.to_string();
-            let args = if json.chars().count() > 240 { format!("{}…", json.chars().take(240).collect::<String>()) } else { json };
-            call = call.child(mono(args));
+    let mono = |s: String| text(s).font(k.ty.mono).color(k.c.text_base).wrap().wrap_anywhere();
+    let muted = |s: String| text(s).font(t.mono_small()).color(k.c.text_muted).wrap().wrap_anywhere();
+    let mut call = design::code_well(t).child(text(tool.to_owned()).font(k.ty.small_medium).color(k.c.text_muted));
+    let command = args.get("command").and_then(Value::as_str);
+    let moves = args.get("moves").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    let moved = |p: &Value| moves.iter().any(|m| m["from"] == *p);
+    let paths = args.get("paths").and_then(Value::as_array).filter(|p| tool == "patch" && !(p.is_empty() && moves.is_empty()));
+    if let Some(command) = command {
+        call = call.child(mono(command.to_owned())).children(permission_lines(&args["permissions"]).into_iter().map(muted));
+        if let Some(cwd) = args.get("cwd").and_then(Value::as_str) {
+            call = call.child(muted(format!("in {cwd}")));
         }
-        call
-    };
-
-    let id = c.call_id.clone();
-    let buttons = if question {
-        let field_id = id.clone();
-        let edit = s.answers.get(&id).cloned().unwrap_or_else(|| TextEdit::new(""));
-        row().w_full().gap(space::SM).center_y()
-            .child(
-                TextInput::new(&edit)
-                    .label("Answer")
-                    .placeholder("Type an answer")
-                    .width(None)
-                    .on_edit(edit_access(move |s: &mut Ui| s.answers.entry(field_id.clone()).or_insert_with(|| TextEdit::new(""))))
-                    .on_submit({
-                        let id = id.clone();
-                        move |s: &mut Ui, _| s.reply(&id)
-                    })
-                    .build(k)
-                    .key(format!("answer:{id}"))
-                    .grow(1.0)
-                    .min_w(0.0),
-            )
-            .child(
-                Button::new("Send")
-                    .variant(ButtonVariant::Contrast)
-                    .on_press(move |s: &mut Ui| s.reply(&id))
-                    .build(k)
-                    .key(format!("reply:{}", c.call_id)),
-            )
+    } else if let Some(paths) = paths {
+        // A moved file is one of `paths` too: it shows once, as its move.
+        call = call.children(paths.iter().filter(|p| !moved(p)).map(|v| mono(v.as_str().map_or_else(|| v.to_string(), str::to_owned))));
+        for m in moves {
+            let end = |k: &str| m[k].as_str().unwrap_or("?").to_owned();
+            call = call.child(mono(format!("{} → {}", end("from"), end("to"))));
+        }
     } else {
-        let deny = id.clone();
-        row().w_full().gap(space::SM).justify_end()
-            .child(
-                Button::new("Deny")
-                    .variant(ButtonVariant::Neutral)
-                    .on_press(move |s: &mut Ui| s.answer(&deny, Verdict::Deny))
-                    .build(k)
-                    .key(format!("deny:{}", c.call_id)),
-            )
-            .child(
-                Button::new("Approve")
-                    .variant(ButtonVariant::Contrast)
-                    .on_press(move |s: &mut Ui| s.answer(&id, Verdict::Approve))
-                    .build(k)
-                    .key(format!("approve:{}", c.call_id)),
-            )
-    };
-
-    let (tone, tag) = if question { (Tone::Active, "Question") } else { (Tone::Attention, "Approval") };
-    design::left_lane(design::ticket_card(tone, tag, &title, &sub, t, [body], buttons).key(format!("card:{}", item.seq)))
+        let json = args.to_string();
+        let truncated = if json.chars().count() > 240 { format!("{}…", json.chars().take(240).collect::<String>()) } else { json };
+        call = call.child(mono(truncated));
+    }
+    call
 }
 
 /// What a Codex call asks for beyond running: `+ network`, then `+ write <path>` and `+ read <path>` for each path.
@@ -808,96 +740,185 @@ fn screenshot(s: &Ui, task_id: &str, index: usize, a: &Artifact, t: &Theme, scal
     artifact_link(task_id, index, a, line)
 }
 
-fn receipt(s: &Ui, item: &FeedItem, c: &ReceiptCard, t: &Theme, scale: f32) -> El {
-    if item.resolved {
-        return resolved_line("Handled", &item.body, t);
-    }
+fn artifact_elements(s: &Ui, scope_id: &str, artifacts: &[Artifact], t: &Theme, scale: f32) -> Vec<El> {
     let k = &t.kit;
-    let r = &c.receipt;
-    let verified = r.verdict == "verified";
-    let commit: String = r.commit.chars().take(7).collect();
-    let sub = format!("{} · {} · {commit}", c.repo, c.branch);
-
-    let mut children = vec![receipt_body(s, &c.task_id, r, t)];
-    if !r.summary.is_empty() {
-        children.push(markdown_text(&r.summary, &item.seq.to_string(), k.c.text_muted, t));
+    let mut out = Vec::new();
+    for (i, a) in artifacts.iter().enumerate().filter(|(_, a)| images::is_image(&a.path)) {
+        out.push(screenshot(s, scope_id, i, a, t, scale));
     }
-    let artifacts = r.artifacts.iter().enumerate();
-    for (i, a) in artifacts.clone().filter(|(_, a)| images::is_image(&a.path)) {
-        children.push(screenshot(s, &c.task_id, i, a, t, scale));
-    }
-    let files: Vec<(usize, &Artifact)> = artifacts.filter(|(_, a)| !images::is_image(&a.path)).collect();
+    let files: Vec<(usize, &Artifact)> = artifacts.iter().enumerate().filter(|(_, a)| !images::is_image(&a.path)).collect();
     if !files.is_empty() {
         let mut list = row().w_full().gap(space::SM).flex_wrap().center_y()
             .child(text("Artifacts").font(k.ty.small).color(k.c.text_muted));
         for (i, a) in files {
-            list = list.child(artifact_link(&c.task_id, i, a, text(a.label.clone()).font(t.mono_small()).color(k.c.text_accent)));
+            list = list.child(artifact_link(scope_id, i, a, text(a.label.clone()).font(t.mono_small()).color(k.c.text_accent)));
         }
-        children.push(list);
+        out.push(list);
     }
+    out
+}
 
-    let id = c.task_id.clone();
-    let footer = if s.rework.as_deref() == Some(id.as_str()) {
-        let (field_id, send) = (id.clone(), id.clone());
-        let edit = s.notes.get(&id).cloned().unwrap_or_else(|| TextEdit::new(""));
-        children.push(
-            TextInput::new(&edit)
-                .label("What to fix")
-                .placeholder("What should change?")
-                .width(None)
-                .on_edit(edit_access(move |s: &mut Ui| s.notes.entry(field_id.clone()).or_insert_with(|| TextEdit::new(""))))
-                .on_submit({
-                    let id = id.clone();
-                    move |s: &mut Ui, _| s.send_back(&id)
-                })
-                .build(k)
-                .key(format!("note:{id}")),
-        );
+/// Placeholder inside a decision card's reply box: advertises telling domo in chat only when `chat_settles` holds.
+pub fn reply_placeholder(chat_settles: bool) -> &'static str {
+    if chat_settles { "What should change? Or just tell domo." } else { "What should change?" }
+}
+
+fn reply_input(s: &Ui, k: &rune_kit::Kit, id: &str, optional: bool, placeholder: &str) -> El {
+    let field_id = id.to_owned();
+    let submit_id = id.to_owned();
+    let edit = s.replies.get(id).cloned().unwrap_or_else(|| TextEdit::new(""));
+    TextInput::new(&edit)
+        .label("Reply")
+        .placeholder(placeholder)
+        .width(None)
+        .on_edit(edit_access(move |s: &mut Ui| s.replies.entry(field_id.clone()).or_insert_with(|| TextEdit::new(""))))
+        .on_submit(move |s: &mut Ui, _| s.submit_reply(&submit_id, optional))
+        .build(k)
+        .key(format!("reply-input:{id}"))
+}
+
+fn decision(s: &Ui, item: &FeedItem, d: &DecisionCard, t: &Theme, scale: f32) -> El {
+    if item.resolved {
+        return resolved_line("Decided", &item.body, t);
+    }
+    let k = &t.kit;
+    let tone = match d.tone {
+        DecisionTone::Pass => Tone::Pass,
+        DecisionTone::Attention => Tone::Attention,
+        DecisionTone::Active => Tone::Active,
+        DecisionTone::Danger => Tone::Danger,
+        DecisionTone::Muted | DecisionTone::Other => Tone::Muted,
+    };
+    let sub = d.subtitle.clone().unwrap_or_else(|| {
+        [d.repo.as_deref(), Some(d.agent.as_str())]
+            .into_iter()
+            .flatten()
+            .filter(|x| !x.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    });
+    let scope_id = d.task_id.as_deref().unwrap_or(&d.id);
+
+    let mut children: Vec<El> = match &d.evidence {
+        DecisionEvidence::Call { tool, args, .. } => vec![call_evidence(tool, args, t)],
+        DecisionEvidence::Receipt { receipt, .. } => {
+            let mut v = vec![receipt_body(s, scope_id, receipt, t)];
+            if !receipt.summary.is_empty() {
+                v.push(markdown_text(&receipt.summary, &item.seq.to_string(), k.c.text_muted, t));
+            }
+            v.extend(artifact_elements(s, scope_id, &receipt.artifacts, t, scale));
+            v
+        }
+        DecisionEvidence::Generic { summary, rows, artifacts } => {
+            let mut v = Vec::new();
+            if let Some(summary) = summary.as_deref().filter(|s| !s.is_empty()) {
+                v.push(markdown_text(summary, &item.seq.to_string(), k.c.text_base, t));
+            }
+            if !rows.is_empty() {
+                let mut table = col().w_full().gap(space::XXS);
+                for r in rows {
+                    table = table.child(
+                        row().w_full().gap(space::SM).center_y()
+                            .child(text(r.label.clone()).font(k.ty.small).color(k.c.text_muted).truncate().shrink())
+                            .child(el().grow(1.0))
+                            .child(text(r.value.clone()).font(if r.mono { t.mono_small() } else { k.ty.ui }).color(k.c.text_base).truncate()),
+                    );
+                }
+                v.push(table);
+            }
+            v.extend(artifact_elements(s, scope_id, artifacts, t, scale));
+            if v.is_empty() {
+                v.push(markdown_text(&item.body, &item.seq.to_string(), k.c.text_base, t));
+            }
+            v
+        }
+        DecisionEvidence::Other => vec![markdown_text(&item.body, &item.seq.to_string(), k.c.text_base, t)],
+    };
+
+    let id = d.id.clone();
+    let placeholder = reply_placeholder(d.chat_settles);
+    let offers = &d.offers;
+    let reply_only = offers.reply.is_some() && offers.approve.is_none() && offers.deny.is_none();
+
+    let footer = if reply_only {
+        let reply_offer = offers.reply.as_ref().expect("checked above");
+        let send_id = id.clone();
+        let optional = reply_offer.optional;
+        row().w_full().gap(space::SM).center_y()
+            .child(reply_input(s, k, &id, optional, placeholder).grow(1.0).min_w(0.0))
+            .child(
+                Button::new(reply_offer.label.clone())
+                    .variant(ButtonVariant::Contrast)
+                    .on_press(move |s: &mut Ui| s.submit_reply(&send_id, optional))
+                    .build(k)
+                    .key(format!("reply:{id}")),
+            )
+    } else if s.reply_open.as_deref() == Some(id.as_str())
+        && let Some(reply_offer) = &offers.reply
+    {
+        let optional = reply_offer.optional;
+        let submit_label = reply_offer.submit_label.as_deref().unwrap_or(&reply_offer.label);
+        let send_id = id.clone();
+        children.push(reply_input(s, k, &id, optional, placeholder));
         row().w_full().gap(space::SM).justify_end()
             .child(
                 Button::new("Cancel")
                     .variant(ButtonVariant::Neutral)
-                    .on_press(move |s: &mut Ui| s.rework = None)
+                    .on_press(move |s: &mut Ui| s.reply_open = None)
                     .build(k)
-                    .key(format!("cancel-note:{id}")),
+                    .key(format!("cancel-reply:{id}")),
             )
             .child(
-                Button::new("Send back")
+                Button::new(submit_label.to_owned())
                     .variant(ButtonVariant::Contrast)
-                    .on_press(move |s: &mut Ui| s.send_back(&send))
+                    .on_press(move |s: &mut Ui| s.submit_reply(&send_id, optional))
                     .build(k)
-                    .key(format!("send-back:{id}")),
+                    .key(format!("send-reply:{id}")),
             )
     } else {
-        let (merge, rework, discard) = (id.clone(), id.clone(), id.clone());
-        row().w_full().gap(space::SM).center_y()
-            .child(
-                Button::new("Discard")
-                    .variant(ButtonVariant::GhostMuted)
-                    .on_press(move |s: &mut Ui| s.act(&discard, Action::Discard, None))
+        let three_way = offers.approve.is_some() && offers.deny.is_some() && offers.reply.is_some();
+        let mut bar = row().w_full().gap(space::SM);
+        bar = if three_way { bar.center_y() } else { bar.justify_end() };
+        if let Some(deny) = &offers.deny {
+            let did = id.clone();
+            let variant = if three_way { ButtonVariant::GhostMuted } else { ButtonVariant::Neutral };
+            bar = bar.child(
+                Button::new(deny.label.clone())
+                    .variant(variant)
+                    .on_press(move |s: &mut Ui| s.decide(&did, DecisionOutcome::Deny, None))
                     .build(k)
-                    .key(format!("discard:{id}")),
-            )
-            .child(el().grow(1.0))
-            .child(
-                Button::new("Send back…")
+                    .key(format!("deny:{id}")),
+            );
+            if three_way {
+                bar = bar.child(el().grow(1.0));
+            }
+        }
+        if let Some(reply_offer) = &offers.reply {
+            let rid = id.clone();
+            bar = bar.child(
+                Button::new(reply_offer.label.clone())
                     .variant(ButtonVariant::Neutral)
                     .on_press(move |s: &mut Ui| {
-                        s.notes.entry(rework.clone()).or_insert_with(|| TextEdit::new("")).focused = true;
-                        s.rework = Some(rework.clone());
+                        s.replies.entry(rid.clone()).or_insert_with(|| TextEdit::new("")).focused = true;
+                        s.reply_open = Some(rid.clone());
                     })
                     .build(k)
-                    .key(format!("rework:{id}")),
-            )
-            .child(
-                Button::new("Merge")
+                    .key(format!("reply:{id}")),
+            );
+        }
+        if let Some(approve) = &offers.approve {
+            let aid = id.clone();
+            bar = bar.child(
+                Button::new(approve.label.clone())
                     .variant(ButtonVariant::Contrast)
-                    .on_press(move |s: &mut Ui| s.act(&merge, Action::Merge, None))
+                    .on_press(move |s: &mut Ui| s.decide(&aid, DecisionOutcome::Approve, None))
                     .build(k)
-                    .key(format!("merge:{id}")),
-            )
+                    .key(format!("approve:{id}")),
+            );
+        }
+        bar
     };
 
-    let (tone, tag) = if verified { (Tone::Pass, "Verified") } else { (Tone::Danger, "Rejected") };
-    design::left_lane(design::ticket_card(tone, tag, &c.title, &sub, t, children, footer).key(format!("card:{}", item.seq)))
+    let tag = if d.tag.is_empty() { "Decision" } else { d.tag.as_str() };
+    design::left_lane(design::ticket_card(tone, tag, &d.subject, &sub, t, children, footer).key(format!("card:{}", item.seq)))
 }

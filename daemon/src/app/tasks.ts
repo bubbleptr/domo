@@ -74,7 +74,7 @@ export function appendTo(
   // The verified commit is no longer what the task is about.
   if (task.status === "ready_to_merge" || task.status === "verifying") {
     ctx.ledger.update(task.id, { status: "active" });
-    ctx.feed.resolveReceipts(task.id);
+    ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
   }
   let interrupted = false;
   if (a.interrupt) {
@@ -106,6 +106,13 @@ export async function inspect(ctx: Ctx, o: { taskId?: string; includeClosed?: bo
         runs: runs.length,
         running: coder?.read.events({ status: "in_run" }).some((e) => e.resume === sessionId) ?? false,
         waitingOn: pending ? { kind: pending.kind, tool: pending.tool } : null,
+        openDecisions: ctx.decisions.open({ taskId: t.id }).map((d) => ({
+          id: d.data.id,
+          tag: d.data.tag,
+          subject: d.data.subject,
+          offers: Object.keys(d.data.offers),
+          chatSettles: d.data.chatSettles,
+        })),
         lastRun: last ? { startedAt: last.startedAt, end: last.end, error: last.error } : null,
         receipt: t.receipt ? { verdict: t.receipt.verdict, summary: t.receipt.summary, commit: t.receipt.commit } : null,
       };
@@ -172,28 +179,16 @@ export async function finish(ctx: Ctx, taskId: string, action: "merge" | "discar
       return { status: "active", note, busy: false };
     }
     ctx.ledger.update(task.id, { status: "merged" });
-    ctx.feed.resolveReceipts(task.id);
+    ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
     const done = await closeTaskSessions(ctx, ctx.ledger.get(task.id)!);
     ctx.feed.add(`finish:${task.id}`, "notice", `Merged ${task.title} into ${repo.base} (${merged.slice(0, 8)}).`);
     return { status: "merged", merged, busy: !done };
   }
   ctx.ledger.update(task.id, { status: "closed" });
-  ctx.feed.resolveReceipts(task.id);
+  ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
   // A run in flight stops now. Its events go back to the inbox, and the run they get finds the task closed (`whileOpen`).
   for (const { agent, sessionId } of kitchenSessions(ctx, task)) agent.abort(sessionId);
   const done = await closeTaskSessions(ctx, ctx.ledger.get(task.id)!);
   ctx.feed.add(`finish:${task.id}`, "notice", `Discarded ${task.title}; branch ${task.branch} is kept.`);
   return { status: "closed", busy: !done };
-}
-
-/** A typed answer to a coder's question. Approvals are never answered this way (I-PRM-2). */
-export function replyQuestion(ctx: Ctx, taskId: string, text: string, via: string) {
-  const task = requireOpen(ctx, taskId);
-  const coder = workerOf(ctx, task);
-  const sessionId = coder.read.sessionFor(task.id);
-  const pending = coder.read.pending().find((p) => p.sessionId === sessionId);
-  if (!pending) throw new Error(`Task ${taskId} is not waiting on anything.`);
-  if (pending.kind !== "question") throw new Error(`Task ${taskId} waits on a ${pending.kind} for ${pending.tool}; only the user can answer that, on its card.`);
-  coder.answer(pending.callId, { verdict: "approve", text, via });
-  return { answered: pending.callId };
 }

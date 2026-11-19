@@ -6,6 +6,7 @@ import type { Feed } from "../infra/feed.ts";
 import type { Uploads } from "../infra/uploads.ts";
 import type { Kv, TaskLedger } from "../infra/tables.ts";
 import type { RouterChannel } from "../channels/router.ts";
+import type { Decisions } from "./decisions.ts";
 
 /** What every part of domod shares. Agents are filled in once registered. */
 export type Ctx = {
@@ -18,6 +19,7 @@ export type Ctx = {
   feed: Feed;
   uploads: Uploads;
   router: RouterChannel;
+  decisions: Decisions;
   memory: Memory;
   log: (line: string) => void;
   classify?: PolicyConfig["classify"];

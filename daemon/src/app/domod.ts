@@ -8,16 +8,17 @@ import { Uploads, onWire, type Stored } from "../infra/uploads.ts";
 import { Kv, TaskLedger, migrate } from "../infra/tables.ts";
 import { DesktopAdapter } from "../channels/desktop.ts";
 import { RouterChannel, type Adapter } from "../channels/router.ts";
-import { type ActBody, type AnswerBody, type Attachment, type FeedPage, type ServerEvent, type StateSnapshot } from "../protocol.ts";
+import { AlreadyDecided, type DecisionCard } from "../domain/decision.ts";
+import { type Attachment, type DecideBody, type FeedPage, type ServerEvent, type StateSnapshot } from "../protocol.ts";
 import { Canvas } from "./canvas.ts";
+import { Decisions } from "./decisions.ts";
 import { replyFallback } from "./reply.ts";
 import { settings } from "./settings.ts";
 import { DOMO_INBOX, type Ctx } from "./context.ts";
 import { domoTools } from "./domo-tools.ts";
 import { coderSpecs, verifierSpec } from "./kitchen.ts";
-import { Sync, cardKey } from "./sync.ts";
+import { Sync } from "./sync.ts";
 import { appendTo, finish } from "./tasks.ts";
-import type { ApprovalCard } from "../protocol.ts";
 
 import { liveModels, liveSettings, type Models, type Runtimes } from "./live-config.ts";
 import { CODEX_UNAVAILABLE } from "./setup.ts";
@@ -84,11 +85,12 @@ export function createDomod(o: DomodOptions) {
   const ledger = new TaskLedger(o.store.db, now);
   const desktop = o.desktop ?? new DesktopAdapter();
   const router = new RouterChannel(feed, kv, [desktop, ...(o.adapters ?? [])]);
+  const decisions = new Decisions(feed, router);
   const host = createHost({ store: o.store, clock, log });
   const memory = o.memory ?? dirMemory(join(o.config.home, "memory"));
 
   const models = liveModels({ runtimes: o.runtimes, ...(o.classify ? { classify: o.classify } : {}) }, o.config.coders);
-  const ctx = { host, store: o.store, clock, config: o.config, ledger, kv, feed, uploads, router, memory, log, ...(models.classify ? { classify: models.classify } : {}) } as Ctx;
+  const ctx = { host, store: o.store, clock, config: o.config, ledger, kv, feed, uploads, router, decisions, memory, log, ...(models.classify ? { classify: models.classify } : {}) } as Ctx;
   const canvas = new Canvas(ctx);
 
   ctx.domo = host.agent({
@@ -121,6 +123,31 @@ export function createDomod(o: DomodOptions) {
   });
 
   const agents = (): Agent[] => [ctx.domo, ...ctx.coders, ctx.verifier];
+  const answerCall = (card: DecisionCard, verdict: "approve" | "deny", a: { text?: string; via: string }) => {
+    const callId = card.id.startsWith("call:") ? card.id.slice("call:".length) : card.id;
+    const agent = agents().find((x) => x.name === card.agent);
+    if (!agent) throw new Error(`No agent ${card.agent} for decision ${card.id}.`);
+    const r = agent.answer(callId, { verdict, ...(a.text !== undefined ? { text: a.text } : {}), via: a.via });
+    if (r.status === "dropped") throw new AlreadyDecided(`Decision ${card.id} is already settled.`);
+    return { status: r.status };
+  };
+  decisions.register("call", {
+    approve: (card, a) => answerCall(card, "approve", a),
+    deny: (card, a) => answerCall(card, "deny", a),
+    reply: (card, a) => answerCall(card, "approve", a),
+  });
+  decisions.register("receipt", {
+    approve: (card) => finish(ctx, card.taskId!, "merge"),
+    deny: (card) => finish(ctx, card.taskId!, "discard"),
+    reply: (card, a) =>
+      appendTo(ctx, {
+        taskId: card.taskId!,
+        instruction: a.text.trim() || "The user sent this back without a note: look at the receipt again and improve it.",
+        trusted: true,
+        key: `rework-ui:${card.taskId}:${crypto.randomUUID()}`,
+        kind: "rework",
+      }),
+  });
   let unwatch: (() => void) | null = null;
   let timer: (() => void) | null = null;
 
@@ -158,29 +185,16 @@ export function createDomod(o: DomodOptions) {
       return uploads.get(id);
     },
 
-    /** A card's button (`POST /answer`): straight to the kitchen agent that waits, never through the model. */
-    async answer(a: AnswerBody, via = "domo-ui"): Promise<{ status: string }> {
-      const card = feed.byKey(cardKey(a.callId));
-      const data = card?.data as ApprovalCard | undefined;
-      const agent = agents().find((x) => x.name === data?.agent);
-      if (!agent) throw new Error(`No card for call ${a.callId}.`);
-      const r = agent.answer(a.callId, { verdict: a.verdict, ...(a.text !== undefined ? { text: a.text } : {}), via });
+    /** Settles any open decision card (`POST /decisions/:id`). */
+    async decide(id: string, answer: DecideBody, via = "domo-ui"): Promise<unknown> {
+      const r = await decisions.settle(id, answer, { via });
       await sync.pass();
-      return { status: r.status };
+      return r;
     },
 
-    /** A receipt card's button (`POST /tasks/:id/act`). */
-    async act(taskId: string, a: ActBody): Promise<unknown> {
-      const r =
-        a.action === "rework"
-          ? appendTo(ctx, {
-              taskId,
-              instruction: a.note?.trim() || "The user sent this back without a note: look at the receipt again and improve it.",
-              trusted: true,
-              key: `rework-ui:${taskId}:${crypto.randomUUID()}`,
-              kind: "rework",
-            })
-          : await finish(ctx, taskId, a.action);
+    /** Discards an open task directly (`POST /tasks/:id/discard`). */
+    async discardTask(taskId: string): Promise<unknown> {
+      const r = await finish(ctx, taskId, "discard");
       await sync.pass();
       return r;
     },

@@ -48,10 +48,12 @@ export function toolLabel(tool: string, args: unknown): string | null {
       return "Passing word to a task";
     case "inspect_tasks":
       return "Checking on the tasks";
-    case "finish_task":
-      return a.action === "merge" ? "Merging a task" : "Discarding a task";
-    case "reply_task_question":
-      return "Answering a coder's question";
+    case "list_decisions":
+      return "Checking open decisions";
+    case "settle_decision":
+      return a.outcome === "approve" ? "Settling a decision" : a.outcome === "deny" ? "Declining a decision" : "Replying to a decision";
+    case "discard_task":
+      return "Discarding a task";
     default:
       return null;
   }

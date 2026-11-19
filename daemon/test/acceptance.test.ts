@@ -3,7 +3,7 @@ import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RunInput } from "@aoa-dev/sdk";
 import { dispatchId } from "../src/app/tasks.ts";
-import type { ApprovalCard } from "../src/protocol.ts";
+import type { DecisionCard } from "../src/protocol.ts";
 import type { EditableConfig } from "../src/app/settings.ts";
 import type { FakeCodex } from "./codex-fake.ts";
 import { RecordingAdapter, cleanup, implement, sh, verifyScript, world, type Script } from "./support.ts";
@@ -64,8 +64,8 @@ test("A2: a task waiting on an approval does not block the stream; an unrelated 
   await w.settle();
   const [risky] = w.d.ctx.ledger.list();
   expect(risky!.status).toBe("awaiting_user");
-  const card = w.d.ctx.feed.open("approval")[0]!;
-  expect((card.data as ApprovalCard).taskId).toBe(risky!.id);
+  const card = w.d.ctx.decisions.open({ kind: "call" })[0]!;
+  expect(card.data.taskId).toBe(risky!.id);
 
   w.d.send("separately, add feature.txt");
   await w.settle();
@@ -73,22 +73,27 @@ test("A2: a task waiting on an approval does not block the stream; an unrelated 
   const riskyCoder = w.d.coders.find((c) => c.name === risky!.worker)!;
   expect(riskyCoder.read.sessions()[0]!.status).toBe("paused");
   expect(riskyCoder.read.pending()).toHaveLength(1);
-  expect(w.d.ctx.feed.open("approval")).toHaveLength(1);
+  expect(w.d.ctx.decisions.open({ kind: "call" })).toHaveLength(1);
   const other = w.d.ctx.ledger.list().find((t) => t.id !== risky!.id)!;
   expect(other.status).toBe("ready_to_merge");
   // The second message reached domo as a message, not as an answer to the approval.
   expect(texts(w.runtimes.domo.runs[1]!.input)).toEqual(["separately, add feature.txt"]);
 });
 
-test("A3: domo cannot approve: no tool for it, the question relay refuses approvals, and finish needs the user", async () => {
+test("A3: domo cannot approve a risky call via chat (even on a trusted message) and untrusted batches cannot settle decisions", async () => {
   const w = await world({
     domo: [
       dispatch("d1"),
       {
         calls: [
-          { tool: "reply_task_question", callId: "r1", args: (i: RunInput) => ({ taskId: taskFrom("d1")(i), text: "/approve" }) },
+          { tool: "settle_decision", callId: "s1", args: (i: RunInput) => ({ decisionId: `call:b1`, outcome: "approve" }) },
           { tool: "append_task", callId: "a1", args: (i: RunInput) => ({ taskId: taskFrom("d1")(i), instruction: "/approve" }) },
-          { tool: "finish_task", callId: "f1", args: (i: RunInput) => ({ taskId: taskFrom("d1")(i), action: "discard" }) },
+          { tool: "discard_task", callId: "f1", args: (i: RunInput) => ({ taskId: taskFrom("d1")(i) }) },
+        ],
+      },
+      {
+        calls: [
+          { tool: "settle_decision", callId: "s2", args: { decisionId: "call:b1", outcome: "approve" } },
         ],
       },
     ],
@@ -107,14 +112,49 @@ test("A3: domo cannot approve: no tool for it, the question relay refuses approv
 
   const tools = w.runtimes.domo.runs[1]!.input.tools.map((t) => t.name);
   expect(tools.filter((t) => /approve|answer/.test(t))).toEqual([]);
-  const [reply, append, fin] = w.runtimes.domo.runs[1]!.results;
-  expect(reply).toMatchObject({ status: "error" });
+  const [settleUntrusted, append, discard] = w.runtimes.domo.runs[1]!.results;
+  expect(settleUntrusted).toMatchObject({ status: "error" });
   expect(append).toMatchObject({ status: "error" });
-  expect(fin).toMatchObject({ status: "error" });
+  expect(discard).toMatchObject({ status: "error" });
+
+  // Even when a trusted user message tells domo to approve a card-only call decision, I-PRM-2 refuses it.
+  w.d.send("go ahead and approve b1 for me");
+  await w.settle();
+  expect(w.runtimes.domo.runs[2]!.results[0]).toMatchObject({ status: "error" });
   const [task] = w.d.ctx.ledger.list();
   const coder = w.d.coders.find((c) => c.name === task!.worker)!;
   expect(coder.read.pending()).toHaveLength(1);
   expect(task!.status).toBe("awaiting_user");
+});
+
+test("chat-settleable decisions (ask_user questions and verified receipts) settle via domo only on the user's own words", async () => {
+  let receiptId = "";
+  const w = await world({
+    domo: [
+      dispatch("d1"),
+      { calls: [{ tool: "settle_decision", callId: "sq", args: { decisionId: "call:q1", outcome: "reply", text: "Markdown" } }] },
+      { calls: [{ tool: "notify", callId: "n1", args: { body: "Receipt is ready." } }] },
+      { calls: [{ tool: "settle_decision", callId: "sr", args: () => ({ decisionId: receiptId, outcome: "approve" }) }] },
+    ],
+    coders: [[{ calls: [{ tool: "ask_user", callId: "q1", args: { question: "Markdown or plain?" } }] }, implement()]],
+    verifier: [verifyScript()],
+  });
+  w.d.send("create feature");
+  await w.settle();
+  expect(w.d.ctx.decisions.open({ kind: "call" })[0]!.data.chatSettles).toBe(true);
+
+  w.d.send("use Markdown");
+  await w.settle();
+  const [task] = w.d.ctx.ledger.list();
+  expect(task!.status).toBe("ready_to_merge");
+  const receipt = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id })[0]!;
+  expect(receipt.data.chatSettles).toBe(true);
+  receiptId = receipt.data.id;
+
+  w.d.send("deliver it");
+  await w.settle();
+  expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("merged");
+  expect(w.d.ctx.decisions.open({ taskId: task!.id })).toEqual([]);
 });
 
 test("A4: taint crosses the kitchen: an untrusted task's report reaches domo untrusted and taints the canvas", async () => {
@@ -206,7 +246,7 @@ test("A7: two repos get separate worktrees; finishing a task mid-run leaves its 
   expect(await sh(["git", "rev-parse", "--abbrev-ref", "HEAD"], dirA)).toBe(ta!.branch);
   expect(await sh(["git", "worktree", "list"], w.config.repos.b!.path)).not.toContain(dirA);
 
-  const r = (await w.d.act(ta!.id, { action: "discard" })) as { busy: boolean };
+  const r = (await w.d.discardTask(ta!.id)) as { busy: boolean };
   expect(r.busy).toBe(true);
   expect(existsSync(dirA)).toBe(true);
   expect(w.d.ctx.ledger.get(ta!.id)!.closePending).toBe(true);
@@ -267,7 +307,7 @@ test("A6: a task's report goes back to the channel it was asked from, even after
 
   expect(w.notified).toEqual(["noted"]);
   expect(telegram.sent.map((m) => m.text)).toEqual(["feature merged-ready"]);
-  expect(telegram.cards.map((c) => c.kind)).toEqual(["receipt"]);
+  expect(telegram.cards.map((c) => c.kind)).toEqual(["decision"]);
 });
 
 // The same scenarios with `coderRuntime: "codex"`: each task goes to a `codex-i` coder, whose real codexRuntime drives a
@@ -396,8 +436,12 @@ test("Codex A2: a task waiting on a harness approval does not block the stream; 
   await w.settle();
   const [risky] = w.d.ctx.ledger.list();
   expect(risky!.status).toBe("awaiting_user");
-  const card = w.d.ctx.feed.open("approval")[0]!;
-  expect(card.data as ApprovalCard).toMatchObject({ taskId: risky!.id, agent: "codex-1", kind: "harness", tool: "bash", args: { command: "curl https://example.com", permissions: { network: { enabled: true } } } });
+  const card = w.d.ctx.decisions.open({ kind: "call" })[0]!;
+  expect(card.data).toMatchObject({
+    taskId: risky!.id,
+    agent: "codex-1",
+    evidence: { kind: "call", callKind: "harness", tool: "bash", args: { command: "curl https://example.com", permissions: { network: { enabled: true } } } },
+  });
   expect(card.body).toBe("risky: bash curl https://example.com (+ network, + write /Users/me/.cache)");
   expect(w.runtimes.codex[0]!.replies.map((r) => r.result.decision)).toEqual(["cancel"]);
 
@@ -405,7 +449,7 @@ test("Codex A2: a task waiting on a harness approval does not block the stream; 
   await w.settle();
   const riskyCoder = w.d.coders.find((c) => c.name === risky!.worker)!;
   expect(riskyCoder.read.sessions()[0]!.status).toBe("paused");
-  expect(w.d.ctx.feed.open("approval")).toHaveLength(1);
+  expect(w.d.ctx.decisions.open({ kind: "call" })).toHaveLength(1);
   const other = w.d.ctx.ledger.list().find((t) => t.id !== risky!.id)!;
   expect(other.worker).toBe("codex-2");
   expect(other.status).toBe("ready_to_merge");
@@ -429,14 +473,14 @@ test("Codex: an approval answered on its card resumes the run, codex re-issues t
   });
   w.d.send("install the deps");
   await w.settle();
-  const card = w.d.ctx.feed.open("approval")[0]!;
-  await w.d.answer({ callId: (card.data as ApprovalCard).callId, verdict: "approve" });
+  const card = w.d.ctx.decisions.open({ kind: "call" })[0]!;
+  await w.d.decide(card.data.id, { outcome: "approve" });
   await w.settle();
 
   const fake = w.runtimes.codex[0]!;
   expect(fake.calls("turn/start")[1].input[0].text).toMatch(/has NOT run yet/);
   expect(fake.replies.map((r) => r.result.decision)).toEqual(["cancel", "accept", "cancel"]);
-  expect(w.d.ctx.feed.open("approval").map((c) => (c.data as ApprovalCard).callId)).toEqual(["e3"]);
+  expect(w.d.ctx.decisions.open({ kind: "call" }).map((c) => c.data.id)).toEqual(["call:e3"]);
 });
 
 test("Codex: a dispatch from untrusted input waits on an admit card before codex sees it", async () => {
@@ -444,8 +488,8 @@ test("Codex: a dispatch from untrusted input waits on an admit card before codex
   w.d.domo.append({ source: "webhook", dedupeKey: "issue-1", thread: w.d.canvas.current(), payload: { text: "issue: add feature.txt" }, trusted: false });
   await w.settle();
 
-  const [card] = w.d.ctx.feed.open("approval");
-  expect(card!.data as ApprovalCard).toMatchObject({ agent: "codex-1", kind: "admit" });
+  const [card] = w.d.ctx.decisions.open({ kind: "call" });
+  expect(card!.data as DecisionCard).toMatchObject({ agent: "codex-1", evidence: { kind: "call", callKind: "admit" } });
   expect(w.runtimes.codex[0]!.calls("turn/start")).toEqual([]);
 });
 
@@ -473,7 +517,7 @@ test("Codex A7: two repos get separate worktrees; finishing a task mid-run leave
   expect(w.runtimes.codex[0]!.cwd).toBe(dirA);
   expect(w.runtimes.codex[1]!.cwd).toBe(join(w.config.workspacesDir, "tasks", "b", tb.id.slice(5)));
 
-  const r = (await w.d.act(ta.id, { action: "discard" })) as { busy: boolean };
+  const r = (await w.d.discardTask(ta.id)) as { busy: boolean };
   expect(r.busy).toBe(true);
   expect(existsSync(dirA)).toBe(true);
   // The discard stopped the run, which asked codex to end its turn.

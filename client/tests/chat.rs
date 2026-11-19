@@ -372,8 +372,13 @@ fn with_command_return_to_send_return_starts_a_new_line() {
 
 fn codex_approval(seq: u64, tool: &str, args: serde_json::Value) -> domo::protocol::ServerEvent {
     let item = serde_json::json!({
-        "seq": seq, "at": 1794992400000u64, "kind": "approval", "body": format!("Clean build: {tool}"), "resolved": false,
-        "data": { "callId": format!("c{seq}"), "agent": "codex-1", "kind": "approval", "tool": tool, "args": args, "title": "Clean build", "repo": "app" }
+        "seq": seq, "at": 1794992400000u64, "kind": "decision", "body": format!("Clean build: {tool}"), "resolved": false,
+        "data": {
+            "id": format!("call:c{seq}"), "kind": "call", "tag": "Approval", "tone": "attention",
+            "subject": "Clean build", "agent": "codex-1", "repo": "app", "subtitle": "app · codex-1",
+            "offers": { "approve": { "label": "Allow" }, "deny": { "label": "Deny" } }, "chatSettles": false,
+            "evidence": { "kind": "call", "callKind": "harness", "tool": tool, "args": args }
+        }
     });
     domo::protocol::ServerEvent::Feed { item: serde_json::from_value(item).unwrap() }
 }

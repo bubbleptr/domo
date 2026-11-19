@@ -48,6 +48,9 @@ export class DesktopAdapter implements Adapter {
   }
 
   async card(item: FeedItem, _origin: Origin): Promise<void> {
-    if (!this.hasFocusedClient) await this.notify(item.kind === "receipt" ? "Domo · ready to merge" : "Domo · needs you", item.body);
+    if (!this.hasFocusedClient) {
+      const title = item.data?.evidence.kind === "receipt" ? "Domo · ready to deliver" : "Domo · needs you";
+      await this.notify(title, item.body);
+    }
   }
 }

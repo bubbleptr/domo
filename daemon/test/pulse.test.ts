@@ -116,7 +116,7 @@ test("discarding a task with a run in flight stops it: the run is aborted, never
 
   const draining = coder.step.worker();
   await runtime.started(1);
-  await w.d.act(task!.id, { action: "discard" });
+  await w.d.discardTask(task!.id);
   await draining;
   await w.settle();
 
@@ -137,7 +137,7 @@ test("discarding a task mid-verification stops the verifier too", async () => {
   await w.d.coders.find((c) => c.name === task!.worker)!.step.worker();
   const verifying = w.d.verifier.step.worker();
   await w.runtimes.verifier.started(1);
-  await w.d.act(task!.id, { action: "discard" });
+  await w.d.discardTask(task!.id);
   await verifying;
   await w.settle();
 
@@ -152,7 +152,7 @@ test("a task discarded before its coder starts never runs, and the worktree its 
   await w.d.domo.step.worker();
   const [task] = w.d.ctx.ledger.list();
   const coder = w.d.coders.find((c) => c.name === task!.worker)!;
-  await w.d.act(task!.id, { action: "discard" });
+  await w.d.discardTask(task!.id);
   await w.settle();
 
   expect(w.runtimes.coders[w.d.coders.indexOf(coder)]!.runs).toHaveLength(0);

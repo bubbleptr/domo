@@ -23,7 +23,7 @@ test("a check's screenshot lands on the receipt and outlives the worktree", asyn
   // Clients get the receipt checks as before, without the artifacts inside them.
   expect(Object.keys(task!.receipt!.checks[1]!).sort()).toEqual(["durationMs", "name", "passed", "summary"]);
 
-  await w.d.act(task!.id, { action: "discard" });
+  await w.d.discardTask(task!.id);
   expect(existsSync(join(w.config.workspacesDir, "tasks", "app", task!.id.slice(5)))).toBe(false);
   expect(existsSync(art!.path)).toBe(true);
 });

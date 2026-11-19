@@ -130,14 +130,24 @@ pub fn paper_welcome(s: &mut ui::Ui) {
 pub fn busy(s: &mut ui::Ui) {
     s.load_fixture();
     let question = serde_json::json!({
-        "seq": 6, "at": 0, "kind": "approval", "body": "Should the feature file be **Markdown** or plain text?", "origin": null, "resolved": false,
-        "data": { "callId": "q1", "agent": "coder-1", "kind": "question", "tool": "ask_user", "args": {}, "taskId": "task:c57a3762", "title": "Add feature file", "repo": "app" }
+        "seq": 6, "at": 0, "kind": "decision", "body": "Should the feature file be **Markdown** or plain text?", "origin": null, "resolved": false,
+        "data": {
+            "id": "call:q1", "kind": "call", "tag": "Question", "tone": "active", "subject": "Add feature file",
+            "agent": "coder-1", "taskId": "task:c57a3762", "repo": "app", "subtitle": "app · coder-1",
+            "offers": { "reply": { "label": "Send" } }, "chatSettles": true,
+            "evidence": { "kind": "generic", "summary": "Should the feature file be **Markdown** or plain text?" }
+        }
     });
     s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(question).expect("question item") });
     let long = serde_json::json!({
-        "seq": 7, "at": 0, "kind": "approval", "body": "Clean build: bash rm", "origin": null, "resolved": false,
-        "data": { "callId": "b2", "agent": "coder-2", "kind": "approval", "tool": "bash", "taskId": "task:f20c258b", "title": "Clean build", "repo": "app",
-                  "args": { "command": "rm -rf /Users/me/code/app/.domo/worktrees/task-f20c258b/build/intermediates/generated/cache-0123456789abcdef" } }
+        "seq": 7, "at": 0, "kind": "decision", "body": "Clean build: bash rm", "origin": null, "resolved": false,
+        "data": {
+            "id": "call:b2", "kind": "call", "tag": "Approval", "tone": "attention", "subject": "Clean build",
+            "agent": "coder-2", "taskId": "task:f20c258b", "repo": "app", "subtitle": "app · coder-2",
+            "offers": { "approve": { "label": "Allow" }, "deny": { "label": "Deny" } }, "chatSettles": false,
+            "evidence": { "kind": "call", "callKind": "approval", "tool": "bash",
+                          "args": { "command": "rm -rf /Users/me/code/app/.domo/worktrees/task-f20c258b/build/intermediates/generated/cache-0123456789abcdef" } }
+        }
     });
     s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(long).expect("long approval") });
     let reply = "Both tasks are moving. **Add feature file** passed its checks and can merge whenever you like; **Clean build** is waiting on your approval for a `rm -rf` inside its own worktree, which is safe to allow.";
@@ -147,7 +157,7 @@ pub fn busy(s: &mut ui::Ui) {
     s.conn = ui::Conn::Down;
     s.sock = "/Users/someone-with-a-long-name/Library/Application Support/domo/home/domo.sock".into();
     s.apply(protocol::ServerEvent::Typing { delta: "Merging `domo/c57a3762` now".into() });
-    s.rework = Some("task:c57a3762".into());
+    s.reply_open = Some("receipt:task:c57a3762:2349f56f2595".into());
 }
 
 /// A traceback pasted by the user and domo's Markdown answer: a code block, a nested list, a web and a file link.
@@ -225,8 +235,8 @@ pub fn with_artifacts(s: &mut ui::Ui) {
     ]);
     let mut snapshot: protocol::StateSnapshot = serde_json::from_str(ui::FIXTURE).expect("fixture decodes");
     for item in &mut snapshot.feed {
-        if item.kind == protocol::FeedKind::Receipt {
-            item.data["receipt"]["artifacts"] = artifacts.clone();
+        if item.kind == protocol::FeedKind::Decision && item.data["evidence"]["kind"] == "receipt" {
+            item.data["evidence"]["receipt"]["artifacts"] = artifacts.clone();
         }
     }
     s.load(snapshot);
@@ -246,8 +256,8 @@ pub fn busier_receipt(s: &mut ui::Ui) {
         r["checks"][0]["summary"] =
             "bun test v1.3.12\n\ndaemon/test/feed.test.ts:\n✓ pages older history [4.1ms]\n✓ keeps the cursor across reloads [2.0ms]\n\n 2 pass\n 0 fail".into();
     };
-    for item in snapshot.feed.iter_mut().filter(|i| i.kind == protocol::FeedKind::Receipt) {
-        busier(&mut item.data["receipt"]);
+    for item in snapshot.feed.iter_mut().filter(|i| i.kind == protocol::FeedKind::Decision && i.data["evidence"]["kind"] == "receipt") {
+        busier(&mut item.data["evidence"]["receipt"]);
     }
     for task in snapshot.tasks.iter_mut().filter(|t| !t.receipt.is_null()) {
         busier(&mut task.receipt);
@@ -259,7 +269,13 @@ pub fn busier_receipt(s: &mut ui::Ui) {
 /// [`busier_receipt`] with the touched files and the check's output unfolded.
 fn receipt_unfolded(s: &mut ui::Ui) {
     busier_receipt(s);
-    let task = s.model.feed.iter().find_map(protocol::FeedItem::receipt).expect("the fixture has a receipt").task_id;
+    let task = s
+        .model
+        .feed
+        .iter()
+        .filter_map(protocol::FeedItem::decision)
+        .find_map(|d| matches!(d.evidence, protocol::DecisionEvidence::Receipt { .. }).then_some(d.task_id).flatten())
+        .expect("the fixture has a receipt");
     s.unfolded.insert(format!("diff:{task}"));
     s.unfolded.insert(format!("log:{task}:0"));
 }
@@ -313,10 +329,15 @@ fn codex_approvals(s: &mut ui::Ui) {
     s.load_fixture();
     let call = |seq: u64, tool: &str, args: serde_json::Value| {
         let item = serde_json::json!({
-            "seq": seq, "at": 1794992400000u64, "kind": "approval", "body": tool, "resolved": false,
-            "data": { "callId": format!("c{seq}"), "agent": "codex-1", "kind": "approval", "tool": tool, "args": args, "title": "Clean build", "repo": "app" }
+            "seq": seq, "at": 1794992400000u64, "kind": "decision", "body": tool, "resolved": false,
+            "data": {
+                "id": format!("call:c{seq}"), "kind": "call", "tag": "Approval", "tone": "attention",
+                "subject": "Clean build", "agent": "codex-1", "repo": "app", "subtitle": "app · codex-1",
+                "offers": { "approve": { "label": "Allow" }, "deny": { "label": "Deny" } }, "chatSettles": false,
+                "evidence": { "kind": "call", "callKind": "harness", "tool": tool, "args": args }
+            }
         });
-        protocol::ServerEvent::Feed { item: serde_json::from_value(item).expect("an approval item") }
+        protocol::ServerEvent::Feed { item: serde_json::from_value(item).expect("a decision item") }
     };
     s.apply(call(10, "bash", serde_json::json!({
         "command": "bun install",

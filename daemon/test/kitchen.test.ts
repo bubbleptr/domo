@@ -50,15 +50,16 @@ test("merge takes the verified commit into the base and removes the worktree, ke
   writeFileSync(join(wt, "late.txt"), "x");
   await sh(["git", "add", "-A"], wt);
   await sh(["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "late"], wt);
-  await expect(w.d.act(task!.id, { action: "merge" })).rejects.toThrow("moved past the verified commit");
+  const receiptId = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id })[0]!.data.id;
+  await expect(w.d.decide(receiptId, { outcome: "approve" })).rejects.toThrow("moved past the verified commit");
   await sh(["git", "reset", "-q", "--hard", "HEAD~1"], wt);
 
-  await w.d.act(task!.id, { action: "merge" });
+  await w.d.decide(receiptId, { outcome: "approve" });
   expect(existsSync(join(repo, "feature.txt"))).toBe(true);
   expect(readFileSync(join(repo, "dirty.txt"), "utf8")).toBe("x");
   expect(existsSync(wt)).toBe(false);
   expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("merged");
-  expect(w.d.ctx.feed.open("receipt")).toEqual([]);
+  expect(w.d.ctx.decisions.open({ kind: "receipt" })).toEqual([]);
 });
 
 test("merge after the base moved on in a conflicting way sends the task back to its coder to rebase, changing nothing", async () => {
@@ -73,13 +74,14 @@ test("merge after the base moved on in a conflicting way sends the task back to 
   await sh(["git", "commit", "-qm", "upstream"], repo);
   const base = await sh(["git", "rev-parse", "main"], repo);
 
-  const r = await w.d.act(task!.id, { action: "merge" });
+  const receiptId = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id })[0]!.data.id;
+  const r = await w.d.decide(receiptId, { outcome: "approve" });
   await w.settle();
 
   expect(r).toMatchObject({ status: "active" });
   expect(await sh(["git", "rev-parse", "main"], repo)).toBe(base);
   expect(await sh(["git", "status", "--porcelain"], repo)).toBe("");
-  expect(w.d.ctx.feed.open("receipt")).toEqual([]);
+  expect(w.d.ctx.decisions.open({ kind: "receipt" })).toEqual([]);
   const coder = w.d.coders.find((c) => c.name === task!.worker)!;
   const rework = coder.read.events().find((e) => (e.payload as { type?: string }).type === "rework")!;
   expect((rework.payload as { text: string }).text).toContain("rebase");
@@ -115,12 +117,14 @@ test("a task sent back and verified again gets a fresh receipt card for the new 
   await w.settle();
   const [task] = w.d.ctx.ledger.list();
   const first = task!.receipt!.commit;
-  await w.d.act(task!.id, { action: "rework", note: "add more.txt" });
+  const receiptId = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id })[0]!.data.id;
+  await w.d.decide(receiptId, { outcome: "reply", text: "add more.txt" });
   await w.settle();
 
-  const open = w.d.ctx.feed.open("receipt");
+  const open = w.d.ctx.decisions.open({ kind: "receipt" });
   expect(open).toHaveLength(1);
-  const commit = (open[0]!.data as { receipt: { commit: string } }).receipt.commit;
+  expect(open[0]!.data.evidence.kind).toBe("receipt");
+  const commit = open[0]!.data.evidence.kind === "receipt" ? open[0]!.data.evidence.receipt.commit : "";
   expect(commit).not.toBe(first);
   expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("ready_to_merge");
 });
@@ -138,8 +142,8 @@ test("an approval the verifier waits on does not cancel the verification", async
   await w.settle();
   const [task] = w.d.ctx.ledger.list();
   expect(task!.status).toBe("verifying");
-  const card = w.d.ctx.feed.open("approval")[0]!;
-  await w.d.answer({ callId: (card.data as { callId: string }).callId, verdict: "approve" });
+  const card = w.d.ctx.decisions.open({ kind: "call" })[0]!;
+  await w.d.decide(card.data.id, { outcome: "approve" });
   await w.settle();
   const after = w.d.ctx.ledger.get(task!.id)!;
   expect(after.status).toBe("ready_to_merge");
@@ -151,13 +155,13 @@ test("with a classifier, the coder's ordinary shell commands run without a card;
   const judged = await world({ domo: [dispatch], coders: [[script]], classify: async () => "allow" });
   judged.d.send("go");
   await judged.settle();
-  expect(judged.d.ctx.feed.open("approval")).toEqual([]);
+  expect(judged.d.ctx.decisions.open({ kind: "call" })).toEqual([]);
   expect(judged.runtimes.coders[0]!.runs[0]!.results[0]).toMatchObject({ status: "ok" });
 
   const unjudged = await world({ domo: [dispatch], coders: [[script]] });
   unjudged.d.send("go");
   await unjudged.settle();
-  expect(unjudged.d.ctx.feed.open("approval")).toHaveLength(1);
+  expect(unjudged.d.ctx.decisions.open({ kind: "call" })).toHaveLength(1);
 });
 
 test("a repo without configured checks is verified once the verifier records a check of its own", async () => {
@@ -182,8 +186,8 @@ test("a repo without configured checks is verified once the verifier records a c
   expect(refused.status).toBe("error");
   // The refusal points at the way out, not at rejecting a change that may be fine.
   expect(JSON.stringify(refused)).toContain("check_command");
-  const card = w.d.ctx.feed.open("approval")[0]!;
-  await w.d.answer({ callId: (card.data as { callId: string }).callId, verdict: "approve" });
+  const card = w.d.ctx.decisions.open({ kind: "call" })[0]!;
+  await w.d.decide(card.data.id, { outcome: "approve" });
   await w.settle();
   const [task] = w.d.ctx.ledger.list();
   expect(task!.status).toBe("ready_to_merge");
@@ -225,7 +229,7 @@ test("the coder runs the repo's own checks without an approval card, and what th
   });
   w.d.send("go");
   await w.settle();
-  expect(w.d.ctx.feed.open("approval")).toEqual([]);
+  expect(w.d.ctx.decisions.open({ kind: "call" })).toEqual([]);
   const [, ran] = w.runtimes.coders[0]!.runs[0]!.results;
   expect(ran).toMatchObject({ status: "ok" });
   const output = (ran as { output: { checks: { name: string; passed: boolean }[]; removed: string[]; changed: string[] } }).output;

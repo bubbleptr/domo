@@ -63,7 +63,7 @@ test("a repo with open tasks keeps its path and base until they are done", async
   }
   expect(w.d.ctx.config.repos.app!.base).toBe("main");
 
-  await w.d.act(task.id, { action: "discard" });
+  await w.d.discardTask(task.id);
   await w.settle();
   expect(w.d.settings.save(gone)).toEqual({ errors: [], restartRequired: false });
   expect(w.d.ctx.config.repos).toEqual({});
@@ -129,7 +129,7 @@ test("a repo stays while a discarded task still waits for its run to end and its
   const coder = w.d.coders.find((c) => c.name === task.worker)!;
   const running = coder.step.worker();
   await w.runtimes.coders[w.d.coders.indexOf(coder)]!.started(1);
-  expect(((await w.d.act(task.id, { action: "discard" })) as { busy: boolean }).busy).toBe(true);
+  expect(((await w.d.discardTask(task.id)) as { busy: boolean }).busy).toBe(true);
 
   const gone = { ...editable(w.config), repos: {} };
   expect(w.d.settings.save(gone).errors.map((e) => e.path)).toEqual(["repos.app"]);
@@ -168,7 +168,7 @@ test("the workspaces directory moves only with no open task, and only on a resta
   expect(refused.errors.map((e) => e.path)).toEqual(["workspacesDir"]);
   expect(refused.errors[0]!.message).toContain("open task");
 
-  await w.d.act(task.id, { action: "discard" });
+  await w.d.discardTask(task.id);
   await w.settle();
   expect(w.d.settings.save(moved)).toEqual({ errors: [], restartRequired: true });
   expect(w.d.ctx.config.workspacesDir).toBe(w.config.workspacesDir);

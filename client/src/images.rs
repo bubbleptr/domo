@@ -9,7 +9,7 @@ use rune::image::Image;
 use rune::{ImageCache, Waker};
 
 use crate::model::Model;
-use crate::protocol::Attachment;
+use crate::protocol::{Attachment, DecisionEvidence};
 
 const EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 
@@ -53,14 +53,18 @@ impl Images {
         self.by_path.get(path)
     }
 
-    /// Starts decoding every image of an open receipt card not decoding yet.
+    /// Starts decoding every image of an open decision card not decoding yet.
     pub fn sync(&mut self, model: &Model) {
         let paths: Vec<String> = model
             .feed
             .iter()
             .filter(|item| !item.resolved)
-            .filter_map(|item| item.receipt())
-            .flat_map(|card| card.receipt.artifacts)
+            .filter_map(|item| item.decision())
+            .flat_map(|card| match card.evidence {
+                DecisionEvidence::Receipt { receipt, .. } => receipt.artifacts,
+                DecisionEvidence::Generic { artifacts, .. } => artifacts,
+                DecisionEvidence::Call { .. } | DecisionEvidence::Other => Vec::new(),
+            })
             .map(|a| a.path)
             .filter(|p| is_image(p) && !self.by_path.contains_key(p))
             .collect();

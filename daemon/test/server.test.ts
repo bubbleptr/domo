@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { join } from "node:path";
 import { serve } from "../src/transport/server.ts";
 import { MAX_UPLOAD_BYTES } from "../src/infra/uploads.ts";
-import type { ApprovalCard, Attachment, FeedPage, ServerEvent, StateSnapshot } from "../src/protocol.ts";
+import type { Attachment, DecisionCard, FeedPage, ServerEvent, StateSnapshot } from "../src/protocol.ts";
 import { cleanup, implement, verifyScript, world } from "./support.ts";
 
 afterEach(cleanup);
@@ -68,17 +68,47 @@ test("the socket is the user's alone, and the five endpoints drive the whole loo
     expect(w.notified).toEqual([]);
 
     const state = (await (await call("/state")).json()) as StateSnapshot;
-    expect(state.feed.map((i) => i.kind).sort()).toEqual(["approval", "domo", "domo", "receipt", "user"]);
-    const card = state.feed.find((i) => i.kind === "approval")!.data as ApprovalCard;
+    expect(state.feed.map((i) => i.kind).sort()).toEqual(["decision", "decision", "domo", "domo", "user"]);
+    const callCard = state.feed.find((i) => i.kind === "decision" && i.data?.evidence.kind === "call")!.data as DecisionCard;
+    const receiptCard = state.feed.find((i) => i.kind === "decision" && i.data?.evidence.kind === "receipt")!.data as DecisionCard;
 
     expect((await post("/send", {})).status).toBe(400);
-    expect((await post("/answer", { callId: card.callId, verdict: "deny", text: "not now" })).status).toBe(200);
-    expect((await post("/answer", { callId: card.callId, verdict: "approve" })).status).toBe(409);
+    expect((await post(`/decisions/${encodeURIComponent(callCard.id)}`, { outcome: "deny", text: "not now" })).status).toBe(200);
+    expect((await post(`/decisions/${encodeURIComponent(callCard.id)}`, { outcome: "approve" })).status).toBe(409);
 
-    const ready = state.tasks.find((t) => t.status === "ready_to_merge")!;
-    expect((await post(`/tasks/${ready.id}/act`, { action: "explode" })).status).toBe(400);
-    expect((await post(`/tasks/${ready.id}/act`, { action: "merge" })).status).toBe(200);
+    expect((await post(`/decisions/${encodeURIComponent(receiptCard.id)}`, { outcome: "explode" })).status).toBe(400);
+    expect((await post(`/decisions/${encodeURIComponent(receiptCard.id)}`, { outcome: "approve" })).status).toBe(200);
     expect(existsSync(join(w.config.repos.app!.path, "feature.txt"))).toBe(true);
+
+    // Any new generic decision kind settles over the exact same endpoint with no new routes.
+    let answeredWith = "";
+    await w.d.ctx.decisions.raise({
+      card: {
+        id: "custom:1",
+        kind: "custom",
+        tag: "Choice",
+        tone: "active",
+        subject: "Release train",
+        agent: "domo",
+        taskId: null,
+        repo: null,
+        offers: { approve: { label: "Ship" }, deny: { label: "Hold" }, reply: { label: "Note…", optional: false } },
+        chatSettles: true,
+        evidence: { kind: "generic", summary: "Pick a cadence", rows: [{ label: "Channel", value: "stable", mono: true }] },
+      },
+      body: "Pick a release train",
+      origin: { channel: "desktop" },
+      handler: {
+        reply: (_card, a) => {
+          answeredWith = a.text;
+          return { ok: true, cadence: a.text };
+        },
+      },
+    });
+    expect((await post("/decisions/custom:1", { outcome: "reply", text: "   " })).status).toBe(409);
+    const customRes = await post("/decisions/custom:1", { outcome: "reply", text: "nightly" });
+    expect(customRes.status).toBe(200);
+    expect(answeredWith).toBe("nightly");
     expect((await call("/nope")).status).toBe(404);
   } finally {
     server.stop(true);
@@ -180,9 +210,15 @@ function stable(state: StateSnapshot, uploadId: string): string {
   // Tasks made in the same fake millisecond come back in id order, and the ids are random.
   const tasks = [...state.tasks].sort((a, b) => named[a.title]!.localeCompare(named[b.title]!));
   let json = JSON.stringify({ ...state, tasks }, null, 2);
+  const fake = "2349f56f25957d71cf41aaff5b437cf94bb59faf";
   for (const t of state.tasks) {
     json = json.replaceAll(t.id.slice("task:".length), named[t.title]!);
-    if (t.receipt) json = json.replaceAll(t.receipt.commit, "2349f56f25957d71cf41aaff5b437cf94bb59faf");
+    if (t.receipt) {
+      json = json
+        .replaceAll(t.receipt.commit, fake)
+        .replaceAll(t.receipt.commit.slice(0, 12), fake.slice(0, 12))
+        .replaceAll(t.receipt.commit.slice(0, 7), fake.slice(0, 7));
+    }
   }
   return json.replaceAll(uploadId, "0123456789abcdef").replace(/"durationMs": \d+/g, '"durationMs": 2');
 }
@@ -200,9 +236,14 @@ test("the client fixtures have the shape domod sends (UPDATE_FIXTURES=1 rewrites
       writeFileSync(path, `${stable(state, log.id)}\n`);
     }
     const fixture = JSON.parse(readFileSync(path, "utf8")) as StateSnapshot;
-    for (const kind of ["user", "domo", "approval", "receipt"]) {
+    for (const kind of ["user", "domo"] as const) {
       const live = state.feed.find((i) => i.kind === kind);
       const fixed = fixture.feed.find((i) => i.kind === kind);
+      expect(shape(fixed)).toEqual(shape(live));
+    }
+    for (const evKind of ["call", "receipt"] as const) {
+      const live = state.feed.find((i) => i.kind === "decision" && i.data?.evidence.kind === evKind);
+      const fixed = fixture.feed.find((i) => i.kind === "decision" && i.data?.evidence.kind === evKind);
       expect(shape(fixed)).toEqual(shape(live));
     }
     const withReceipt = (s: StateSnapshot) => s.tasks.find((t) => t.receipt !== null);

@@ -1,5 +1,5 @@
 import type { Origin } from "../domain/task.ts";
-import type { ApprovalCard, FeedItem, ReceiptCard } from "../protocol.ts";
+import type { DecisionCard, FeedItem } from "../protocol.ts";
 import type { Adapter } from "./router.ts";
 
 const LIMIT = 3500;
@@ -22,38 +22,30 @@ export function toTelegram(markdown: string): string {
 
 type Button = { text: string; callback_data: string };
 
-/** The inline keyboard for a card: approve / deny for approvals, merge / discard for receipts. */
+/** The inline keyboard for a decision card, drawn from `card.offers.approve` and `card.offers.deny`. */
 export function keyboardFor(item: FeedItem): Button[][] {
-  if (item.kind === "approval") {
-    const card = item.data as ApprovalCard;
-    if (card.kind === "question") return [];
-    return [[{ text: "Approve", callback_data: `a:${card.callId}:approve` }, { text: "Deny", callback_data: `a:${card.callId}:deny` }]];
-  }
-  if (item.kind === "receipt") {
-    const card = item.data as ReceiptCard;
-    return [[{ text: "Merge", callback_data: `t:${card.taskId}:merge` }, { text: "Discard", callback_data: `t:${card.taskId}:discard` }]];
-  }
-  return [];
+  if (item.kind !== "decision" || !item.data) return [];
+  const card = item.data as DecisionCard;
+  const row: Button[] = [];
+  if (card.offers.approve) row.push({ text: card.offers.approve.label, callback_data: `d:${card.id}:approve` });
+  if (card.offers.deny) row.push({ text: card.offers.deny.label, callback_data: `d:${card.id}:deny` });
+  return row.length ? [row] : [];
 }
 
-export type ButtonAction =
-  | { kind: "answer"; callId: string; verdict: "approve" | "deny" }
-  | { kind: "act"; taskId: string; action: "merge" | "discard" };
+export type ButtonAction = { kind: "decide"; id: string; outcome: "approve" | "deny" };
 
 /** Reads a button's `callback_data` back; null for anything this adapter did not make. */
 export function parseButton(data: string): ButtonAction | null {
-  const m = /^([at]):(.+):([a-z]+)$/.exec(data);
+  const m = /^d:(.+):(approve|deny)$/.exec(data);
   if (!m) return null;
-  const [, kind, id, verb] = m as unknown as [string, string, string, string];
-  if (kind === "a" && (verb === "approve" || verb === "deny")) return { kind: "answer", callId: id, verdict: verb };
-  if (kind === "t" && (verb === "merge" || verb === "discard")) return { kind: "act", taskId: id, action: verb };
-  return null;
+  const [, id, outcome] = m as unknown as [string, string, "approve" | "deny"];
+  return { kind: "decide", id, outcome };
 }
 
 export type TelegramInbound = {
   /** A message from the allowed chat. */
   text(text: string, origin: Origin): void;
-  /** A button: `a:<callId>:<verdict>` or `t:<taskId>:<action>`. */
+  /** A button: `d:<id>:<outcome>`. */
   button(data: string): Promise<void>;
 };
 

@@ -84,14 +84,6 @@ export class Feed {
     return { feed: rows.slice(0, limit).reverse().map(toItem), more: rows.length > limit };
   }
 
-  /** Resolves every open receipt card of a task: its verified commit is no longer what is on offer. */
-  resolveReceipts(taskId: string): void {
-    const rows = this.db
-      .query<{ seq: number }, [string]>("UPDATE domo_feed SET resolved = 1 WHERE kind = 'receipt' AND resolved = 0 AND key LIKE 'receipt:' || ? || ':%' RETURNING seq")
-      .all(taskId);
-    for (const r of rows) this.emit({ type: "resolved", seq: r.seq });
-  }
-
   /** Unresolved cards of one kind, whatever their age. */
   open(kind: FeedKind): (FeedItem & { key: string })[] {
     return this.db

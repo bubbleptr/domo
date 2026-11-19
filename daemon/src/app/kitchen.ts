@@ -4,6 +4,7 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { AgentRuntime, AgentSpec, Rule, RunResult, ToolDef } from "@aoa-dev/sdk";
 import { codingRules, codingTools, outsideWorktree } from "@aoa-dev/sdk/tools/coding";
 import { DEFAULTS, codexHomeOf, within, type CheckConfig, type CoderRuntime } from "../config.ts";
+import { receiptDecisionId } from "../domain/decision.ts";
 import { canVerify, isOpen, type CheckItem, type RecordedCheck, type VerificationReceipt } from "../domain/task.ts";
 import { runShell } from "../infra/shell.ts";
 import { collectArtifacts } from "./artifacts.ts";
@@ -345,19 +346,31 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       const receipt: VerificationReceipt = { commit, cleanMerge, diff, checks, artifacts, verdict: a.verdict, summary: a.summary };
       const trusted = !sessionTainted(ctx.verifier, c.sessionId) && task.trusted;
       if (a.verdict === "verified") {
+        const decisionId = receiptDecisionId(task.id, commit);
         ctx.ledger.update(task.id, { status: "ready_to_merge", receipt });
-        ctx.feed.resolveReceipts(task.id);
-        await ctx.router.card(
-          `receipt:${task.id}:${commit}`,
-          "receipt",
-          `${task.title}: ${a.summary}`,
-          { taskId: task.id, title: task.title, repo: task.repo, branch: task.branch, receipt },
-          task.origin,
-        );
+        ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
+        await ctx.decisions.raise({
+          card: {
+            id: decisionId,
+            kind: "receipt",
+            tag: "Verified",
+            tone: "pass",
+            subject: task.title,
+            agent: "verifier",
+            taskId: task.id,
+            repo: task.repo,
+            subtitle: `${task.repo} · ${task.branch} · ${commit.slice(0, 7)}`,
+            offers: { approve: { label: "Deliver" }, deny: { label: "Discard" }, reply: { label: "Send back…", submitLabel: "Send back", optional: true } },
+            chatSettles: true,
+            evidence: { kind: "receipt", branch: task.branch, receipt },
+          },
+          body: `${task.title}: ${a.summary}`,
+          origin: task.origin,
+        });
         canvas.append({
           source: "agent_message",
           dedupeKey: `report:${task.id}:${commit}:${c.callId}`,
-          payload: { type: "task_report", taskId: task.id, title: task.title, repo: task.repo, verdict: "verified", summary: a.summary, origin: task.origin },
+          payload: { type: "task_report", taskId: task.id, decisionId, title: task.title, repo: task.repo, verdict: "verified", summary: a.summary, origin: task.origin },
           trusted,
         });
       } else {

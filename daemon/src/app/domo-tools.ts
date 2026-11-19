@@ -2,7 +2,7 @@ import type { Event, ToolDef } from "@aoa-dev/sdk";
 import { LAST_ORIGIN, msgOriginKey } from "../channels/router.ts";
 import type { Origin } from "../domain/task.ts";
 import { batchOf, batchTrusted, originOf, type Ctx } from "./context.ts";
-import { appendTo, dispatch, dispatchId, finish, inspect, replyQuestion } from "./tasks.ts";
+import { appendTo, dispatch, dispatchId, finish, inspect } from "./tasks.ts";
 import { browseTools } from "./browse.ts";
 import { forwarded, readAttachment } from "./attachments.ts";
 
@@ -100,33 +100,65 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[]): ToolDef[] {
       },
     },
     {
-      name: "finish_task",
-      description:
-        "Merge a task's verified commit into its base branch, or discard the task. Only when the user has just said so in " +
-        "this conversation; merging needs a verified receipt.",
-      schema: obj({ taskId: str("task:xxxxxxxx"), action: { type: "string", enum: ["merge", "discard"] } }, ["taskId", "action"]),
+      name: "list_decisions",
+      description: "Open decision cards waiting for the user (receipts to deliver/rework, questions, or card-only approvals).",
+      schema: obj({}, []),
       risk: "low",
-      async execute(raw, c) {
-        const a = raw as { taskId: string; action: "merge" | "discard" };
-        const b = batch(c.sessionId);
-        // A merge or discard is the user's word, not the model's: the batch must hold a message from them, and nothing else.
-        if (!b.some((e) => e.source === "user_message" && e.trusted) || !batchTrusted(b)) {
-          throw new Error("Only the user can finish a task: ask them, or let them use the buttons on the receipt card.");
-        }
-        return finish(ctx, a.taskId, a.action);
+      idempotent: true,
+      async execute() {
+        return ctx.decisions.open().map((d) => ({
+          id: d.data.id,
+          kind: d.data.kind,
+          tag: d.data.tag,
+          subject: d.data.subject,
+          agent: d.data.agent,
+          taskId: d.data.taskId,
+          offers: Object.keys(d.data.offers),
+          chatSettles: d.data.chatSettles,
+        }));
       },
     },
     {
-      name: "reply_task_question",
+      name: "settle_decision",
       description:
-        "Answer a question a task's coder asked (ask_user), with what the user typed in the chat. Approvals of risky " +
-        "calls cannot be answered here; they need the card.",
-      schema: obj({ taskId: str("task:xxxxxxxx"), text: str("The user's answer.") }, ["taskId", "text"]),
+        "Settle an open decision using the user's own words from this chat (for example delivering or discarding a verified receipt, " +
+        "or answering a coder's ask_user question). Decisions with chatSettles: false (such as risky-call approvals) are refused here " +
+        "and can only be answered on their card.",
+      schema: obj(
+        {
+          decisionId: str("The open decision's id (from list_decisions or task_report)."),
+          outcome: { type: "string", enum: ["approve", "deny", "reply"] },
+          text: str("The answer text (required for reply unless optional)."),
+        },
+        ["decisionId", "outcome"],
+      ),
       risk: "low",
       async execute(raw, c) {
-        const a = raw as { taskId: string; text: string };
-        if (!batchTrusted(batch(c.sessionId))) throw new Error("Only the user's own words can answer a coder's question.");
-        return replyQuestion(ctx, a.taskId, a.text, "domo");
+        const a = raw as { decisionId: string; outcome: "approve" | "deny" | "reply"; text?: string };
+        const b = batch(c.sessionId);
+        // Settling via chat requires the user's own trusted message in this batch, never untrusted events or model initiative alone.
+        if (!b.some((e) => e.source === "user_message" && e.trusted) || !batchTrusted(b)) {
+          throw new Error("Only the user can settle a decision: ask them, or let them use the buttons on the card.");
+        }
+        return ctx.decisions.settle(
+          a.decisionId,
+          a.outcome === "reply" ? { outcome: "reply", text: a.text ?? "" } : { outcome: a.outcome, ...(a.text !== undefined ? { text: a.text } : {}) },
+          { via: "domo", fromChat: true },
+        );
+      },
+    },
+    {
+      name: "discard_task",
+      description: "Discard an open task cleanly (stops any run in flight and removes its worktree, keeping its branch).",
+      schema: obj({ taskId: str("task:xxxxxxxx") }, ["taskId"]),
+      risk: "low",
+      async execute(raw, c) {
+        const a = raw as { taskId: string };
+        const b = batch(c.sessionId);
+        if (!b.some((e) => e.source === "user_message" && e.trusted) || !batchTrusted(b)) {
+          throw new Error("Only the user can discard a task: ask them, or let them use Discard.");
+        }
+        return finish(ctx, a.taskId, "discard");
       },
     },
   );
@@ -140,5 +172,5 @@ export const DOMO_PROMPT = `You are Domo, the user's majordomo. You talk with th
 - Before asking or dispatching, look at the code yourself when it helps (repo_ls, repo_find, repo_grep, repo_read): ask sharper questions and write precise instructions.
 - A later constraint or correction for a dispatched task goes to append_task (interrupt: true when they change direction).
 - Unrelated work, or work in another repo, is its own task.
-- When a task report arrives, tell the user in a sentence or two; the receipt card shows the checks.
-- Never merge or discard unless the user just told you to. You cannot approve risky calls; the user does that on the cards.`;
+- When a task report arrives, tell the user in a sentence or two; the decision card shows the checks.
+- Never deliver, discard, or settle a decision unless the user just told you to. You cannot approve risky calls; the user does that on their card.`;

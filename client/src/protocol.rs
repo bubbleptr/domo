@@ -9,6 +9,7 @@ use serde_json::Value;
 pub enum FeedKind {
     User,
     Domo,
+    Decision,
     Approval,
     Receipt,
     Notice,
@@ -55,15 +56,172 @@ pub struct Attachment {
 }
 
 impl FeedItem {
-    /// The card of an `approval` item, if its data decodes.
-    pub fn approval(&self) -> Option<ApprovalCard> {
-        (self.kind == FeedKind::Approval).then(|| serde_json::from_value(self.data.clone()).ok()).flatten()
+    /// Decodes a `decision` item, or converts a legacy pre-#49 `approval` / `receipt` item into one.
+    pub fn decision(&self) -> Option<DecisionCard> {
+        match self.kind {
+            FeedKind::Decision => serde_json::from_value(self.data.clone()).ok(),
+            FeedKind::Approval => {
+                let old: ApprovalCard = serde_json::from_value(self.data.clone()).ok()?;
+                let question = old.kind == ApprovalKind::Question;
+                let subtitle = [old.repo.as_deref(), Some(old.agent.as_str())]
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                Some(DecisionCard {
+                    id: format!("call:{}", old.call_id),
+                    kind: "call".into(),
+                    tag: if question { "Question" } else { "Approval" }.into(),
+                    tone: if question { DecisionTone::Active } else { DecisionTone::Attention },
+                    subject: old.title.unwrap_or_else(|| if old.agent.is_empty() { "Approval".into() } else { old.agent.clone() }),
+                    agent: old.agent,
+                    task_id: old.task_id,
+                    repo: old.repo,
+                    subtitle: (!subtitle.is_empty()).then_some(subtitle),
+                    offers: if question {
+                        DecisionOffers { reply: Some(DecisionReplyOffer { label: "Send".into(), submit_label: None, optional: false }), ..Default::default() }
+                    } else {
+                        DecisionOffers { approve: Some(DecisionOffer { label: "Allow".into() }), deny: Some(DecisionOffer { label: "Deny".into() }), reply: None }
+                    },
+                    chat_settles: question,
+                    evidence: if question {
+                        DecisionEvidence::Generic { summary: Some(self.body.clone()), rows: vec![], artifacts: vec![] }
+                    } else {
+                        DecisionEvidence::Call { call_kind: old.kind, tool: old.tool, args: old.args }
+                    },
+                })
+            }
+            FeedKind::Receipt => {
+                let old: ReceiptCard = serde_json::from_value(self.data.clone()).ok()?;
+                let commit12: String = old.receipt.commit.chars().take(12).collect();
+                let commit7: String = old.receipt.commit.chars().take(7).collect();
+                let verified = old.receipt.verdict == "verified";
+                Some(DecisionCard {
+                    id: format!("receipt:{}:{commit12}", old.task_id),
+                    kind: "receipt".into(),
+                    tag: if verified { "Verified" } else { "Rejected" }.into(),
+                    tone: if verified { DecisionTone::Pass } else { DecisionTone::Danger },
+                    subject: old.title,
+                    agent: "verifier".into(),
+                    task_id: Some(old.task_id),
+                    repo: Some(old.repo.clone()),
+                    subtitle: Some(format!("{} · {} · {commit7}", old.repo, old.branch)),
+                    offers: DecisionOffers {
+                        approve: Some(DecisionOffer { label: "Deliver".into() }),
+                        deny: Some(DecisionOffer { label: "Discard".into() }),
+                        reply: Some(DecisionReplyOffer { label: "Send back…".into(), submit_label: Some("Send back".into()), optional: true }),
+                    },
+                    chat_settles: true,
+                    evidence: DecisionEvidence::Receipt { branch: old.branch, receipt: old.receipt },
+                })
+            }
+            _ => None,
+        }
     }
+}
 
-    /// The card of a `receipt` item, if its data decodes.
-    pub fn receipt(&self) -> Option<ReceiptCard> {
-        (self.kind == FeedKind::Receipt).then(|| serde_json::from_value(self.data.clone()).ok()).flatten()
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DecisionOutcome {
+    Approve,
+    Deny,
+    Reply,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DecisionTone {
+    Pass,
+    Attention,
+    Active,
+    Danger,
+    Muted,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct DecisionOffer {
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionReplyOffer {
+    pub label: String,
+    #[serde(default)]
+    pub submit_label: Option<String>,
+    #[serde(default)]
+    pub optional: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct DecisionOffers {
+    pub approve: Option<DecisionOffer>,
+    pub deny: Option<DecisionOffer>,
+    pub reply: Option<DecisionReplyOffer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct EvidenceRow {
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub mono: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum DecisionEvidence {
+    Generic {
+        #[serde(default)]
+        summary: Option<String>,
+        #[serde(default)]
+        rows: Vec<EvidenceRow>,
+        #[serde(default)]
+        artifacts: Vec<Artifact>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Call {
+        call_kind: ApprovalKind,
+        tool: String,
+        #[serde(default)]
+        args: Value,
+    },
+    Receipt {
+        branch: String,
+        receipt: VerificationReceipt,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionCard {
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub tag: String,
+    pub tone: DecisionTone,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    #[serde(default)]
+    pub offers: DecisionOffers,
+    #[serde(default)]
+    pub chat_settles: bool,
+    pub evidence: DecisionEvidence,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -79,31 +237,31 @@ pub enum ApprovalKind {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ApprovalCard {
-    pub call_id: String,
+struct ApprovalCard {
+    call_id: String,
     #[serde(default)]
-    pub agent: String,
-    pub kind: ApprovalKind,
+    agent: String,
+    kind: ApprovalKind,
     #[serde(default)]
-    pub tool: String,
+    tool: String,
     #[serde(default)]
-    pub args: Value,
+    args: Value,
     #[serde(default)]
-    pub task_id: Option<String>,
+    task_id: Option<String>,
     #[serde(default)]
-    pub title: Option<String>,
+    title: Option<String>,
     #[serde(default)]
-    pub repo: Option<String>,
+    repo: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ReceiptCard {
-    pub task_id: String,
-    pub title: String,
-    pub repo: String,
-    pub branch: String,
-    pub receipt: VerificationReceipt,
+struct ReceiptCard {
+    task_id: String,
+    title: String,
+    repo: String,
+    branch: String,
+    receipt: VerificationReceipt,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -254,36 +412,21 @@ pub enum ServerEvent {
     Other,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Verdict {
-    Approve,
-    Deny,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Action {
-    Merge,
-    Discard,
-    Rework,
-}
-
 /// A POST the window makes. `path` and `body` are what goes on the wire.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
     /// `attachments`: upload ids.
     Send { text: String, attachments: Vec<String> },
-    Answer { call_id: String, verdict: Verdict, text: Option<String> },
-    Act { task_id: String, action: Action, note: Option<String> },
+    Decide { id: String, outcome: DecisionOutcome, text: Option<String> },
+    DiscardTask { task_id: String },
 }
 
 impl Request {
     pub fn path(&self) -> String {
         match self {
             Request::Send { .. } => "/send".into(),
-            Request::Answer { .. } => "/answer".into(),
-            Request::Act { task_id, .. } => format!("/tasks/{task_id}/act"),
+            Request::Decide { id, .. } => format!("/decisions/{id}"),
+            Request::DiscardTask { task_id } => format!("/tasks/{task_id}/discard"),
         }
     }
 
@@ -291,16 +434,12 @@ impl Request {
         let mut body = match self {
             Request::Send { text, attachments } if attachments.is_empty() => serde_json::json!({ "text": text }),
             Request::Send { text, attachments } => serde_json::json!({ "text": text, "attachments": attachments }),
-            Request::Answer { call_id, verdict, text } => {
-                let mut b = serde_json::json!({ "callId": call_id, "verdict": verdict });
+            Request::Decide { outcome, text, .. } => {
+                let mut b = serde_json::json!({ "outcome": outcome });
                 if let Some(text) = text { b["text"] = text.as_str().into(); }
                 b
             }
-            Request::Act { action, note, .. } => {
-                let mut b = serde_json::json!({ "action": action });
-                if let Some(note) = note { b["note"] = note.as_str().into(); }
-                b
-            }
+            Request::DiscardTask { .. } => serde_json::json!({}),
         };
         if let Value::Object(map) = &mut body { map.retain(|_, v| !v.is_null()); }
         body
@@ -509,13 +648,44 @@ mod tests {
     #[test]
     fn the_daemon_fixture_decodes_with_both_cards() {
         let s: StateSnapshot = serde_json::from_str(include_str!("../fixtures/state.json")).unwrap();
-        let approval = s.feed.iter().find_map(FeedItem::approval).expect("an approval card");
-        assert_eq!(approval.args["command"], "rm -rf build");
-        let receipt = s.feed.iter().find_map(FeedItem::receipt).expect("a receipt card");
-        assert!(receipt.receipt.checks.iter().all(|c| c.passed));
+        let decisions: Vec<DecisionCard> = s.feed.iter().filter_map(FeedItem::decision).collect();
+        assert_eq!(decisions.len(), 2);
+        let receipt = decisions.iter().find(|d| d.id.starts_with("receipt:")).expect("a receipt decision");
+        assert!(matches!(&receipt.evidence, DecisionEvidence::Receipt { receipt, .. } if receipt.checks.iter().all(|c| c.passed)));
+        assert_eq!(receipt.offers.approve.as_ref().map(|o| o.label.as_str()), Some("Deliver"));
+        assert!(receipt.chat_settles);
+        let call = decisions.iter().find(|d| d.id == "call:b1").expect("an approval decision");
+        assert!(matches!(&call.evidence, DecisionEvidence::Call { args, .. } if args["command"] == "rm -rf build"));
+        assert_eq!(call.offers.approve.as_ref().map(|o| o.label.as_str()), Some("Allow"));
+        assert!(!call.chat_settles);
         assert_eq!(s.tasks.iter().filter(|t| t.status == TaskStatus::AwaitingUser).count(), 1);
         let user = s.feed.iter().find(|i| i.kind == FeedKind::User).expect("the user's message");
         assert_eq!(user.attachments.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["build.log"]);
+    }
+
+    #[test]
+    fn generic_decisions_and_legacy_cards_decode_to_decision_card() {
+        let generic: FeedItem = serde_json::from_value(serde_json::json!({
+            "seq": 10, "at": 0, "kind": "decision", "body": "Ship release?", "resolved": false,
+            "data": {
+                "id": "custom:1", "kind": "custom", "tag": "Choice", "tone": "active",
+                "subject": "Release 1.2", "agent": "domo", "chatSettles": true,
+                "offers": { "approve": { "label": "Ship" }, "deny": { "label": "Hold" } },
+                "evidence": { "kind": "generic", "summary": "Ready", "rows": [{ "label": "Version", "value": "1.2.0", "mono": true }] }
+            }
+        })).unwrap();
+        let d = generic.decision().expect("generic decision decodes");
+        assert_eq!(d.offers.approve.unwrap().label, "Ship");
+        assert!(matches!(d.evidence, DecisionEvidence::Generic { rows, .. } if rows.len() == 1 && rows[0].mono));
+
+        let legacy_approval: FeedItem = serde_json::from_value(serde_json::json!({
+            "seq": 11, "at": 0, "kind": "approval", "body": "clean: rm -rf", "resolved": false,
+            "data": { "callId": "b9", "agent": "coder-1", "kind": "approval", "tool": "bash", "args": { "command": "rm -rf" }, "taskId": "task:1", "title": "Clean", "repo": "app" }
+        })).unwrap();
+        let legacy_d = legacy_approval.decision().expect("legacy approval adapts cleanly");
+        assert_eq!(legacy_d.id, "call:b9");
+        assert!(!legacy_d.chat_settles);
+        assert!(matches!(legacy_d.evidence, DecisionEvidence::Call { tool, .. } if tool == "bash"));
     }
 
     #[test]
