@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use rune::{ClipboardContent, Color, Cursor, El, FileDialogOptions, ScrollSpec, SurfaceFit, TextEdit, Tx, col, edit_access, el, icon, row, text, text_input};
+use rune::{ClipboardContent, Color, Cursor, Cx, El, FileDialogOptions, ScrollSpec, SurfaceFit, TextEdit, Tx, col, edit_access, el, icon, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, Markdown, TextInput};
 use serde_json::Value;
 
@@ -311,7 +311,7 @@ impl Ui {
 }
 
 /// The chat page: the stream of bubbles and cards above the composer.
-pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32) -> El {
+pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     let k = &t.kit;
     let c = &k.c;
     let mut stream = col().key("stream").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).py(space::MD).gap(space::MD);
@@ -373,13 +373,14 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32) -> El {
                 .child(text(err.clone()).font(k.ty.small).color(t.tone(Tone::Danger).fg).wrap()),
         );
     }
-    root.child(composer(s, t, scale))
+    root.child(composer(s, t, scale, cx))
 }
 
-/// The composer: one rounded bar with + (pick files) on the left and send on the right. Enter sends and Shift+Enter
+/// The composer: one rounded bar with + (pick files) on the left and send on the right; once the text needs more than
+/// one line between them it moves above them, across the whole bar. Enter sends and Shift+Enter
 /// starts a new line, or with ⌘↵ set in Settings, ⌘Enter sends and Enter starts one; it grows with its lines up to eight, then scrolls. Files picked, pasted into it, or dropped anywhere on
 /// the chat wait above it as chips.
-fn composer(s: &Ui, t: &Theme, scale: f32) -> El {
+fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     let k = &t.kit;
     let c = &k.c;
     let input = text_input(&s.composer, k.ty.body).key("composer").label("Message domo").w_full().color(c.text_base)
@@ -411,11 +412,19 @@ fn composer(s: &Ui, t: &Theme, scale: f32) -> El {
         .opacity(if ready { 1.0 } else { 0.40 })
         .on_press(|s: &mut Ui| s.send_composer());
     let bar_fill = if t.is_editorial() && !t.dark { t.card_bg } else { c.layer_01 };
-    let bar = row().key("composer-box").w_full().min_h(48.0).px(space::SM).py(space::SM).gap(space::SM).items_end()
+    // One tree for both layouts, so the field keeps focus, caret and composition: + and send stay pinned to the
+    // bottom corners and only the field's insets change, which the bar's height springs with.
+    let beside = BUTTON + space::SM;
+    let wide = composer_wraps(s, k.ty.body, cx);
+    let field = el().key("composer-field").w_full().min_h(32.0).py(6.0).center_y()
+        .pl(if wide { space::XS } else { beside }).pr(if wide { space::XS } else { beside }).pb(if wide { 6.0 + beside } else { 6.0 })
+        .child(rune::auto_grow(input, 1, 8));
+    let bar = col().key("composer-box").w_full().min_h(48.0).padding(space::SM)
         .radius(24.0).fill(bar_fill).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color)
-        .child(attach)
-        .child(el().grow(1.0).min_h(32.0).py(6.0).center_y().child(rune::auto_grow(input, 1, 8)))
-        .child(send);
+        // + first, as Tab reaches it; pinned, it takes no room in the column.
+        .child(attach.pin(Some(space::SM), None, None, Some(space::SM)))
+        .child(field)
+        .child(send.pin(None, None, Some(space::SM), Some(space::SM)));
     let mut dock = col().key("composer-row").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).pt(space::SM).pb(space::LG).gap(space::SM);
     if !s.staging.files.is_empty() {
         let mut chips = row().key("staged").w_full().gap(space::SM).flex_wrap();
@@ -427,10 +436,34 @@ fn composer(s: &Ui, t: &Theme, scale: f32) -> El {
     dock.child(bar)
 }
 
+/// The composer's + and send buttons, in points.
+const BUTTON: f32 = 32.0;
+
+/// Whether the composer's text takes the wide layout, above + and send: a line break, or text (with any IME
+/// composition) that wraps at the narrow width between them. Measured at that width in both layouts, so text that fits
+/// the wide one doesn't flip it back. Once wide it stays wide until the text is cleared: pinyin is wider than the hanzi it
+/// becomes, so a composition at the line end would otherwise widen the bar and its commit narrow it again, every word.
+/// Before the bar's first layout there is no width, and one line is assumed.
+fn composer_wraps(s: &Ui, font: rune::TextStyle, cx: &Cx<Ui>) -> bool {
+    let (shown, _) = s.composer.display();
+    if shown.contains('\n') {
+        return true;
+    }
+    let Some(bar) = cx.layout_with("composer-box", |r| r[2]) else { return false };
+    // The bar's padding, then the field's insets beside each button.
+    let narrow = bar - 2.0 * space::SM - 2.0 * (BUTTON + space::SM);
+    let was_wide = cx.layout_with("composer", move |r| r[2] > narrow + 1.0).unwrap_or(false);
+    if was_wide && !shown.is_empty() {
+        return true;
+    }
+    let (_, h) = rune::text::measure(&shown, &[], font, Some(narrow.max(1.0)));
+    h > font.line_px() * 1.5
+}
+
 /// A 32 pt round button, the composer's + and send.
 fn round_button(key: &str, label: &str, glyph: &'static rune::Icon, fill: Color, ink: Color, t: &Theme) -> El {
     el().key(key).role("button").label(label).focusable(true).focus_ring(2.0, 1.5, t.kit.c.border_focus).cursor(Cursor::Pointer)
-        .w(32.0).h(32.0).center().radius(16.0).fill(fill)
+        .w(BUTTON).h(BUTTON).center().radius(BUTTON / 2.0).fill(fill)
         .child(icon(glyph, 16.0).color(ink).a11y_hidden())
 }
 

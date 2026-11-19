@@ -23,7 +23,7 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
         ("Design System", design::gallery(&t), None)
     } else {
         match s.page {
-            Page::Chat => ("Chat", ui::chat(s, &t, scale), None),
+            Page::Chat => ("Chat", ui::chat(s, &t, scale, cx), None),
             Page::Tasks => ("Tasks", tasks(s, &t), None),
             Page::Agents => ("Agents", agents(s, &t, &mut layer), Some(save_button(s, k, "agents-save"))),
         }
