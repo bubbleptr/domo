@@ -14,10 +14,14 @@ import {
   checkout,
   commitsAhead,
   diffStat,
+  fetchBase,
   head,
   isClean,
   mergesCleanly,
+  pushBranch,
   removeWorktree,
+  repoBaseRef,
+  revParse,
   sh,
   untracked,
   workingTree,
@@ -28,6 +32,7 @@ import {
   candidateKey,
   codexInbox,
   coderInbox,
+  errorText,
   mergeKey,
   sessionTainted,
   taskOfSession,
@@ -130,7 +135,8 @@ function coderSpec(ctx: Ctx, name: string, runtime: AgentRuntime, pool: CoderRun
       if (!isOpen(task)) throw new Error(`Task ${task.id} is ${task.status}; nothing to submit.`);
       if (!c.workdir) throw new Error("No worktree.");
       if (!(await isClean(c.workdir))) throw new Error("Uncommitted changes in the worktree; commit them first.");
-      if ((await commitsAhead(c.workdir, repo.base)) === 0) throw new Error(`No commits on ${task.branch} beyond ${repo.base}.`);
+      const baseRef = await repoBaseRef(repo);
+      if ((await commitsAhead(c.workdir, baseRef)) === 0) throw new Error(`No commits on ${task.branch} beyond ${baseRef}.`);
       const commit = await head(c.workdir);
       ctx.kv.set(candidateKey(task.id), commit);
       ctx.ledger.update(task.id, { status: "verifying", receipt: null });
@@ -192,7 +198,8 @@ function coderSpec(ctx: Ctx, name: string, runtime: AgentRuntime, pool: CoderRun
         if (!task) throw new Error(`Session ${s.id} of ${name} serves no task.`);
         const repo = ctx.config.repos[task.repo]!;
         const dir = join(ctx.config.workspacesDir, "tasks", task.repo, hexOf(task.id));
-        await addWorktree(repo.path, dir, task.branch, repo.base);
+        if (repo.delivery === "pr") await fetchBase(repo.path, repo.base).catch(() => {});
+        await addWorktree(repo.path, dir, task.branch, await repoBaseRef(repo));
         ctx.ledger.update(task.id, { sessionId: s.id });
         return { workdir: dir };
       },
@@ -240,6 +247,14 @@ async function runCheck(
   return { ...item, artifacts };
 }
 
+type MergePreflight = { cleanMerge: boolean; base: string; baseCommit?: string };
+
+function readPreflight(ctx: Ctx, taskId: string, commit: string, fallbackBase: string): MergePreflight | null {
+  const raw = ctx.kv.get<MergePreflight | boolean>(mergeKey(taskId, commit));
+  if (raw === null) return null;
+  return typeof raw === "boolean" ? { cleanMerge: raw, base: fallbackBase } : raw;
+}
+
 /** The verifier: reads the candidate, runs the repo's checks, and issues the receipt (spec §2). */
 export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
   const readOnly = codingTools().filter((t) => ["read", "grep", "find", "ls"].includes(t.name));
@@ -256,15 +271,21 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       const commit = ctx.kv.get<string>(candidateKey(task.id));
       if (!commit || !c.workdir) throw new Error("Nothing to verify.");
       await checkout(c.workdir, commit);
-      const cleanMerge = await mergesCleanly(repo.path, repo.base, commit);
-      ctx.kv.set(mergeKey(task.id, commit), cleanMerge);
+      let base = repo.base;
+      if (repo.delivery === "pr") {
+        await fetchBase(repo.path, repo.base);
+        base = `origin/${repo.base}`;
+      }
+      const baseCommit = await revParse(repo.path, base);
+      const cleanMerge = await mergesCleanly(repo.path, baseCommit, commit);
+      ctx.kv.set(mergeKey(task.id, commit), { cleanMerge, base, baseCommit } satisfies MergePreflight);
       const results: RecordedCheck[] = [];
       for (const check of repo.checks) {
         const item = await runCheck(ctx, { taskId: task.id, commit, workdir: c.workdir }, check, c.signal);
         ctx.ledger.recordCheck(task.id, commit, item);
         results.push(item);
       }
-      return { commit, cleanMerge, checks: results };
+      return { commit, cleanMerge, base, checks: results };
     },
   };
 
@@ -327,12 +348,13 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       const { task: asked, repo } = requireTask(ctx, VERIFIER_INBOX, c.sessionId);
       const commit = ctx.kv.get<string>(candidateKey(asked.id));
       if (!commit) throw new Error("Nothing to verify.");
+      const preflight = readPreflight(ctx, asked.id, commit, repo.delivery === "pr" ? `origin/${repo.base}` : repo.base);
+      if (!preflight) throw new Error("Call run_checks first.");
       // Before the status check, which then sees a Discard that landed while git ran.
-      const diff = await diffStat(repo.path, repo.base, commit, DIFF_FILES_SHOWN);
+      const diff = await diffStat(repo.path, preflight.baseCommit ?? preflight.base, commit, DIFF_FILES_SHOWN);
       const task = ctx.ledger.get(asked.id)!;
       if (task.status !== "verifying") return { stale: true, note: `Task is ${task.status}; this verification is no longer wanted.` };
-      const cleanMerge = ctx.kv.get<boolean>(mergeKey(task.id, commit));
-      if (cleanMerge === null) throw new Error("Call run_checks first.");
+      const { cleanMerge, base, baseCommit } = preflight;
       const recorded = ctx.ledger.checks(task.id, commit);
       const checks = recorded.map(({ artifacts: _, ...item }) => item);
       if (a.verdict === "verified" && !canVerify(cleanMerge, checks)) {
@@ -343,10 +365,42 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       }
       // Only what the checks produced: a path the model names could be any file on the machine.
       const artifacts = recorded.flatMap((x) => x.artifacts ?? []);
-      const receipt: VerificationReceipt = { commit, cleanMerge, diff, checks, artifacts, verdict: a.verdict, summary: a.summary };
+      const receipt: VerificationReceipt = {
+        commit,
+        cleanMerge,
+        base,
+        ...(baseCommit ? { baseCommit } : {}),
+        diff,
+        checks,
+        artifacts,
+        verdict: a.verdict,
+        summary: a.summary,
+      };
       const trusted = !sessionTainted(ctx.verifier, c.sessionId) && task.trusted;
       if (a.verdict === "verified") {
+        // Re-verified fix on a task that already has an open PR: push directly without another click.
+        if (task.prUrl !== null) {
+          const tip = await revParse(repo.path, task.branch);
+          if (tip !== commit) {
+            throw new Error(`Branch ${task.branch} moved past the verified commit ${commit.slice(0, 8)}; submit_for_review again.`);
+          }
+          try {
+            await pushBranch(repo.path, task.branch, true);
+            ctx.ledger.update(task.id, { status: "in_review", receipt });
+            ctx.decisions.resolveWhere((d) => d.kind === "receipt" && d.taskId === task.id);
+            ctx.deferPrPoll?.(task.id);
+            ctx.feed.add(`pr-push:${task.id}:${commit}`, "notice", `Pushed fix for ${task.title} to ${task.prUrl}.`);
+            return { verdict: a.verdict, commit, prUrl: task.prUrl, pushed: true };
+          } catch (err) {
+            ctx.feed.add(
+              `pr-push-err:${task.id}:${commit}`,
+              "notice",
+              `Could not push fix for ${task.title} to ${task.prUrl}: ${errorText(err)}`,
+            );
+          }
+        }
         const decisionId = receiptDecisionId(task.id, commit);
+        const approveLabel = task.prUrl ? "Push PR" : repo.delivery === "pr" ? "Open PR" : "Deliver";
         ctx.ledger.update(task.id, { status: "ready_to_merge", receipt });
         ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
         await ctx.decisions.raise({
@@ -360,7 +414,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
             taskId: task.id,
             repo: task.repo,
             subtitle: `${task.repo} · ${task.branch} · ${commit.slice(0, 7)}`,
-            offers: { approve: { label: "Deliver" }, deny: { label: "Discard" }, reply: { label: "Send back…", submitLabel: "Send back", optional: true } },
+            offers: { approve: { label: approveLabel }, deny: { label: "Discard" }, reply: { label: "Send back…", submitLabel: "Send back", optional: true } },
             chatSettles: true,
             evidence: { kind: "receipt", branch: task.branch, receipt },
           },
@@ -402,7 +456,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
         if (!task) throw new Error(`Verifier session ${s.id} serves no task.`);
         const repo = ctx.config.repos[task.repo]!;
         const dir = join(ctx.config.workspacesDir, "verify", task.repo, hexOf(task.id));
-        await addDetachedWorktree(repo.path, dir, ctx.kv.get<string>(candidateKey(task.id)) ?? repo.base);
+        await addDetachedWorktree(repo.path, dir, ctx.kv.get<string>(candidateKey(task.id)) ?? (await repoBaseRef(repo)));
         return { workdir: dir };
       },
       async cleanup(s, workdir) {

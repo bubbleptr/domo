@@ -1,6 +1,6 @@
 import type { Agent, RunActivity, RunRecord } from "@aoa-dev/sdk";
 import { isOpen, type TaskRecord } from "../domain/task.ts";
-import { commitsAhead } from "../infra/git.ts";
+import { commitsAhead, repoBaseRef } from "../infra/git.ts";
 import { taskView, type TaskPulse, type TaskView } from "../protocol.ts";
 import { verifyThread, type Ctx } from "./context.ts";
 
@@ -72,6 +72,8 @@ export class Pulse {
   /** Commit tool calls finished per session, so a pass knows a count is stale. */
   private commitsMade = new Map<string, number>();
   private counted = new Map<string, { at: string; n: number | null }>();
+  /** Commits `base` moved ahead of a verified receipt's `baseCommit`, for ready_to_merge tasks. */
+  private baseAhead = new Map<string, number>();
 
   constructor(private readonly ctx: Ctx) {}
 
@@ -106,17 +108,26 @@ export class Pulse {
     return `${ended}:${sessions.map((s) => this.commitsMade.get(s) ?? 0).join(",")}`;
   }
 
-  /** Counts the commits of every open task whose count is stale. Runs git, so only from the sync pass. */
+  /** Counts the commits of every open task whose count is stale, and how far `base` moved past verified receipts. */
   async count(): Promise<void> {
     const runs = this.runs();
     const open = this.ctx.ledger.list();
     for (const id of this.counted.keys()) if (!open.some((t) => t.id === id)) this.counted.delete(id);
+    for (const id of this.baseAhead.keys()) if (!open.some((t) => t.id === id && t.status === "ready_to_merge")) this.baseAhead.delete(id);
     for (const t of open) {
+      const repo = this.ctx.config.repos[t.repo];
+      if (t.status === "ready_to_merge" && t.receipt?.baseCommit && repo) {
+        const target = t.receipt.base ?? repo.base;
+        const ahead = await commitsAhead(repo.path, t.receipt.baseCommit, target).catch(() => 0);
+        if (ahead > 0) this.baseAhead.set(t.id, ahead);
+        else this.baseAhead.delete(t.id);
+      } else {
+        this.baseAhead.delete(t.id);
+      }
       const sessions = this.sessions(t);
       const at = this.countKey(sessions, runs.filter((r) => sessions.includes(r.sessionId)));
       if (this.counted.get(t.id)?.at === at) continue;
-      const repo = this.ctx.config.repos[t.repo];
-      const n = repo ? await commitsAhead(repo.path, repo.base, t.branch).catch(() => null) : null;
+      const n = repo ? await commitsAhead(repo.path, await repoBaseRef(repo), t.branch).catch(() => null) : null;
       this.counted.set(t.id, { at, n });
     }
     // A stopped run never ends its tool call.
@@ -138,9 +149,11 @@ export class Pulse {
         const live = mine.find((r) => r.endedAt === null);
         // Runs come per agent, coders' before the verifier's: the latest is found by time.
         const last = mine.filter((r) => r.endedAt !== null).sort((a, b) => a.endedAt! - b.endedAt! || a.startedAt - b.startedAt).at(-1);
+        const ahead = t.status === "ready_to_merge" ? (this.baseAhead.get(t.id) ?? 0) : 0;
         const pulse: TaskPulse = {
           runs: mine.length,
           commits: this.counted.get(t.id)?.n ?? null,
+          ...(ahead > 0 ? { baseAhead: ahead } : {}),
           runStartedAt: live?.startedAt ?? null,
           doing: live ? (this.doing.get(live.id)?.label ?? null) : null,
           lastError: last?.error && !stopped(last.error) ? (last.error.length > 200 ? `${last.error.slice(0, 199)}…` : last.error) : null,

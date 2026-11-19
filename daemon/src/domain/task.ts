@@ -25,6 +25,10 @@ export type DiffStat = {
 export type VerificationReceipt = {
   commit: string;
   cleanMerge: boolean;
+  /** Base ref verified against (`"main"` or `"origin/main"`); absent on earlier receipts. */
+  base?: string;
+  /** Base commit SHA at verification time, used to report base drift (`"base +N commits"`). */
+  baseCommit?: string;
   /** Absent on receipts issued before it existed. */
   diff?: DiffStat;
   checks: CheckItem[];
@@ -33,7 +37,7 @@ export type VerificationReceipt = {
   summary: string;
 };
 
-export type TaskStatus = "active" | "verifying" | "awaiting_user" | "ready_to_merge" | "merged" | "closed" | "dead";
+export type TaskStatus = "active" | "verifying" | "awaiting_user" | "ready_to_merge" | "in_review" | "merged" | "closed" | "dead";
 
 export type TaskId = `task:${string}`;
 
@@ -48,6 +52,7 @@ export type TaskRecord = {
   trusted: boolean;
   sessionId: string | null;
   branch: string;
+  prUrl: string | null;
   receipt: VerificationReceipt | null;
   status: TaskStatus;
   /** A close that found a run in flight; retried until it goes through (spec §4.4). */
@@ -57,7 +62,7 @@ export type TaskRecord = {
 };
 
 /** Statuses a task can still be worked on in. */
-export const OPEN_STATUSES: readonly TaskStatus[] = ["active", "verifying", "awaiting_user", "ready_to_merge"];
+export const OPEN_STATUSES: readonly TaskStatus[] = ["active", "verifying", "awaiting_user", "ready_to_merge", "in_review"];
 
 export const isOpen = (t: TaskRecord) => OPEN_STATUSES.includes(t.status);
 

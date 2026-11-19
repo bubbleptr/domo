@@ -89,7 +89,9 @@ CheckItem ≜ { name : str, passed : bool, summary : str, durationMs : Nat }
 
 VerificationReceipt ≜ {
   commit       : CommitSha,
-  cleanMerge   : bool,                              -- git merge-tree --write-tree 能否无冲突合入 base
+  cleanMerge   : bool,                              -- git merge-tree --write-tree 能否无冲突合入 base（PR 模式先 fetch 并测 origin/<base>）
+  base         : str?,                              -- 本次验收参照的基线（如 "main" 或 "origin/main"）
+  baseCommit   : CommitSha?,                        -- 验收时基线所在 SHA，用于在 base 往前走时显示 "base +N commits"
   diff         : { changed, added, removed : Nat,
                    files : [{ path : FilePath, added, removed : Nat? }] }, -- 相对 base 的 diffstat，只给文件和行数，不给逐行 diff
   checks       : [CheckItem],                       -- 测试套件、类型检查、构建、回归反证等客观结果
@@ -100,15 +102,16 @@ VerificationReceipt ≜ {
 
 -- 3. 后厨任务账本（应用层表 domo_tasks，与 HostStore 同库同连接）
 TaskId     ≜ "task:" ⊕ Hex8                         -- 同时作为后厨 inbox 的 thread 键
-TaskStatus ≜ active | verifying | awaiting_user | ready_to_merge | merged | closed | dead
+TaskStatus ≜ active | verifying | awaiting_user | ready_to_merge | in_review | merged | closed | dead
 
 TaskRecord ≜ {
   id        : TaskId,
-  repo      : RepoName,                             -- 映射到本机绝对路径与 base 分支
+  repo      : RepoName,                             -- 映射到本机绝对路径、base 分支与交付模式（local | pr）
   title     : str,
   origin    : Origin,                               -- 发起该任务时的用户渠道，供异步回传定位
   sessionId : SessionId?,                           -- coder.read.sessionFor(id)
   branch    : str,                                  -- 如 "domo/8f3a1c2b"
+  prUrl     : str?,                                 -- PR 模式下已创建的 GitHub PR 链接
   receipt   : VerificationReceipt?,                 -- 最新一次客观验证回执
   status    : TaskStatus,
   createdAt : Timestamp,
@@ -175,11 +178,12 @@ TaskRecord ≜ {
    - **卡片按钮直达处理器**：用户点击任意决策卡上的按钮或内联答复框，请求直接走 `POST /decisions/:id`，不经过前厅模型；对高危调用（`chatSettles: false`），直接调用等待中 `agent.answer(...)`。
    - **`chatSettles` 权限策略（落地 `I-PRM-2`）**：只有卡片显式声明 `chatSettles: true` 的决策（如 `ask_user` 提问、已验证回执 `receipt`）才允许前厅模型响应**可信用户当次亲口指令**调用 `settle_decision` 代办。对 `chatSettles: false` 的决策（高危工具审批），即便用户输入包含批准字样，模型也无可用通道、`settle_decision` 内部也会硬性报错拒绝。
 
-### 4.4 后厨 worktree 的跨仓生命周期
+### 4.4 后厨 worktree 的跨仓生命周期与 PR 交付闭环
 
 `coder` 的 `AgentSpec.session` 接线方式：
-- **`prepare(session)`**：通过 `coder.read.threads(session.id)[0]` 取出 `taskId`，查 `TaskLedger` 得到目标 `repo` 路径与 `base` 分支，在 `<workspacesDir>/tasks/<repo>/<taskId>`（默认 `~/.domo-workspaces/tasks/…`，在 `~/.domo` 外）下切出分支 `domo/<taskId>`，返回 `{ workdir }`（幂等：目录已存在则直接返回）。
-- **`cleanup(session, workdir)`**：任务经 `settle_decision`（合入/丢弃回执）或 `discard_task` / `POST /tasks/:id/discard` 关闭时，由 SDK 保证当前无活跃 Run 占用后移除该 worktree 目录（保留本地 git 分支防误丢代码）。若关闭瞬间正好有 Run 在跑，`coder.closeSession` 返回 `"busy"`，记入待回收标记，待下次空闲时自动收尾。
+- **`prepare(session)`**：通过 `coder.read.threads(session.id)[0]` 取出 `taskId`，查 `TaskLedger` 得到目标 `repo` 路径与 `base` 分支，在 `<workspacesDir>/tasks/<repo>/<taskId>`（默认 `~/.domo-workspaces/tasks/…`，在 `~/.domo` 外）下切出分支 `domo/<taskId>`（`delivery: "pr"` 时先尝试 fetch 并从 `origin/<base>` 开出），返回 `{ workdir }`（幂等：目录已存在则直接返回）。
+- **`cleanup(session, workdir)`**：任务经 `settle_decision`（本地合入 / 丢弃回执）或 `discard_task` / `POST /tasks/:id/discard` 关闭，或在 `delivery: "pr"` 下远端 PR 被用户合入 / 关闭且由 `PrWatch` 轮询收敛后，由 SDK 保证当前无活跃 Run 占用后移除该 worktree 目录（保留本地 git 分支防误丢代码）。若关闭瞬间正好有 Run 在跑，`coder.closeSession` 返回 `"busy"`，记入待回收标记，待下次空闲时自动收尾。
+- **`delivery: "pr"` 模式**：在仓库启用 PR 交付后，批准首次回执（`Open PR`）仅推送分支并用摘要与检查表（不含本地截图路径）创建 PR，随后任务保持 **`in_review`** 且 **worktree 与 coder session 持续保留**；`PrWatch` 只轮询 `in_review` 任务的 `gh pr view`（发现冲突、CI 失败或新审阅意见时去重退回同一 coder，修正重新验完后自动 force-with-lease 推送到现有 PR 而无需二次拍板；发现 GitHub 上已合入/关闭才收尾清理）。`domo` 自身从不合入 PR。
 
 ---
 

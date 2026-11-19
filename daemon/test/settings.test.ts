@@ -151,3 +151,41 @@ test("an empty or null Codex model or binary means unset, and a null codex keeps
     server.stop(true);
   }
 });
+
+test("repo delivery defaults to local, validates values, and preserves existing delivery when an older client omits it", async () => {
+  const { w, server, put, view, models } = await setup();
+  try {
+    expect((await view()).config.repos.app!.delivery).toBe("local");
+
+    const prSave = await put("/settings", {
+      repos: { app: { path: w.config.repos.app!.path, base: "main", delivery: "pr", checks: [{ name: "tests", cmd: "bun test" }] } },
+      coders: 2,
+      models,
+    });
+    expect(prSave.status).toBe(200);
+    expect((await view()).config.repos.app!.delivery).toBe("pr");
+
+    // Older client omits `delivery` when saving checks -> existing `"pr"` stays intact.
+    expect(
+      (
+        await put("/settings", {
+          repos: { app: { path: w.config.repos.app!.path, base: "main", checks: [{ name: "tests", cmd: "bun test" }] } },
+          coders: 2,
+          models,
+        })
+      ).status,
+    ).toBe(200);
+    expect((await view()).config.repos.app!.delivery).toBe("pr");
+
+    const bad = await put("/settings", {
+      repos: { app: { path: w.config.repos.app!.path, base: "main", delivery: "ftp", checks: [] } },
+      coders: 2,
+      models,
+    });
+    expect(bad.status).toBe(400);
+    const { errors } = (await bad.json()) as { errors: { path: string; message: string }[] };
+    expect(errors).toEqual([{ path: "repos.app.delivery", message: "local or pr" }]);
+  } finally {
+    server.stop(true);
+  }
+});

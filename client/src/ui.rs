@@ -17,7 +17,7 @@ use crate::markdown::{LinkTarget, link_target};
 use crate::model::{Model, Older};
 use crate::protocol::{
     Artifact, Attachment, DecisionCard, DecisionEvidence, DecisionOutcome, DecisionTone, FeedItem, FeedKind, FeedPage, Request,
-    ServerEvent, StateSnapshot, VerificationReceipt,
+    ServerEvent, StateSnapshot, TaskStatus, VerificationReceipt,
 };
 
 pub const FIXTURE: &str = include_str!("../fixtures/state.json");
@@ -251,8 +251,8 @@ impl Ui {
         !content.files().is_empty()
     }
 
-    /// A link pressed in a message: a web page opens in the browser, a local file is shown in Finder.
-    fn follow_link(&mut self, url: &str, tx: &mut Tx) {
+    /// A link pressed in a message or task card: a web page opens in the browser, a local file is shown in Finder.
+    pub(crate) fn follow_link(&mut self, url: &str, tx: &mut Tx) {
         match link_target(url, std::env::var("HOME").ok().as_deref()) {
             LinkTarget::Web(url) => {
                 if let Err(e) = tx.open_url(&url) {
@@ -706,8 +706,21 @@ pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, t: &T
             body = body.child(col().w_full().pl(14.0 + space::SM).child(output));
         }
     }
-    let merge_label = if r.clean_merge { "Clean merge into main" } else { "Conflicts with main" };
-    body.child(check_row(r.clean_merge, merge_label.into(), String::new(), t))
+    let target = r.base.as_deref().unwrap_or("main");
+    let merge_label = if r.clean_merge { format!("Clean merge into {target}") } else { format!("Conflicts with {target}") };
+    let ahead = s
+        .model
+        .tasks
+        .iter()
+        .find(|t| t.id == task_id && t.status == TaskStatus::ReadyToMerge && t.receipt().is_some_and(|tr| tr.commit == r.commit))
+        .and_then(|t| t.pulse.as_ref()?.base_ahead)
+        .filter(|&n| n > 0);
+    let detail = match ahead {
+        Some(1) => "base +1 commit".to_owned(),
+        Some(n) => format!("base +{n} commits"),
+        None => String::new(),
+    };
+    body.child(check_row(r.clean_merge, merge_label, detail, t))
 }
 
 /// Opens the artifact's file when pressed; keyed `artifact:<taskId>:<index>` and labelled with its label.

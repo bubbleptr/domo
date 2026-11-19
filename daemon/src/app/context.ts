@@ -3,6 +3,7 @@ import type { SqliteStore } from "@aoa-dev/sdk";
 import type { CoderRuntime, DomoConfig } from "../config.ts";
 import type { Origin, TaskRecord } from "../domain/task.ts";
 import type { Feed } from "../infra/feed.ts";
+import type { GitHubPrPort } from "../infra/github.ts";
 import type { Uploads } from "../infra/uploads.ts";
 import type { Kv, TaskLedger } from "../infra/tables.ts";
 import type { RouterChannel } from "../channels/router.ts";
@@ -18,6 +19,8 @@ export type Ctx = {
   kv: Kv;
   feed: Feed;
   uploads: Uploads;
+  github: GitHubPrPort;
+  deferPrPoll?: (taskId: string) => void;
   router: RouterChannel;
   decisions: Decisions;
   memory: Memory;
@@ -39,6 +42,7 @@ export const poolOf = (worker: string): CoderRuntime => (worker.startsWith("code
 export const verifyThread = (taskId: string) => `verify:${taskId}`;
 export const candidateKey = (taskId: string) => `candidate:${taskId}`;
 export const mergeKey = (taskId: string, commit: string) => `clean_merge:${taskId}:${commit}`;
+export const prWatchKey = (taskId: string) => `pr_watch:${taskId}`;
 
 /** The events of the run in flight on `sessionId`: what triggered the call being executed. */
 export function batchOf(agent: Agent, sessionId: string): Event[] {

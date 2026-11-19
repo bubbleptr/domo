@@ -4,6 +4,7 @@ import type { SqliteStore } from "@aoa-dev/sdk";
 import type { DomoConfig } from "../config.ts";
 import type { Origin } from "../domain/task.ts";
 import { Feed } from "../infra/feed.ts";
+import { ghCli, type GitHubPrPort } from "../infra/github.ts";
 import { Uploads, onWire, type Stored } from "../infra/uploads.ts";
 import { Kv, TaskLedger, migrate } from "../infra/tables.ts";
 import { DesktopAdapter } from "../channels/desktop.ts";
@@ -67,6 +68,10 @@ export type DomodOptions = {
   /** Builds the models for a config Settings saved, with their keys as they are now; without it a model change needs a restart. */
   rebuild?: (config: DomoConfig) => Models;
   codex?: CodexParts;
+  /** GitHub PR adapter (`gh` CLI in production; injectable fake in tests). */
+  github?: GitHubPrPort;
+  /** Minimum interval between `gh pr view` polls per `in_review` task. */
+  prPollIntervalMs?: number;
 };
 
 /** How often the sync pass runs without a store change, for idle rollover and retried closes. */
@@ -90,7 +95,23 @@ export function createDomod(o: DomodOptions) {
   const memory = o.memory ?? dirMemory(join(o.config.home, "memory"));
 
   const models = liveModels({ runtimes: o.runtimes, ...(o.classify ? { classify: o.classify } : {}) }, o.config.coders);
-  const ctx = { host, store: o.store, clock, config: o.config, ledger, kv, feed, uploads, router, decisions, memory, log, ...(models.classify ? { classify: models.classify } : {}) } as Ctx;
+  const github = o.github ?? ghCli();
+  const ctx = {
+    host,
+    store: o.store,
+    clock,
+    config: o.config,
+    ledger,
+    kv,
+    feed,
+    uploads,
+    github,
+    router,
+    decisions,
+    memory,
+    log,
+    ...(models.classify ? { classify: models.classify } : {}),
+  } as Ctx;
   const canvas = new Canvas(ctx);
 
   ctx.domo = host.agent({
@@ -108,7 +129,8 @@ export function createDomod(o: DomodOptions) {
   const codex = o.codex ?? NO_CODEX;
   ctx.coders = coderSpecs(ctx, { pi: models.runtimes.coder, codex: codex.runtime }).map((spec) => host.agent(spec));
   ctx.verifier = host.agent(verifierSpec(ctx, models.runtimes.verifier));
-  const sync = new Sync(ctx, canvas);
+  const sync = new Sync(ctx, canvas, o.prPollIntervalMs);
+  ctx.deferPrPoll = (id) => sync.deferPrPoll(id);
 
   let typing = "";
   // Registered before any client, so a reply clears the line before it reaches them.

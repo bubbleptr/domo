@@ -11,11 +11,16 @@ export type CheckConfig = {
   timeoutMs?: number;
 };
 
+/** How a verified task's commits are delivered: merged locally into `base`, or pushed and opened as a GitHub PR. */
+export type RepoDelivery = "local" | "pr";
+
 export type RepoConfig = {
   /** Absolute path of the main checkout. */
   path: string;
   /** The branch tasks start from and merge into. */
   base: string;
+  /** How verified tasks are delivered; defaults to `"local"`. */
+  delivery?: RepoDelivery;
   /** What the verifier runs on every candidate commit, in the commit's worktree (shell commands). */
   checks: CheckConfig[];
 };
@@ -114,7 +119,7 @@ export function loadConfig(home = defaultHome()): DomoConfig {
   const repos: Record<string, RepoConfig> = {};
   for (const [name, r] of Object.entries(raw.repos ?? {})) {
     if (!/^[\w.-]+$/.test(name)) throw new Error(`Repo name ${JSON.stringify(name)} must be a plain word.`);
-    repos[name] = { path: resolve(r.path), base: r.base ?? "main", checks: r.checks ?? [] };
+    repos[name] = { path: resolve(r.path), base: r.base ?? "main", delivery: r.delivery ?? "local", checks: r.checks ?? [] };
   }
   const workspacesDir = workspacesDirOf(home, raw.workspacesDir);
   const wsProblem = workspacesProblem(home, workspacesDir);

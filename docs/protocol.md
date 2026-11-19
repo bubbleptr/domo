@@ -10,7 +10,7 @@
 | `POST /uploads?name=<文件名>` | 文件原始字节 | `201 Attachment`；存进 `~/.domo/uploads/<id>/<name>`，名字只留最后一段、去掉控制字符。超过 20 MB 是 `413`，空文件或没给 `name` 是 `400` |
 | `GET /uploads/:id` | | 文件原始字节，`content-type` 是它的 `mime`，带 `x-content-type-options: nosniff`；不是图片的加 `content-disposition: attachment`。`id` 不是 16 位十六进制或不存在是 `404` |
 | `POST /send` | `{ text, attachments? }` | `202 { ok: true }`；`attachments` 是 `/uploads` 返回的 `id`，不认识的 id 是 `400`；带了附件时 `text` 可以为空 |
-| `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }` | `200` 和结果；`id` 是 `DecisionCard.id`（需做 URL 编码，或直接拼 path）。对已解决的卡片、未被 `offers` 提供的 outcome、缺少必填 `text` 的 `reply`，或无法满足的前提（如回执分支已移动、主仓未提交改动冲突、`base` 在其他 worktree 检出）返回 `409 { error }`；结构非法返回 `400`。若回执合入遇到 `base` 往前走导致冲突，任务自动退回 coder rebase 并返回 `{ status: "active", note }` |
+| `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }` | `200` 和结果；`id` 是 `DecisionCard.id`（需做 URL 编码，或直接拼 path）。对已解决的卡片、未被 `offers` 提供的 outcome、缺少必填 `text` 的 `reply`，或无法满足的前提（如回执分支已移动、主仓未提交改动冲突、`base` 在其他 worktree 检出）返回 `409 { error }`；结构非法返回 `400`。若回执合入遇到 `base`（或 PR 模式下 `origin/<base>`）往前走导致冲突，任务自动退回 coder rebase 并返回 `{ status: "active", note }`；仓库设了 `delivery: "pr"` 时，首次批准推送分支、调用 `gh pr create` 记录 `prUrl` 并进入 `in_review` |
 | `POST /tasks/:id/discard` | `{}` | `200 { status: "closed", busy }`；直接在 Tasks 页停止并丢弃任何未结束任务：中断在途 coder / verifier run、resolve 关联回执决策并安排清理 worktree，保留分支、丢掉 worktree 内未提交改动 |
 
 | `GET /settings` | | `SettingsView` |
@@ -24,7 +24,7 @@
 
 Agents 页和设置对话框只改 `~/.domo/config.json` 里的 `repos`、`coders`、`models`、`workspacesDir`、`coderRuntime`、`codex`，其他字段（`rollover`、`debounceMs`、`telegram`）原样保留。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 domod 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
 
-- 立即生效（`restartRequired: false`）：仓库的增删和检查、模型、这些模型用到的 key；`coderRuntime` 和 `codex.*`，以及 `codex.auth` 是 `apiKey` 时 `codex.apiKeyEnv` 指的 key。Codex 的设置在每个 Codex coder 下一次 run 开始时读，设置变了就换一个 app-server。
+- 立即生效（`restartRequired: false`）：仓库的增删、检查与 `delivery` 交付方式、模型、这些模型用到的 key；`coderRuntime` 和 `codex.*`，以及 `codex.auth` 是 `apiKey` 时 `codex.apiKeyEnv` 指的 key。Codex 的设置在每个 Codex coder 下一次 run 开始时读，设置变了就换一个 app-server。
 - 要重启（`restartRequired: true`，内存里一项都不改，文件已写好）：`coders`、`workspacesDir`、加上或去掉 classifier、Telegram 的 token、手改过的 `rollover` / `debounceMs` / `telegram`，以及有角色没写 `apiKeyEnv` 时改模型或改 key（它读 provider 默认的变量，只有重启才会重新载入）。客户端在没有任务运行时自己重启 domod，有任务时提示用户。
 - 拒绝（`400`，`path` 是 `repos.<name>`）：删掉还有未完成任务（含已丢弃、但 run 还没结束、worktree 还没删的任务）的仓库，或改它的 `path` / `base`；有这样的任务时改 `workspacesDir`（`path` 是 `workspacesDir`）。
 
@@ -32,7 +32,7 @@ Agents 页和设置对话框只改 `~/.domo/config.json` 里的 `repos`、`coder
 
 ```ts
 type EditableConfig = {
-  repos: Record<string, { path: string; base: string; checks: { name: string; cmd: string; artifacts?: string[]; timeoutMs?: number }[] }>;
+  repos: Record<string, { path: string; base: string; delivery?: "local" | "pr"; checks: { name: string; cmd: string; artifacts?: string[]; timeoutMs?: number }[] }>;
   coders: number;                     // 1..8
   models: { domo: ModelConfig; coder: ModelConfig; verifier: ModelConfig; classifier?: ModelConfig | null };
   workspacesDir?: string;             // 绝对路径或 ~/…，必须在 home 外（不在里面也不包含它）；视图里未设时给默认的 <home>-workspaces，保存时缺省则不动
@@ -61,7 +61,7 @@ type SettingsView = {
 };
 ```
 
-校验错误的 `path` 指向字段，例如 `coders`、`repos.app.path`、`repos.app.base`（分支不存在）、`repos.app.checks.0.artifacts.1`、`models.coder.modelId`、`workspacesDir`、`coderRuntime`、`codex.auth`、`codex.apiKeyEnv`（要是变量名）、`codex.bin`（要是绝对路径）。
+校验错误的 `path` 指向字段，例如 `coders`、`repos.app.path`、`repos.app.base`（分支不存在）、`repos.app.delivery`（须为 `"local"` 或 `"pr"`）、`repos.app.checks.0.artifacts.1`、`models.coder.modelId`、`workspacesDir`、`coderRuntime`、`codex.auth`、`codex.apiKeyEnv`（要是变量名）、`codex.bin`（要是绝对路径）。
 
 `GET /codex` 在 `chatgpt` 登录下问 token broker（一个跑在用户自己 `~/.codex` 上的 app-server）：`account/read` 给登录状态和套餐，`model/list` 给模型。`apiKey` 登录下只看 key 有没有设（Settings → Vault 或 domod 启动时的环境），模型来自一个空 `CODEX_HOME` 的临时 app-server。找不到 codex、或它是 `#!/usr/bin/env node` 的脚本而 PATH 上没有 node，是 `not_found`；端点本身不会报错。
 
@@ -123,19 +123,22 @@ type Artifact = { label: string; path: string };
 
 type VerificationReceipt = {
   commit: string; cleanMerge: boolean;
+  base?: string;       // 本次 preflight 与 diff 参照的目标 ref（如 "main" 或 "origin/main"）
+  baseCommit?: string; // 验证时刻的目标提交 SHA，用于算 pulse.baseAhead（"base +N commits"）
   diff?: { changed: number; added: number; removed: number; files: { path: string; added: number | null; removed: number | null }[] };
   checks: { name: string; passed: boolean; summary: string; durationMs: number }[];
   artifacts: Artifact[];
   verdict: "verified" | "rejected"; summary: string;
 };
 
-type TaskView = { id; repo; title; status; branch; receipt; worker; createdAt; updatedAt; pulse?: TaskPulse }; // worker: 负责它的 coder（pi 的 coder-1..N 或 Codex 的 codex-1..N）
-// status: active | verifying | awaiting_user | ready_to_merge | merged | closed | dead
-// pulse 只在未结束的任务上（active | verifying | awaiting_user | ready_to_merge）
+type TaskView = { id; repo; title; status; branch; prUrl?: string; receipt; worker; createdAt; updatedAt; pulse?: TaskPulse }; // worker: 负责它的 coder（pi 的 coder-1..N 或 Codex 的 codex-1..N）
+// status: active | verifying | awaiting_user | ready_to_merge | in_review | merged | closed | dead
+// pulse 只在未结束的任务上（active | verifying | awaiting_user | ready_to_merge | in_review）
 
 type TaskPulse = {
   runs: number;                 // coder 和 verifier 跑过的 run 数，含在途的
   commits: number | null;       // 分支领先 base 的提交数；还没数过是 null
+  baseAhead?: number;           // ready_to_merge 时目标基线相比 receipt.baseCommit 往前走的提交数；为 0 时省略
   runStartedAt: number | null;  // 在途 run 的开始时间（毫秒）；空闲是 null。已过时长由客户端算
   doing: string | null;         // 在途的那一步，短标签（"Reading src/app.ts"、"Running the checks"），不含命令原文
   lastError: string | null;     // 上一个 run 失败的原因；被中断不算失败

@@ -1,0 +1,120 @@
+import type { TaskRecord, VerificationReceipt } from "../domain/task.ts";
+import { sh } from "./git.ts";
+
+export type PrState = "OPEN" | "MERGED" | "CLOSED";
+export type PrMergeable = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+
+export type PrReview = {
+  id?: string;
+  author?: { login?: string } | null;
+  state: string;
+  body: string;
+  submittedAt?: string;
+};
+
+export type PrComment = {
+  id?: string;
+  author?: { login?: string } | null;
+  body: string;
+  createdAt?: string;
+};
+
+export type PrStatusCheck = {
+  __typename?: string;
+  /** Present on GitHub CheckRun items. */
+  name?: string;
+  status?: string;
+  conclusion?: string | null;
+  detailsUrl?: string;
+  /** Present on GitHub StatusContext items. */
+  context?: string;
+  state?: string;
+  targetUrl?: string;
+};
+
+export type PrView = {
+  url: string;
+  state: PrState;
+  mergeable: PrMergeable;
+  headRefOid: string;
+  baseRefOid?: string;
+  reviews: PrReview[];
+  comments: PrComment[];
+  statusCheckRollup: PrStatusCheck[];
+};
+
+export type CreatePrInput = {
+  repoPath: string;
+  base: string;
+  head: string;
+  title: string;
+  body: string;
+};
+
+export type GitHubPrPort = {
+  createPr(input: CreatePrInput): Promise<string>;
+  viewPr(repoPath: string, prUrl: string): Promise<PrView>;
+};
+
+const escapeCell = (s: string) => s.replace(/\|/g, "\\|").replace(/[\r\n]+/g, " ").trim();
+const formatMs = (ms: number) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
+
+/**
+ * Formats the PR body from a verified receipt's summary, diffstat, clean-merge status, and check table.
+ * Local artifact / screenshot paths are intentionally omitted: they belong to domod's machine, not GitHub.
+ */
+export function formatPrBody(task: Pick<TaskRecord, "id" | "title" | "branch">, receipt: VerificationReceipt): string {
+  const parts: string[] = [];
+  if (receipt.summary.trim()) parts.push(receipt.summary.trim());
+  if (receipt.diff) {
+    const n = receipt.diff.changed;
+    parts.push(`${n === 1 ? "1 file" : `${n} files`} changed (+${receipt.diff.added} / -${receipt.diff.removed})`);
+  }
+  if (receipt.checks.length > 0) {
+    const rows = receipt.checks.map((c) => `| ${escapeCell(c.name)} | ${c.passed ? "pass" : "fail"} | ${formatMs(c.durationMs)} |`);
+    parts.push(["| Check | Result | Duration |", "| --- | --- | --- |", ...rows].join("\n"));
+  }
+  const target = receipt.base ?? "base";
+  const mergeLine = receipt.cleanMerge ? "clean merge" : "conflicts";
+  parts.push(`Verified commit \`${receipt.commit.slice(0, 7)}\` on \`${task.branch}\` against \`${target}\` (${mergeLine}).`);
+  return parts.join("\n\n");
+}
+
+const PR_VIEW_FIELDS = "url,state,mergeable,headRefOid,baseRefOid,reviews,comments,statusCheckRollup";
+
+/** Real `gh` CLI adapter for creating and inspecting GitHub pull requests. */
+export function ghCli(): GitHubPrPort {
+  return {
+    async createPr(input) {
+      const r = await sh(
+        ["gh", "pr", "create", "--base", input.base, "--head", input.head, "--title", input.title, "--body", input.body],
+        input.repoPath,
+      );
+      if (r.code !== 0) throw new Error(`gh pr create failed: ${r.err.trim() || r.out.trim() || `exit ${r.code}`}`);
+      const url = r.out
+        .trim()
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .at(-1);
+      if (!url || !/^https?:\/\//.test(url)) throw new Error(`gh pr create returned unexpected output: ${r.out.trim()}`);
+      return url;
+    },
+
+    async viewPr(repoPath, prUrl) {
+      const r = await sh(["gh", "pr", "view", prUrl, "--json", PR_VIEW_FIELDS], repoPath);
+      if (r.code !== 0) throw new Error(`gh pr view failed: ${r.err.trim() || r.out.trim() || `exit ${r.code}`}`);
+      const raw = JSON.parse(r.out) as Partial<PrView>;
+      return {
+        url: raw.url ?? prUrl,
+        state: (raw.state ?? "OPEN") as PrState,
+        mergeable: (raw.mergeable ?? "UNKNOWN") as PrMergeable,
+        headRefOid: raw.headRefOid ?? "",
+        ...(raw.baseRefOid ? { baseRefOid: raw.baseRefOid } : {}),
+        reviews: Array.isArray(raw.reviews) ? raw.reviews : [],
+        comments: Array.isArray(raw.comments) ? raw.comments : [],
+        statusCheckRollup: Array.isArray(raw.statusCheckRollup) ? raw.statusCheckRollup : [],
+      };
+    },
+  };
+}

@@ -237,3 +237,35 @@ fn a_check_that_passed_silently_has_nothing_to_unfold() {
     let (rt, _) = fixture_runtime();
     assert!(rt.elements().iter().all(|e| e.key.as_deref() != Some("log:task:c57a3762:0")), "\"exit 0\" is not worth a click");
 }
+
+#[test]
+fn stale_base_shows_commits_ahead_and_in_review_task_offers_open_pr_link() {
+    let (mut rt, _) = runtime_with(|s| {
+        s.load_fixture();
+        // Mark the ready_to_merge task's pulse as 2 commits behind base.
+        if let Some(t) = s.model.tasks.iter_mut().find(|t| t.status == domo::protocol::TaskStatus::ReadyToMerge)
+            && let Some(p) = t.pulse.as_mut()
+        {
+            p.base_ahead = Some(2);
+        }
+        // Add an in_review task with a PR URL.
+        s.model.tasks.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "task:pr420000", "repo": "app", "title": "PR review task",
+                "status": "in_review", "branch": "domo/pr420000",
+                "prUrl": "https://github.com/org/app/pull/42",
+                "updatedAt": 1.0, "worker": "coder-2",
+                "pulse": { "runs": 2, "commits": 1 }
+            }))
+            .unwrap(),
+        );
+    });
+    assert!(common::texts(&rt).iter().any(|t| t == "base +2 commits"), "receipt shows stale-base indicator");
+
+    click(&mut rt, "page-tasks");
+    let shown = common::texts(&rt);
+    assert!(shown.iter().any(|t| t == "in review"), "Tasks shows in review badge in {shown:?}");
+    assert!(rt.find("pr:task:pr420000").is_some(), "Open PR button present");
+    click(&mut rt, "pr:task:pr420000");
+    assert_eq!(rt.take_url_requests(), ["https://github.com/org/app/pull/42"]);
+}

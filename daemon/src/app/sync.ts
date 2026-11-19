@@ -5,6 +5,7 @@ import type { Origin } from "../domain/task.ts";
 import type { Canvas } from "./canvas.ts";
 import { errorText, taskOfSession, type Ctx } from "./context.ts";
 import { closeTaskSessions } from "./tasks.ts";
+import { DEFAULT_PR_POLL_MS, PrWatch } from "./pr-watch.ts";
 import { Pulse, toolLabel } from "./pulse.ts";
 
 function cardBody(p: PendingCall, title: string | null): string {
@@ -45,6 +46,7 @@ export class Sync {
   private again = false;
   private lastTasks = "";
   private readonly pulse: Pulse;
+  private readonly prWatch: PrWatch;
   /** domo's step in flight, as the status line shows it. */
   activity: string | null = null;
   /** How many passes have run; a pass that wakes itself would show here. */
@@ -53,13 +55,19 @@ export class Sync {
   constructor(
     private readonly ctx: Ctx,
     private readonly canvas: Canvas,
+    prPollIntervalMs = DEFAULT_PR_POLL_MS,
   ) {
     this.pulse = new Pulse(ctx);
+    this.prWatch = new PrWatch(ctx, prPollIntervalMs);
     for (const agent of this.kitchen()) {
       agent.activity((a, run) => {
         if (this.pulse.take(a, run)) this.publish();
       });
     }
+  }
+
+  deferPrPoll(taskId: string): void {
+    this.prWatch.defer(taskId);
   }
 
   /** domo's activity: a tool call names what it does until domo speaks or starts something else. */
@@ -180,6 +188,7 @@ export class Sync {
       }
     }
     for (const task of ctx.ledger.list({ includeClosed: true }).filter((t) => t.closePending)) await closeTaskSessions(ctx, task);
+    await this.prWatch.poll();
     await this.canvas.maybeRoll();
 
     // A run that ended without a word, or was stopped mid-call, leaves no step in flight.

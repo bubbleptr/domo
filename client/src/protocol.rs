@@ -269,6 +269,10 @@ struct ReceiptCard {
 pub struct VerificationReceipt {
     pub commit: String,
     pub clean_merge: bool,
+    #[serde(default)]
+    pub base: Option<String>,
+    #[serde(default)]
+    pub base_commit: Option<String>,
     /// Absent on receipts from before domod recorded it.
     #[serde(default)]
     pub diff: Option<DiffStat>,
@@ -324,6 +328,7 @@ pub enum TaskStatus {
     Verifying,
     AwaitingUser,
     ReadyToMerge,
+    InReview,
     Merged,
     Closed,
     Dead,
@@ -340,6 +345,8 @@ pub struct TaskView {
     pub status: TaskStatus,
     #[serde(default)]
     pub branch: Option<String>,
+    #[serde(default)]
+    pub pr_url: Option<String>,
     /// A `VerificationReceipt`, kept as JSON and read with [`TaskView::receipt`], so one that doesn't fit
     /// can't fail the whole snapshot.
     #[serde(default)]
@@ -360,6 +367,7 @@ pub struct TaskView {
 pub struct TaskPulse {
     pub runs: u64,
     pub commits: Option<u64>,
+    pub base_ahead: Option<u64>,
     pub run_started_at: Option<f64>,
     pub doing: Option<String>,
     pub last_error: Option<String>,
@@ -504,11 +512,21 @@ pub struct CheckConfig {
     pub timeout_ms: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RepoDelivery {
+    #[default]
+    Local,
+    Pr,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RepoConfig {
     pub path: String,
     #[serde(default = "main_branch")]
     pub base: String,
+    #[serde(default)]
+    pub delivery: RepoDelivery,
     #[serde(default)]
     pub checks: Vec<CheckConfig>,
 }
@@ -740,5 +758,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(t.pulse.map(|p| (p.runs, p.commits)), Some((2, None)));
+    }
+
+    #[test]
+    fn pr_delivery_fields_decode_cleanly() {
+        let t: TaskView = serde_json::from_value(serde_json::json!({
+            "id": "task:42", "repo": "app", "title": "PR task", "status": "in_review",
+            "prUrl": "https://github.com/org/app/pull/42",
+            "pulse": { "runs": 3, "commits": 1, "baseAhead": 2 },
+            "receipt": {
+                "commit": "abc1234", "cleanMerge": true, "base": "origin/main", "baseCommit": "def5678",
+                "checks": [], "artifacts": [], "verdict": "verified", "summary": "ok"
+            }
+        }))
+        .unwrap();
+        assert_eq!(t.status, TaskStatus::InReview);
+        assert_eq!(t.pr_url.as_deref(), Some("https://github.com/org/app/pull/42"));
+        assert_eq!(t.pulse.as_ref().and_then(|p| p.base_ahead), Some(2));
+        let r = t.receipt().unwrap();
+        assert_eq!(r.base.as_deref(), Some("origin/main"));
+        assert_eq!(r.base_commit.as_deref(), Some("def5678"));
+
+        let pr_repo: RepoConfig = serde_json::from_str(r#"{"path":"/a","base":"main","delivery":"pr"}"#).unwrap();
+        assert_eq!(pr_repo.delivery, RepoDelivery::Pr);
+        let default_repo: RepoConfig = serde_json::from_str(r#"{"path":"/a","base":"main"}"#).unwrap();
+        assert_eq!(default_repo.delivery, RepoDelivery::Local);
     }
 }
