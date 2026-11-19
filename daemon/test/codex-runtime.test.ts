@@ -460,6 +460,32 @@ test("new settings take effect at the next run's app-server; the same settings k
   await rt.stop();
 });
 
+test("a new reasoning effort replaces the app-server, pinned in its argv", async () => {
+  const servers = [new FakeCodex(), new FakeCodex()];
+  const spawned: string[][] = [];
+  let effort: "high" | "max" = "high";
+  const rt = codexRuntime(() => ({
+    codexHome: "/w/.codex-home",
+    effort,
+    denyPaths: [DOMO_HOME],
+    auth: { kind: "apiKey", apiKey: "sk-test-secret" },
+    developerInstructions: "You are a domo coder.",
+    spawn: (argv) => (spawned.push(argv), servers[spawned.length - 1]!),
+  }));
+  const { input } = setup();
+  for (const f of servers) f.turns.push(replay("5-after-interrupt.jsonl"));
+  await rt.run(input());
+  effort = "max";
+  await rt.run(input({ ref: THREAD }));
+  expect(spawned).toHaveLength(2);
+  expect(servers[0]!.closed).toBe(true);
+  expect(spawned.map((argv) => argv.find((a) => a.startsWith("model_reasoning_effort=")))).toEqual([
+    'model_reasoning_effort="high"',
+    'model_reasoning_effort="max"',
+  ]);
+  await rt.stop();
+});
+
 test("settings that cannot be made (no codex binary) fail the run with why", async () => {
   const rt = codexRuntime(() => {
     throw new Error("codex is not on domod's PATH");

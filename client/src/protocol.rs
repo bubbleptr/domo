@@ -579,6 +579,13 @@ fn openai_key() -> String {
     "OPENAI_API_KEY".into()
 }
 
+/// How hard Codex's model may reason, as domod accepts it; an older domod sends none and runs Codex's own default.
+pub const CODEX_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+fn high() -> String {
+    "high".into()
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CodexConfig {
     /// Unset: Codex's own default.
@@ -588,6 +595,9 @@ pub struct CodexConfig {
     pub auth: CodexAuth,
     #[serde(rename = "apiKeyEnv", default = "openai_key")]
     pub api_key_env: String,
+    /// One of `CODEX_EFFORTS`; a string, so a value this window doesn't know still loads.
+    #[serde(default = "high")]
+    pub effort: String,
     /// Set only in config.json by hand; Agents keeps it as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bin: Option<String>,
@@ -595,7 +605,7 @@ pub struct CodexConfig {
 
 impl Default for CodexConfig {
     fn default() -> Self {
-        CodexConfig { model: None, auth: CodexAuth::default(), api_key_env: openai_key(), bin: None }
+        CodexConfig { model: None, auth: CodexAuth::default(), api_key_env: openai_key(), effort: high(), bin: None }
     }
 }
 

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { homedir } from "node:os";
 import { appServerArgv } from "../src/codex/args.ts";
 
-const config = (denyPaths: string[]) => ({ codexBin: "codex", codexHome: "/w/.codex-home", model: "gpt-5.6-luna", denyPaths });
+const config = (denyPaths: string[]) => ({ codexBin: "codex", codexHome: "/w/.codex-home", model: "gpt-5.6-luna", effort: "high" as const, denyPaths });
 
 /** The value of each `-c key=value` override, parsed as codex parses it: as TOML. */
 function overrides(argv: string[]): Record<string, unknown> {
@@ -41,6 +41,7 @@ test("the profile, approval policy, model and isolation flags are pinned", () =>
     default_permissions: "domo",
     approval_policy: "on-request",
     model: "gpt-5.6-luna",
+    model_reasoning_effort: "high",
     mcp_servers: {},
     web_search: "disabled",
   });
@@ -65,4 +66,9 @@ test("an unset model pins none, leaving codex's own default", () => {
   const { model: _, ...unset } = config([]);
   expect(Object.keys(overrides(appServerArgv(unset)))).not.toContain("model");
   expect(overrides(appServerArgv(config([]))).model).toBe("gpt-5.6-luna");
+});
+
+test("an unset effort pins none, leaving the model's own default", () => {
+  const { effort: _, ...unset } = config([]);
+  expect(Object.keys(overrides(appServerArgv(unset)))).not.toContain("model_reasoning_effort");
 });

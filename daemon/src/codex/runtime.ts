@@ -1,6 +1,7 @@
 import type { CallId, HarnessRunInput, HarnessRuntime, RunActivity, RunResult, ToolResult } from "@aoa-dev/sdk";
 import { encode, renderAnswer, renderUserMessage, resultText, type Answer } from "@aoa-dev/sdk/prompt";
 import { homedir } from "node:os";
+import type { CodexEffort } from "../config.ts";
 import { appServerArgv, denyList } from "./args.ts";
 import { commandCall, denyGuard, patchCall, permissionsCall, unwrapShell, type CanonicalCall, type PatchChange } from "./approvals.ts";
 import type { TokenSource } from "./broker.ts";
@@ -14,6 +15,8 @@ export type CodexRuntimeConfig = {
   codexHome: string;
   /** Unset: codex's own default. */
   model?: string;
+  /** Unset: the model's own default. */
+  effort?: CodexEffort;
   /** Denied to the sandbox, reads included, and to every escalation; codex's own homes are added. */
   denyPaths: string[];
   auth: CodexAuth;
@@ -53,8 +56,10 @@ export function codexRuntime(config: CodexRuntimeConfig | (() => CodexRuntimeCon
     await s?.transport.close();
   };
 
-  const start = (cfg: CodexRuntimeConfig, key: string): Server => {
-    const argv = appServerArgv({ codexBin: cfg.codexBin ?? "codex", codexHome: cfg.codexHome, model: cfg.model, denyPaths: cfg.denyPaths });
+  const argvOf = (cfg: CodexRuntimeConfig) =>
+    appServerArgv({ codexBin: cfg.codexBin ?? "codex", codexHome: cfg.codexHome, model: cfg.model, effort: cfg.effort, denyPaths: cfg.denyPaths });
+
+  const start = (cfg: CodexRuntimeConfig, argv: string[], key: string): Server => {
     const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: homedir(), LANG: process.env.LANG ?? "en_US.UTF-8", CODEX_HOME: cfg.codexHome };
     const { auth } = cfg;
     const handle = async (method: string, params: any): Promise<unknown> => {
@@ -95,10 +100,12 @@ export function codexRuntime(config: CodexRuntimeConfig | (() => CodexRuntimeCon
 
   /** A live app-server for `cfg`: the one running if it was started with the same settings, else a new one. */
   const rpc = async (cfg: CodexRuntimeConfig) => {
-    const key = JSON.stringify([cfg.codexBin, cfg.codexHome, cfg.model, cfg.denyPaths, cfg.auth.kind === "apiKey" ? cfg.auth.apiKey : null]);
+    // Everything the app-server was started with: its argv, which every setting reaches, and its login.
+    const argv = argvOf(cfg);
+    const key = JSON.stringify([argv, cfg.auth.kind === "apiKey" ? cfg.auth.apiKey : null]);
     const broker = cfg.auth.kind === "chatgpt" ? cfg.auth.broker : null;
     if (server !== null && (server.key !== key || server.broker !== broker)) await closeServer();
-    server ??= start(cfg, key);
+    server ??= start(cfg, argv, key);
     return server;
   };
 

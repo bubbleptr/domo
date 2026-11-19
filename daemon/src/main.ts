@@ -69,6 +69,7 @@ export function codexParts(config: DomoConfig, keyNow: (name: string) => string 
       codexBin: found.bin,
       codexHome,
       ...(c.model ? { model: c.model } : {}),
+      effort: c.effort,
       denyPaths: [config.home, join(config.workspacesDir, "domo")],
       auth,
       developerInstructions: CODEX_CODER_PROMPT,

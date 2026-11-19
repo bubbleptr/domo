@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
-import { DEFAULTS, workspacesDirOf, workspacesProblem, type CheckConfig, type CodexConfig, type CoderRuntime, type ModelConfig, type RepoDelivery } from "../config.ts";
+import { CODEX_EFFORTS, DEFAULTS, workspacesDirOf, workspacesProblem, type CheckConfig, type CodexConfig, type CoderRuntime, type ModelConfig, type RepoDelivery } from "../config.ts";
 
 /** What the settings screen edits; everything else in config.json is kept as it is. */
 export type EditableConfig = {
@@ -108,6 +108,7 @@ export function validate(sent: EditableConfig, home: string): SettingsError[] {
     const x = c.codex;
     if (x.auth !== undefined && x.auth !== "chatgpt" && x.auth !== "apiKey") err("codex.auth", "chatgpt or apiKey");
     if (x.apiKeyEnv !== undefined && !ENV_NAME.test(x.apiKeyEnv)) err("codex.apiKeyEnv", "a variable name");
+    if (x.effort !== undefined && !(CODEX_EFFORTS as readonly unknown[]).includes(x.effort)) err("codex.effort", CODEX_EFFORTS.join(", "));
     if (x.model !== undefined && (typeof x.model !== "string" || x.model.trim() === "")) err("codex.model", "a model name");
     if (x.bin !== undefined && (typeof x.bin !== "string" || !isAbsolute(x.bin))) err("codex.bin", "an absolute path");
   }
