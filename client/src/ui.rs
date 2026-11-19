@@ -7,6 +7,7 @@ use std::sync::Arc;
 use rune::tok::{self, Theme, radius, space, type_};
 use rune::{ClipboardContent, Color, Cursor, El, FileDialogOptions, Icon, ScrollSpec, SurfaceFit, TextEdit, Tx, col, edit_access, el, oklch, row, text, text_input, icon};
 use rune_kit::{Markdown, MarkdownStyle};
+use serde_json::Value;
 
 use crate::api::{Api, Upload};
 use crate::attachments::Staging;
@@ -623,16 +624,32 @@ fn approval(s: &Ui, item: &FeedItem, c: &ApprovalCard, p: Palette) -> El {
     if question {
         card = card.child(markdown_text(&item.body, &item.seq.to_string(), p.t.text, p));
     } else {
-        let command = c.args.get("command").and_then(|v| v.as_str()).map(str::to_owned);
-        let args = command.unwrap_or_else(|| {
+        let mono = |s: String| text(s).font(type_::BODY.mono()).color(p.t.text).wrap().wrap_anywhere();
+        let muted = |s: String| text(s).font(type_::LABEL.mono()).color(p.t.text_secondary).wrap().wrap_anywhere();
+        let mut call = col().w_full().gap(space::S1).px(space::S2).py(space::S2).radius(radius::SM).fill(p.code_bg)
+            .child(text(c.tool.clone()).font(type_::LABEL).color(p.t.text_secondary));
+        let command = c.args.get("command").and_then(Value::as_str);
+        let moves = c.args.get("moves").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+        let moved = |p: &Value| moves.iter().any(|m| m["from"] == *p);
+        let paths = c.args.get("paths").and_then(Value::as_array).filter(|p| c.tool == "patch" && !(p.is_empty() && moves.is_empty()));
+        if let Some(command) = command {
+            call = call.child(mono(command.to_owned())).children(permission_lines(&c.args["permissions"]).into_iter().map(muted));
+            if let Some(cwd) = c.args.get("cwd").and_then(Value::as_str) {
+                call = call.child(muted(format!("in {cwd}")));
+            }
+        } else if let Some(paths) = paths {
+            // A moved file is one of `paths` too: it shows once, as its move.
+            call = call.children(paths.iter().filter(|p| !moved(p)).map(|v| mono(v.as_str().map_or_else(|| v.to_string(), str::to_owned))));
+            for m in moves {
+                let end = |k: &str| m[k].as_str().unwrap_or("?").to_owned();
+                call = call.child(mono(format!("{} → {}", end("from"), end("to"))));
+            }
+        } else {
             let json = c.args.to_string();
-            if json.chars().count() > 240 { format!("{}…", json.chars().take(240).collect::<String>()) } else { json }
-        });
-        card = card.child(
-            col().w_full().gap(space::S1).px(space::S2).py(space::S2).radius(radius::SM).fill(p.code_bg)
-                .child(text(c.tool.clone()).font(type_::LABEL).color(p.t.text_secondary))
-                .child(text(args).font(type_::BODY.mono()).color(p.t.text).wrap().wrap_anywhere()),
-        );
+            let args = if json.chars().count() > 240 { format!("{}…", json.chars().take(240).collect::<String>()) } else { json };
+            call = call.child(mono(args));
+        }
+        card = card.child(call);
     }
 
     let id = c.call_id.clone();
@@ -659,6 +676,29 @@ fn approval(s: &Ui, item: &FeedItem, c: &ApprovalCard, p: Palette) -> El {
             .child(button(format!("approve:{id}"), "Approve", true, p, move |s| s.answer(&id, Verdict::Approve)))
     };
     card.child(buttons)
+}
+
+/// What a Codex call asks for beyond running: `+ network`, then `+ write <path>` and `+ read <path>` for each path.
+/// `entries` repeats `write` and `read` when they are there; alone, each is `+ <access> <path>`, or as it came if it
+/// doesn't have that shape, rather than being left out of what is approved.
+fn permission_lines(permissions: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if permissions["network"]["enabled"].as_bool() == Some(true) {
+        out.push("+ network".to_owned());
+    }
+    let fs = &permissions["fileSystem"];
+    for access in ["write", "read"] {
+        for path in fs[access].as_array().into_iter().flatten() {
+            out.push(format!("+ {access} {}", path.as_str().map_or_else(|| path.to_string(), str::to_owned)));
+        }
+    }
+    if fs.get("write").is_none() && fs.get("read").is_none() {
+        out.extend(fs["entries"].as_array().into_iter().flatten().map(|e| match (e["access"].as_str(), e["path"]["path"].as_str()) {
+            (Some(access), Some(path)) => format!("+ {access} {path}"),
+            _ => format!("+ {e}"),
+        }));
+    }
+    out
 }
 
 pub(crate) fn duration(ms: f64) -> String {

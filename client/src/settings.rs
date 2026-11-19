@@ -11,7 +11,10 @@ use rune::{TextEdit, Tx};
 use serde_json::{Value, json};
 
 use crate::api::Answer;
-use crate::protocol::{CheckConfig, EditableConfig, KeyStatus, ModelConfig, Models, Provider, RepoConfig, SettingsError, SettingsView};
+use crate::protocol::{
+    CheckConfig, CodexAuth, CodexConfig, CodexStatus, CoderRuntime, EditableConfig, KeyStatus, ModelConfig, Models, Provider, RepoConfig, SettingsError,
+    SettingsView,
+};
 use crate::ui::Ui;
 
 pub const ROLES: [&str; 4] = Models::ROLES;
@@ -47,6 +50,9 @@ pub struct Draft {
     pub repos: Vec<RepoDraft>,
     pub coders: i64,
     pub workspaces_dir: TextEdit,
+    pub coder_runtime: CoderRuntime,
+    /// Edited as a whole: a choice of model and of sign-in, with the key variable and `bin` carried as they are.
+    pub codex: CodexConfig,
     next_id: u64,
 }
 
@@ -77,6 +83,13 @@ impl Draft {
             repos: Vec::new(),
             coders: c.coders,
             workspaces_dir: edit(c.workspaces_dir.as_deref().unwrap_or("")),
+            coder_runtime: c.coder_runtime,
+            // domod reads `null` and `""` alike as unset.
+            codex: CodexConfig {
+                model: c.codex.model.clone().filter(|m| !m.is_empty()),
+                bin: c.codex.bin.clone().filter(|b| !b.is_empty()),
+                ..c.codex.clone()
+            },
             next_id: 0,
         };
         d.roles = ROLES
@@ -150,13 +163,31 @@ impl Draft {
             })
             .collect();
         let workspaces_dir = trimmed(&self.workspaces_dir);
-        EditableConfig { repos, coders: self.coders, models, workspaces_dir: (!workspaces_dir.is_empty()).then_some(workspaces_dir) }
+        EditableConfig {
+            repos,
+            coders: self.coders,
+            models,
+            workspaces_dir: (!workspaces_dir.is_empty()).then_some(workspaces_dir),
+            coder_runtime: self.coder_runtime,
+            codex: self.codex.clone(),
+        }
     }
 
     /// Each field's path as domod's validation names it, given the names as they are now, and the field it
     /// belongs to (`FieldRef`-like ids that outlive renames).
     pub fn wire_paths(&self) -> Vec<(String, String)> {
         let mut out = vec![("coders".to_owned(), "coders".to_owned()), ("workspacesDir".to_owned(), "workspacesDir".to_owned())];
+        // Codex's key variable and `bin` have no field of their own: the first goes under the sign-in, `bin` under the runtime.
+        for (path, field) in [
+            ("coderRuntime", "coderRuntime"),
+            ("codex", "coderRuntime"),
+            ("codex.model", "codex.model"),
+            ("codex.auth", "codex.auth"),
+            ("codex.apiKeyEnv", "codex.auth"),
+            ("codex.bin", "coderRuntime"),
+        ] {
+            out.push((path.to_owned(), field.to_owned()));
+        }
         for (i, role) in ROLES.iter().enumerate() {
             // The key variable follows the provider and has no field of its own: its complaints go under the provider.
             out.push((format!("models.{role}"), format!("role:{i}:provider")));
@@ -304,7 +335,7 @@ pub enum Surface {
 }
 
 pub fn surface(field: &str) -> Surface {
-    if field == "coders" || ["role:0:", "role:1:", "role:2:"].iter().any(|p| field.starts_with(p)) {
+    if field == "coders" || field == "coderRuntime" || ["role:0:", "role:1:", "role:2:", "codex."].iter().any(|p| field.starts_with(p)) {
         Surface::Agents
     } else if field == "workspacesDir" {
         Surface::Settings(Category::Computer)
@@ -322,6 +353,16 @@ pub enum Load {
     Loading,
     Failed(String),
     Ready,
+}
+
+/// What `GET /codex` said last. A domod without the endpoint (older, or in setup) leaves it `Idle`: nothing to show.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum CodexCheck {
+    #[default]
+    Idle,
+    Checking,
+    Done(CodexStatus),
+    Failed(String),
 }
 
 #[derive(Default)]
@@ -343,6 +384,7 @@ pub struct Settings {
     pub saving: bool,
     /// The Vault's secure fields, by key name. Cleared when their value is sent.
     pub key_values: HashMap<String, TextEdit>,
+    pub codex: CodexCheck,
     /// Where an edit to a field that no longer exists goes.
     scratch: TextEdit,
 }
@@ -386,15 +428,19 @@ impl Settings {
         self.key_values.entry(name.to_owned()).or_insert_with(|| TextEdit::new("").secure())
     }
 
-    /// Every key the Vault lists: those domod reports, and the one each role in the draft reads.
-    pub fn vault(&self) -> Vec<(String, KeyStatus)> {
-        let mut out = self.keys.clone();
+    /// Every key the Vault lists: those domod reports, the one each role in the draft reads, and Codex's. Codex's has no
+    /// status until domod reports it, which it does once API-key sign-in is saved.
+    pub fn vault(&self) -> Vec<(String, Option<KeyStatus>)> {
+        let mut out: BTreeMap<String, Option<KeyStatus>> = self.keys.iter().map(|(n, s)| (n.clone(), Some(*s))).collect();
         for i in 0..ROLES.len() {
             if self.draft.as_ref().is_some_and(|d| d.roles[i].enabled)
                 && let Some((name, status)) = self.key_status(i)
             {
-                out.insert(name, status);
+                out.insert(name, Some(status));
             }
+        }
+        if let Some((name, status)) = self.codex_key() {
+            out.insert(name, status);
         }
         out.into_iter().collect()
     }
@@ -455,6 +501,20 @@ impl Settings {
         Some((name, status))
     }
 
+    /// The key Codex reads when the coder runs on it with an API key, and its status once domod reports one.
+    pub fn codex_key(&self) -> Option<(String, Option<KeyStatus>)> {
+        let d = self.draft.as_ref()?;
+        let name = d.codex.api_key_env.trim();
+        if d.coder_runtime != CoderRuntime::Codex || d.codex.auth != CodexAuth::ApiKey || name.is_empty() {
+            return None;
+        }
+        Some((name.to_owned(), self.keys.get(name).copied()))
+    }
+
+    pub fn on_codex(&self) -> bool {
+        self.draft.as_ref().is_some_and(|d| d.coder_runtime == CoderRuntime::Codex)
+    }
+
     pub fn choose_provider(&mut self, role: usize, provider: &str) {
         let Some(p) = self.provider(provider).cloned() else { return };
         let Some(r) = self.draft.as_mut().and_then(|d| d.roles.get_mut(role)) else { return };
@@ -502,6 +562,38 @@ impl Ui {
     pub fn open_agents(&mut self) {
         self.page = crate::ui::Page::Agents;
         self.refresh_settings();
+        if self.settings.on_codex() {
+            self.check_codex();
+        }
+    }
+
+    /// Picks what runs the coder; picking Codex asks again whether it is there and signed in.
+    pub fn set_coder_runtime(&mut self, runtime: CoderRuntime) {
+        let Some(d) = self.settings.draft.as_mut() else { return };
+        let picked = d.coder_runtime != runtime;
+        d.coder_runtime = runtime;
+        if picked && runtime == CoderRuntime::Codex {
+            self.check_codex();
+        }
+    }
+
+    /// Asks domod about the Codex CLI, unless it is being asked already.
+    pub fn check_codex(&mut self) {
+        if self.settings.codex == CodexCheck::Checking {
+            return;
+        }
+        self.settings.codex = CodexCheck::Checking;
+        self.api.call("GET", "/codex", None, Box::new(|ui: &mut Ui, answer: Answer, _: &mut Tx| {
+            ui.settings.codex = match answer {
+                Ok((200, body)) => match serde_json::from_value::<CodexStatus>(body) {
+                    Ok(status) => CodexCheck::Done(status),
+                    Err(e) => CodexCheck::Failed(format!("domod sent a Codex status this window can't read: {e}")),
+                },
+                Ok((404, _)) => CodexCheck::Idle,
+                Ok((status, body)) => CodexCheck::Failed(reason(status, &body)),
+                Err(e) => CodexCheck::Failed(e),
+            };
+        }));
     }
 
     fn refresh_settings(&mut self) {
@@ -516,7 +608,13 @@ impl Ui {
         }
         self.api.call("GET", "/settings", None, Box::new(|ui: &mut Ui, answer: Answer, _: &mut Tx| match answer {
             Ok((200, body)) => match serde_json::from_value::<SettingsView>(body) {
-                Ok(view) => ui.settings.loaded(view),
+                Ok(view) => {
+                    ui.settings.loaded(view);
+                    // The first load on Agents is when it learns the coder runs on Codex.
+                    if ui.page == crate::ui::Page::Agents && ui.settings.on_codex() && ui.settings.codex == CodexCheck::Idle {
+                        ui.check_codex();
+                    }
+                }
                 Err(e) => ui.settings.load = Load::Failed(format!("domod sent settings this window can't read: {e}")),
             },
             Ok((status, body)) => ui.settings.load = Load::Failed(reason(status, &body)),
@@ -550,6 +648,8 @@ impl Ui {
             if let Ok((200, body)) = &answer {
                 ui.settings.baseline = Some(sent);
                 ui.written("Saved", body, true);
+                // For what only domod knows after a save, such as the status of a key it now reads.
+                ui.load_settings();
                 return;
             }
             let s = &mut ui.settings;

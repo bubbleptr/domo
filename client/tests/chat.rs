@@ -369,3 +369,41 @@ fn with_command_return_to_send_return_starts_a_new_line() {
     assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "first\nsecond".into(), attachments: vec![] }]);
     assert_eq!(rt.state.composer.text, "");
 }
+
+fn codex_approval(seq: u64, tool: &str, args: serde_json::Value) -> domo::protocol::ServerEvent {
+    let item = serde_json::json!({
+        "seq": seq, "at": 1794992400000u64, "kind": "approval", "body": format!("Clean build: {tool}"), "resolved": false,
+        "data": { "callId": format!("c{seq}"), "agent": "codex-1", "kind": "approval", "tool": tool, "args": args, "title": "Clean build", "repo": "app" }
+    });
+    domo::protocol::ServerEvent::Feed { item: serde_json::from_value(item).unwrap() }
+}
+
+#[test]
+fn a_codex_approval_lists_the_permissions_it_asks_for_and_a_patch_its_files() {
+    let (rt, _) = runtime_with(|s| {
+        s.load_fixture();
+        s.apply(codex_approval(10, "bash", serde_json::json!({
+            "command": "bun install",
+            "cwd": "/w/app",
+            "permissions": { "network": { "enabled": true }, "fileSystem": {
+                "write": ["/x"], "read": ["/y"],
+                "entries": [{ "path": { "type": "path", "path": "/x" }, "access": "write" }]
+            } }
+        })));
+        // Without `write`/`read`, the entries say what is asked for.
+        s.apply(codex_approval(12, "bash", serde_json::json!({
+            "command": "make",
+            "permissions": { "fileSystem": { "entries": [{ "path": { "type": "path", "path": "/z" }, "access": "deny" }] } }
+        })));
+        s.apply(codex_approval(11, "patch", serde_json::json!({
+            "paths": ["src/a.rs", "src/b.rs", "src/old.rs"], "moves": [{ "from": "src/old.rs", "to": "src/new.rs" }], "sha256": "abc123"
+        })));
+    });
+    let shown = texts(&rt);
+    for line in ["bun install", "+ network", "+ write /x", "+ read /y", "in /w/app", "+ deny /z", "src/a.rs", "src/b.rs", "src/old.rs → src/new.rs"] {
+        assert!(shown.iter().any(|t| t == line), "shows {line:?}");
+    }
+    assert_eq!(shown.iter().filter(|t| *t == "+ write /x").count(), 1, "an entry repeating `write` isn't listed again");
+    assert!(!shown.iter().any(|t| t == "src/old.rs"), "a moved file shows once, as its move");
+    assert!(!shown.iter().any(|t| t.contains("sha256") || t.contains("\"permissions\"") || t.contains("\"type\"")), "no raw JSON");
+}
