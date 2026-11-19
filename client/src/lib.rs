@@ -89,7 +89,8 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             ("paper-gallery", paper_gallery),
         ],
         setup: Some(|s, waker| s.images.set_waker(waker)),
-        families: ("Inter", "ui-monospace"),
+        // SF Pro (macOS "System Font") for prose, SF Mono for facts; bundled Inter where SF is absent.
+        families: ("System Font, Inter", "ui-monospace"),
         min_size: Some(MIN_SIZE),
         on_key: Some(shell::on_key),
         ..rune::AppSpec::new("Domo", SIZE, offline, shell::view)
