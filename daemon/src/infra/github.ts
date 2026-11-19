@@ -61,10 +61,17 @@ const readFields = {
   pr: "number,title,state,mergeable,baseRefName,headRefOid,author,body,comments,reviews,statusCheckRollup",
 } as const;
 
-export type GitHubReadPort = (kind: keyof typeof readFields, cwd: string, number: string, signal: AbortSignal) => AsyncIterable<Uint8Array>;
+const listFields = {
+  issue: "number,title,state,author,labels,updatedAt",
+  pr: "number,title,state,author,labels,headRefName,baseRefName,isDraft,updatedAt",
+} as const;
 
-export const ghRead: GitHubReadPort = async function* (kind, cwd, number, signal) {
-  const proc = Bun.spawn(["gh", kind, "view", number, "--json", readFields[kind]], {
+export type GitHubReadPort = (kind: keyof typeof readFields, cwd: string, number: string, signal: AbortSignal) => AsyncIterable<Uint8Array>;
+export type GitHubListOptions = { state: "open" | "closed" | "merged" | "all"; limit: number; label?: string };
+export type GitHubListPort = (kind: keyof typeof listFields, cwd: string, options: GitHubListOptions, signal: AbortSignal) => AsyncIterable<Uint8Array>;
+
+async function* ghStream(args: string[], cwd: string, signal: AbortSignal): AsyncIterable<Uint8Array> {
+  const proc = Bun.spawn(["gh", ...args], {
     cwd, signal, timeout: 10_000, stdin: "ignore", stdout: "pipe", stderr: "ignore",
     env: { ...process.env, GH_REPO: undefined, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" },
   });
@@ -75,6 +82,15 @@ export const ghRead: GitHubReadPort = async function* (kind, cwd, number, signal
     proc.kill();
     await proc.exited;
   }
+}
+
+export const ghRead: GitHubReadPort = (kind, cwd, number, signal) =>
+  ghStream([kind, "view", number, "--json", readFields[kind]], cwd, signal);
+
+export const ghList: GitHubListPort = (kind, cwd, options, signal) => {
+  const args = [kind, "list", "--state", options.state, "--limit", String(options.limit), "--json", listFields[kind]];
+  if (options.label !== undefined) args.push(`--label=${options.label}`);
+  return ghStream(args, cwd, signal);
 };
 
 const escapeCell = (s: string) => s.replace(/\|/g, "\\|").replace(/[\r\n]+/g, " ").trim();

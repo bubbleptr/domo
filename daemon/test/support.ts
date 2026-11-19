@@ -7,7 +7,7 @@ import { DEFAULTS, type DomoConfig, type RepoConfig } from "../src/config.ts";
 import { createDomod, type CodexParts, type Domod, type DomodOptions } from "../src/app/domod.ts";
 import type { Adapter } from "../src/channels/router.ts";
 import type { Origin } from "../src/domain/task.ts";
-import type { GitHubPrPort, GitHubReadPort } from "../src/infra/github.ts";
+import type { GitHubListPort, GitHubPrPort, GitHubReadPort } from "../src/infra/github.ts";
 import type { FeedItem } from "../src/protocol.ts";
 import { CODEX_CODER_PROMPT } from "../src/app/kitchen.ts";
 import { codexRuntime } from "../src/codex/runtime.ts";
@@ -143,6 +143,7 @@ export async function world(o: {
   /** GitHub PR port override for PR delivery tests. */
   github?: GitHubPrPort;
   githubRead?: GitHubReadPort;
+  githubList?: GitHubListPort;
   /** Override for PR polling interval in tests. */
   prPollIntervalMs?: number;
   /** Where the temp home goes; the system temp dir when unset. */
@@ -205,6 +206,7 @@ export async function world(o: {
     ...(o.classify ? { classify: o.classify } : {}),
     ...(o.rebuild ? { rebuild: o.rebuild } : {}),
     ...(o.githubRead ? { githubRead: o.githubRead } : {}),
+    ...(o.githubList ? { githubList: o.githubList } : {}),
     ...(o.github ? { github: o.github } : {}),
     ...(o.prPollIntervalMs !== undefined ? { prPollIntervalMs: o.prPollIntervalMs } : {}),
     memory: dirMemory(join(config.home, "memory")),
