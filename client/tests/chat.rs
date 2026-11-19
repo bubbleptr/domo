@@ -119,6 +119,57 @@ fn the_composer_caret_shows_on_the_light_theme() {
     assert!(ink > 200, "the caret stands out from the bar {bar:?}: {ink}");
 }
 
+fn two_bubbles(s: &mut Ui) {
+    let item = |seq: u64, kind: &str, body: &str| serde_json::json!({ "seq": seq, "at": 0, "kind": kind, "body": body, "data": null, "origin": null, "resolved": false });
+    let feed = [item(1, "user", "what did the build say"), item(2, "domo", "the build passed on main")];
+    s.load(serde_json::from_value(serde_json::json!({ "feed": feed, "tasks": [], "typing": "" })).unwrap());
+    s.conn = domo::ui::Conn::Up;
+}
+
+/// Drags across the text element showing `content` from its first to its last glyph, then copies.
+fn drag_copy(rt: &mut Runtime<Ui>, content: &str) -> Option<String> {
+    let [x, y, w, h] = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(content))
+        .unwrap_or_else(|| panic!("no text {content:?}")).target;
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    rt.pointer_down(x + 1.0, y + h / 2.0);
+    rt.pointer_move(x + w - 1.0, y + h / 2.0);
+    rt.pointer_up(x + w - 1.0, y + h / 2.0);
+    settle(rt);
+    rt.key(KeyEvent { key: Key::Command('c'), mods: Mods { cmd: true, ..Mods::default() } });
+    settle(rt);
+    clipboard.text().map(|t| t.to_string())
+}
+
+#[test]
+fn a_drag_across_either_bubble_selects_its_text_to_copy() {
+    let (mut rt, _) = runtime_with(two_bubbles);
+    assert_eq!(drag_copy(&mut rt, "what did the build say").as_deref(), Some("what did the build say"));
+    assert_eq!(drag_copy(&mut rt, "the build passed on main").as_deref(), Some("the build passed on main"));
+}
+
+/// The composer's selection highlight was white at 20 %, so selecting on the light theme looked like nothing happened.
+#[test]
+fn select_all_in_the_composer_shows_on_the_light_theme() {
+    let (mut rt, _) = runtime_themed(Ui::load_fixture, false);
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("select me please".into()));
+    let caret = |rt: &Runtime<Ui>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer")).and_then(|e| e.caret).unwrap();
+    let [end, y, _, _] = caret(&rt);
+    let [start, ..] = { rt.key(KeyEvent { key: Key::Home, mods: Mods::default() }); settle(&mut rt); caret(&rt) };
+    rt.key(KeyEvent { key: Key::Command('a'), mods: Mods { cmd: true, ..Mods::default() } });
+    settle(&mut rt);
+    assert_eq!(rt.state.composer.selected(), "select me please");
+    // One render per test: a second draws without glyphs. The line box's top edge sits above every glyph,
+    // so there only the highlight differs from the bar beside it.
+    let (width, _, px) = render(&mut rt);
+    let at = |x: f32| { let i = (((y + 1.0) * SCALE) as usize * width as usize + (x * SCALE) as usize) * 4; [px[i], px[i + 1], px[i + 2]] };
+    let bar = at(end + 40.0);
+    let lit = (start as usize + 2..end as usize - 2).filter(|&x| (0..3).map(|c| at(x as f32)[c].abs_diff(bar[c]) as u32).sum::<u32>() > 30).count();
+    snap(&mut rt, "chat-composer-selected-light.png");
+    assert!(lit as f32 > 0.9 * (end - start - 4.0), "the highlight spans the text: {lit} of {} points differ from the bar {bar:?}", end - start - 4.0);
+}
+
 fn message(seq: u64) -> serde_json::Value {
     let kind = if seq.is_multiple_of(2) { "user" } else { "domo" };
     serde_json::json!({ "seq": seq, "at": 0, "kind": kind, "body": format!("message {seq}"), "data": null, "origin": null, "resolved": false })

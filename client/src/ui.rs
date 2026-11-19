@@ -505,7 +505,8 @@ fn feed_item(s: &Ui, item: &FeedItem, t: &Theme, scale: f32) -> El {
         FeedKind::User => {
             let mut content = col().gap(space::SM);
             if !item.body.is_empty() {
-                content = content.child(text(item.body.clone()).font(t.kit.ty.body).color(t.user_bubble_ink).wrap());
+                content = content.child(text(item.body.clone()).font(t.kit.ty.body).color(t.user_bubble_ink).wrap()
+                    .selectable(true).selection_color(t.kit.selection()));
             }
             if !item.attachments.is_empty() {
                 content = content.child(attachments_view(s, item, t, scale));
@@ -537,6 +538,7 @@ fn markdown_text(src: &str, at: &str, color: Color, t: &Theme) -> El {
     let copy_font = t.kit.ty.small_medium;
     let sm = t.kit.radius.sm;
     Markdown::new(src)
+        .selectable(true)
         .scroll_wide(true)
         .on_link_tx(|s: &mut Ui, url, tx| s.follow_link(url, tx))
         .code_frame(move |card, c| {
