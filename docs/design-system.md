@@ -16,12 +16,17 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 
 ---
 
-## 2. 单点换肤架构（`ThemeSeed`）
+## 2. 单点换肤与预设架构（`ThemeSeed` / `ThemePreset`）
 
-当前默认视觉风格为 `ThemeSeed::MONOCHROME`（纯黑白墨色）。未来如要切换成微暖纸墨、冷峻石板灰或带品牌强调色的方案，**只需修改 `ThemeSeed::MONOCHROME`（或传入 `Theme::from_seed`）**，页面与组件代码无需改动：
+当前默认视觉风格为 `ThemePreset::Monochrome`（`ThemeSeed::MONOCHROME`，纯黑白墨色）。未来如要切换基础中性灰阶或品牌强调色，**只需修改 `ThemeSeed::MONOCHROME`（或传入 `Theme::from_seed`）**，页面与组件代码无需改动：
 
 - `neutral_hue` / `neutral_chroma`：控制整套表面与次要文本的中性底色倾向（`0.0` 为纯灰）。
 - `accent: Option<(Color, Color)>`：可选 `(light_accent, dark_accent)`，用于主按钮（`ButtonVariant::Contrast` / `Submit`）与用户消息气泡；内部通过 `best_ink` 按 WCAG 对比度自动反算前景色。
+
+在此之上，客户端通过 `ThemePreset` 提供可在 `Settings → General → Theme` 实时切换的策展主题（存入本机 `prefs.json` 的 `"theme"` 键，未知或损坏值自动回落至 `Monochrome`）：
+
+- **`ThemePreset::Monochrome`（默认）**：纯中性黑白墨色，主按钮对比度 `≥ 10:1`。
+- **`ThemePreset::WarmPaper`**：轻暖棉纸表面阶梯与柔和圆角、淡赤陶主按钮（对比度门限 `≥ 4.5:1`，经 `design::tests` 单元测试锁定），常规 UI、对话气泡与按钮维持 `Inter` + `ui-monospace`，仅在空状态与插画区域使用 `Iowan Old Style` 衬线，并搭配 `design::illustrations::*` 的双色自适应（`ColorAndCurrent`）SVG 插画与印章。
 
 ---
 
@@ -32,14 +37,16 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 | Token | 用途 | 暗色（OKLCH L） | 亮色（OKLCH L） |
 | :--- | :--- | :--- | :--- |
 | `bg_deep` / `page` | 窗口底层与侧栏底板 | `0.145` | `0.952` |
-| `bg_base` | 主面板（`main-pane`）、输入框底、Settings 弹窗底 | `0.182` | `0.996` |
-| `layer_01` | 标准卡片（`surface_card` / `ticket_card`）、Composer 外框、Domo 气泡 | `0.215` | `0.974` |
+| `bg_base` | 主面板（`main-pane`）、输入框底、Settings 弹窗底 | `0.182` | `0.988` |
+| `layer_01` | 标准卡片（`surface_card`）、Composer 外框、Domo 气泡 | `0.215` | `0.974` |
+| `card_bg` | Chat 凭据卡 Header + Body 背景 | `0.222` | `1.000`（纯白） |
+| `card_footer_bg` | Chat 凭据卡 Footer 浅灰动作栏（上方带 `0.5pt` 分割线） | `0.194` | `0.966` |
 | `layer_02` | 嵌套块（coder slot、已挂载附件 chip、Muted 胶囊） | `0.250` | `0.950` |
 | `bg_contrast` | 主操作按钮（`Merge`、`Approve`、`Save`、`Send`）与亮色用户气泡 | `0.945`（反白墨） | `0.185`（深墨） |
 | `border_base` / `border_muted` | 基于 `text_base` 低透明度的半透明描边 | `12%` / `8%` | `11%` / `7%` |
 
 **强制对比度底线（已由 `design::tests` 单元测试锁定）**：
-- `text_base` ≥ 12:1、`text_muted` ≥ 4.5:1、`text_faint` ≥ 3.0:1（相对 `bg_base` 与 `layer_01`）。
+- `text_base` ≥ 12:1、`text_muted` ≥ 4.5:1、`text_faint` ≥ 3.0:1（相对 `bg_base`、`layer_01`、`card_bg` 与 `card_footer_bg`）。
 - `bg_contrast` 上的 `text_contrast` ≥ 10:1；用户气泡文字对比度 ≥ 7:1。
 - 所有彩色 `Tone` 的 `fg` 在其对应 `bg` 上 ≥ 4.5:1。
 
@@ -51,10 +58,10 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 
 | `Tone` | 语义 | Chat 凭据卡 | Tasks 状态胶囊 | 系统 / Vault 状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| `Tone::Pass` | 客观通过 / 已就绪 | `VERIFIED` 回执、`✓` 检查项 | `ready to merge`（带绿点） | `Running`、`Saved`、Codex `Ready` |
-| `Tone::Attention` | 阻塞等待人类确认 | `APPROVAL` 高危命令卡 | `waiting on you`（带琥珀点） | `Setup`、`Missing`、`restart_pending`、Codex `Not logged in` / `Not found` |
-| `Tone::Active` | 后台运行 / 交互追问 | `QUESTION` 提问卡 | `running` / `verifying`（带蓝点） | — |
-| `Tone::Danger` | 失败 / 拒绝 / 异常 | `REJECTED` 回执、`✗` 检查项 | `failed` | `Not running`、`domod` 断连提示、表单报错、Codex `Error` |
+| `Tone::Pass` | 客观通过 / 已就绪 | `Verified` 回执、`✓` 检查项 | `ready to merge`（带绿点） | `Running`、`Saved`、Codex `Ready` |
+| `Tone::Attention` | 阻塞等待人类确认 | `Approval` 高危命令卡 | `waiting on you`（带琥珀点） | `Setup`、`Missing`、`restart_pending`、Codex `Not logged in` / `Not found` |
+| `Tone::Active` | 后台运行 / 交互追问 | `Question` 提问卡 | `running` / `verifying`（带蓝点） | — |
+| `Tone::Danger` | 失败 / 拒绝 / 异常 | `Rejected` 回执、`✗` 检查项 | `failed` | `Not running`、`domod` 断连提示、表单报错、Codex `Error` |
 | `Tone::Muted` | 已归档 / 空闲 / 只读 | 已消解的单行留痕 | `merged`、`closed`、`unknown` | `Connecting`、`From environment`、`Idle` |
 
 ---
@@ -66,16 +73,16 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 - **统一版心**：Chat、Tasks、Agents 页面内容列统一 `layout::PAGE_MAX_W = 720.0`；Settings 对话框 `760 × 600`。
 - **Chat 双侧对话泳道**：
   - 用户气泡居右、Domo 气泡居左（上限 `BUBBLE_MAX_W = 540.0`）。
-  - Chat 中的凭据卡（`APPROVAL` / `QUESTION` / `VERIFIED` / `REJECTED`）及已消解留痕行统一通过 `design::left_lane` 落在左侧 Domo 对话泳道中，卡片按内容自适应宽度（`CARD_MIN_W = 300.0` .. `CARD_MAX_W = 480.0`），短命令保持紧凑、长路径与多文件回执在 `480pt` 处折行，不再横跨切入右侧用户泳道（Tasks / Agents / Settings 页则继续使用铺满 `720pt` 版心的 `surface_card`）。
+  - Chat 中的凭据卡（`Approval` / `Question` / `Verified` / `Rejected`）及已消解留痕行统一通过 `design::left_lane` 落在左侧 Domo 对话泳道中，卡片按内容自适应宽度（`CARD_MIN_W = 300.0` .. `CARD_MAX_W = 480.0`），短命令保持紧凑、长路径与多文件回执在 `480pt` 处折行，不再横跨切入右侧用户泳道（Tasks / Agents / Settings 页则继续使用铺满 `720pt` 版心的 `surface_card`）。
 
 ### 5.2 Domo 专属原语与操作层级
 基础表单控件直接使用 `rune-kit`（`Button`、`TextInput`、`Select`、`Combobox`、`Switch`、`SegmentedControl`、`Toast`、`Sidebar`、`SplitView`、`Toolbar`），Domo 专属布局与凭据一律使用 `design.rs` 导出原语：
 
 - **`design::surface_card(t)`**：标准卡片容器（`layer_01`、`0.5pt` `border_base`、`radius.lg`），用于 Tasks / Agents / Settings / 画廊（铺满所属列宽）。
 - **`design::left_lane(child)`**：将 Domo 侧凭据卡或已消解留痕置入 Chat 左侧对话泳道，保证视觉上与用户右栏清楚分区。
-- **`design::ticket_card(tone, tag, title, mono_sub, t, body)`**：账本凭据卡（左侧内嵌 `2.5pt` 语义竖条 + 大写 `stamp` 标签 + 标题 + 等宽元信息行），在 `CARD_MIN_W`–`CARD_MAX_W` 之间随内容自适应伸缩。
+- **`design::ticket_card(tone, tag, title, mono_sub, t, body, footer)`**：三段式账本凭据卡（Header 含标题 + 右侧语义 `status_pill` + 等宽元信息行；纯白/高提亮 `card_bg` 的 Body；上方带 `0.5pt` 分割线且底色为浅灰 `card_footer_bg` 的 Footer 按钮区，去掉了左侧彩色竖条），在 `CARD_MIN_W`–`CARD_MAX_W` 之间随内容自适应伸缩。
 - **`design::status_pill(label, tone, dot, t)`**：五级语义胶囊，内置 `role("status")` 与 `label` 供无障碍与无头测试读取。
-- **`design::code_well(t)`**：内凹等宽代码块（`code_bg` + `0.5pt` `code_border`），用于 `APPROVAL` 命令与折叠展开的 check 日志。
+- **`design::code_well(t)`**：内凹等宽代码块（`code_bg` + `0.5pt` `code_border`），用于 `Approval` 命令与折叠展开的 check 日志。
 - **`design::section_head(title, desc, t)`**：卡片标题 + 自动折行副标题。
 - **`design::field_aligned(control)`**：替代魔法 `.mt(24.0)`，让同行操作按钮对齐 `Field` 控件区（`FIELD_CONTROL_TOP = 24.0`）。
 - **`design::icons::*`**：集中管理全部客户端定制 SVG 图标，统一 `16×16` 视口与圆角描边；通用符号（关闭、复制、搜索）优先复用 `t.kit.glyph`。
@@ -98,7 +105,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
    cargo run -- --snap /tmp/design-dark.png --scene design-system --theme dark
    cargo run -- --snap /tmp/design-light.png --scene design-system --theme light
    ```
-   如需核对完整主对话卡片，可继续生成 `--scene fixture`（dark / light）检查。**禁止将临时 `.png` 提交或覆盖 `client/fixtures/shot.png`**（`a9.rs` 依赖该夹具的 `800×520` 尺寸）。
+   如需核对完整主对话卡片，可继续生成 `--scene fixture`（dark / light）检查；针对 `WarmPaper` 预设可使用 `--scene paper-gallery`、`paper-chat`、`paper-welcome`、`paper-tasks`、`paper-tasks-empty`、`paper-agents`。**禁止将临时 `.png` 提交或覆盖 `client/fixtures/shot.png`**（`a9.rs` 依赖该夹具的 `800×520` 尺寸）。
 2. **禁止双轨 Token**：`client/` 业务代码不得引入 `rune::tok` 或散落的硬编码 `oklch(...)`、魔法字号和魔法间距；新元素颜色、圆角、间距必须从 `design::{Theme, space, layout}` 与 `t.kit` 读取。
 3. **无头测试契约**：所有可交互控件必须保留稳定的 `.key(...)` 与可访问 `.label(...)`（例如 `approve:<callId>`、`merge:<taskId>`、`vault-status:<name>`），且主夹具的关键按钮必须在 `900×720` 默认窗口首屏可点击。
 4. **运行完整测试与静态检查**：

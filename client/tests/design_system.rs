@@ -84,3 +84,60 @@ fn chat_cards_sit_in_left_conversational_lane_and_adapt_to_content() {
     assert!(approval[2] + 80.0 < long_approval[2], "short command stays compact while long path expands: short={} long={}", approval[2], long_approval[2]);
     assert!(long_approval[2] <= layout::CARD_MAX_W + 0.5, "long approval caps at CARD_MAX_W: {long_approval:?}");
 }
+
+#[test]
+fn warm_paper_gallery_welcome_and_fixture_render_and_stay_interactive() {
+    for dark in [true, false] {
+        let (mut gallery_rt, _) = runtime_themed(domo::paper_gallery, dark);
+        for key in [
+            "design-system",
+            "gallery-editorial-masthead",
+            "gallery-surfaces",
+            "gallery-type",
+            "gallery-tones",
+            "gallery-buttons",
+            "gallery-illustrations",
+            "gallery-bubbles",
+            "gallery-approval",
+            "gallery-receipt",
+            "gallery-resolved",
+        ] {
+            assert!(gallery_rt.find(key).is_some(), "dark={dark}: missing paper gallery element {key}");
+        }
+        let (w, h, px) = render(&mut gallery_rt);
+        assert_eq!(px.len(), (w * h * 4) as usize);
+        let (pixels, _) = px.as_chunks::<4>();
+        assert!(pixels.iter().any(|p| *p != pixels[0]), "dark={dark}: paper gallery frame is blank");
+
+        let (mut welcome_rt, _) = runtime_themed(domo::paper_welcome, dark);
+        assert!(welcome_rt.find("chat-empty-editorial").is_some(), "dark={dark}: missing editorial welcome");
+        let (_, _, wpx) = render(&mut welcome_rt);
+        let (wpixels, _) = wpx.as_chunks::<4>();
+        assert!(wpixels.iter().any(|p| *p != wpixels[0]), "dark={dark}: paper welcome frame is blank");
+
+        let (mut chat_rt, api) = runtime_themed(domo::paper_chat, dark);
+        let stream = chat_rt.presented("stream").expect("paper stream is drawn").0;
+        let lane_left = stream[0] + space::MD;
+        for card_key in ["card:2", "card:4"] {
+            let card = chat_rt.presented(card_key).expect("paper card is drawn").0;
+            assert!((card[0] - lane_left).abs() < 1.5, "dark={dark} {card_key} sits on left lane: {card:?}");
+            assert!(
+                card[2] >= layout::CARD_MIN_W - 0.5 && card[2] <= layout::CARD_MAX_W + 0.5,
+                "dark={dark} {card_key} width bounds: {card:?}"
+            );
+        }
+        let (_, _, cpx) = render(&mut chat_rt);
+        let (cpixels, _) = cpx.as_chunks::<4>();
+        assert!(cpixels.iter().any(|p| *p != cpixels[0]), "dark={dark}: paper chat frame is blank");
+
+        click(&mut chat_rt, "approve:b1");
+        click(&mut chat_rt, "merge:task:c57a3762");
+        assert_eq!(
+            api.wire(),
+            [
+                ("/answer".to_owned(), serde_json::json!({ "callId": "b1", "verdict": "approve" })),
+                ("/tasks/task:c57a3762/act".to_owned(), serde_json::json!({ "action": "merge" })),
+            ]
+        );
+    }
+}

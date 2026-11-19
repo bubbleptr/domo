@@ -70,6 +70,23 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 s.model_pickers[1].step(rune_kit::ComboboxEvent::Toggle { current: None });
             }),
             ("design-system", design_system),
+            ("paper-chat", paper_chat),
+            ("paper-welcome", paper_welcome),
+            ("paper-tasks", |s| {
+                live_tasks(s);
+                s.page = ui::Page::Tasks;
+                s.theme = design::ThemePreset::WarmPaper;
+            }),
+            ("paper-tasks-empty", |s| {
+                s.conn = ui::Conn::Up;
+                s.page = ui::Page::Tasks;
+                s.theme = design::ThemePreset::WarmPaper;
+            }),
+            ("paper-agents", |s| {
+                agents_scene(s);
+                s.theme = design::ThemePreset::WarmPaper;
+            }),
+            ("paper-gallery", paper_gallery),
         ],
         setup: Some(|s, waker| s.images.set_waker(waker)),
         families: ("Inter", "ui-monospace"),
@@ -89,6 +106,24 @@ pub fn design_system(s: &mut ui::Ui) {
     s.conn = ui::Conn::Up;
     s.sidebar = s.sidebar.collapsed();
     s.gallery = true;
+}
+
+/// The design system gallery rendered in the `WarmPaper` editorial theme.
+pub fn paper_gallery(s: &mut ui::Ui) {
+    design_system(s);
+    s.theme = design::ThemePreset::WarmPaper;
+}
+
+/// The main chat fixture rendered in the `WarmPaper` editorial theme.
+pub fn paper_chat(s: &mut ui::Ui) {
+    s.load_fixture();
+    s.theme = design::ThemePreset::WarmPaper;
+}
+
+/// An empty chat screen showcasing the `WarmPaper` editorial desk illustration.
+pub fn paper_welcome(s: &mut ui::Ui) {
+    s.conn = ui::Conn::Up;
+    s.theme = design::ThemePreset::WarmPaper;
 }
 
 /// The fixture plus what it lacks: a question card, domo mid-reply and a receipt's "Send back…" note open.

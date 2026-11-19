@@ -17,6 +17,11 @@ pub const DEFAULT_SUMMON: &str = "ctrl+alt+super+d";
 const SIDEBAR: &str = "sidebar";
 const SUMMON: &str = "summon";
 const SEND_KEY: &str = "sendKey";
+const THEME: &str = "theme";
+
+pub fn theme(prefs: &Prefs) -> crate::design::ThemePreset {
+    prefs.get(THEME).unwrap_or_default()
+}
 
 /// What sends the composer's message: Return (Shift+Return breaks the line), or ⌘Return (Return breaks it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +93,13 @@ impl crate::ui::Ui {
     pub fn set_send_key(&mut self, key: SendKey) {
         self.send_key = key;
         if let Err(e) = self.prefs.set(SEND_KEY, &key) {
+            self.error = Some(e.to_string());
+        }
+    }
+
+    pub fn set_theme(&mut self, preset: crate::design::ThemePreset) {
+        self.theme = preset;
+        if let Err(e) = self.prefs.set(THEME, &preset) {
             self.error = Some(e.to_string());
         }
     }
@@ -208,5 +220,19 @@ mod tests {
         assert_eq!(s, Summon { enabled: false, shortcut: Some(DEFAULT_SUMMON.parse().unwrap()) }, "the switch is kept, the chord isn't");
         file.write(r#"{ "summon": 7 }"#);
         assert_eq!(summon(&Prefs::at(file.path())), summon(&Prefs::memory()));
+    }
+
+    #[test]
+    fn the_theme_preset_survives_a_relaunch_and_unknown_values_fall_back_to_monochrome() {
+        use crate::design::ThemePreset;
+        let file = File::new("theme");
+        let mut ui = crate::ui::Ui::with_prefs(std::sync::Arc::new(crate::api::NoApi), "/tmp/domo-test.sock".into(), Prefs::at(file.path()));
+        assert_eq!(ui.theme, ThemePreset::Monochrome);
+        ui.set_theme(ThemePreset::WarmPaper);
+        assert_eq!(theme(&Prefs::at(file.path())), ThemePreset::WarmPaper);
+        file.write(r#"{ "theme": "swiss" }"#);
+        assert_eq!(theme(&Prefs::at(file.path())), ThemePreset::Monochrome);
+        file.write(r#"{ "theme": "neonCyber" }"#);
+        assert_eq!(theme(&Prefs::at(file.path())), ThemePreset::Monochrome);
     }
 }
