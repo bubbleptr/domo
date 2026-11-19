@@ -525,8 +525,9 @@ fn codex(s: &Ui, k: &Kit, layer: &mut Vec<El>, block: El, fields: El) -> El {
         CodexCheck::Failed(why) => Some(line("Error".into(), BadgeVariant::Subtle, Some(why.clone()))),
         CodexCheck::Done(v) => Some(match v.status {
             CodexState::Ready => line(v.plan.as_deref().map_or_else(|| "Ready".to_owned(), |p| format!("Ready · {p}")), BadgeVariant::Accent, None),
-            CodexState::NotLoggedIn => line("Not logged in".into(), BadgeVariant::Subtle, Some("Run codex login in a terminal, then open Agents again.".into())),
-            CodexState::NotFound => line("Not found".into(), BadgeVariant::Subtle, Some("Install the Codex CLI: npm install -g @openai/codex.".into())),
+            // domod's own reason (a key variable that isn't set, node not on its PATH) says more than the usual fix.
+            CodexState::NotLoggedIn => line("Not logged in".into(), BadgeVariant::Subtle, detail(v).or_else(|| Some("Run codex login in a terminal, then open Agents again.".into()))),
+            CodexState::NotFound => line("Not found".into(), BadgeVariant::Subtle, detail(v).or_else(|| Some("Install the Codex CLI: npm install -g @openai/codex.".into()))),
             CodexState::Error | CodexState::Other => line("Error".into(), BadgeVariant::Subtle, detail(v)),
         }),
     };

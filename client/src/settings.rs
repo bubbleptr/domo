@@ -385,6 +385,8 @@ pub struct Settings {
     /// The Vault's secure fields, by key name. Cleared when their value is sent.
     pub key_values: HashMap<String, TextEdit>,
     pub codex: CodexCheck,
+    /// Which `GET /codex` the status waits for: a check made after a save replaces one still out, whose answer is stale.
+    codex_asked: u64,
     /// Where an edit to a field that no longer exists goes.
     scratch: TextEdit,
 }
@@ -579,11 +581,20 @@ impl Ui {
 
     /// Asks domod about the Codex CLI, unless it is being asked already.
     pub fn check_codex(&mut self) {
-        if self.settings.codex == CodexCheck::Checking {
-            return;
+        if self.settings.codex != CodexCheck::Checking {
+            self.recheck_codex();
         }
+    }
+
+    /// Asks again after a write that changes what Codex runs with, setting aside any answer still to come.
+    fn recheck_codex(&mut self) {
+        self.settings.codex_asked += 1;
+        let asked = self.settings.codex_asked;
         self.settings.codex = CodexCheck::Checking;
-        self.api.call("GET", "/codex", None, Box::new(|ui: &mut Ui, answer: Answer, _: &mut Tx| {
+        self.api.call("GET", "/codex", None, Box::new(move |ui: &mut Ui, answer: Answer, _: &mut Tx| {
+            if ui.settings.codex_asked != asked {
+                return;
+            }
             ui.settings.codex = match answer {
                 Ok((200, body)) => match serde_json::from_value::<CodexStatus>(body) {
                     Ok(status) => CodexCheck::Done(status),
@@ -639,6 +650,7 @@ impl Ui {
             return;
         }
         let sent = draft.to_config();
+        let codex_changed = s.baseline.as_ref().is_none_or(|b| (b.coder_runtime, &b.codex) != (sent.coder_runtime, &sent.codex));
         // Errors name fields by the names sent; resolve them against these, not against later edits.
         let paths = draft.wire_paths();
         s.saving = true;
@@ -646,8 +658,13 @@ impl Ui {
         self.api.call("PUT", "/settings", Some(body), Box::new(move |ui: &mut Ui, answer: Answer, _: &mut Tx| {
             ui.settings.saving = false;
             if let Ok((200, body)) = &answer {
+                let on_codex = sent.coder_runtime == CoderRuntime::Codex;
                 ui.settings.baseline = Some(sent);
                 ui.written("Saved", body, true);
+                if codex_changed {
+                    // Off Codex, the status waits for the next pick of it.
+                    if on_codex { ui.recheck_codex() } else { ui.settings.codex = CodexCheck::Idle }
+                }
                 // For what only domod knows after a save, such as the status of a key it now reads.
                 ui.load_settings();
                 return;
@@ -722,6 +739,9 @@ impl Ui {
             Ok((200, body)) => {
                 let verb = if removed { "removed" } else { "saved" };
                 ui.written(&format!("{name} {verb}"), &body, false);
+                if ui.settings.codex_key().is_some_and(|(key, _)| key == name) {
+                    ui.recheck_codex();
+                }
                 ui.load_settings();
             }
             Ok((status, body)) => ui.settings.banner = vec![format!("{name}: {}", reason(status, &body))],

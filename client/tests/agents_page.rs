@@ -219,7 +219,11 @@ fn picking_codex_swaps_the_coder_s_pickers_for_its_status() {
         // Picking Pi and Codex again checks again.
         click(&mut rt, "coder-runtime/segment0");
         click(&mut rt, "coder-runtime/segment1");
-        api.answer(&mut rt, Ok((200, codex_status(status))));
+        let mut reply = codex_status(status);
+        if status != "error" {
+            reply["detail"] = Value::Null;
+        }
+        api.answer(&mut rt, Ok((200, reply)));
         let shown = texts_in(&rt, "codex-status");
         assert!(shown.iter().any(|t| t == label), "{status}: {shown:?}");
         assert!(shown.iter().any(|t| t.contains(hint)), "{status}: {shown:?}");
@@ -300,6 +304,7 @@ fn the_save_carries_the_runtime_and_codex_and_an_api_key_shows_its_vault_status(
     saved["config"]["coderRuntime"] = json!("codex");
     saved["config"]["codex"] = json!({ "auth": "apiKey", "apiKeyEnv": "CODEX_OPENAI_KEY" });
     saved["keys"]["CODEX_OPENAI_KEY"] = json!("environment");
+    api.answer(&mut rt, Ok((200, codex_status("ready"))));
     api.answer(&mut rt, Ok((200, saved)));
     assert!(texts_in(&rt, "codex-key").iter().any(|t| t == "From environment"));
 }
@@ -346,4 +351,86 @@ fn under_codex_the_pool_lists_codex_slots_and_a_task_still_on_a_pi_coder() {
     common::settle(&mut rt);
     assert!(texts_in(&rt, "slot:codex-1").iter().any(|t| t == "Add feature file"));
     assert!(rt.find("slot:coder-1").is_none(), "an idle Pi coder isn't listed under Codex");
+}
+
+#[test]
+fn domod_s_own_reason_replaces_the_generic_hint() {
+    let (mut rt, api) = on_codex();
+    let mut reply = codex_status("not_logged_in");
+    reply["detail"] = json!("OPENAI_API_KEY is not set");
+    api.answer(&mut rt, Ok((200, reply)));
+    let shown = texts_in(&rt, "codex-status");
+    assert!(shown.iter().any(|t| t.contains("OPENAI_API_KEY is not set")), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("codex login")), "{shown:?}");
+
+    click(&mut rt, "coder-runtime/segment0");
+    click(&mut rt, "coder-runtime/segment1");
+    let mut reply = codex_status("not_found");
+    reply["detail"] = json!("env: node: No such file or directory");
+    api.answer(&mut rt, Ok((200, reply)));
+    let shown = texts_in(&rt, "codex-status");
+    assert!(shown.iter().any(|t| t.contains("node: No such file")), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("Install the Codex CLI")), "{shown:?}");
+}
+
+fn codex_calls(api: &common::Recorder) -> usize {
+    api.calls.lock().unwrap().iter().filter(|c| c.1 == "/codex").count()
+}
+
+/// Codex checked and ready, its view the fixture's with the coder on Codex and an API key.
+fn on_codex_saved() -> (rune::Runtime<Ui>, std::sync::Arc<common::Recorder>, Value) {
+    let mut view = settings_fixture();
+    view["config"]["coderRuntime"] = json!("codex");
+    view["config"]["codex"] = json!({ "auth": "apiKey", "apiKeyEnv": "OPENAI_API_KEY" });
+    let (mut rt, api) = runtime_themed(Ui::load_fixture, false);
+    click(&mut rt, "page-agents");
+    api.answer(&mut rt, Ok((200, view.clone())));
+    api.answer(&mut rt, Ok((200, codex_status("not_logged_in"))));
+    (rt, api, view)
+}
+
+#[test]
+fn a_save_that_changes_codex_checks_it_again_and_one_that_doesn_t_leaves_it() {
+    let (mut rt, api, view) = on_codex_saved();
+    assert_eq!(codex_calls(&api), 1);
+
+    // The pool size has nothing to do with Codex.
+    rt.update(|s, _| s.settings.draft.as_mut().unwrap().coders = 3);
+    common::settle(&mut rt);
+    click(&mut rt, "agents-save");
+    api.answer(&mut rt, Ok((200, json!({ "restartRequired": true }))));
+    let mut saved = view.clone();
+    saved["config"]["coders"] = json!(3);
+    api.answer(&mut rt, Ok((200, saved.clone())));
+    assert_eq!(codex_calls(&api), 1, "an unrelated save doesn't ask again");
+
+    // Signing in another way does.
+    click(&mut rt, "codex-auth/segment0");
+    click(&mut rt, "agents-save");
+    api.answer(&mut rt, Ok((200, json!({ "restartRequired": false }))));
+    assert_eq!(codex_calls(&api), 2, "{:?}", api.calls.lock().unwrap());
+    assert!(texts_in(&rt, "codex-status").iter().any(|t| t == "Checking…"), "the old answer is stale");
+}
+
+#[test]
+fn saving_codex_s_key_in_the_vault_checks_it_again_and_another_key_doesn_t() {
+    let (mut rt, api, view) = on_codex_saved();
+    rt.update(|s, _| s.open_settings_at(domo::settings::Category::Vault));
+    common::settle(&mut rt);
+    api.answer(&mut rt, Ok((200, view.clone())));
+    for (name, checks) in [("ANTHROPIC_API_KEY", 1), ("OPENAI_API_KEY", 2)] {
+        rt.update(move |s, _| {
+            s.settings.key_value(name).replace_text("sk-1");
+            s.save_key(name);
+        });
+        common::settle(&mut rt);
+        api.answer(&mut rt, Ok((200, json!({ "restartRequired": false }))));
+        assert_eq!(codex_calls(&api), checks, "after saving {name}");
+        if checks == 2 {
+            api.answer(&mut rt, Ok((200, json!({ "status": "ready", "models": [], "defaultModel": null }))));
+        }
+        // The reload the key save makes.
+        api.answer(&mut rt, Ok((200, view.clone())));
+    }
+    assert!(texts_in(&rt, "codex-status").iter().any(|t| t == "Ready"), "{:?}", texts_in(&rt, "codex-status"));
 }
