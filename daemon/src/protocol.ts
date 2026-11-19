@@ -88,7 +88,9 @@ export type ServerEvent =
   | { type: "typing_end" }
   /** domo's step in flight (a file it reads, a task it dispatches); null when it ends or domo starts to answer. */
   | { type: "activity"; label: string | null }
-  | { type: "tasks"; tasks: TaskView[] };
+  | { type: "tasks"; tasks: TaskView[] }
+  /** Something the user should hear about while no focused window is connected; the window posts it as a system notification. */
+  | { type: "notify"; title: string; body: string };
 
 /** `attachments`: ids from `POST /uploads`. `text` may be empty when there are some. */
 export type SendBody = { text: string; attachments?: string[] };

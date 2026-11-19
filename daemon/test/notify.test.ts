@@ -1,0 +1,44 @@
+import { afterEach, expect, test } from "bun:test";
+import type { ServerEvent } from "../src/protocol.ts";
+import { cleanup, world } from "./support.ts";
+
+afterEach(cleanup);
+
+const dispatch = { calls: [{ tool: "dispatch_task", callId: "d1", args: { repo: "app", title: "feature", instruction: "add feature.txt" } }] };
+const broken = { calls: [{ tool: "no_such_tool", callId: "x" }] };
+
+test("a window that isn't focused gets a notify event for domo's message; a focused one stops it", async () => {
+  const w = await world({
+    domo: [
+      { calls: [{ tool: "notify", callId: "n1", args: { body: "first" } }] },
+      { calls: [{ tool: "notify", callId: "n2", args: { body: "second" } }] },
+    ],
+  });
+  const events: ServerEvent[] = [];
+  w.d.subscribe((e) => events.push(e));
+
+  w.d.send("one");
+  await w.settle();
+  expect(events.filter((e) => e.type === "notify")).toEqual([{ type: "notify", title: "Domo", body: "first" }]);
+
+  const detach = w.d.desktop.attach(true);
+  w.d.send("two");
+  await w.settle();
+  detach();
+  expect(w.notified).toEqual(["first"]);
+});
+
+test("a task that stops after failing three times notifies once", async () => {
+  const w = await world({ domo: [dispatch], coders: [[broken, broken, broken]] });
+  w.d.send("go");
+  for (let i = 0; i < 6; i++) {
+    await w.settle();
+    w.clock.advance(10 * 60_000);
+  }
+  const [task] = w.d.ctx.ledger.list({ includeClosed: true });
+  expect(task!.status).toBe("dead");
+  const note = `${task!.title} failed three times in a row and stopped. Its branch ${task!.branch} is kept.`;
+  expect(w.notified.filter((n) => n === note)).toHaveLength(1);
+  await w.d.sync();
+  expect(w.notified.filter((n) => n === note)).toHaveLength(1);
+});

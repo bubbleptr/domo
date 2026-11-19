@@ -58,7 +58,6 @@ export type DomodOptions = {
   runtimes: Runtimes;
   clock?: Clock;
   log?: (line: string) => void;
-  desktop?: DesktopAdapter;
   adapters?: Adapter[];
   memory?: Memory;
   /** Key variables that were set when domod started, so settings can tell them from missing ones. */
@@ -88,7 +87,7 @@ export function createDomod(o: DomodOptions) {
   const uploads = new Uploads(join(o.config.home, "uploads"));
   const kv = new Kv(o.store.db);
   const ledger = new TaskLedger(o.store.db, now);
-  const desktop = o.desktop ?? new DesktopAdapter();
+  const desktop = new DesktopAdapter((title, body) => feed.emit({ type: "notify", title, body }));
   const router = new RouterChannel(feed, kv, [desktop, ...(o.adapters ?? [])]);
   const decisions = new Decisions(feed, router);
   const host = createHost({ store: o.store, clock, log });

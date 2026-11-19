@@ -153,7 +153,8 @@ type ServerEvent =
   | { type: "typing"; delta: string }     // domo 正在写的文字增量
   | { type: "typing_end" }
   | { type: "tasks"; tasks: TaskView[] } // 任务列表变了，整份替换
-  | { type: "activity"; label: string | null }; // domo 在途的一步（读哪个文件、派什么任务）；null 是结束了或开始回话了
+  | { type: "activity"; label: string | null } // domo 在途的一步（读哪个文件、派什么任务）；null 是结束了或开始回话了
+  | { type: "notify"; title: string; body: string }; // 要弹的系统通知，只在没有聚焦窗口连着时发
 ```
 
 ## 客户端约定
@@ -162,7 +163,8 @@ type ServerEvent =
 - 聊天只画最新的 200 条（快照不足 200 条即全部历史）；顶部的「Load earlier」先多画手里已有的 50 条，没有了再用 `GET /feed?before=<最旧的 seq>` 拉前一页，按 `seq` 合并，屏幕上的内容不跳；`more: false` 后不再拉。
 - 粘贴的图片、粘贴或拖进窗口的文件先 `POST /uploads`，发送时把 id 放进 `/send` 的 `attachments`；上传还没完成时不发。用户消息上的图片（png/jpeg/gif/webp）用 `GET /uploads/:id` 取来显示缩略图，点开时取到临时文件、用默认看图程序打开；其他文件只显示名字和大小。
 - 消息正文是 Markdown：代码块等宽显示、带复制按钮，不按语言着色（包括 diff）；链接只打开 `http`/`https`/`mailto`，本机绝对路径在 Finder 里显示出来，不打开；其他链接点了没反应。用户自己的消息按原样显示。
-- 窗口聚焦时用 `?focused=1` 连接：此时 domod 不发系统通知。焦点变化时重连。
+- 窗口聚焦时用 `?focused=1` 连接：此时 domod 不发 `notify`。焦点变化时重连。
+- `notify` 由窗口以 Domo.app 的身份发成系统通知（macOS 是 UNUserNotificationCenter，第一次会请求权限）；点通知把窗口带到前台、切到 Chat。domod 自己不弹通知：没有窗口连着时没人收，消息都在 feed 里。会发 `notify` 的有：domo 的消息、决策卡片、自己结束的任务（PR 在 GitHub 上被合并或关闭、任务连续失败三次后停下）。
 - `typing` 增量在下一条 `kind: "domo"` 的 `feed` 到达时清空。
 - `activity` 是聊天里 domo 回话前的一行临时状态，收到 `label: null` 或 `kind: "domo"` 的 `feed` 时清掉。
 - 不认识的事件类型、字段照常忽略：协议只加不删。

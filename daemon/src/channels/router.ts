@@ -11,6 +11,8 @@ export interface Adapter {
   message(text: string, origin: Origin): Promise<void>;
   /** A decision card to act on. */
   card(item: FeedItem, origin: Origin): Promise<void>;
+  /** A notice outside the conversation, such as a task that finished on its own; only the desktop raises it. */
+  notice?(title: string, body: string): void;
 }
 
 export const LAST_ORIGIN = "last_active_origin";
@@ -49,6 +51,13 @@ export class RouterChannel implements Channel {
   async card(key: string, body: string, data: DecisionCard, origin: Origin): Promise<FeedItem | null> {
     const item = this.feed.add(key, "decision", body, { data, origin });
     if (item) await this.adapterFor(origin).card(item, origin);
+    return item;
+  }
+
+  /** Puts a notice in the feed and, the first time for `key`, raises it on the desktop. */
+  notice(key: string, title: string, body: string): FeedItem | null {
+    const item = this.feed.add(key, "notice", body);
+    if (item) this.adapters.get("desktop")?.notice?.(title, body);
     return item;
   }
 

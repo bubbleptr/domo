@@ -69,7 +69,8 @@ impl Model {
             ServerEvent::TypingEnd => self.typing.clear(),
             ServerEvent::Tasks { tasks } => self.tasks = tasks,
             ServerEvent::Activity { label } => self.activity = label,
-            ServerEvent::Other => {}
+            // Posted by the events thread (`link`); nothing in the window changes.
+            ServerEvent::Notify { .. } | ServerEvent::Other => {}
         }
     }
 

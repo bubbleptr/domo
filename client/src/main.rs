@@ -60,6 +60,14 @@ fn main() {
             ui.link = Some(Link::spawn(sock, handle));
             ui
         });
+        // A click on a notification comes from any thread; the window comes forward on the main one.
+        let clicks = app.handle();
+        rune_mac::notify::on_click(move |_| {
+            clicks.update(|s: &mut Ui, _| {
+                s.notification_clicked();
+                rune_mac::notify::bring_to_front();
+            })
+        });
         // Registering needs the running app; a queued update runs once it is.
         let summon = app.handle();
         app.handle().update(move |s: &mut Ui, _| s.start_summon(summon));
