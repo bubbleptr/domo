@@ -1,0 +1,103 @@
+# Domo 设计系统规范（Monochrome Ink）
+
+本文档约束 `client/` 原生客户端（Rust + `rune` / `rune-kit`）的视觉体系、组件用法与无头验收规范。唯一代码真源在 [client/src/design.rs](../client/src/design.rs)。
+
+---
+
+## 1. 核心理念：总管与凭据（Majordomo & Ledger）
+
+Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec.md) §1.2）。界面只服务两件事：**轻快的单流对话（前厅）** 与 **3 秒拍板的客观凭据（回执 / 审批）**。
+
+1. **极简黑白墨色主调**：日常表面、边框、气泡、主操作按钮全部使用纯中性黑白灰（OKLCH 无色相墨色阶梯），最大程度减少视觉噪音，让注意力自然落在**状态与决策**上。
+2. **彩色只属于语义状态**：绿色（通过）、琥珀色（等你拍板）、蓝色（运行中/交互提问）、红色（失败/拒绝/告警）是全界面唯四的彩色信号，禁止装饰性用色。
+3. **人话与机器事实字体分离**：
+   - `Inter`（`kit.ty.*`）负责人类对话、标题、按钮与说明。
+   - `ui-monospace`（`kit.ty.mono` / `theme.mono_small()`）专用于**机器可核验事实**：Commit SHA、分支名、文件路径、diffstat（`+58 −9`）、待批命令、检查耗时与测试输出。
+
+---
+
+## 2. 单点换肤架构（`ThemeSeed`）
+
+当前默认视觉风格为 `ThemeSeed::MONOCHROME`（纯黑白墨色）。未来如要切换成微暖纸墨、冷峻石板灰或带品牌强调色的方案，**只需修改 `ThemeSeed::MONOCHROME`（或传入 `Theme::from_seed`）**，页面与组件代码无需改动：
+
+- `neutral_hue` / `neutral_chroma`：控制整套表面与次要文本的中性底色倾向（`0.0` 为纯灰）。
+- `accent: Option<(Color, Color)>`：可选 `(light_accent, dark_accent)`，用于主按钮（`ButtonVariant::Contrast` / `Submit`）与用户消息气泡；内部通过 `best_ink` 按 WCAG 对比度自动反算前景色。
+
+---
+
+## 3. 表面层阶与对比度约束
+
+由 `Theme::new(dark)` 统一配置 `rune_kit::Kit`，禁止页面层再使用 `rune::tok` 或直接写死 `oklch(...)` / `Color::...`：
+
+| Token | 用途 | 暗色（OKLCH L） | 亮色（OKLCH L） |
+| :--- | :--- | :--- | :--- |
+| `bg_deep` / `page` | 窗口底层与侧栏底板 | `0.145` | `0.952` |
+| `bg_base` | 主面板（`main-pane`）、输入框底、Settings 弹窗底 | `0.182` | `0.996` |
+| `layer_01` | 标准卡片（`surface_card` / `ticket_card`）、Composer 外框、Domo 气泡 | `0.215` | `0.974` |
+| `layer_02` | 嵌套块（coder slot、已挂载附件 chip、Muted 胶囊） | `0.250` | `0.950` |
+| `bg_contrast` | 主操作按钮（`Merge`、`Approve`、`Save`、`Send`）与亮色用户气泡 | `0.945`（反白墨） | `0.185`（深墨） |
+| `border_base` / `border_muted` | 基于 `text_base` 低透明度的半透明描边 | `12%` / `8%` | `11%` / `7%` |
+
+**强制对比度底线（已由 `design::tests` 单元测试锁定）**：
+- `text_base` ≥ 12:1、`text_muted` ≥ 4.5:1、`text_faint` ≥ 3.0:1（相对 `bg_base` 与 `layer_01`）。
+- `bg_contrast` 上的 `text_contrast` ≥ 10:1；用户气泡文字对比度 ≥ 7:1。
+- 所有彩色 `Tone` 的 `fg` 在其对应 `bg` 上 ≥ 4.5:1。
+
+---
+
+## 4. 五级语义状态字典（`design::Tone`）
+
+全客户端所有状态标识（Chat 凭据卡、Tasks 任务列表、Agents 并发槽位、Settings/Vault 状态）必须通过 `Tone` 映射：
+
+| `Tone` | 语义 | Chat 凭据卡 | Tasks 状态胶囊 | 系统 / Vault 状态 |
+| :--- | :--- | :--- | :--- | :--- |
+| `Tone::Pass` | 客观通过 / 已就绪 | `VERIFIED` 回执、`✓` 检查项 | `ready to merge`（带绿点） | `Running`、`Saved`、Codex `Ready` |
+| `Tone::Attention` | 阻塞等待人类确认 | `APPROVAL` 高危命令卡 | `waiting on you`（带琥珀点） | `Setup`、`Missing`、`restart_pending`、Codex `Not logged in` / `Not found` |
+| `Tone::Active` | 后台运行 / 交互追问 | `QUESTION` 提问卡 | `running` / `verifying`（带蓝点） | — |
+| `Tone::Danger` | 失败 / 拒绝 / 异常 | `REJECTED` 回执、`✗` 检查项 | `failed` | `Not running`、`domod` 断连提示、表单报错、Codex `Error` |
+| `Tone::Muted` | 已归档 / 空闲 / 只读 | 已消解的单行留痕 | `merged`、`closed`、`unknown` | `Connecting`、`From environment`、`Idle` |
+
+---
+
+## 5. 间距标尺与原语组件
+
+### 5.1 空间与版心（`design::space` · `design::layout`）
+- **4pt 间距阶梯**：`XXS (2)` · `XS (4)` · `SM (8)` · `MD (12)` · `LG (16)` · `XL (20)` · `XXL (24)`。
+- **统一版心**：Chat、Tasks、Agents 页面内容列统一 `layout::PAGE_MAX_W = 720.0`；对话气泡上限 `BUBBLE_MAX_W = 540.0`；Settings 对话框 `760 × 600`。
+
+### 5.2 Domo 专属原语与操作层级
+基础表单控件直接使用 `rune-kit`（`Button`、`TextInput`、`Select`、`Combobox`、`Switch`、`SegmentedControl`、`Toast`、`Sidebar`、`SplitView`、`Toolbar`），Domo 专属布局与凭据一律使用 `design.rs` 导出原语：
+
+- **`design::surface_card(t)`**：标准卡片容器（`layer_01`、`0.5pt` `border_base`、`radius.lg`），用于 Tasks / Agents / Settings / 画廊。
+- **`design::ticket_card(tone, tag, title, mono_sub, t, body)`**：账本凭据卡（左侧 `2.5pt` 语义竖条 + 大写 `stamp` 标签 + 标题 + 等宽元信息行）。
+- **`design::status_pill(label, tone, dot, t)`**：五级语义胶囊，内置 `role("status")` 与 `label` 供无障碍与无头测试读取。
+- **`design::code_well(t)`**：内凹等宽代码块（`code_bg` + `0.5pt` `code_border`），用于 `APPROVAL` 命令与折叠展开的 check 日志。
+- **`design::section_head(title, desc, t)`**：卡片标题 + 自动折行副标题。
+- **`design::field_aligned(control)`**：替代魔法 `.mt(24.0)`，让同行操作按钮对齐 `Field` 控件区（`FIELD_CONTROL_TOP = 24.0`）。
+- **`design::icons::*`**：集中管理全部客户端定制 SVG 图标，统一 `16×16` 视口与圆角描边；通用符号（关闭、复制、搜索）优先复用 `t.kit.glyph`。
+
+**按钮层级规则**：
+1. 唯一主操作（`Merge`、`Approve`、`Send`、`Save`）：`ButtonVariant::Contrast`（或 Toolbar 中的 `Submit`）。
+2. 安全次操作（`Deny`、`Send back…`、`Cancel`）：`ButtonVariant::Neutral`。
+3. 辅助/添加操作（`Add repo`、`Add check`、`Open in Finder`、`Open log`）：`ButtonVariant::Outline`。
+4. 低危/破坏性次操作（`Discard`、`Remove`）：`ButtonVariant::GhostMuted`；在途强制中断（Tasks 页 `Stop` / `Discard`）使用 `ButtonVariant::Danger`。
+
+---
+
+## 6. 无头视觉自验与后厨 `coder` 护栏
+
+修改 `client/` 任何界面或 `design.rs` 后，必须经过以下闭环：
+
+1. **活体画廊检查**：
+   ```bash
+   cd client
+   cargo run -- --snap /tmp/design-dark.png --scene design-system --theme dark
+   cargo run -- --snap /tmp/design-light.png --scene design-system --theme light
+   ```
+   如需核对完整主对话卡片，可继续生成 `--scene fixture`（dark / light）检查。**禁止将临时 `.png` 提交或覆盖 `client/fixtures/shot.png`**（`a9.rs` 依赖该夹具的 `800×520` 尺寸）。
+2. **禁止双轨 Token**：`client/` 业务代码不得引入 `rune::tok` 或散落的硬编码 `oklch(...)`、魔法字号和魔法间距；新元素颜色、圆角、间距必须从 `design::{Theme, space, layout}` 与 `t.kit` 读取。
+3. **无头测试契约**：所有可交互控件必须保留稳定的 `.key(...)` 与可访问 `.label(...)`（例如 `approve:<callId>`、`merge:<taskId>`、`vault-status:<name>`），且主夹具的关键按钮必须在 `900×720` 默认窗口首屏可点击。
+4. **运行完整测试与静态检查**：
+   ```bash
+   cd client && cargo test && cargo clippy --all-targets -- -D warnings
+   ```
