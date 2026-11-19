@@ -35,6 +35,7 @@ import {
 } from "./context.ts";
 import { Canvas } from "./canvas.ts";
 import { withAttachments } from "./attachments.ts";
+import { withRepoInstructions } from "./repo-instructions.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false });
 
@@ -165,7 +166,7 @@ export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): Agen
       name,
       description: "Implements a task in its own worktree.",
       inbox: name,
-      runtime: whileOpen(ctx, name, withAttachments(ctx, runtime(i + 1))),
+      runtime: whileOpen(ctx, name, withRepoInstructions(ctx, withAttachments(ctx, runtime(i + 1)), { files: ["AGENTS.md", "CLAUDE.md"] })),
       debounceMs: ctx.config.debounceMs.coder,
       tools: (builtins) => [...builtins, ...codingTools(), commit, runRepoChecks, submit],
       policy: { rules: [protectHome(ctx.config.home, ctx.config.workspacesDir), ...codingRules, outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },
@@ -365,7 +366,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
     name: VERIFIER_INBOX,
     description: "Verifies a task's commit and issues its receipt.",
     inbox: VERIFIER_INBOX,
-    runtime: whileOpen(ctx, VERIFIER_INBOX, runtime),
+    runtime: whileOpen(ctx, VERIFIER_INBOX, withRepoInstructions(ctx, runtime, { files: ["AGENTS.md", "CLAUDE.md"] })),
     debounceMs: ctx.config.debounceMs.verifier,
     tools: (builtins) => [...builtins.filter((t) => t.name !== "ask_user"), ...readOnly, runChecks, checkCommand, issue],
     policy: { rules: [protectHome(ctx.config.home, ctx.config.workspacesDir), outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },
