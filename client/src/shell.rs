@@ -302,6 +302,10 @@ enum Lane {
 }
 
 fn lane(s: &Ui, tv: &TaskView) -> Lane {
+    // domod keeps a verifier's task `verifying` while its card waits on you.
+    if is_open(tv.status) && open_decision(s, &tv.id).is_some() {
+        return Lane::NeedsYou;
+    }
     match tv.status {
         TaskStatus::AwaitingUser | TaskStatus::ReadyToMerge => Lane::NeedsYou,
         TaskStatus::Active | TaskStatus::Verifying | TaskStatus::InReview => Lane::Running,
@@ -390,11 +394,12 @@ fn board_summary(s: &Ui, tv: &TaskView) -> Option<String> {
 }
 
 /// The card's foot: how it stands, and since when, then its runs and commits.
-fn board_status(tv: &TaskView, t: &Theme, now: f64) -> El {
+fn board_status(tv: &TaskView, waiting: bool, t: &Theme, now: f64) -> El {
     let k = &t.kit;
     let c = &k.c;
     let started = tv.pulse.as_ref().and_then(|p| p.run_started_at);
     let (label, tone) = match tv.status {
+        _ if waiting => ("Waiting on you".into(), Tone::Attention),
         TaskStatus::Active | TaskStatus::Verifying if started.is_some() => {
             let what = if tv.status == TaskStatus::Verifying { "Verifying" } else { "Running" };
             (format!("{what} · {}", elapsed(now, started.unwrap_or(now))), Tone::Active)
@@ -410,7 +415,7 @@ fn board_status(tv: &TaskView, t: &Theme, now: f64) -> El {
         TaskStatus::Other => ("Unknown".into(), Tone::Muted),
     };
     let sc = t.tone(tone);
-    let mark = if started.is_some() && matches!(tv.status, TaskStatus::Active | TaskStatus::Verifying) {
+    let mark = if !waiting && started.is_some() && matches!(tv.status, TaskStatus::Active | TaskStatus::Verifying) {
         Spinner::new().size(12.0).color(sc.icon).build(k)
     } else if tv.status == TaskStatus::Dead {
         icon(&icons::ALERT, 12.0).color(sc.icon)
@@ -438,6 +443,8 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
     let c = &k.c;
     let key = format!("expand:{}", tv.id);
     let open = s.unfolded.contains(&key);
+    let decision = open_decision(s, &tv.id);
+    let waiting = decision.is_some() && is_open(tv.status);
     let head = row()
         .w_full()
         .gap(space::SM)
@@ -453,7 +460,7 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
         card = card.child(if open { line.wrap() } else { line.max_lines(2) });
     }
     if !open {
-        return card.child(board_status(tv, t, now)).key(format!("task:{}", tv.id));
+        return card.child(board_status(tv, waiting, t, now)).key(format!("task:{}", tv.id));
     }
 
     let mut sub = vec![tv.repo.clone()];
@@ -471,10 +478,13 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
         let stale = matches!(tv.status, TaskStatus::Active | TaskStatus::AwaitingUser);
         card = card.child(ui::receipt_body(s, &tv.id, r, stale, t));
     }
-    card = card.child(board_status(tv, t, now));
+    // What Allow lets through, in full, as the card in Chat shows it.
+    if let Some((_, DecisionCard { evidence: DecisionEvidence::Call { tool, args, .. }, .. })) = &decision {
+        card = card.child(ui::call_evidence(tool, args, t));
+    }
+    card = card.child(board_status(tv, waiting, t, now));
 
     let mut actions: Vec<El> = Vec::new();
-    let decision = open_decision(s, &tv.id);
     // Its screenshots and artifacts are on the card in Chat, while that card still waits on a decision.
     let receipt_card = s.model.feed.iter().rev().find(|f| {
         !f.resolved
