@@ -9,6 +9,7 @@ afterEach(cleanup);
 const dispatch = (title = "Add feature"): Script => ({
   calls: [{ tool: "dispatch_task", callId: "d1", args: { repo: "app", title, instruction: "add feature.txt" } }],
 });
+const say = (callId: string, body: string): Script => ({ calls: [{ tool: "notify", callId, args: { body } }] });
 
 async function attachRemote(w: World) {
   const repo = w.config.repos.app!.path;
@@ -204,6 +205,7 @@ test("PR mode: clean base drift still opens PR without re-verifying", async () =
 
 test("PR watcher polls in_review tasks, dedupes feedback with A4 taint, auto-pushes fixes, and closes on MERGED", async () => {
   const gh = fakeGitHub();
+  const reminder = "Please review or merge the fix at https://github.com/org/app/pull/42.";
   const fixScript: Script = {
     calls: [
       { tool: "write", callId: "c-w2", args: { path: "feature.txt", content: "fixed per review\n" } },
@@ -213,7 +215,7 @@ test("PR watcher polls in_review tasks, dedupes feedback with A4 taint, auto-pus
   };
   const w = await world({
     repos: { app: { delivery: "pr" } },
-    domo: [dispatch()],
+    domo: [dispatch(), {}, say("pushed", reminder)],
     coders: [[implement(), fixScript]],
     verifier: [verifyScript(), verifyScript("verified", "v2")],
     github: gh.port,
@@ -281,6 +283,14 @@ test("PR watcher polls in_review tasks, dedupes feedback with A4 taint, auto-pus
   expect(w.d.ctx.decisions.open({ kind: "receipt" })).toEqual([]);
   expect(await sh(["git", "rev-parse", `refs/heads/${task!.branch}`], remote.bare)).toBe(afterFix.receipt!.commit);
   expect(w.d.ctx.feed.recent().some((f) => f.kind === "notice" && f.body.includes("Pushed fix"))).toBe(true);
+  const report = w.runtimes.domo.runs.at(-1)!.input.events[0]!;
+  expect(report.payload).toMatchObject({
+    type: "task_report", taskId: task!.id, verdict: "verified", pushed: true, prUrl: afterFix.prUrl,
+    summary: expect.stringContaining(`已把修复推送到 ${afterFix.prUrl}`), origin: task!.origin,
+  });
+  expect(report.payload).not.toHaveProperty("decisionId");
+  expect(report.trusted).toBe(false);
+  expect(w.notified).toContain(reminder);
 
   // Subsequent poll with the old rev-1/com-1 still present (now green and MERGEABLE) does not re-queue rework.
   gh.setState({
@@ -301,6 +311,34 @@ test("PR watcher polls in_review tasks, dedupes feedback with A4 taint, auto-pus
   expect(merged.closePending).toBe(false);
   expect(existsSync(join(w.config.workspacesDir, "tasks", "app", task!.id.slice(5)))).toBe(false);
   expect(existsSync(join(w.config.workspacesDir, "verify", "app", task!.id.slice(5)))).toBe(false);
+});
+
+test("an untrusted task's auto-push report reaches domo untrusted", async () => {
+  const gh = fakeGitHub();
+  const w = await world({
+    repos: { app: { delivery: "pr" } },
+    domo: [dispatch()],
+    coders: [[implement(), implement("fix.txt", "fix")]],
+    verifier: [verifyScript(), verifyScript("verified", "v2")],
+    github: gh.port,
+    prPollIntervalMs: 60_000,
+  });
+  await attachRemote(w);
+  w.d.domo.append({ source: "webhook", dedupeKey: "issue-1", thread: w.d.canvas.current(), payload: { text: "add feature.txt" }, trusted: false });
+  await w.settle();
+
+  const [task] = w.d.ctx.ledger.list();
+  expect(task!.trusted).toBe(false);
+  const [card] = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id });
+  await w.d.decide(card!.data.id, { outcome: "approve" });
+  gh.setState({ headRefOid: task!.receipt!.commit, comments: [{ id: "fix", body: "Add fix.txt" }] });
+  w.clock.advance(60_000);
+  await w.d.sync();
+  await w.settle();
+
+  const report = w.runtimes.domo.runs.at(-1)!.input.events[0]!;
+  expect(report.payload).toMatchObject({ type: "task_report", taskId: task!.id, pushed: true });
+  expect(report.trusted).toBe(false);
 });
 
 test("PR watcher: CLOSED on GitHub closes task and worktree while keeping branch; AwaitingApproval does not drop feedback", async () => {

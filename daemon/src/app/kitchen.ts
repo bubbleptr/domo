@@ -378,6 +378,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       };
       const trusted = !sessionTainted(ctx.verifier, c.sessionId) && task.trusted;
       if (a.verdict === "verified") {
+        let pushRetry: string | undefined;
         // Re-verified fix on a task that already has an open PR: push directly without another click.
         if (task.prUrl !== null) {
           const tip = await revParse(repo.path, task.branch);
@@ -386,19 +387,34 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
           }
           try {
             await pushBranch(repo.path, task.branch, true);
+          } catch (err) {
+            pushRetry = `Could not push fix for ${task.title} to ${task.prUrl}. Click Push PR to retry.`;
+            ctx.feed.add(
+              `pr-push-err:${task.id}:${commit}`,
+              "notice",
+              `${pushRetry}\n${errorText(err)}`,
+            );
+          }
+          if (!pushRetry) {
             ctx.ledger.update(task.id, { status: "in_review", receipt });
             ctx.decisions.resolveWhere((d) => d.kind === "receipt" && d.taskId === task.id);
             ctx.deferPrPoll?.(task.id);
             ctx.feed.add(`pr-push:${task.id}:${commit}`, "notice", `Pushed fix for ${task.title} to ${task.prUrl}.`);
+            canvas.append({
+              source: "agent_message",
+              dedupeKey: `report:${task.id}:${commit}:pushed:${c.callId}`,
+              payload: {
+                type: "task_report", taskId: task.id, title: task.title, repo: task.repo,
+                verdict: "verified", pushed: true, prUrl: task.prUrl,
+                summary: `${a.summary}\n\n已把修复推送到 ${task.prUrl}，等你在 PR 上 review / 合并。`,
+                origin: task.origin,
+              },
+              trusted,
+            });
             return { verdict: a.verdict, commit, prUrl: task.prUrl, pushed: true };
-          } catch (err) {
-            ctx.feed.add(
-              `pr-push-err:${task.id}:${commit}`,
-              "notice",
-              `Could not push fix for ${task.title} to ${task.prUrl}: ${errorText(err)}`,
-            );
           }
         }
+        const summary = pushRetry ? `${a.summary}\n\n${pushRetry}` : a.summary;
         const decisionId = receiptDecisionId(task.id, commit);
         const approveLabel = task.prUrl ? "Push PR" : repo.delivery === "pr" ? "Open PR" : "Deliver";
         ctx.ledger.update(task.id, { status: "ready_to_merge", receipt });
@@ -418,13 +434,13 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
             chatSettles: true,
             evidence: { kind: "receipt", branch: task.branch, receipt },
           },
-          body: `${task.title}: ${a.summary}`,
+          body: `${task.title}: ${summary}`,
           origin: task.origin,
         });
         canvas.append({
           source: "agent_message",
           dedupeKey: `report:${task.id}:${commit}:${c.callId}`,
-          payload: { type: "task_report", taskId: task.id, decisionId, title: task.title, repo: task.repo, verdict: "verified", summary: a.summary, origin: task.origin },
+          payload: { type: "task_report", taskId: task.id, decisionId, title: task.title, repo: task.repo, verdict: "verified", summary, origin: task.origin },
           trusted,
         });
       } else {
