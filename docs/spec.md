@@ -68,7 +68,7 @@ flowchart LR
 
 | 维度 | 前厅 `domo`（System 1） | 后厨 `coder`（System 2） | 后厨 `verifier`（验收门神） |
 | :--- | :--- | :--- | :--- |
-| **Runtime 档位** | 第一档 `KernelRuntime`（`@aoa-dev/sdk/pi`） | 第二档 `HarnessRuntime`（Codex / dsh / Claude Code）或第一档 + `@aoa-dev/sdk/tools/coding` | 第一档 + 只读工具 + 只读 git 规则 |
+| **Runtime 档位** | 第一档 `KernelRuntime`（`@aoa-dev/sdk/pi`） | 第一档 + `@aoa-dev/sdk/tools/coding`（`coder-1..N`，默认），或第二档 `HarnessRuntime`：Codex（`codex-1..N`，`coderRuntime: "codex"`）；dsh / Claude Code 未接 | 第一档 + 只读工具 + 只读 git 规则 |
 | **工作目录** | 无 `workdir`（按需只读浏览信息） | `session.prepare` 按任务所属 `repo` 切独立 `git worktree` | `session.prepare` 检出被验分支 detached HEAD |
 | **防抖 `debounceMs`** | 桌面输入 `0–200ms`，IM 输入 `800–1200ms` | `500–1000ms`（收拢短时间连续追补） | `500ms` |
 | **对外 `channel`** | 挂载 `RouterChannel`，`rate` 不限交互回复 | `undefined`（仅供内部记录） | `undefined` |

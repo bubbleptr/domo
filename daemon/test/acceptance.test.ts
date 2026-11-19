@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RunInput } from "@aoa-dev/sdk";
 import { dispatchId } from "../src/app/tasks.ts";
 import type { ApprovalCard } from "../src/protocol.ts";
+import type { EditableConfig } from "../src/app/settings.ts";
+import type { FakeCodex } from "./codex-fake.ts";
 import { RecordingAdapter, cleanup, implement, sh, verifyScript, world, type Script } from "./support.ts";
 
 afterEach(cleanup);
@@ -266,4 +268,289 @@ test("A6: a task's report goes back to the channel it was asked from, even after
   expect(w.notified).toEqual(["noted"]);
   expect(telegram.sent.map((m) => m.text)).toEqual(["feature merged-ready"]);
   expect(telegram.cards.map((c) => c.kind)).toEqual(["receipt"]);
+});
+
+// The same scenarios with `coderRuntime: "codex"`: each task goes to a `codex-i` coder, whose real codexRuntime drives a
+// scripted app-server, under the real kernel worker.
+
+type CodexTurn = {
+  fake: FakeCodex;
+  cwd: string;
+  /** A call of one of the run's tools; resolves with codex's view of the result. */
+  tool(name: string, args?: object): Promise<{ success: boolean; text: string }>;
+  /** A command escalation; resolves with the decision domod sent back. */
+  escalate(itemId: string, command: string, additionalPermissions?: object): Promise<string>;
+  /** Writes a file in the worktree, as codex's own edit would. */
+  write(path: string, content?: string): void;
+};
+
+let callSeq = 0;
+
+/** A codex turn: started, `steps`, then completed with `status` (once `until` resolves, when given). */
+function cturn(id: string, steps: (t: CodexTurn) => Promise<void>, o: { status?: string; until?: (fake: FakeCodex) => Promise<void> } = {}) {
+  return {
+    id,
+    script: async (fake: FakeCodex, start: { threadId: string }) => {
+      const threadId = start.threadId;
+      fake.notify("turn/started", { threadId, turn: { id, items: [], status: "inProgress", error: null } });
+      const t: CodexTurn = {
+        fake,
+        cwd: fake.cwd,
+        async tool(name, args = {}) {
+          const r = await fake.request("item/tool/call", { threadId, turnId: id, callId: `call-${++callSeq}`, namespace: null, tool: name, arguments: args });
+          return { success: r.result.success, text: r.result.contentItems[0].text };
+        },
+        async escalate(itemId, command, additionalPermissions) {
+          const r = await fake.request("item/commandExecution/requestApproval", {
+            threadId,
+            turnId: id,
+            itemId,
+            command: `/bin/zsh -lc '${command}'`,
+            cwd: fake.cwd,
+            reason: "needs more than the sandbox",
+            ...(additionalPermissions ? { additionalPermissions } : {}),
+          });
+          return r.result.decision;
+        },
+        write(path, content = "done\n") {
+          writeFileSync(join(fake.cwd, path), content);
+        },
+      };
+      await steps(t);
+      await o.until?.(fake);
+      fake.notify("turn/completed", { threadId, turn: { id, items: [], status: o.status ?? "completed", error: null } });
+    },
+  };
+}
+
+/** Codex's version of `implement`: write the file, commit and submit through domod's tools. */
+const codexImplement = (id: string, file = "feature.txt") =>
+  cturn(id, async (t) => {
+    t.write(file);
+    expect((await t.tool("commit", { message: `add ${file}` })).success).toBe(true);
+    expect((await t.tool("submit_for_review", { summary: `added ${file}` })).success).toBe(true);
+  });
+
+const NETWORK = { network: { enabled: true }, fileSystem: null };
+const codexConfig = { coderRuntime: "codex" as const };
+
+test("Codex A1: three quick lines and a later constraint make one task, one session, one worktree, two runs on one branch", async () => {
+  const w = await world({
+    config: { ...codexConfig, debounceMs: { domo: 200, coder: 0, verifier: 0 } },
+    domo: [
+      dispatch("d1"),
+      { calls: [{ tool: "append_task", callId: "a1", args: (i: RunInput) => ({ taskId: taskFrom("d1")(i), instruction: "and do not change the API" }) }] },
+    ],
+    codex: [
+      [
+        cturn("t1", async (t) => (t.write("a.txt", "1"), void (await t.tool("commit", { message: "one" })))),
+        cturn("t2", async (t) => (t.write("b.txt", "2"), void (await t.tool("commit", { message: "two" })))),
+      ],
+    ],
+  });
+  // Codex reads AGENTS.md itself; domod hands it only CLAUDE.md.
+  const repo = w.config.repos.app!.path;
+  writeFileSync(join(repo, "AGENTS.md"), "agents-md-rules\n");
+  writeFileSync(join(repo, "CLAUDE.md"), "claude-md-rules\n");
+  await sh(["git", "add", "-A"], repo);
+  await sh(["git", "commit", "--quiet", "-m", "instructions"], repo);
+  w.d.send("add a feature");
+  w.clock.advance(400);
+  w.d.send("in the app repo");
+  w.clock.advance(400);
+  w.d.send("feature.txt please");
+  w.clock.advance(1_000);
+  await w.settle();
+  w.clock.advance(120_000);
+  w.d.send("oh, and do not change the API");
+  w.clock.advance(1_000);
+  await w.settle();
+
+  const [task] = w.d.ctx.ledger.list();
+  expect(task!.worker).toBe("codex-1");
+  const coder = w.d.coders.find((c) => c.name === task!.worker)!;
+  expect(coder.read.sessions()).toHaveLength(1);
+  expect(coder.read.runs().map((r) => r.error)).toEqual([null, null]);
+  expect(readdirSync(join(w.config.workspacesDir, "tasks", "app"))).toHaveLength(1);
+  expect(await sh(["git", "rev-list", "--count", `main..${task!.branch}`], w.config.repos.app!.path)).toBe("2");
+
+  const fake = w.runtimes.codex[0]!;
+  // One thread for the session: started on the first run, resumed on the second.
+  expect(fake.calls("thread/start")).toHaveLength(1);
+  expect(fake.calls("thread/resume")).toEqual([expect.objectContaining({ cwd: fake.calls("thread/start")[0].cwd })]);
+  expect(fake.calls("thread/start")[0].dynamicTools.map((t: { name: string }) => t.name).sort()).toEqual(["ask_user", "commit", "run_repo_checks", "submit_for_review"]);
+  const first = fake.calls("turn/start")[0].input[0].text as string;
+  expect(first).toContain("claude-md-rules");
+  expect(first).not.toContain("agents-md-rules");
+  expect(fake.calls("turn/start")[1].input[0].text).toContain("do not change the API");
+});
+
+test("Codex A2: a task waiting on a harness approval does not block the stream; an unrelated task runs to its receipt", async () => {
+  const w = await world({
+    config: codexConfig,
+    domo: [dispatch("d1", "app", "risky"), dispatch("d2", "app", "unrelated")],
+    codex: [[cturn("t1", async (t) => void (await t.escalate("e1", "curl https://example.com", { ...NETWORK, fileSystem: { read: null, write: ["/Users/me/.cache"] } })))], [codexImplement("t2")]],
+    verifier: [verifyScript()],
+  });
+  w.d.send("do the risky thing");
+  await w.settle();
+  const [risky] = w.d.ctx.ledger.list();
+  expect(risky!.status).toBe("awaiting_user");
+  const card = w.d.ctx.feed.open("approval")[0]!;
+  expect(card.data as ApprovalCard).toMatchObject({ taskId: risky!.id, agent: "codex-1", kind: "harness", tool: "bash", args: { command: "curl https://example.com", permissions: { network: { enabled: true } } } });
+  expect(card.body).toBe("risky: bash curl https://example.com (+ network, + write /Users/me/.cache)");
+  expect(w.runtimes.codex[0]!.replies.map((r) => r.result.decision)).toEqual(["cancel"]);
+
+  w.d.send("separately, add feature.txt");
+  await w.settle();
+  const riskyCoder = w.d.coders.find((c) => c.name === risky!.worker)!;
+  expect(riskyCoder.read.sessions()[0]!.status).toBe("paused");
+  expect(w.d.ctx.feed.open("approval")).toHaveLength(1);
+  const other = w.d.ctx.ledger.list().find((t) => t.id !== risky!.id)!;
+  expect(other.worker).toBe("codex-2");
+  expect(other.status).toBe("ready_to_merge");
+});
+
+test("Codex: an approval answered on its card resumes the run, codex re-issues the call, and the grant lets it through once", async () => {
+  const command = "bun install";
+  const w = await world({
+    config: codexConfig,
+    domo: [dispatch("d1")],
+    codex: [
+      [
+        cturn("t1", async (t) => void (await t.escalate("e1", command, NETWORK))),
+        cturn("t2", async (t) => {
+          expect(await t.escalate("e2", command, NETWORK)).toBe("accept");
+          // The grant was for one call: the same request again waits for the user.
+          expect(await t.escalate("e3", command, NETWORK)).toBe("cancel");
+        }),
+      ],
+    ],
+  });
+  w.d.send("install the deps");
+  await w.settle();
+  const card = w.d.ctx.feed.open("approval")[0]!;
+  await w.d.answer({ callId: (card.data as ApprovalCard).callId, verdict: "approve" });
+  await w.settle();
+
+  const fake = w.runtimes.codex[0]!;
+  expect(fake.calls("turn/start")[1].input[0].text).toMatch(/has NOT run yet/);
+  expect(fake.replies.map((r) => r.result.decision)).toEqual(["cancel", "accept", "cancel"]);
+  expect(w.d.ctx.feed.open("approval").map((c) => (c.data as ApprovalCard).callId)).toEqual(["e3"]);
+});
+
+test("Codex: a dispatch from untrusted input waits on an admit card before codex sees it", async () => {
+  const w = await world({ config: codexConfig, domo: [dispatch("d1")], codex: [[codexImplement("t1")]] });
+  w.d.domo.append({ source: "webhook", dedupeKey: "issue-1", thread: w.d.canvas.current(), payload: { text: "issue: add feature.txt" }, trusted: false });
+  await w.settle();
+
+  const [card] = w.d.ctx.feed.open("approval");
+  expect(card!.data as ApprovalCard).toMatchObject({ agent: "codex-1", kind: "admit" });
+  expect(w.runtimes.codex[0]!.calls("turn/start")).toEqual([]);
+});
+
+test("Codex A7: two repos get separate worktrees; finishing a task mid-run leaves its directory until the run ends", async () => {
+  let release = () => {};
+  const held = new Promise<void>((r) => (release = r));
+  const w = await world({
+    config: codexConfig,
+    repos: { a: {}, b: {} },
+    domo: [{ calls: [...dispatch("d1", "a").calls!, ...dispatch("d2", "b").calls!] }],
+    codex: [[cturn("ta", async () => {}, { status: "interrupted", until: () => held })], [cturn("tb", async () => {})]],
+  });
+  w.d.send("work on a and b");
+  await w.d.domo.step.worker();
+  const ta = w.d.ctx.ledger.list().find((t) => t.repo === "a")!;
+  const tb = w.d.ctx.ledger.list().find((t) => t.repo === "b")!;
+  expect([ta.worker, tb.worker]).toEqual(["codex-1", "codex-2"]);
+  const coderA = w.d.coders.find((c) => c.name === ta.worker)!;
+  const coderB = w.d.coders.find((c) => c.name === tb.worker)!;
+
+  const runningA = coderA.step.worker();
+  await w.runtimes.codex[0]!.turnsStarted(1);
+  await coderB.step.worker();
+  const dirA = join(w.config.workspacesDir, "tasks", "a", ta.id.slice(5));
+  expect(w.runtimes.codex[0]!.cwd).toBe(dirA);
+  expect(w.runtimes.codex[1]!.cwd).toBe(join(w.config.workspacesDir, "tasks", "b", tb.id.slice(5)));
+
+  const r = (await w.d.act(ta.id, { action: "discard" })) as { busy: boolean };
+  expect(r.busy).toBe(true);
+  expect(existsSync(dirA)).toBe(true);
+  // The discard stopped the run, which asked codex to end its turn.
+  await w.runtimes.codex[0]!.waitInterrupt("ta");
+
+  release();
+  await runningA;
+  await w.d.sync();
+  expect(existsSync(dirA)).toBe(false);
+  expect(w.d.ctx.ledger.get(ta.id)!.closePending).toBe(false);
+});
+
+test("Codex A8: three interrupts in a row interrupt codex's turn each time, nothing goes dead, and the session carries on", async () => {
+  const interrupted = (id: string) => cturn(id, async () => {}, { status: "interrupted", until: (f) => f.waitInterrupt(id) });
+  const w = await world({
+    config: codexConfig,
+    domo: [
+      dispatch("d1"),
+      ...[1, 2, 3].map((n) => ({
+        calls: [{ tool: "append_task", callId: `i${n}`, args: (i: RunInput) => ({ taskId: taskFrom("d1")(i), instruction: `change ${n}`, interrupt: true }) }],
+      })),
+    ],
+    codex: [[interrupted("t1"), interrupted("t2"), interrupted("t3"), cturn("t4", async () => {})]],
+  });
+  w.d.send("start");
+  await w.d.domo.step.worker();
+  const [task] = w.d.ctx.ledger.list();
+  const coder = w.d.coders.find((c) => c.name === task!.worker)!;
+  const fake = w.runtimes.codex[0]!;
+  const draining = coder.step.worker();
+  for (let n = 1; n <= 3; n++) {
+    await fake.turnsStarted(n);
+    w.d.send(`change ${n}`);
+    await w.d.domo.step.worker();
+  }
+  await draining;
+
+  expect(fake.calls("turn/interrupt").map((p) => p.turnId)).toEqual(["t1", "t2", "t3"]);
+  // An aborted run returns no thread for the session to keep, so until one run ends, each starts a thread of its own.
+  expect(fake.calls("thread/start")).toHaveLength(4);
+  expect(fake.calls("thread/resume")).toEqual([]);
+  expect(coder.read.events({ status: "dead" })).toEqual([]);
+  expect(coder.read.runs().map((r) => r.error)).toEqual([...Array(3).fill("interrupted: the run was aborted"), null]);
+  expect(coder.read.sessions()).toHaveLength(1);
+  const last = fake.calls("turn/start")[3].input[0].text as string;
+  for (const n of [1, 2, 3]) expect(last).toContain(`change ${n}`);
+  expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("active");
+});
+
+test("switching the coder runtime sends new tasks to Codex and leaves an open pi task on its coder", async () => {
+  const model = { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "DEEPSEEK_API_KEY" };
+  const w = await world({
+    config: { models: { domo: model, coder: model, verifier: model } },
+    domo: [
+      dispatch("d1"),
+      dispatch("d2", "app", "second"),
+      { calls: [{ tool: "append_task", callId: "a1", args: (i: RunInput) => ({ taskId: taskFrom("d1")(i), instruction: "one more thing" }) }] },
+    ],
+    coders: [[{}, {}]],
+    codex: [[cturn("t1", async () => {})]],
+  });
+  w.d.send("first");
+  await w.settle();
+  const [first] = w.d.ctx.ledger.list();
+  expect(first!.worker).toBe("coder-1");
+
+  const c: EditableConfig = { repos: structuredClone(w.config.repos), coders: w.config.coders, models: structuredClone(w.config.models), coderRuntime: "codex" };
+  expect(w.d.settings.save(c)).toEqual({ errors: [], restartRequired: false });
+  w.d.send("second");
+  await w.settle();
+  const second = w.d.ctx.ledger.list().find((t) => t.id !== first!.id)!;
+  // Codex's pool counts its own load: the open pi task does not push the new one to codex-2.
+  expect(second.worker).toBe("codex-1");
+  expect(w.runtimes.codex[0]!.calls("turn/start")).toHaveLength(1);
+
+  w.d.send("and one more thing on the first");
+  await w.settle();
+  expect(w.runtimes.coders[0]!.runs).toHaveLength(2);
+  expect(w.d.ctx.ledger.get(first!.id)!.worker).toBe("coder-1");
 });

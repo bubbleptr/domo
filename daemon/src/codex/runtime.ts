@@ -12,7 +12,8 @@ export type CodexRuntimeConfig = {
   codexBin?: string;
   /** The worker's own CODEX_HOME; the caller creates it with mode 0700. The sandbox is denied it. */
   codexHome: string;
-  model: string;
+  /** Unset: codex's own default. */
+  model?: string;
   /** Denied to the sandbox, reads included, and to every escalation; codex's own homes are added. */
   denyPaths: string[];
   auth: CodexAuth;
@@ -25,82 +26,99 @@ export type CodexRuntime = HarnessRuntime & { stop(): Promise<void> };
 
 const PROFILE = "domo";
 
+/** How many times one run starts a new turn after domo refused a request without asking the user. */
+const MAX_FOLLOW_UPS = 2;
+
 const DEFERRED_PLACEHOLDER =
   "This call needs the user's decision. It has not been executed. The run stops here; the answer arrives in a later message.";
+
+/** A running app-server and what it was started with: the settings in `key`, and the token broker it refreshes from. */
+type Server = { key: string; broker: TokenSource | null; transport: Transport; rpc: Promise<Rpc> };
 
 /**
  * A HarnessRuntime that drives a local `codex app-server`: codex runs its own commands and edits inside the `domo`
  * permission profile, asks the kernel before anything leaves it, and reaches domo only through the run's tools.
  * One app-server per runtime, started at the first run and again after it exits; `stop()` ends it.
+ * Given a function, the settings are read at the start of every run, and an app-server started with others is
+ * replaced; one that cannot be made (no binary, no key) fails that run.
  */
-export function codexRuntime(cfg: CodexRuntimeConfig): CodexRuntime {
-  const argv = appServerArgv({ codexBin: cfg.codexBin ?? "codex", codexHome: cfg.codexHome, model: cfg.model, denyPaths: cfg.denyPaths });
-  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: homedir(), LANG: process.env.LANG ?? "en_US.UTF-8", CODEX_HOME: cfg.codexHome };
-  const guard = denyGuard(denyList(cfg.denyPaths, cfg.codexHome));
-  const spawn = cfg.spawn ?? spawnTransport;
-  let server: Promise<Rpc> | null = null;
-  // The process behind `server`, reachable while it is still starting, so stop() can end a startup that hangs.
-  let transport: Transport | null = null;
+export function codexRuntime(config: CodexRuntimeConfig | (() => CodexRuntimeConfig)): CodexRuntime {
+  const settings = typeof config === "function" ? config : () => config;
+  let server: Server | null = null;
   let current: Turn | null = null;
 
   const closeServer = async () => {
-    const t = transport;
+    const s = server;
     server = null;
-    transport = null;
-    await t?.close();
+    await s?.transport.close();
   };
 
-  const handle = async (method: string, params: any): Promise<unknown> => {
-    if (method === "account/chatgptAuthTokens/refresh") {
-      if (cfg.auth.kind !== "chatgpt") throw new RpcError(-32000, "this app-server logs in with an API key");
-      return cfg.auth.broker.tokens({ refresh: true });
-    }
-    return current ? current.serve(method, params) : answerFor(method, params, "stop");
-  };
-
-  const rpc = () => {
-    const started = (server ??= (async () => {
-      const t = spawn(argv, env);
-      transport = t;
-      void t.exited.then(() => {
-        if (server === started) server = null;
-        if (transport === t) transport = null;
-      });
-      try {
-        const r = await connect(t, handle);
-        const login =
-          cfg.auth.kind === "apiKey"
-            ? { type: "apiKey", apiKey: cfg.auth.apiKey }
-            : { type: "chatgptAuthTokens", ...(await Promise.race([cfg.auth.broker.tokens({ refresh: false }), r.closed])) };
-        await r.request("account/login/start", login);
-        return r;
-      } catch (err) {
-        void t.close();
-        throw err;
+  const start = (cfg: CodexRuntimeConfig, key: string): Server => {
+    const argv = appServerArgv({ codexBin: cfg.codexBin ?? "codex", codexHome: cfg.codexHome, model: cfg.model, denyPaths: cfg.denyPaths });
+    const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: homedir(), LANG: process.env.LANG ?? "en_US.UTF-8", CODEX_HOME: cfg.codexHome };
+    const { auth } = cfg;
+    const handle = async (method: string, params: any): Promise<unknown> => {
+      if (method === "account/chatgptAuthTokens/refresh") {
+        if (auth.kind !== "chatgpt") throw new RpcError(-32000, "this app-server logs in with an API key");
+        return auth.broker.tokens({ refresh: true });
       }
-    })());
-    started.catch(() => {
-      if (server === started) server = null;
-    });
-    return started;
+      return current ? current.serve(method, params) : answerFor(method, params, "stop");
+    };
+    const t = (cfg.spawn ?? spawnTransport)(argv, env);
+    const forget = () => {
+      if (server === s) server = null;
+    };
+    void t.exited.then(forget);
+    const s: Server = {
+      key,
+      broker: auth.kind === "chatgpt" ? auth.broker : null,
+      // Reachable while the process is still starting, so stop() can end a startup that hangs.
+      transport: t,
+      rpc: (async () => {
+        try {
+          const r = await connect(t, handle);
+          const login =
+            auth.kind === "apiKey"
+              ? { type: "apiKey", apiKey: auth.apiKey }
+              : { type: "chatgptAuthTokens", ...(await Promise.race([auth.broker.tokens({ refresh: false }), r.closed])) };
+          await r.request("account/login/start", login);
+          return r;
+        } catch (err) {
+          void t.close();
+          throw err;
+        }
+      })(),
+    };
+    s.rpc.catch(forget);
+    return s;
+  };
+
+  /** A live app-server for `cfg`: the one running if it was started with the same settings, else a new one. */
+  const rpc = async (cfg: CodexRuntimeConfig) => {
+    const key = JSON.stringify([cfg.codexBin, cfg.codexHome, cfg.model, cfg.denyPaths, cfg.auth.kind === "apiKey" ? cfg.auth.apiKey : null]);
+    const broker = cfg.auth.kind === "chatgpt" ? cfg.auth.broker : null;
+    if (server !== null && (server.key !== key || server.broker !== broker)) await closeServer();
+    server ??= start(cfg, key);
+    return server;
   };
 
   /** The run's thread on a live app-server. One found dead on first use (it died between runs) is replaced once. */
-  const open = async (input: HarnessRunInput, workdir: string) => {
+  const open = async (cfg: CodexRuntimeConfig, input: HarnessRunInput, workdir: string) => {
     for (let attempt = 0; ; attempt++) {
+      const s = await rpc(cfg);
       let r: Rpc;
       try {
-        r = await abortable(rpc(), input.signal);
+        r = await abortable(s.rpc, input.signal);
       } catch (err) {
         // A startup cut short by a stop is not finished later: the next run starts a fresh app-server.
-        if (input.signal.aborted) void closeServer();
+        if (input.signal.aborted && server === s) void closeServer();
         throw err;
       }
       try {
         return { r, ...(await abortable(openThread(r, cfg, input, workdir), input.signal)) };
       } catch (err) {
         if (attempt > 0 || !r.isDead) throw err;
-        server = null;
+        if (server === s) server = null;
       }
     }
   };
@@ -111,15 +129,22 @@ export function codexRuntime(cfg: CodexRuntimeConfig): CodexRuntime {
       input.signal.throwIfAborted();
       const workdir = input.session.workdir;
       if (workdir === null) throw new Error("a codex run needs the session's workdir");
+      const cfg = settings();
       try {
-        const { r, threadId, seed } = await open(input, workdir);
-        const text = [seed, renderUserMessage(input, false, harnessAnswer(input))].filter(Boolean).join("\n\n");
-        const turn = new Turn(r, input, threadId, workdir, guard);
-        current = turn;
-        try {
-          return await turn.run(text);
-        } finally {
-          current = null;
+        const { r, threadId, seed } = await open(cfg, input, workdir);
+        const guard = denyGuard(denyList(cfg.denyPaths, cfg.codexHome));
+        let text = [seed, renderUserMessage(input, false, harnessAnswer(input))].filter(Boolean).join("\n\n");
+        for (let followUps = 0; ; followUps++) {
+          const turn = new Turn(r, input, threadId, workdir, guard);
+          current = turn;
+          let result: RunResult;
+          try {
+            result = await turn.run(text);
+          } finally {
+            current = null;
+          }
+          if (turn.refused === null || result.end.kind !== "silent" || followUps === MAX_FOLLOW_UPS) return result;
+          text = refusalText(turn.refused);
         }
       } catch (err) {
         throw redact(err, cfg.auth.kind === "apiKey" ? cfg.auth.apiKey : undefined);
@@ -127,6 +152,21 @@ export function codexRuntime(cfg: CodexRuntimeConfig): CodexRuntime {
     },
     stop: closeServer,
   };
+}
+
+/** What a request domo refused unasked was, and why; the next turn starts with it. */
+type Refusal = { call: CanonicalCall; why: string };
+
+const OFF_LIMITS = "that path is off limits to you; do not try to reach it another way";
+const NEEDS_PERMISSIONS =
+  "approving it would still run it inside the sandbox, so it was not put to the user. If the task needs more than the sandbox allows, re-request with additional filesystem or network permissions: write access to the specific path, or network access";
+
+function refusalText(r: Refusal): string {
+  return [
+    `<refused tool=${encode(r.call.tool)}>`,
+    `Domo refused your ${encode(r.call.tool)} request with arguments ${encode(r.call.args)} without asking the user: ${r.why}. Nothing ran. Carry on with the task.`,
+    "</refused>",
+  ].join("\n");
 }
 
 /** `p`, or the signal's reason as soon as it fires. */
@@ -273,6 +313,8 @@ function commandResult(item: { status: string; exitCode: number | null; aggregat
 
 /** One turn of a thread: serves codex's requests, relays its activity, and ends the run the way the turn ended. */
 class Turn {
+  /** The request domo refused unasked, which ended this turn; the run follows up on it. */
+  refused: Refusal | null = null;
   private turnId: string | null = null;
   private deferred: CallId | null = null;
   private failure: { error: unknown } | null = null;
@@ -320,7 +362,7 @@ class Turn {
   }
 
   private get stopping(): boolean {
-    return this.deferred !== null || this.failure !== null || this.input.signal.aborted;
+    return this.deferred !== null || this.failure !== null || this.refused !== null || this.input.signal.aborted;
   }
 
   private begin(turnId: string): void {
@@ -417,8 +459,11 @@ class Turn {
         return this.userInput(params);
       case "item/commandExecution/requestApproval": {
         if (typeof params.command !== "string") return answerFor(method, params, "deny");
+        const call = commandCall(params, wd);
         const touches = this.touches(params.cwd ?? wd, params.command, params.additionalPermissions);
-        return this.approve(method, params, params.approvalId ?? params.itemId, commandCall(params, wd), params.reason, touches);
+        // Approved, a command asked for without extra permissions would run in the same sandbox and fail the same way.
+        if (!touches && call.args.permissions === undefined) return this.refuse(method, params, call, NEEDS_PERMISSIONS);
+        return this.approve(method, params, params.approvalId ?? params.itemId, call, params.reason, touches);
       }
       case "execCommandApproval": {
         const command = shellJoin(params.command);
@@ -448,8 +493,15 @@ class Turn {
     }
   }
 
+  /** Ends the turn on a request refused without asking the user; the run starts another that says why. */
+  private refuse(method: string, params: unknown, call: CanonicalCall, why: string): unknown {
+    this.refused ??= { call, why };
+    this.interrupt();
+    return answerFor(method, params, "stop");
+  }
+
   private async approve(method: string, params: unknown, callId: CallId, call: CanonicalCall, reason: unknown, touches: boolean): Promise<unknown> {
-    if (touches) return answerFor(method, params, "deny");
+    if (touches) return this.refuse(method, params, call, OFF_LIMITS);
     let verdict: "allow" | "defer";
     try {
       verdict = await this.input.ask({ callId, tool: call.tool, args: call.args, ...(typeof reason === "string" && reason ? { reason } : {}) });

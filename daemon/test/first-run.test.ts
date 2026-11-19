@@ -31,7 +31,7 @@ async function start(home: string) {
 
 for (const [name, config] of [
   ["no config.json", null],
-  ["a config.json whose models are not all set", { models: { domo: { provider: "deepseek", modelId: "deepseek-flash" } } }],
+  ["a config.json whose models are not all set", { models: { domo: { provider: "deepseek", modelId: "deepseek-flash" } }, codex: { bin: "/nope/codex" } }],
 ] as const) {
   test(`with ${name}, domod still serves what the app needs to reach Settings, and stops on SIGTERM`, async () => {
     const root = mkdtempSync(join(tmpdir(), "domo-first-"));
@@ -55,6 +55,8 @@ for (const [name, config] of [
       const settings = await call("/settings");
       expect(settings.status).toBe(200);
       expect(((await settings.json()) as SettingsView).providers.length).toBeGreaterThan(0);
+
+      if (config) expect(await (await call("/codex")).json()).toMatchObject({ status: "not_found", detail: expect.stringContaining("/nope/codex") });
 
       const send = await call("/send", { method: "POST", body: JSON.stringify({ text: "hi" }), headers: { "content-type": "application/json" } });
       expect(send.status).toBe(409);
@@ -103,6 +105,11 @@ test("once Settings saves the models, the restarted domod comes up whole", async
     expect(await put("/settings", { repos, coders: 1, models: { domo: model, coder: model, verifier: model } })).toBe(false);
     expect(await put("/settings", { repos, coders: 1, models: { domo: model, coder: flash, verifier: model } })).toBe(false);
     expect(await put("/settings/keys", { name: "DEEPSEEK_API_KEY", value: "sk-1" })).toBe(false);
+    // Codex settings apply at once, and the status follows them.
+    const codex = { bin: "/nope/codex", auth: "apiKey", apiKeyEnv: "CODEX_KEY" };
+    expect(await put("/settings", { repos, coders: 1, models: { domo: model, coder: flash, verifier: model }, coderRuntime: "codex", codex })).toBe(false);
+    expect(await (await second.call("/codex")).json()).toEqual({ status: "not_found", detail: expect.stringContaining("/nope/codex"), models: [], defaultModel: null });
+    expect(await put("/settings/keys", { name: "CODEX_KEY", value: "sk-2" })).toBe(false);
     expect(await put("/settings", { repos, coders: 2, models: { domo: model, coder: flash, verifier: model } })).toBe(true);
   } finally {
     second.p.kill("SIGTERM");

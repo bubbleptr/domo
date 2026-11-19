@@ -28,6 +28,9 @@ export function canonical(value: unknown): unknown {
   return out;
 }
 
+/** Nothing left once null fields are dropped: an object of empty objects, or no value at all. */
+const empty = (v: unknown): boolean => v == null || (typeof v === "object" && !Array.isArray(v) && Object.values(v).every(empty));
+
 const same = (a: string, b: string) => resolve(a) === resolve(b);
 
 /** POSIX shell words of `text`, or null when it holds anything but plain words, quotes and escapes. */
@@ -80,7 +83,7 @@ export function unwrapShell(command: string): string {
 
 /** A shell command codex wants to run outside the sandbox. */
 export function commandCall(p: { command: string; cwd?: string | null; additionalPermissions?: unknown }, workdir: string): CanonicalCall {
-  const permissions = p.additionalPermissions == null ? null : canonical(p.additionalPermissions);
+  const permissions = empty(canonical(p.additionalPermissions)) ? null : canonical(p.additionalPermissions);
   return {
     tool: "bash",
     args: {

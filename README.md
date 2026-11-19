@@ -25,7 +25,7 @@ scripts/launchd.sh status
 
 `restart`、`uninstall` 同理。`install --dry-run` 只打印并校验 plist。
 
-配置在 `~/.domo/config.json`（`DOMO_HOME` 可改目录），Settings 页编辑的就是它（`rollover`、`debounceMs`、`telegram` 只能手改）：
+配置在 `~/.domo/config.json`（`DOMO_HOME` 可改目录），Settings 页编辑的就是它（`rollover`、`debounceMs`、`telegram` 只能手改）。下例省略了 `coderRuntime` 和 `codex`，见下面的说明：
 
 ```json
 {
@@ -49,6 +49,8 @@ scripts/launchd.sh status
 - `checks` 是 verifier 在候选提交上跑的命令；只有全部通过且 `git merge-tree` 能无冲突合入 `base`，回执才能是 `verified`。不配 `checks` 的仓库，verifier 得先用 `check_command` 自己记一条检查（比如跑测试或构建）才能签 `verified`。
 - 密钥从 `apiKeyEnv` 指的环境变量读出后即从环境里删掉，后厨的子进程拿不到。
 - `telegram` 可选：只听 `chatId` 这个会话，消息按用户本人处理；审批和回执卡片变成按钮。
+- `coderRuntime`（默认 `"pi"`）选新任务的 coder：`"pi"` 是 `models.coder` 加 domo 的编码工具，`"codex"` 是本机的 `codex app-server`。在 Agents 页切换立即生效，已开的任务留在原来的 coder 上跑完。
+- `codex` 是 Codex coder 的设置：`model`（不设用 Codex 自己的默认）、`auth`（`"chatgpt"` 借用本机 `codex login` 的登录，默认；`"apiKey"` 用 `apiKeyEnv` 指的 key，默认 `OPENAI_API_KEY`）、`bin`（codex 的绝对路径，不设就在 domod 的 PATH 上找）。
 
 ## 测试
 
@@ -66,7 +68,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 
 ## 和规范不同的地方
 
-- 后厨是一组 `coder-1..N`（`coders`，默认 2），每个一个 inbox：SDK 的一个 inbox 同一时间只跑一个 run，要并行就得多个 agent。任务记着自己在哪个 coder 上。
+- 后厨是两组 coder，各 `coders` 个（默认 2）：pi 的 `coder-1..N` 和 Codex 的 `codex-1..N`，每个一个 inbox：SDK 的一个 inbox 同一时间只跑一个 run，要并行就得多个 agent；一个 inbox 也只能是一种 runtime，所以 pi 和 Codex 各一组。新任务只派给 `coderRuntime` 那一组里任务最少的，任务记着自己在哪个 coder 上。切换 runtime 后旧组的任务照样跑完，那段时间最多有 2N 个 run 同时跑。
 - verifier 不能自己宣布通过：`issue_receipt` 只有在 `run_checks`（配置的命令 + 合并预检）和 `check_command` 记下的检查全部通过时才接受 `verified`。
 - 换代时的交接摘要由 domod 直接把这个 epoch 的对话写进 `memory/notes/canvas-<k>.md`，不另起一次模型运行；新 epoch 的第一个事件带上最近 `rollover.carry` 条对话。
 - 前厅没有 `ask_user`：它会让画布 session 停下等答复，单流就卡住了。前厅用普通消息问。
@@ -74,11 +76,23 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - 丢弃（Tasks 页的 Stop、回执卡片的 Discard、`finish_task`）会先中断任务在途的 coder / verifier run，不等它跑完。SDK 中断后会把事件放回 inbox 重跑，没有丢弃事件的接口，所以后厨的 runtime 包了一层：任务已结束时这次 run 直接空跑结束，由同步循环关掉 session、删 worktree。
 - 后厨的 `bash` 是中风险：不配 `models.classifier` 时每条 shell 命令（包括 `bun test`）都会变成审批卡片。配上它由 `piClassifier` 先判一遍。coder 自测用 `run_repo_checks`：低风险、不弹卡片，在它的 worktree 里跑仓库配置的 `checks`，跑完删掉检查新生成的未跟踪文件；检查改动的已跟踪文件（格式化、快照）不回滚，只列给 coder。结果不进回执。
 - 附件：模型的输入只有文本，图片要等 domo 调 `read_attachment` 才以图片块交给它（缩到 1568 像素以内；模型不收图片时 pi-ai 换成一行占位）。转给 coder 的附件在每次 run 前复制进 worktree 的 `.domo-attachments/`（里面的 `.gitignore` 是 `*`，不会被提交）：后厨碰不到 `~/.domo` 的任何路径，也碰不到前厅的 `<workspacesDir>/domo`，worktree 外的路径要审批。
-- `protectHome` 按参数里的路径字符串拦截，不是沙箱；`run_checks` 和 `run_repo_checks` 会以低风险执行 coder 写的代码（测试本来就是这样跑的）。
+- `protectHome` 关住 `~/.domo`、`<workspacesDir>/domo` 和 `<workspacesDir>/.codex-home`，按参数里的路径字符串拦截，不是沙箱；`run_checks` 和 `run_repo_checks` 会以低风险执行 coder 写的代码（测试本来就是这样跑的）。
+
+## Codex coder
+
+`coderRuntime: "codex"` 时 coder 是本机的 `codex app-server`（需要 codex-cli 0.154 或更新）。每个 `codex-i` 在 domod 整个生命周期里有一个 runtime，第一次派到任务时才起 app-server。
+
+- 沙箱：codex 自己执行命令和改文件，跑在 domod 钉死的 `domo` 权限配置里：全盘只读、worktree 和临时目录可写、没有网络；`~/.domo`、前厅的 `<workspacesDir>/domo`、Codex 自己的 home 连读都不行。这些都用 `-c` 参数钉住，任何配置文件放松不了。
+- 登录：worker 用 `<workspacesDir>/.codex-home`（`0700`，空的，不读你的 `~/.codex/config.toml` 和全局 `AGENTS.md`）。ChatGPT 登录时，domod 另起一个 app-server 跑在你自己的 `~/.codex` 上当 token broker，worker 只拿到 access token，刷新也走它，refresh token 只有一份。API key 登录时 key 从 Settings → Vault 或启动时的环境读，不留在 domod 的环境里；codex 会把它写进 `.codex-home/auth.json`（`0600`）。Codex 的沙箱读不到这个目录，pi 的 coder 和 verifier 被 `protectHome` 挡在外面。
+- 工具：codex 只拿到 domo 的 `commit`、`run_repo_checks`、`submit_for_review`、`ask_user`。`.git` 在沙箱外，codex 自己 `git commit` 会失败，所以提交只能走 `commit`。仓库的 `AGENTS.md` codex 自己读，domod 只在第一次 run 前补上 `CLAUDE.md`。没有 MCP、web search、ChatGPT apps 和 plugins。
+- 审批：codex 要出沙箱时带上追加权限（写某个路径、联网）发请求，变成一张审批卡片，批准只放行那一次。没带追加权限的升级请求（批了也还是在沙箱里跑）和碰到禁区路径的请求不问用户，直接拒掉，再开一轮告诉 codex 为什么；一个 run 最多这样追两轮。classifier 不判 Codex 的请求。
+- 找不到 codex：app 启动 domod 时 PATH 是 `<bun 目录>:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`。bun 或 npm 装的 `codex` 是 `#!/usr/bin/env node` 脚本，node 也得在这个 PATH 上，不然在 Settings 里把 `codex.bin` 指到别的 codex。`GET /codex` 会说是哪种情况；这时派给 Codex 的任务 run 失败，带同样的原因。
+- 已知限制：沙箱里依赖 macOS 系统信任库的 `curl` 即使批了联网也会证书校验失败；`git`、`bun`、`npm` 用自己的 CA 包，不受影响。
+- session 的第一个 run 就被中断（追加指令时打断、停止）时，codex 的 thread 还没记到 session 上（SDK 只在 run 正常结束时记），下一次 run 会开新 thread；事件和 worktree 都还在，丢的只是被打断那一轮 codex 自己的上下文。已经有 thread 的 session 照常续上。
 
 ## 还没做
 
 - IM 输入用单独的防抖（规范给 800–1200ms）：前厅只有一个 inbox，现在桌面和 IM 共用 `debounceMs.domo`。
-- coder 用第二档 harness（Codex / Claude Code）：现在只接了 pi + 编码工具。
+- coder 用 Claude Code / dsh 这类 harness：现在接了 pi 和 Codex。
 - Settings 页编辑 Telegram。
 - `~/.domo/uploads/` 不会自动清理；Telegram 发来的图片和文件还不收。

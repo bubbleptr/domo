@@ -60,3 +60,9 @@ test("the user's own codex home is denied too when CODEX_HOME moves it", () => {
     else process.env.CODEX_HOME = saved;
   }
 });
+
+test("an unset model pins none, leaving codex's own default", () => {
+  const { model: _, ...unset } = config([]);
+  expect(Object.keys(overrides(appServerArgv(unset)))).not.toContain("model");
+  expect(overrides(appServerArgv(config([]))).model).toBe("gpt-5.6-luna");
+});

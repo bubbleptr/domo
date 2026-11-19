@@ -1,7 +1,8 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 
-export type AppServerArgs = { codexBin: string; codexHome: string; model: string; denyPaths: string[] };
+/** `model` unset leaves codex's own default: the worker's home is empty, so no config file can pick another. */
+export type AppServerArgs = { codexBin: string; codexHome: string; model?: string; denyPaths: string[] };
 
 /** A TOML basic string: JSON's escapes are all valid TOML escapes. */
 const toml = (s: string) => JSON.stringify(s);
@@ -35,7 +36,7 @@ export function appServerArgv(a: AppServerArgs): string[] {
     ...c(`default_permissions="domo"`),
     ...c(`permissions.domo.filesystem={${filesystem}}`),
     ...c(`approval_policy="on-request"`),
-    ...c(`model=${toml(a.model)}`),
+    ...(a.model === undefined ? [] : c(`model=${toml(a.model)}`)),
     ...c("mcp_servers={}"),
     ...c(`web_search="disabled"`),
     "--disable",

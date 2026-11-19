@@ -22,6 +22,19 @@ export type RepoConfig = {
 
 export type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string };
 
+/** Which runtime new tasks' coders run on: pi with domo's coding tools, or a local `codex app-server`. */
+export type CoderRuntime = "pi" | "codex";
+
+export type CodexConfig = {
+  /** Unset: Codex's own default (the one `model/list` marks). */
+  model?: string;
+  /** The user's ChatGPT login (lent by `codex login`), or an API key from `apiKeyEnv`. */
+  auth: "chatgpt" | "apiKey";
+  apiKeyEnv: string;
+  /** Absolute path of the `codex` binary; unset, found on domod's PATH. */
+  bin?: string;
+};
+
 export type DomoConfig = {
   /** Data directory: database, memory, socket, keys. Nothing in the kitchen may touch it. */
   home: string;
@@ -48,10 +61,14 @@ export type DomoConfig = {
    */
   models: { domo: ModelConfig; coder: ModelConfig; verifier: ModelConfig; classifier?: ModelConfig };
   telegram?: { tokenEnv: string; chatId: string };
+  coderRuntime: CoderRuntime;
+  codex: CodexConfig;
 };
 
 export const DEFAULTS = {
   coders: 2,
+  coderRuntime: "pi",
+  codex: { auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY" },
   debounceMs: { domo: 200, coder: 800, verifier: 500 },
   rollover: { maxMessages: 400, idleMs: 12 * 3_600_000, carry: 10 },
   checkTimeoutMs: 5 * 60_000,
@@ -62,6 +79,9 @@ export const defaultHome = () => process.env.DOMO_HOME ?? join(homedir(), ".domo
 /** `workspacesDir` as config.json gives it (absolute, or `~/…`), resolved; `<home>-workspaces` when unset. */
 export const workspacesDirOf = (home: string, raw: string | undefined) =>
   raw ? resolve(raw.replace(/^~(?=\/|$)/, homedir())) : `${resolve(home)}-workspaces`;
+
+/** The Codex workers' own CODEX_HOME, which holds an API-key login's key. */
+export const codexHomeOf = (workspacesDir: string) => join(resolve(workspacesDir), ".codex-home");
 
 /** `p` is `dir` or inside it, compared by path segment. */
 export const within = (dir: string, p: string) => {
@@ -108,6 +128,8 @@ export function loadConfig(home = defaultHome()): DomoConfig {
     rollover: { ...DEFAULTS.rollover, ...raw.rollover },
     models: raw.models,
     ...(raw.telegram ? { telegram: raw.telegram } : {}),
+    coderRuntime: raw.coderRuntime ?? DEFAULTS.coderRuntime,
+    codex: { ...DEFAULTS.codex, ...raw.codex },
   };
 }
 

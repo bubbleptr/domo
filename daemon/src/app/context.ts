@@ -1,6 +1,6 @@
 import type { Agent, Clock, Event, Host, Memory, PolicyConfig } from "@aoa-dev/sdk";
 import type { SqliteStore } from "@aoa-dev/sdk";
-import type { DomoConfig } from "../config.ts";
+import type { CoderRuntime, DomoConfig } from "../config.ts";
 import type { Origin, TaskRecord } from "../domain/task.ts";
 import type { Feed } from "../infra/feed.ts";
 import type { Uploads } from "../infra/uploads.ts";
@@ -22,6 +22,7 @@ export type Ctx = {
   log: (line: string) => void;
   classify?: PolicyConfig["classify"];
   domo: Agent;
+  /** Both coder pools: `coder-1..N` (pi), then `codex-1..N`. */
   coders: Agent[];
   verifier: Agent;
 };
@@ -29,6 +30,10 @@ export type Ctx = {
 export const DOMO_INBOX = "domo";
 export const VERIFIER_INBOX = "verifier";
 export const coderInbox = (i: number) => `coder-${i}`;
+export const codexInbox = (i: number) => `codex-${i}`;
+
+/** The pool a coder belongs to, by its name. */
+export const poolOf = (worker: string): CoderRuntime => (worker.startsWith("codex-") ? "codex" : "pi");
 export const verifyThread = (taskId: string) => `verify:${taskId}`;
 export const candidateKey = (taskId: string) => `candidate:${taskId}`;
 export const mergeKey = (taskId: string, commit: string) => `clean_merge:${taskId}:${commit}`;

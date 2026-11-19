@@ -8,7 +8,8 @@ import { codexRuntime } from "../src/codex/runtime.ts";
 
 // A real `codex app-server` on the machine's ChatGPT login. Run with DOMO_CODEX_LIVE=1.
 const live = process.env.DOMO_CODEX_LIVE === "1";
-const MODEL = process.env.DOMO_CODEX_MODEL ?? "gpt-5.6-luna";
+// DOMO_CODEX_MODEL= (empty) pins no model, leaving codex's own default.
+const MODEL = process.env.DOMO_CODEX_MODEL === "" ? undefined : (process.env.DOMO_CODEX_MODEL ?? "gpt-5.6-luna");
 // Not under the temp dir: the domo profile makes :tmpdir writable, which would hide what the workspace rules do.
 const ROOT = join(homedir(), `.domo-codex-live-${process.pid}`);
 
@@ -51,7 +52,7 @@ test.skipIf(!live)(
     const broker = chatgptTokenBroker();
     const rt = codexRuntime({
       codexHome,
-      model: MODEL,
+      ...(MODEL ? { model: MODEL } : {}),
       denyPaths: [domoHome],
       auth: { kind: "chatgpt", broker },
       developerInstructions: "You are a test agent. Follow the user's instructions exactly and briefly.",

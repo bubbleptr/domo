@@ -172,3 +172,17 @@ test("the workspaces directory moves only with no open task, and only on a resta
   expect(w.d.settings.save(moved)).toEqual({ errors: [], restartRequired: true });
   expect(w.d.ctx.config.workspacesDir).toBe(w.config.workspacesDir);
 });
+
+test("the coder runtime and Codex settings apply at once; a save that leaves them out keeps them", async () => {
+  const w = await world({ config: { models: { ...models, verifier: { provider: "deepseek", modelId: "deepseek-flash" } } } });
+  const c = { ...editable(w.config), coderRuntime: "codex" as const, codex: { model: "gpt-5.6-luna", auth: "apiKey" as const, apiKeyEnv: "CODEX_KEY" } };
+  expect(w.d.settings.save(c)).toEqual({ errors: [], restartRequired: false });
+  expect(w.d.ctx.config.coderRuntime).toBe("codex");
+  expect(w.d.ctx.config.codex).toEqual({ model: "gpt-5.6-luna", auth: "apiKey", apiKeyEnv: "CODEX_KEY" });
+
+  expect(w.d.settings.save(editable(w.config))).toEqual({ errors: [], restartRequired: false });
+  expect(w.d.ctx.config.coderRuntime).toBe("codex");
+
+  // The Codex key is read at its next app-server start, so it needs no restart, even beside a role naming no key.
+  expect(w.d.settings.setKey("CODEX_KEY", "sk-1")).toEqual({ restartRequired: false });
+});

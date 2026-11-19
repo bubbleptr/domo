@@ -15,7 +15,26 @@ function cardBody(p: PendingCall, title: string | null): string {
   if (p.kind === "question") return `${where}${String(args.question ?? args.text ?? JSON.stringify(args))}`;
   if (p.kind === "admit") return `${where}let the coder read input from outside?`;
   const detail = typeof args.command === "string" ? args.command : JSON.stringify(args);
-  return `${where}${p.tool} ${detail.length > 300 ? `${detail.slice(0, 297)}...` : detail}`;
+  const extra = grants(args.permissions);
+  return `${where}${p.tool} ${detail.length > 300 ? `${detail.slice(0, 297)}...` : detail}${extra.length ? ` (${extra.join(", ")})` : ""}`;
+}
+
+type Permissions = {
+  network?: { enabled?: boolean | null } | null;
+  fileSystem?: { read?: string[] | null; write?: string[] | null; entries?: { access?: string; path?: { type?: string; path?: string } }[] } | null;
+};
+
+/** What a Codex command asks beyond its sandbox, shortly: `+ network`, `+ write /path`. */
+function grants(permissions: unknown): string[] {
+  if (typeof permissions !== "object" || permissions === null) return [];
+  const p = permissions as Permissions;
+  const fs = p.fileSystem ?? {};
+  const paths = [
+    ...(fs.write ?? []).map((path) => `+ write ${path}`),
+    ...(fs.read ?? []).map((path) => `+ read ${path}`),
+    ...(fs.entries ?? []).flatMap((e) => (e.path?.type === "path" && e.access && e.access !== "deny" ? [`+ ${e.access} ${e.path.path}`] : [])),
+  ];
+  return [...(p.network?.enabled ? ["+ network"] : []), ...new Set(paths)];
 }
 
 /**
