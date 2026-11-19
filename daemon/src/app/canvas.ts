@@ -1,11 +1,12 @@
-import type { NewEvent } from "@aoa-dev/sdk";
-import type { Origin } from "../domain/task.ts";
+import type { Memory, NewEvent } from "@aoa-dev/sdk";
+import type { Origin, TaskRecord } from "../domain/task.ts";
 import type { Attachment, FeedItem } from "../protocol.ts";
 import { LAST_ORIGIN } from "../channels/router.ts";
 import type { Ctx } from "./context.ts";
 
 const CURRENT = "current_canvas_thread";
 const EPOCH_START = "canvas_epoch_start_seq";
+const EPOCH_START_AT = "canvas_epoch_start_at";
 const CARRY = "canvas_carry_pending";
 const LAST_ACTIVITY = "canvas_last_activity";
 
@@ -14,13 +15,143 @@ const filesOf = (i: Pick<FeedItem, "attachments">) => (i.attachments?.length ? {
 
 const epochOf = (thread: string) => Number(thread.slice("canvas:".length));
 
+export const HANDOFF_USER_CHARS = 600;
+export const HANDOFF_DOMO_CHARS = 240;
+export const INDEX_EPOCHS = 5;
+
+const notePath = (epoch: number) => `notes/canvas-${epoch}.md`;
+const singleLine = (text: string) => text.replace(/[\r\n\u2028\u2029]+/gu, " ").trim();
+
+function excerpt(text: string, limit: number): string {
+  const line = singleLine(text);
+  if (line.length <= limit) return line;
+  const chars = Array.from(line);
+  return chars.length <= limit ? line : chars.slice(0, limit - 1).join("") + "…";
+}
+
+/** The feed supplies the epoch's nonempty conversation in sequence order. */
+export function handoffNote(epoch: number, talk: FeedItem[], tasks: TaskRecord[], startAt: number, now: number): string {
+  const first = talk[0]!.at;
+  const conclusions = talk.filter((i) => i.kind === "domo" && i.body.trim()).slice(-8).map((i) => {
+    const firstLine = i.body.trim().split(/[\r\n\u2028\u2029]/u, 1)[0]!;
+    return `- ${new Date(i.at).toISOString().slice(11, 16)} · ${excerpt(firstLine, HANDOFF_DOMO_CHARS)}`;
+  });
+  const touched = tasks.filter((t) => startAt <= t.updatedAt && t.updatedAt <= now)
+    .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 20)
+    .map((t) => singleLine(`- ${t.id} · ${t.repo} · ${t.title} — ${t.status} · ${t.branch}`));
+  const conversation = talk.map((i) => {
+    const body = excerpt(i.body, i.kind === "user" ? HANDOFF_USER_CHARS : HANDOFF_DOMO_CHARS);
+    const files = (i.attachments ?? []).map((a) => ` [${singleLine(a.name)}, attachment ${a.id}]`).join("");
+    return `- **${i.kind}** (${new Date(i.at).toISOString()}): ${body}${files}`;
+  });
+  return [
+    `# Canvas epoch ${epoch} handoff`,
+    `${new Date(first).toISOString()} to ${new Date(now).toISOString()} · ${talk.length} messages`,
+    ...(epoch > 1 ? [`Previous: ${notePath(epoch - 1)}`] : []),
+    "", "## Conclusions", ...conclusions,
+    "", "## Tasks", ...touched,
+    "", "## Conversation", ...conversation, "",
+  ].join("\n");
+}
+
+/** Collect legacy and managed pointers, keeping the surrounding Markdown byte for byte. */
+export function parseEpochIndex(index: string, epoch: number, date: string) {
+  const entries = new Map<number, string>();
+  const heading = "## canvas epochs";
+  const newline = index.match(/\r?\n/)?.[0] ?? "\n";
+  const lines: string[] = [];
+  let insertAt = -1;
+  let inEpochs = false;
+  let earlier: number | null = null;
+  let fence = "";
+  for (const raw of index.split(/(?<=\n)/)) {
+    const line = raw.trimEnd();
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence || marker) {
+      if (!fence) fence = marker!;
+      else if (marker?.startsWith(fence) && line.trim() === marker) fence = "";
+      lines.push(raw);
+      continue;
+    }
+    if (/^#{1,2}(?:\s|$)/.test(line)) inEpochs = line === heading;
+    if (line === heading) insertAt = lines.length + 1;
+    const fallback = inEpochs && /^- earlier: notes\/canvas-(\d+)\.md$/.exec(line);
+    if (fallback) {
+      earlier = Number(fallback[1]);
+      continue;
+    }
+    const entry = /^- notes\/canvas-(\d+)\.md(?::|$)/.exec(line);
+    if (entry && (inEpochs || /^- notes\/canvas-\d+\.md: handoff from canvas epoch \d+, \d{4}-\d{2}-\d{2}$/.test(line))) {
+      entries.set(Number(entry[1]), line);
+    } else {
+      lines.push(raw);
+    }
+  }
+
+  entries.set(epoch, `- ${notePath(epoch)}: handoff from canvas epoch ${epoch}, ${date}`);
+  const sorted = [...entries].sort(([a], [b]) => b - a);
+  if (insertAt < 0) {
+    const tail = lines.at(-1);
+    if (tail && !tail.endsWith("\n")) lines.push(newline);
+    lines.push(heading + newline);
+    insertAt = lines.length;
+  }
+  if (!lines[insertAt - 1]!.endsWith("\n")) lines[insertAt - 1] += newline;
+  return { sorted, earlier, newline, before: lines.slice(0, insertAt).join(""), after: lines.slice(insertAt).join("") };
+}
+
+export function mergeIndex(index: ReturnType<typeof parseEpochIndex>, earlier = index.earlier): string {
+  const pointers = index.sorted.slice(0, INDEX_EPOCHS).map(([, line]) => line);
+  if (earlier !== null) pointers.push(`- earlier: ${notePath(earlier)}`);
+  return index.before + pointers.join(index.newline) + index.newline + index.after;
+}
+
+/** Both legacy and current handoffs put the summary on the first nonblank line after the title. */
+function addPrevious(note: string, epoch: number): string {
+  const lines = note.split(/(?<=\n)/);
+  const summary = lines.findIndex((line, i) => i > 0 && line.trim() !== "");
+  const at = Math.max(summary, 0);
+  const newline = note.match(/\r?\n/)?.[0] ?? "\n";
+  if (!lines[at]!.endsWith("\n")) lines[at] += newline;
+  lines.splice(at + 1, 0, `Previous: ${notePath(epoch - 1)}${newline}`);
+  return lines.join("");
+}
+
+async function linkBeforePruning(memory: Memory, index: ReturnType<typeof parseEpochIndex>): Promise<number | null> {
+  if (index.sorted.length <= INDEX_EPOCHS) return index.earlier;
+  let missing = false;
+  for (const [position, [epoch]] of index.sorted.entries()) {
+    const path = notePath(epoch);
+    if (!(await memory.exists(path))) {
+      if (position >= INDEX_EPOCHS) missing = true;
+      continue;
+    }
+    if (epoch === 1) continue;
+    const note = await memory.read(path);
+    if (!/^previous:/im.test(note) && await memory.exists(notePath(epoch - 1))) {
+      await memory.write(path, addPrevious(note, epoch));
+    }
+  }
+  if (!missing && (index.earlier === null || await memory.exists(notePath(index.earlier)))) return index.earlier;
+  let oldest: number | null = null;
+  for (const path of await memory.list("notes")) {
+    const match = /^notes\/canvas-(\d+)\.md$/.exec(path);
+    if (match) oldest = Math.min(oldest ?? Infinity, Number(match[1]));
+  }
+  return oldest;
+}
+
 /**
  * The endless single stream over rolling sessions (spec §3.1): everything for domo goes to `canvas:k`; when an epoch
  * grows too long or goes quiet, its context is written to memory, its session closed, and `canvas:(k+1)` begins with
  * the last few messages carried over.
  */
 export class Canvas {
-  constructor(private readonly ctx: Ctx) {}
+  constructor(private readonly ctx: Ctx) {
+    if (ctx.kv.get(CURRENT) === null && ctx.kv.get(EPOCH_START_AT) === null && ctx.feed.lastSeq() === 0) {
+      ctx.kv.set(EPOCH_START_AT, ctx.clock.now());
+    }
+  }
 
   current(): string {
     return this.ctx.kv.get<string>(CURRENT) ?? "canvas:1";
@@ -68,19 +199,24 @@ export class Canvas {
 
     // Information is conserved before the session closes (I-CTX-2): the epoch's conversation goes to memory.
     const k = epochOf(thread);
-    const note = `notes/canvas-${k}.md`;
-    const lines = talk.slice(-60).map((i) => {
-      const files = (i.attachments ?? []).map((a) => ` [${a.name}, attachment ${a.id}]`).join("");
-      return `- **${i.kind === "user" ? "user" : "domo"}** (${new Date(i.at).toISOString()}): ${i.body.replace(/\n+/g, " ")}${files}`;
-    });
-    await ctx.memory.write(note, `# Canvas epoch ${k} handoff\n\nThe last ${lines.length} messages of epoch ${k}.\n\n${lines.join("\n")}\n`);
-    const index = (await ctx.memory.exists("index.md")) ? await ctx.memory.read("index.md") : "# Memory\n";
-    await ctx.memory.write("index.md", `${index.trimEnd()}\n- ${note}: handoff from canvas epoch ${k}, ${new Date(clock.now()).toISOString().slice(0, 10)}\n`);
+    const now = clock.now();
+    const startAt = kv.get<number>(EPOCH_START_AT) ?? talk[0]!.at;
+    await ctx.memory.write(notePath(k), handoffNote(k, talk, ctx.ledger.list({ includeClosed: true }), startAt, now));
+    const contents = (await ctx.memory.exists("index.md")) ? await ctx.memory.read("index.md") : "# Memory\n";
+    const index = parseEpochIndex(contents, k, new Date(now).toISOString().slice(0, 10));
+    const earlier = await linkBeforePruning(ctx.memory, index);
+    await ctx.memory.write("index.md", mergeIndex(index, earlier));
 
+    // A message received during the memory writes still belongs to this epoch.
+    const end = talk.at(-1)!.seq;
+    if (feed.conversationSince(end).length > 0) return false;
     if ((await domo.closeSession(sessionId)) === "busy") return false;
-    kv.set(CURRENT, `canvas:${k + 1}`);
-    kv.set(EPOCH_START, feed.lastSeq());
-    kv.set(CARRY, true);
+    ctx.store.db.transaction(() => {
+      kv.set(CURRENT, `canvas:${k + 1}`);
+      kv.set(EPOCH_START, end);
+      kv.set(EPOCH_START_AT, now);
+      kv.set(CARRY, true);
+    })();
     ctx.log(`canvas rolled over to canvas:${k + 1}`);
     return true;
   }

@@ -126,7 +126,7 @@ TaskRecord ≜ {
 1. `domod` 在库中维护指针 `current_canvas_thread`（初始为 `"canvas:1"`）。所有用户发给 `domo` 的消息均写入该 `thread`，自然恢复同一个底层 `Session`。（注：不复用固定常量 `"main"`，是因为内核 `threads` 表对 `thread_key → session_id` 只增不改；换用递增的 `"canvas:k"` 无需破开内核即可干净切换到新 `Session`。）
 2. **触发条件**：当当前 `Session` 累计字符/轮数超过阈值 `ROLLOVER_THRESHOLD`，或距离上一轮交互静默超过 `IDLE_ROLLOVER_MS`（如 12 小时）且无未决追问时。
 3. **原子交接顺序（满足 `I-CTX-2` 信息守恒）**：
-   - 在旧 Epoch 的最后一次收尾中，将近期关键上下文、用户偏好变更写入 `domo` 的 `memory/notes/` 与 `memory/index.md`；活跃中的编码任务本来就在持久化 `TaskLedger` 中，不依赖聊天记忆。
+   - 在旧 Epoch 的最后一次收尾中，将近期关键上下文、用户偏好变更写入 `domo` 的 `memory/notes/` 与 `memory/index.md`；活跃中的编码任务本来就在持久化 `TaskLedger` 中，不依赖聊天记忆。交接文件记录结论、本 Epoch 动过的任务和逐条精简的对话，索引只列最近 5 代，更早的文件可沿 `Previous:` 指针回查。
    - 调用 `domo.closeSession(oldSessionId)`，将 `current_canvas_thread` 推进为 `"canvas:(k+1)"`。
    - 新 Epoch 首次运行时，除加载常驻 `memory` 外，额外注入最近 `K` 条（如 10 条）人机对话原文作为「滚动衔接窗口」，消除刚换代瞬间的断片感。
 
