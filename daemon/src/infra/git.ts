@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, rmSync, statSync, utimesSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DiffFile, DiffStat } from "../domain/task.ts";
 
@@ -49,7 +49,6 @@ export async function removeWorktree(repo: string, dir: string): Promise<void> {
 
 export const head = (cwd: string) => git(["rev-parse", "HEAD"], cwd);
 export const isClean = async (cwd: string) => (await git(["status", "--porcelain"], cwd)) === "";
-export const currentBranch = (cwd: string) => git(["rev-parse", "--abbrev-ref", "HEAD"], cwd);
 export const checkout = (cwd: string, rev: string) => git(["checkout", "--quiet", "--detach", rev], cwd);
 export const revParse = (cwd: string, rev: string) => git(["rev-parse", rev], cwd);
 
@@ -119,7 +118,64 @@ export async function mergesCleanly(repo: string, base: string, rev: string): Pr
   return r.code === 0;
 }
 
-export async function mergeInto(repo: string, rev: string, message: string): Promise<string> {
-  await git(["merge", "--no-ff", "--quiet", "-m", message, rev], repo);
-  return head(repo);
+/** `rev` does not merge into the base, at commit `base`, without conflicts. Nothing was changed. */
+export class MergeConflict extends Error {
+  constructor(
+    message: string,
+    readonly base: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * The worktree that holds `ref`, as a real path: checked out there, or being rebased there (HEAD is detached while a
+ * rebase is paused, and the rebase updates the ref when it finishes). Null when no worktree holds it.
+ */
+async function heldAt(repo: string, ref: string): Promise<{ at: string; rebasing: boolean } | null> {
+  const fields = await gitPaths(["worktree", "list", "--porcelain", "-z"], repo);
+  const trees: string[] = [];
+  for (const f of fields) {
+    if (f.startsWith("worktree ")) trees.push(f.slice("worktree ".length));
+    else if (f === `branch ${ref}`) return { at: realpathSync(trees.at(-1)!), rebasing: false };
+  }
+  for (const at of trees) {
+    for (const state of ["rebase-merge", "rebase-apply"]) {
+      const r = await sh(["git", "rev-parse", "--path-format=absolute", "--git-path", `${state}/head-name`], at);
+      const file = r.out.trim();
+      if (r.code === 0 && existsSync(file) && readFileSync(file, "utf8").trim() === ref) return { at: realpathSync(at), rebasing: true };
+    }
+  }
+  return null;
+}
+
+/**
+ * Lands `rev` on `base` as a merge commit, as `merge --no-ff` would, without merging in anyone's checkout: the merge
+ * is built from objects (`merge-tree`, `commit-tree`). Where `base` is checked out in `repo`, that checkout is then
+ * fast-forwarded, never autostashed: git refuses, changing nothing, when local changes touch a file the merge brings
+ * in. Where nothing has it checked out, only the ref moves, and only if it still points where the merge was built from.
+ */
+export async function landMerge(repo: string, base: string, rev: string, message: string): Promise<string> {
+  const ref = `refs/heads/${base}`;
+  const from = await git(["rev-parse", "--verify", `${ref}^{commit}`], repo);
+  const m = await sh(["git", "merge-tree", "--write-tree", from, rev], repo);
+  if (m.code === 1) throw new MergeConflict(`${rev.slice(0, 8)} does not merge cleanly into ${base} as it is now.`, from);
+  if (m.code !== 0) throw new Error(`git merge-tree failed: ${m.err.trim()}`);
+  const tree = m.out.split("\n")[0]!.trim();
+  // commit-tree ignores commit.gpgSign, which merge --no-ff honoured.
+  const sign = (await sh(["git", "config", "--type=bool", "--get", "commit.gpgSign"], repo)).out.trim() === "true";
+  const merged = await git(["commit-tree", ...(sign ? ["-S"] : []), tree, "-p", from, "-p", rev, "-m", message], repo);
+  const held = await heldAt(repo, ref);
+  if (held?.rebasing) throw new Error(`${base} is being rebased in ${held.at}; not merging until that rebase is done.`);
+  const at = held?.at ?? null;
+  if (at === null) {
+    await git(["update-ref", "-m", message, ref, merged, from], repo);
+    return merged;
+  }
+  if (at !== realpathSync(await git(["rev-parse", "--show-toplevel"], repo))) {
+    throw new Error(`${base} is checked out in ${at}; not merging into another checkout.`);
+  }
+  const ff = await sh(["git", "merge", "--ff-only", "--no-autostash", "--quiet", merged], at);
+  if (ff.code !== 0) throw new Error(`Not merging into ${base}: ${(ff.err.trim() || ff.out.trim()).replace(/\n\s*/g, " ")}`);
+  return merged;
 }
