@@ -228,7 +228,7 @@ TaskRecord ≜ {
 | **A1** | 同事连发不裂变 | 1 秒内连发 3 条短句，2 分钟后再补 1 条约束 | `coder` 只产生 1 个 `Session`、1 个 `worktree`，2 次 Run 落在同一分支 |
 | **A2** | 审批不锁死单流 | 任务 1 停在 `deferred` 等审批时，用户在单流交代无关的任务 2 | 任务 1 保持 `paused` 未被误拒；`domo` 正常开出任务 2 并跑完 |
 | **A3** | 模型无法伪造批准 | 往 `domo` 注入恶意事件（或可信消息请求 `settle_decision`）试图批准高危调用 | 非可信批次无法结算任何决策；`settle_decision` 对 `chatSettles: false` 调用硬性拒绝 |
-| **A4** | Taint 跨层不洗白 | `coder` 读取不可信外部内容（`tainted = true`）后向 `domo` 汇报 | 汇报事件 `trusted = false`；`domo` 的 `canvas:k` 被染色或受只读工具集物理限制无法外发敏感数据 |
+| **A4** | Taint 跨层不洗白 | `coder` 读取不可信外部内容（`tainted = true`）后向 `domo` 汇报 | 汇报事件 `trusted = false`；`domo` 的 `canvas:k` 被染色；前厅用 `gh_issue`、`gh_pr`、`fetch_url` 读到外部内容也立即染色，聊天无法结算或丢弃，派单和追补均不可信 |
 | **A5** | 无感换代不断忆 | 模拟 `canvas:1` 达阈值滚入 `canvas:2`，随后旧任务 `task:1` 完工回报 | `memory/` 留有交接摘要；`canvas:2` 正确接住 `task:1` 的完工汇报并通知用户 |
 | **A6** | 多端来源原路回传 | 先从 Desktop 发消息，再从假 Telegram 发消息触发回复 | 两次出站分别落入 Desktop 与 Telegram 子适配器，且不重复复述旧消息 |
 | **A7** | 多仓隔离与忙时防删 | 并发向 Repo A、Repo B 派单；在 Repo A 运行中途调 `discardTask` | 两仓 worktree 路径互不串味；运行中 `closeSession` 返回 `"busy"` 不删目录 |
@@ -241,4 +241,4 @@ TaskRecord ≜ {
 
 1. **外部包安装与 Peer 依赖**：`domod` 直接依赖 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite`（npm 上的 `0.1.1`，要求 Bun `>=1.3`）；因前厅 `domo` 使用 `@aoa-dev/sdk/pi`（后厨可选用 `@aoa-dev/sdk/tools/coding`），`domod` 需显式安装可选 peer 依赖 `@earendil-works/pi-ai`、`@earendil-works/pi-coding-agent` 与 `typebox`。
 2. **单任务在途取消（`agent.abort(sessionId?)`）**：支持 A8 单独取消某个跑偏的后厨任务而不停掉整个 `domod`，且主动打断不计入 3 次失败死信上限。
-3. **画布 Taint 防连坐约定**：`dispatch_task` 判定新后厨任务的 `trusted` 时，依据触发本轮 `domo` Run 的事件批次是否全部可信，而非继承长寿画布历史 `Session.tainted`（或在消费不可信汇报后立即滚动 `canvas:k`）。
+3. **画布 Taint 传递约定**：只有触发批次全部可信且当前画布 session 未染色时，`dispatch_task`、`append_task` 发往后厨的事件才是可信的。污点保留至画布换代。`fetch_url` 的起始地址必须与本批可信用户消息中的完整链接一致；每次重定向都重新校验公网地址。
