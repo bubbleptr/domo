@@ -41,9 +41,10 @@ test("requested permissions are compared regardless of key or path order and of 
 });
 
 test("a patch is the same call only with the same files and the same content", () => {
-  const one = patchCall([{ path: "b.ts", diff: "+1" }, { path: `${WT}/a.ts`, diff: "+2" }], WT);
-  const same = patchCall([{ path: "a.ts", diff: "+2" }, { path: "b.ts", diff: "+1" }], WT);
-  const edited = patchCall([{ path: "a.ts", diff: "+2" }, { path: "b.ts", diff: "+999" }], WT);
+  const add = { type: "add" };
+  const one = patchCall([{ path: "b.ts", kind: add, diff: "+1" }, { path: `${WT}/a.ts`, kind: add, diff: "+2" }], WT);
+  const same = patchCall([{ path: "a.ts", kind: add, diff: "+2" }, { path: "b.ts", kind: add, diff: "+1" }], WT);
+  const edited = patchCall([{ path: "a.ts", kind: add, diff: "+2" }, { path: "b.ts", kind: add, diff: "+999" }], WT);
   expect(one).toEqual(same);
   expect(one.args.paths).toEqual([`${WT}/a.ts`, `${WT}/b.ts`]);
   expect(edited).not.toEqual(one);
@@ -58,4 +59,23 @@ test("anything naming a denied path, however spelled, is caught; other paths are
   expect(touches("/w/.codex-home", "ls")).toBe(true);
   expect(touches(WT, "cat ~/.domo-workspaces/x /w/.codex-homework")).toBe(false);
   expect(touches(WT, "echo hi > /tmp/domo-spike/outside.txt")).toBe(false);
+});
+
+test("a moved file's destination and every change's kind are part of the patch it approves", () => {
+  const move = (to: string) => patchCall([{ path: "a.ts", kind: { type: "update", move_path: to }, diff: "" }], WT);
+  expect(move("A.ts")).not.toEqual(move("B.ts"));
+  expect(move("A.ts").args).toMatchObject({ paths: [`${WT}/a.ts`], moves: [{ from: `${WT}/a.ts`, to: `${WT}/A.ts` }] });
+  const add = patchCall([{ path: "a.ts", kind: { type: "add" }, diff: "" }], WT);
+  const del = patchCall([{ path: "a.ts", kind: { type: "delete" }, diff: "" }], WT);
+  expect(add).not.toEqual(del);
+  expect(add.args).not.toHaveProperty("moves");
+});
+
+test("relative paths are resolved against the cwd before the check", () => {
+  const touches = denyGuard(["/home/u/.domo"]);
+  expect(touches("/home/u/work", "/bin/sh -lc 'cat ../.domo/env'")).toBe(true);
+  expect(touches("/home/u", "/bin/sh -lc 'cat .domo/env'")).toBe(true);
+  expect(touches("/home/u", "ls .domo")).toBe(true);
+  expect(touches("/home/u/work", "cat --file=../.domo/env")).toBe(true);
+  expect(touches("/home/u/work", "/bin/sh -lc 'cat ../notes/env ./src/a.ts'")).toBe(false);
 });

@@ -6,9 +6,14 @@ export type AppServerArgs = { codexBin: string; codexHome: string; model: string
 /** A TOML basic string: JSON's escapes are all valid TOML escapes. */
 const toml = (s: string) => JSON.stringify(s);
 
-/** What the sandbox denies outright, reads included: the caller's paths, codex's own homes. */
+/** Where the user's own codex keeps its login: what the token broker runs on. */
+export function userCodexHome(): string {
+  return process.env.CODEX_HOME || `${homedir()}/.codex`;
+}
+
+/** What the sandbox denies outright, reads included: the caller's paths, the worker's home, the user's codex home. */
 export function denyList(denyPaths: string[], codexHome: string): string[] {
-  return [...new Set([...denyPaths, codexHome, `${homedir()}/.codex`].map((p) => resolve(p)))];
+  return [...new Set([...denyPaths, codexHome, `${homedir()}/.codex`, userCodexHome()].map((p) => resolve(p)))];
 }
 
 /**

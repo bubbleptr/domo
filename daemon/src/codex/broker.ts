@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { userCodexHome } from "./args.ts";
 import { connect, RpcError, spawnTransport, type Rpc, type Spawn } from "./rpc.ts";
 
 export type ChatgptTokens = { accessToken: string; chatgptAccountId: string; chatgptPlanType: string | null };
@@ -21,9 +22,8 @@ function claims(jwt: string): AuthClaims {
  */
 export function chatgptTokenBroker(o: { codexBin?: string; spawn?: Spawn } = {}): TokenSource & { stop(): Promise<void> } {
   const spawn = o.spawn ?? spawnTransport;
-  const env: Record<string, string> = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: homedir(), LANG: process.env.LANG ?? "en_US.UTF-8" };
-  // The user's own login lives wherever their codex keeps it.
-  if (process.env.CODEX_HOME) env.CODEX_HOME = process.env.CODEX_HOME;
+  // The user's own login, wherever their codex keeps it; denyList denies the same home to every worker.
+  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: homedir(), LANG: process.env.LANG ?? "en_US.UTF-8", CODEX_HOME: userCodexHome() };
   let server: Promise<Rpc> | null = null;
 
   const rpc = () => {

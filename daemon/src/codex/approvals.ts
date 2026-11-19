@@ -91,11 +91,20 @@ export function commandCall(p: { command: string; cwd?: string | null; additiona
   };
 }
 
-/** A patch codex wants to apply: its files, and a hash of what it writes to them. */
-export function patchCall(changes: { path: string; diff: string }[], workdir: string): CanonicalCall {
-  const files = changes.map((c) => ({ path: resolve(workdir, c.path), diff: c.diff })).sort((a, b) => (a.path < b.path ? -1 : 1));
-  const sha256 = createHash("sha256").update(JSON.stringify(files.map((f) => [f.path, f.diff]))).digest("hex");
-  return { tool: "patch", args: { paths: files.map((f) => f.path), sha256 } };
+/** One file of a patch: `kind` is codex's change kind (`add`, `delete`, `update`), with `move_path` for a move. */
+export type PatchChange = { path: string; kind: { type: string; move_path?: string | null }; diff: string };
+
+/**
+ * A patch codex wants to apply: its files, where any of them move to, and a hash of each change's kind, destination
+ * and content, so approving one patch never lets a different one through.
+ */
+export function patchCall(changes: PatchChange[], workdir: string): CanonicalCall {
+  const files = changes
+    .map((c) => ({ path: resolve(workdir, c.path), kind: c.kind.type, to: c.kind.move_path ? resolve(workdir, c.kind.move_path) : null, diff: c.diff }))
+    .sort((a, b) => (a.path < b.path ? -1 : 1));
+  const sha256 = createHash("sha256").update(JSON.stringify(files.map((f) => [f.path, f.kind, f.to, f.diff]))).digest("hex");
+  const moves = files.flatMap((f) => (f.to === null ? [] : [{ from: f.path, to: f.to }]));
+  return { tool: "patch", args: { paths: files.map((f) => f.path), ...(moves.length > 0 ? { moves } : {}), sha256 } };
 }
 
 /** Extra permissions codex wants for the rest of the turn. */
@@ -103,10 +112,16 @@ export function permissionsCall(permissions: unknown): CanonicalCall {
   return { tool: "permissions", args: { permissions: canonical(permissions) } };
 }
 
-/** Every absolute, `~` or `$HOME` path named in free text, such as a shell command. */
+/**
+ * Every word of free text (a shell command) that could name a path, with `~` and `$HOME` expanded. Relative words are
+ * resolved against the cwd by the caller; words that are not paths resolve to harmless names.
+ */
 function namedPaths(text: string): string[] {
   const home = homedir();
-  return [...text.matchAll(/(?:~|\$HOME|\$\{HOME\})?\/[^\s'"`;|&<>(){}]*/g)].map((m) => m[0].replace(/^(~|\$HOME|\$\{HOME\})/, home));
+  return text
+    .split(/[\s'"`;|&<>(){}=:,]+/)
+    .filter(Boolean)
+    .map((w) => w.replace(/^(~|\$HOME|\$\{HOME\})(?=\/|$)/, home));
 }
 
 function strings(value: unknown, out: string[] = []): string[] {
@@ -126,7 +141,7 @@ function realOrSelf(p: string): string {
 
 /**
  * Whether a request touches a denied path: its cwd, or any path named anywhere in `values` (command text, requested
- * permissions, file paths, which must already be absolute). Such a request is refused without asking the user.
+ * permissions, file paths), relative ones resolved against the cwd. Such a request is refused without asking the user.
  * The sandbox's deny entries are the real boundary; this keeps an escalation from ever lifting them.
  */
 export function denyGuard(denyPaths: string[]): (cwd: string, ...values: unknown[]) => boolean {

@@ -2,9 +2,9 @@ import type { CallId, HarnessRunInput, HarnessRuntime, RunActivity, RunResult, T
 import { encode, renderAnswer, renderUserMessage, resultText, type Answer } from "@aoa-dev/sdk/prompt";
 import { homedir } from "node:os";
 import { appServerArgv, denyList } from "./args.ts";
-import { commandCall, denyGuard, patchCall, permissionsCall, unwrapShell, type CanonicalCall } from "./approvals.ts";
+import { commandCall, denyGuard, patchCall, permissionsCall, unwrapShell, type CanonicalCall, type PatchChange } from "./approvals.ts";
 import type { TokenSource } from "./broker.ts";
-import { connect, RpcError, spawnTransport, type Notification, type Rpc, type Spawn } from "./rpc.ts";
+import { connect, RpcError, spawnTransport, type Notification, type Rpc, type Spawn, type Transport } from "./rpc.ts";
 
 export type CodexAuth = { kind: "apiKey"; apiKey: string } | { kind: "chatgpt"; broker: TokenSource };
 
@@ -39,7 +39,16 @@ export function codexRuntime(cfg: CodexRuntimeConfig): CodexRuntime {
   const guard = denyGuard(denyList(cfg.denyPaths, cfg.codexHome));
   const spawn = cfg.spawn ?? spawnTransport;
   let server: Promise<Rpc> | null = null;
+  // The process behind `server`, reachable while it is still starting, so stop() can end a startup that hangs.
+  let transport: Transport | null = null;
   let current: Turn | null = null;
+
+  const closeServer = async () => {
+    const t = transport;
+    server = null;
+    transport = null;
+    await t?.close();
+  };
 
   const handle = async (method: string, params: any): Promise<unknown> => {
     if (method === "account/chatgptAuthTokens/refresh") {
@@ -51,20 +60,22 @@ export function codexRuntime(cfg: CodexRuntimeConfig): CodexRuntime {
 
   const rpc = () => {
     const started = (server ??= (async () => {
-      const transport = spawn(argv, env);
-      void transport.exited.then(() => {
+      const t = spawn(argv, env);
+      transport = t;
+      void t.exited.then(() => {
         if (server === started) server = null;
+        if (transport === t) transport = null;
       });
       try {
-        const r = await connect(transport, handle);
+        const r = await connect(t, handle);
         const login =
           cfg.auth.kind === "apiKey"
             ? { type: "apiKey", apiKey: cfg.auth.apiKey }
-            : { type: "chatgptAuthTokens", ...(await cfg.auth.broker.tokens({ refresh: false })) };
+            : { type: "chatgptAuthTokens", ...(await Promise.race([cfg.auth.broker.tokens({ refresh: false }), r.closed])) };
         await r.request("account/login/start", login);
         return r;
       } catch (err) {
-        void transport.close();
+        void t.close();
         throw err;
       }
     })());
@@ -77,10 +88,16 @@ export function codexRuntime(cfg: CodexRuntimeConfig): CodexRuntime {
   /** The run's thread on a live app-server. One found dead on first use (it died between runs) is replaced once. */
   const open = async (input: HarnessRunInput, workdir: string) => {
     for (let attempt = 0; ; attempt++) {
-      const r = await rpc();
-      input.signal.throwIfAborted();
+      let r: Rpc;
       try {
-        return { r, ...(await openThread(r, cfg, input, workdir)) };
+        r = await abortable(rpc(), input.signal);
+      } catch (err) {
+        // A startup cut short by a stop is not finished later: the next run starts a fresh app-server.
+        if (input.signal.aborted) void closeServer();
+        throw err;
+      }
+      try {
+        return { r, ...(await abortable(openThread(r, cfg, input, workdir), input.signal)) };
       } catch (err) {
         if (attempt > 0 || !r.isDead) throw err;
         server = null;
@@ -108,15 +125,18 @@ export function codexRuntime(cfg: CodexRuntimeConfig): CodexRuntime {
         throw redact(err, cfg.auth.kind === "apiKey" ? cfg.auth.apiKey : undefined);
       }
     },
-    async stop() {
-      const s = server;
-      server = null;
-      await s?.then(
-        (r) => r.close(),
-        () => {},
-      );
-    },
+    stop: closeServer,
   };
+}
+
+/** `p`, or the signal's reason as soon as it fires. */
+function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
 }
 
 function redact(err: unknown, secret: string | undefined): unknown {
@@ -242,7 +262,6 @@ function shellJoin(argv: string[]): string {
   return argv.map((a) => (/^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`)).join(" ");
 }
 
-type Change = { path: string; diff: string };
 type TurnEnd = { status: string; error: { message: string } | null };
 
 function commandResult(item: { status: string; exitCode: number | null; aggregatedOutput: string | null }): ToolResult {
@@ -259,7 +278,7 @@ class Turn {
   private failure: { error: unknown } | null = null;
   private reply: string | undefined;
   private interrupting = false;
-  private readonly changes = new Map<string, Change[]>();
+  private readonly changes = new Map<string, PatchChange[]>();
   private readonly shown = new Set<string>();
   private readonly completed: Promise<TurnEnd>;
   private complete!: (t: TurnEnd) => void;
@@ -364,7 +383,7 @@ class Turn {
       this.shown.add(item.id);
       this.emit({ kind: "tool_start", callId: item.id, tool: "bash", args: { command: unwrapShell(String(item.command ?? "")) } });
     } else if (item.type === "fileChange") {
-      const changes: Change[] = (item.changes ?? []).map((c: Change) => ({ path: c.path, diff: c.diff }));
+      const changes: PatchChange[] = (item.changes ?? []).map((c: PatchChange) => ({ path: c.path, kind: c.kind ?? { type: "update" }, diff: c.diff ?? "" }));
       this.changes.set(item.id, changes);
       this.shown.add(item.id);
       this.emit({ kind: "tool_start", callId: item.id, tool: "patch", args: { paths: changes.map((c) => c.path) } });
@@ -410,16 +429,15 @@ class Turn {
         const changes = this.changes.get(params.itemId);
         if (!changes || changes.length === 0) return answerFor(method, params, "deny");
         const call = patchCall(changes, wd);
-        return this.approve(method, params, params.itemId, call, params.reason, this.touches(wd, call.args.paths, params.grantRoot));
+        return this.approve(method, params, params.itemId, call, params.reason, this.touches(wd, call.args.paths, call.args.moves, params.grantRoot));
       }
       case "applyPatchApproval": {
         const files = Object.entries(params.fileChanges ?? {}) as [string, any][];
         const call = patchCall(
-          files.map(([path, c]) => ({ path, diff: c.unified_diff ?? c.content ?? "" })),
+          files.map(([path, c]) => ({ path, kind: { type: c.type, move_path: c.move_path ?? null }, diff: c.unified_diff ?? c.content ?? "" })),
           wd,
         );
-        const moves = files.map(([, c]) => c.move_path).filter(Boolean);
-        return this.approve(method, params, params.callId, call, params.reason, this.touches(wd, call.args.paths, moves, params.grantRoot));
+        return this.approve(method, params, params.callId, call, params.reason, this.touches(wd, call.args.paths, call.args.moves, params.grantRoot));
       }
       case "item/permissions/requestApproval": {
         const touches = this.touches(params.cwd ?? wd, params.permissions);

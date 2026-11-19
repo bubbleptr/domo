@@ -6,6 +6,8 @@ type Handler = (params: any) => unknown;
 /** Plays one turn after `turn/start` answered; it may push notifications and make requests of the client. */
 export type TurnScript = (fake: FakeCodex) => Promise<void>;
 
+/** Returned by a handler: the request is never answered, as by an app-server that hangs. */
+export const NEVER = Symbol("never");
 export const THREAD = "01a1f018-849b-7513-960d-1f208d453cfd";
 const DOMO_PROFILE = { id: "domo", extends: null };
 
@@ -60,7 +62,8 @@ export class FakeCodex implements Transport {
     queueMicrotask(() => {
       try {
         if (!handler) throw { code: -32601, message: `unknown method ${m.method}` };
-        this.push({ id: m.id, result: handler(m.params) });
+        const result = handler(m.params);
+        if (result !== NEVER) this.push({ id: m.id, result });
       } catch (e) {
         this.push({ id: m.id, error: e as { code: number; message: string } });
       }

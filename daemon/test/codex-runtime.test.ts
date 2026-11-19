@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { codexRuntime, type CodexRuntimeConfig } from "../src/codex/runtime.ts";
-import { FakeCodex, replay, THREAD, turn } from "./codex-fake.ts";
+import { FakeCodex, NEVER, replay, THREAD, turn } from "./codex-fake.ts";
 
 const WT = "/tmp/domo-spike/ws/tasks/t1";
 const DOMO_HOME = `${homedir()}/.domo`;
@@ -339,4 +339,55 @@ test("an approved harness call is re-issued, not taken as done; a kernel tool's 
   const askUser = tool("ask_user");
   await rt.run(input({ ref: THREAD, tools: [askUser], answer: { callId: "q1", tool: "ask_user", args: {}, verdict: "approve", result: { status: "ok", output: "main" } } }));
   expect(turnText(fake)).toMatch(/already been executed/);
+});
+
+test("an escalation into the user's own codex home, wherever CODEX_HOME puts it, is refused without asking", async () => {
+  const saved = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = "/Users/me/elsewhere/codex";
+  try {
+    const { rt, fake, input, asks } = setup();
+    const toHome = (m: any) =>
+      m.method === "item/commandExecution/requestApproval" ? { ...m, params: { ...m.params, command: "/bin/zsh -lc 'cat /Users/me/elsewhere/codex/auth.json'" } } : m;
+    fake.turns.push(replay("1-escalate-cancel.jsonl", { edit: toHome }));
+    await rt.run(input());
+    expect(asks).toEqual([]);
+  } finally {
+    if (saved === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = saved;
+  }
+});
+
+test("a move is asked about with its destination; a move into a denied path is declined unasked", async () => {
+  const { rt, fake, input, asks } = setup();
+  const move = (id: string, to: string) =>
+    turn(id, async (f) => {
+      const item = { type: "fileChange", id: `fc-${id}`, changes: [{ path: `${WT}/a.ts`, kind: { type: "update", move_path: to }, diff: "" }], status: "inProgress" };
+      f.notify("item/started", { threadId: THREAD, turnId: id, item });
+      await f.request("item/fileChange/requestApproval", { threadId: THREAD, turnId: id, itemId: `fc-${id}`, startedAtMs: 0, reason: null });
+    });
+  fake.turns.push(move("t1", `${WT}/b.ts`), move("t2", `${DOMO_HOME}/a.ts`));
+  await rt.run(input());
+  expect(asks[0]!.args).toMatchObject({ moves: [{ from: `${WT}/a.ts`, to: `${WT}/b.ts` }] });
+  await rt.run(input({ ref: THREAD }));
+  expect(asks).toHaveLength(1);
+  expect(fake.replies[1]!.result).toEqual({ decision: "decline" });
+});
+
+test("a run aborted while the app-server is still starting rejects at once with the stop's reason", async () => {
+  const { rt, fake, input } = setup();
+  fake.handlers["account/login/start"] = () => NEVER;
+  const ctl = new AbortController();
+  void fake.waitSent("account/login/start").then(() => ctl.abort(new Error("host stopping")));
+  await expect(rt.run(input({ signal: ctl.signal }))).rejects.toThrow("host stopping");
+  expect(fake.closed).toBe(true);
+});
+
+test("stop closes an app-server that never finished starting, and the run waiting on it fails", async () => {
+  const { rt, fake, input } = setup();
+  fake.handlers["account/login/start"] = () => NEVER;
+  const run = rt.run(input());
+  await fake.waitSent("account/login/start");
+  await rt.stop();
+  expect(fake.closed).toBe(true);
+  await expect(run).rejects.toThrow(/exited/);
 });

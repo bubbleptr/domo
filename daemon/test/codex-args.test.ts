@@ -48,3 +48,15 @@ test("the profile, approval policy, model and isolation flags are pinned", () =>
   const flags = argv.flatMap((a, i) => (a.startsWith("--") ? [`${a} ${argv[i + 1]}`] : []));
   expect(flags).toEqual(expect.arrayContaining(["--disable apps", "--disable plugins", "--enable exec_permission_approvals"]));
 });
+
+test("the user's own codex home is denied too when CODEX_HOME moves it", () => {
+  const saved = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = "/Users/me/elsewhere/codex";
+  try {
+    const fs = overrides(appServerArgv(config([])))["permissions.domo.filesystem"] as Record<string, string>;
+    expect(fs["/Users/me/elsewhere/codex"]).toBe("deny");
+  } finally {
+    if (saved === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = saved;
+  }
+});
