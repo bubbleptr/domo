@@ -658,13 +658,21 @@ fn permission_lines(permissions: &Value) -> Vec<String> {
 }
 
 pub(crate) fn duration(ms: f64) -> String {
-    if ms < 1000.0 { format!("{} ms", ms.round()) } else { format!("{:.1} s", ms / 1000.0) }
+    match ms {
+        ms if ms < 1000.0 => format!("{} ms", ms.round()),
+        ms if ms < 60_000.0 => format!("{:.1} s", ms / 1000.0),
+        ms => format!("{:.1} min", ms / 60_000.0),
+    }
 }
 
 /// One line of a receipt: a pass or fail mark, a label and an optional monospace detail on the right.
 pub(crate) fn check_row(passed: bool, label: String, detail: String, t: &Theme) -> El {
+    mark_row(passed, if passed { Tone::Pass } else { Tone::Danger }, label, detail, t)
+}
+
+fn mark_row(passed: bool, tone: Tone, label: String, detail: String, t: &Theme) -> El {
     let k = &t.kit;
-    let sc = t.tone(if passed { Tone::Pass } else { Tone::Danger });
+    let sc = t.tone(tone);
     let glyph = if passed { &icons::CHECK } else { &icons::CROSS };
     let mut r = row().w_full().gap(space::SM).center_y()
         .child(el().w(14.0).center().child(icon(glyph, 13.0).color(sc.icon)).a11y_hidden())
@@ -694,9 +702,10 @@ fn line_counts(added: Option<u64>, removed: Option<u64>) -> String {
     }
 }
 
-/// A receipt's evidence, on its card and on the Tasks page: what the commit touched (files folded), each check with
-/// its output folded, and the merge preflight.
-pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, t: &Theme) -> El {
+/// A receipt's evidence, on its card and on the Tasks page: what the commit touched (files folded), then one line for
+/// its checks and the merge preflight that unfolds to each check (its output folded again). A failed check stays in
+/// sight while the rest fold. `stale` marks a receipt kept from before the task went back for rework.
+pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, stale: bool, t: &Theme) -> El {
     let k = &t.kit;
     let c = &k.c;
     let mut body = col().w_full().gap(space::XS);
@@ -726,24 +735,8 @@ pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, t: &T
             body = body.child(list);
         }
     }
-    for (i, check) in r.checks.iter().enumerate() {
-        let line = check_row(check.passed, check.name.clone(), duration(check.duration_ms), t);
-        // A command that passed and printed nothing has nothing to unfold.
-        if check.summary.is_empty() || check.summary == "exit 0" {
-            body = body.child(line);
-            continue;
-        }
-        let key = format!("log:{task_id}:{i}");
-        body = body.child(folding(s, line, key.clone(), format!("{} output", check.name), t));
-        if s.unfolded.contains(&key) {
-            // Plain monospace: a test runner's output, not Markdown.
-            let output = design::code_well(t)
-                .child(text(check.summary.clone()).font(t.mono_small()).color(c.text_muted).wrap().wrap_anywhere());
-            body = body.child(col().w_full().pl(14.0 + space::SM).child(output));
-        }
-    }
+
     let target = r.base.as_deref().unwrap_or("main");
-    let merge_label = if r.clean_merge { format!("Clean merge into {target}") } else { format!("Conflicts with {target}") };
     let ahead = s
         .model
         .tasks
@@ -751,12 +744,57 @@ pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, t: &T
         .find(|t| t.id == task_id && t.status == TaskStatus::ReadyToMerge && t.receipt().is_some_and(|tr| tr.commit == r.commit))
         .and_then(|t| t.pulse.as_ref()?.base_ahead)
         .filter(|&n| n > 0);
+    let failed = r.checks.iter().filter(|c| !c.passed).count();
+    let total = r.checks.len();
+    let merge = if r.clean_merge { format!("clean merge into {target}") } else { format!("conflicts with {target}") };
+    let mut summary = match (total, failed) {
+        (0, _) => String::new(),
+        (1, 0) => "1 check passed · ".to_owned(),
+        (n, 0) => format!("{n} checks passed · "),
+        (n, f) => format!("{f} of {n} checks failed · "),
+    } + &merge;
+    if stale {
+        summary = format!("Before rework · {summary}");
+    }
     let detail = match ahead {
         Some(1) => "base +1 commit".to_owned(),
         Some(n) => format!("base +{n} commits"),
+        None if total > 0 => duration(r.checks.iter().map(|c| c.duration_ms).sum()),
         None => String::new(),
     };
-    body.child(check_row(r.clean_merge, merge_label, detail, t))
+    let key = format!("checks:{task_id}");
+    let unfolded = s.unfolded.contains(&key);
+    let passed = failed == 0 && r.clean_merge;
+    let tone = if stale { Tone::Muted } else if passed { Tone::Pass } else { Tone::Danger };
+    let line = mark_row(passed, tone, summary, detail, t);
+    body = body.child(folding(s, line, key, "Checks".into(), t));
+
+    let mut rows = col().w_full().gap(space::XS).pl(14.0 + space::SM);
+    // Folded, only the failures stay; each keeps its index so its output key is the same either way.
+    for (i, check) in r.checks.iter().enumerate().filter(|(_, c)| unfolded || !c.passed) {
+        let line = check_row(check.passed, check.name.clone(), duration(check.duration_ms), t);
+        // A command that passed and printed nothing has nothing to unfold.
+        if check.summary.is_empty() || check.summary == "exit 0" {
+            rows = rows.child(line);
+            continue;
+        }
+        let key = format!("log:{task_id}:{i}");
+        rows = rows.child(folding(s, line, key.clone(), format!("{} output", check.name), t));
+        if s.unfolded.contains(&key) {
+            // Plain monospace: a test runner's output, not Markdown.
+            let output = design::code_well(t)
+                .child(text(check.summary.clone()).font(t.mono_small()).color(c.text_muted).wrap().wrap_anywhere());
+            rows = rows.child(col().w_full().pl(14.0 + space::SM).child(output));
+        }
+    }
+    if unfolded {
+        let label = if r.clean_merge { format!("Clean merge into {target}") } else { format!("Conflicts with {target}") };
+        rows = rows.child(check_row(r.clean_merge, label, String::new(), t));
+    }
+    if unfolded || failed > 0 {
+        body = body.child(rows);
+    }
+    body
 }
 
 /// Opens the artifact's file when pressed; keyed `artifact:<taskId>:<index>` and labelled with its label.
@@ -851,7 +889,7 @@ fn decision(s: &Ui, item: &FeedItem, d: &DecisionCard, t: &Theme, scale: f32) ->
     let mut children: Vec<El> = match &d.evidence {
         DecisionEvidence::Call { tool, args, .. } => vec![call_evidence(tool, args, t)],
         DecisionEvidence::Receipt { receipt, .. } => {
-            let mut v = vec![receipt_body(s, scope_id, receipt, t)];
+            let mut v = vec![receipt_body(s, scope_id, receipt, false, t)];
             if !receipt.summary.is_empty() {
                 v.push(markdown_text(&receipt.summary, &item.seq.to_string(), k.c.text_muted, t));
             }

@@ -277,6 +277,7 @@ fn receipt_unfolded(s: &mut ui::Ui) {
         .find_map(|d| matches!(d.evidence, protocol::DecisionEvidence::Receipt { .. }).then_some(d.task_id).flatten())
         .expect("the fixture has a receipt");
     s.unfolded.insert(format!("diff:{task}"));
+    s.unfolded.insert(format!("checks:{task}"));
     s.unfolded.insert(format!("log:{task}:0"));
 }
 
