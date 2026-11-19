@@ -5,7 +5,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{click, press, render, runtime_with, settle, texts};
+use common::{SCALE, click, press, render, runtime_themed, runtime_with, settle, texts};
 use domo::protocol::Request;
 use domo::ui::Ui;
 use rune::render::write_png;
@@ -99,6 +99,24 @@ fn the_composer_grows_with_its_lines_then_scrolls() {
     let many = height(&rt);
     assert!(many < domo::SIZE.1 / 3.0, "twenty lines stop growing well short of the window: {many}");
     snap(&mut rt, "chat-composer-tall.png");
+}
+
+/// The caret was white whatever the theme, so on the light composer it vanished.
+#[test]
+fn the_composer_caret_shows_on_the_light_theme() {
+    let (mut rt, _) = runtime_themed(Ui::load_fixture, false);
+    click(&mut rt, "composer");
+    rt.frame(0.0);
+    let [x, y, _, h] = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("composer")).and_then(|e| e.caret)
+        .expect("the focused composer reports its caret");
+    let (w, _, px) = render(&mut rt);
+    let (pixels, _) = px.as_chunks::<4>();
+    let at = |x: f32, y: f32| pixels[(y * SCALE) as usize * w as usize + (x * SCALE) as usize];
+    let bar = at(x + 12.0, y + h / 2.0);
+    let ink = (0..(h * SCALE) as usize).map(|i| at(x, y + i as f32 / SCALE))
+        .map(|p| (0..3).map(|c| p[c].abs_diff(bar[c]) as u32).sum::<u32>()).max().unwrap();
+    snap(&mut rt, "chat-composer-caret-light.png");
+    assert!(ink > 200, "the caret stands out from the bar {bar:?}: {ink}");
 }
 
 fn message(seq: u64) -> serde_json::Value {

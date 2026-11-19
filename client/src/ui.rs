@@ -383,6 +383,7 @@ fn composer(s: &Ui, t: &Theme, scale: f32) -> El {
     let k = &t.kit;
     let c = &k.c;
     let input = text_input(&s.composer, k.ty.body).key("composer").label("Message domo").w_full().color(c.text_base)
+        .caret(c.text_base, k.selection())
         .placeholder("Message domo", c.text_faint)
         .on_edit(|s: &mut Ui| &mut s.composer)
         // ⌘Return sends whichever key is set; plain Return sends or breaks the line as set.
