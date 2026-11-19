@@ -44,11 +44,12 @@ render() {
 PLIST
 }
 
-# The environment variable names config.json points at (apiKeyEnv, tokenEnv).
+# The environment variable names config.json points at (apiKeyEnv, tokenEnv, and Codex's key when it logs in with one).
 key_names() {
   DOMO_HOME="$home" "$bun" -e '
     const c = (await import(process.argv[1])).loadConfig();
-    const names = [...Object.values(c.models).map((m) => m?.apiKeyEnv), c.telegram?.tokenEnv].filter(Boolean);
+    const codex = c.codex.auth === "apiKey" ? c.codex.apiKeyEnv : null;
+    const names = [...Object.values(c.models).map((m) => m?.apiKeyEnv), c.telegram?.tokenEnv, codex].filter(Boolean);
     console.log([...new Set(names)].join("\n"));' "$root/daemon/src/config.ts"
 }
 

@@ -2,6 +2,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { piClassifier, piRuntime } from "@aoa-dev/sdk/pi";
+import { ANTHROPIC_AUTH_TOKEN_ENV, findEnvKeys } from "@earendil-works/pi-ai/compat";
 import { sqliteStore } from "@aoa-dev/sdk";
 import { DEFAULTS, codexHomeOf, defaultHome, loadConfig, loadEnvFile, needsSetup, type CodexConfig, type DomoConfig, type ModelConfig } from "./config.ts";
 import { createDomod, type CodexParts } from "./app/domod.ts";
@@ -60,8 +61,6 @@ export function codexParts(config: DomoConfig, keyNow: (name: string) => string 
     if (c.auth === "apiKey") {
       const apiKey = keyNow(c.apiKeyEnv);
       if (!apiKey) throw new Error(`Codex is set to log in with an API key, but ${c.apiKeyEnv} is not set; add it in Settings.`);
-      // Read from the shell's environment or the env file, never left where the kitchen's commands inherit it.
-      delete process.env[c.apiKeyEnv];
       auth = { kind: "apiKey", apiKey };
     } else {
       auth = { kind: "chatgpt", broker: broker.get(found.bin) };
@@ -79,10 +78,28 @@ export function codexParts(config: DomoConfig, keyNow: (name: string) => string 
   return {
     runtime: (i) => runtimes[i - 1]!,
     status,
+    changed() {
+      status.invalidate();
+      // Read through keyNow from the shell's environment or the env file, never left where the kitchen's commands inherit it.
+      if (config.codex.auth === "apiKey") delete process.env[config.codex.apiKeyEnv];
+    },
     async stop() {
       await Promise.all([...runtimes.map((r) => r.stop()), broker.stop()]);
     },
   };
+}
+
+/**
+ * The key a pi role runs with: its `apiKeyEnv`'s, or for a role naming none, its provider's own variable (pi-ai's
+ * name for it) as `env` gives it. Given explicitly, because domod takes key variables out of its environment, and the
+ * Codex key (OPENAI_API_KEY by default) may be the one an openai role would have read from there.
+ */
+export function roleKey(m: ModelConfig, env: Record<string, string | undefined>): string | undefined {
+  if (m.apiKeyEnv) return env[m.apiKeyEnv];
+  const set = Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined));
+  // As pi-ai's getEnvApiKey picks it: an Anthropic auth token is sent as a bearer header, never as the key.
+  const name = findEnvKeys(m.provider, set)?.find((n) => n !== ANTHROPIC_AUTH_TOKEN_ENV);
+  return name === undefined ? undefined : set[name];
 }
 
 /** The token broker for the current `codex` binary; a different binary replaces it. */
@@ -130,13 +147,13 @@ async function main() {
   const shellEnv = { ...process.env };
   loadEnvFile(join(home, "env"));
   mkdirSync(home, { recursive: true, mode: 0o700 });
-  /** A key as a restart would read it: the shell's first, then the env file's. Never put back into process.env. */
-  const keyNow = (name: string | undefined) => {
-    if (!name) return undefined;
+  /** Keys as a restart would read them: the shell's first, then the env file's. Never put back into process.env. */
+  const envNow = () => {
     const file: Record<string, string | undefined> = {};
     loadEnvFile(join(home, "env"), file);
-    return shellEnv[name] ?? file[name];
+    return { ...file, ...Object.fromEntries(Object.entries(shellEnv).filter(([, v]) => v !== undefined)) };
   };
+  const keyNow = (name: string | undefined) => (name ? envNow()[name] : undefined);
   const setup = needsSetup(home);
   if (setup) {
     console.error(`domod: ${setup}; serving Settings only until it is set up.`);
@@ -173,7 +190,7 @@ async function main() {
       },
     };
   };
-  const keyOf = (m: ModelConfig | undefined) => keyNow(m?.apiKeyEnv);
+  const keyOf = (m: ModelConfig | undefined) => (m ? roleKey(m, envNow()) : undefined);
   ensureWorkspaces(config.workspacesDir);
   const atStart = models(config, keyOf);
   const telegram = config.telegram && keys.telegram ? new TelegramAdapter(keys.telegram, config.telegram.chatId) : null;

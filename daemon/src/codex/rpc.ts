@@ -52,6 +52,16 @@ export const spawnTransport: Spawn = (argv, env) => {
   };
 };
 
+/** `p`, or the signal's reason as soon as it fires. */
+export function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    p.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
 /** An error the app-server answered a request with. */
 export class RpcError extends Error {
   constructor(

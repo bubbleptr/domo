@@ -47,7 +47,7 @@ scripts/launchd.sh status
 - 检查可以声明 `"artifacts": ["shot.png"]`：命令在工作树里留下的文件（截图、报告）会被复制到 `~/.domo/artifacts/` 并挂到回执上；声明了却没生成，这项检查算失败。例如给 Rune 客户端加一项 `{ "name": "ui", "cmd": "cd client && cargo run --release -- --snap shot.png --scene fixture", "artifacts": ["client/shot.png"] }`。
 - 每项检查默认最多跑 5 分钟，超时连同它启动的子进程一起杀掉并判失败；慢的套件给这项设 `"timeoutMs": 900000` 之类（只能手改，Settings 保存时原样保留）。verifier 的 `check_command` 也接受 `timeoutMs`，上限 30 分钟。
 - `checks` 是 verifier 在候选提交上跑的命令；只有全部通过且 `git merge-tree` 能无冲突合入 `base`，回执才能是 `verified`。不配 `checks` 的仓库，verifier 得先用 `check_command` 自己记一条检查（比如跑测试或构建）才能签 `verified`。
-- 密钥从 `apiKeyEnv` 指的环境变量读出后即从环境里删掉，后厨的子进程拿不到。
+- 密钥从 `apiKeyEnv` 指的环境变量读出后即从环境里删掉，后厨的子进程拿不到；`codex.auth` 是 `apiKey` 时 `codex.apiKeyEnv` 也一样，在 Settings 里切过去时立即删。没写 `apiKeyEnv` 的角色由 domod 按 pi-ai 的默认变量名（如 openai 的 `OPENAI_API_KEY`）从 shell 或 `~/.domo/env` 读出 key 显式交给它，所以和 Codex 共用这个变量也不受影响。
 - `telegram` 可选：只听 `chatId` 这个会话，消息按用户本人处理；审批和回执卡片变成按钮。
 - `coderRuntime`（默认 `"pi"`）选新任务的 coder：`"pi"` 是 `models.coder` 加 domo 的编码工具，`"codex"` 是本机的 `codex app-server`。在 Agents 页切换立即生效，已开的任务留在原来的 coder 上跑完。
 - `codex` 是 Codex coder 的设置：`model`（不设用 Codex 自己的默认）、`auth`（`"chatgpt"` 借用本机 `codex login` 的登录，默认；`"apiKey"` 用 `apiKeyEnv` 指的 key，默认 `OPENAI_API_KEY`）、`bin`（codex 的绝对路径，不设就在 domod 的 PATH 上找）。

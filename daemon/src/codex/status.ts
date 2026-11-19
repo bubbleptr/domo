@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { CodexConfig } from "../config.ts";
 import type { Broker } from "./broker.ts";
 import { listModels, type Catalog } from "./models.ts";
-import { connect, RpcError, spawnTransport, type Spawn } from "./rpc.ts";
+import { abortable, connect, RpcError, spawnTransport, type Spawn } from "./rpc.ts";
 
 /** What `GET /codex` answers: whether a Codex coder can run now, and which models it may pick. */
 export type CodexStatus = {
@@ -52,30 +52,30 @@ function firstLine(path: string): string {
   }
 }
 
-/** The models codex offers an API key: `model/list` from a short-lived app-server on an empty home of its own. */
-export async function modelCatalog(o: { codexBin: string; spawn?: Spawn }): Promise<Catalog> {
+/**
+ * The models codex offers an API key: `model/list` from a short-lived app-server on an empty home of its own. Once
+ * `signal` fires it stops waiting; either way the app-server is closed (killed if it will not exit) and its home removed.
+ */
+export async function modelCatalog(o: { codexBin: string; spawn?: Spawn; signal?: AbortSignal }): Promise<Catalog> {
+  const signal = o.signal ?? new AbortController().signal;
   const home = mkdtempSync(join(tmpdir(), "domo-codex-catalog-"));
   try {
     const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: homedir(), LANG: process.env.LANG ?? "en_US.UTF-8", CODEX_HOME: home };
     const t = (o.spawn ?? spawnTransport)([o.codexBin, "app-server", "-c", "mcp_servers={}"], env);
     try {
-      return await listModels(
-        await connect(t, async (method) => {
+      const rpc = await abortable(
+        connect(t, async (method) => {
           throw new RpcError(-32601, `domo serves no ${method} here`);
         }),
+        signal,
       );
+      return await abortable(listModels(rpc), signal);
     } finally {
       await t.close();
     }
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-}
-
-function timeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const expired = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`codex did not answer within ${ms / 1000} s`)), ms)));
-  return Promise.race([p, expired]).finally(() => clearTimeout(timer));
 }
 
 const spawnFailed = (err: unknown) => ["ENOENT", "EACCES", "ENOEXEC"].includes((err as { code?: string } | null)?.code ?? "");
@@ -89,24 +89,30 @@ export function codexStatus(o: {
   settings: () => CodexConfig;
   keySet: (name: string) => boolean;
   broker: (codexBin: string) => Broker;
-  catalog?: (codexBin: string) => Promise<Catalog>;
+  /** The models under an API key; it must give up, and clean up after itself, once `signal` fires. */
+  catalog?: (codexBin: string, signal: AbortSignal) => Promise<Catalog>;
   now?: () => number;
+  /** How long a probe may take before it is an error. */
+  timeoutMs?: number;
 }): { get(): Promise<CodexStatus>; invalidate(): void } {
   const now = o.now ?? Date.now;
-  const catalog = o.catalog ?? ((codexBin: string) => modelCatalog({ codexBin }));
+  const catalog = o.catalog ?? ((codexBin: string, signal: AbortSignal) => modelCatalog({ codexBin, signal }));
+  const timeoutMs = o.timeoutMs ?? PROBE_TIMEOUT_MS;
   let kept: { at: number; status: Promise<CodexStatus> } | null = null;
 
   const probe = async (): Promise<CodexStatus> => {
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(new Error(`codex did not answer within ${timeoutMs / 1000} s`)), timeoutMs);
     try {
       const c = o.settings();
       const found = findCodex(c.bin);
       if ("problem" in found) return { status: "not_found", detail: found.problem, ...NONE };
       if (c.auth === "apiKey") {
-        const models = await timeout(catalog(found.bin), PROBE_TIMEOUT_MS);
+        const models = await catalog(found.bin, deadline.signal);
         return o.keySet(c.apiKeyEnv) ? { status: "ready", ...models } : { status: "not_logged_in", detail: `${c.apiKeyEnv} is not set; add it in Settings`, ...models };
       }
       const broker = o.broker(found.bin);
-      const [account, models] = await timeout(Promise.all([broker.account(), broker.models()]), PROBE_TIMEOUT_MS);
+      const [account, models] = await abortable(Promise.all([broker.account(), broker.models()]), deadline.signal);
       if (account?.type !== "chatgpt") {
         const why = account === null ? "codex is not logged in" : `codex is logged in with ${account.type}, not ChatGPT`;
         return { status: "not_logged_in", detail: `${why}; run \`codex login\``, ...models };
@@ -115,6 +121,8 @@ export function codexStatus(o: {
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       return { status: spawnFailed(err) ? "not_found" : "error", detail, ...NONE };
+    } finally {
+      clearTimeout(timer);
     }
   };
 

@@ -29,8 +29,10 @@ export type { Runtimes };
 export type CodexParts = {
   /** The runtime of `codex-i` for domod's whole life; it reads the current Codex settings at every run. */
   runtime: (i: number) => HarnessRuntime;
-  /** `GET /codex`; invalidated when Settings changes what Codex runs with. */
+  /** `GET /codex`. */
   status: { get(): Promise<CodexStatus>; invalidate(): void };
+  /** Settings changed what Codex runs with (a save, or its key): the status is stale, and a key it now names must leave the environment. */
+  changed(): void;
   /** Ends every app-server: the runtimes' and the token broker's. */
   stop(): Promise<void>;
 };
@@ -44,6 +46,7 @@ const NO_CODEX: CodexParts = {
     },
   }),
   status: { get: async () => CODEX_UNAVAILABLE, invalidate: () => {} },
+  changed: () => {},
   stop: async () => {},
 };
 
@@ -124,7 +127,7 @@ export function createDomod(o: DomodOptions) {
   return {
     ctx,
     host,
-    settings: liveSettings(ctx, settings(o.config.home, o.keysAtStart), models, o.rebuild, codex.status.invalidate),
+    settings: liveSettings(ctx, settings(o.config.home, o.keysAtStart), models, o.rebuild, codex.changed),
 
     /** `GET /codex`. */
     codex: () => codex.status.get(),

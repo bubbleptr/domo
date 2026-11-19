@@ -206,6 +206,7 @@ export async function world(o: {
     codex: o.codexParts?.(config) ?? {
       runtime: (i) => codexRuntimes[i - 1]!,
       status: { get: async () => status, invalidate: () => {} },
+      changed: () => {},
       stop: async () => void (await Promise.all(codexRuntimes.map((r) => r.stop()))),
     },
   });

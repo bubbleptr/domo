@@ -1,12 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { chatgptTokenBroker } from "../src/codex/broker.ts";
 import { codexStatus, findCodex, modelCatalog } from "../src/codex/status.ts";
 import type { CodexConfig } from "../src/config.ts";
 import type { Spawn } from "../src/codex/rpc.ts";
-import { FakeCodex } from "./codex-fake.ts";
+import { FakeCodex, NEVER } from "./codex-fake.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -119,4 +119,28 @@ test("an app-server that answers with an error makes an error status, never a th
   };
   s.invalidate();
   expect(await s.get()).toMatchObject({ status: "error", detail: expect.stringContaining("boom"), models: [], defaultModel: null });
+});
+
+test("a catalog app-server that never answers is closed when the probe times out, and its home removed", async () => {
+  const fake = new FakeCodex();
+  fake.handlers.initialize = () => NEVER;
+  let home = "";
+  const status = codexStatus({
+    settings: () => ({ auth: "apiKey", apiKeyEnv: "CODEX_KEY", bin: executable("#!/bin/sh") }),
+    keySet: () => true,
+    broker: () => {
+      throw new Error("no broker under an API key");
+    },
+    catalog: (codexBin, signal) =>
+      modelCatalog({
+        codexBin,
+        signal,
+        spawn: (_argv, env) => ((home = env.CODEX_HOME!), fake),
+      }),
+    timeoutMs: 50,
+  });
+  expect(await status.get()).toMatchObject({ status: "error", detail: expect.stringContaining("did not answer") });
+  expect(fake.closed).toBe(true);
+  expect(home).not.toBe("");
+  expect(existsSync(home)).toBe(false);
 });

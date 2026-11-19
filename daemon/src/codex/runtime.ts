@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { appServerArgv, denyList } from "./args.ts";
 import { commandCall, denyGuard, patchCall, permissionsCall, unwrapShell, type CanonicalCall, type PatchChange } from "./approvals.ts";
 import type { TokenSource } from "./broker.ts";
-import { connect, RpcError, spawnTransport, type Notification, type Rpc, type Spawn, type Transport } from "./rpc.ts";
+import { abortable, connect, RpcError, spawnTransport, type Notification, type Rpc, type Spawn, type Transport } from "./rpc.ts";
 
 export type CodexAuth = { kind: "apiKey"; apiKey: string } | { kind: "chatgpt"; broker: TokenSource };
 
@@ -169,15 +169,6 @@ function refusalText(r: Refusal): string {
   ].join("\n");
 }
 
-/** `p`, or the signal's reason as soon as it fires. */
-function abortable<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-    p.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
-  });
-}
 
 function redact(err: unknown, secret: string | undefined): unknown {
   const message = err instanceof Error ? err.message : String(err);

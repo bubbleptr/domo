@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { RunInput } from "@aoa-dev/sdk";
 import type { DomoConfig } from "../src/config.ts";
 import type { EditableConfig } from "../src/app/settings.ts";
+import { codexParts } from "../src/main.ts";
 import { Scripted, cleanup, gitRepo, implement, verifyScript, world, type Script } from "./support.ts";
 
 afterEach(cleanup);
@@ -185,4 +186,28 @@ test("the coder runtime and Codex settings apply at once; a save that leaves the
 
   // The Codex key is read at its next app-server start, so it needs no restart, even beside a role naming no key.
   expect(w.d.settings.setKey("CODEX_KEY", "sk-1")).toEqual({ restartRequired: false });
+});
+
+test("a Codex key leaves domod's environment as soon as Settings points Codex at it, so the kitchen's commands never inherit it", async () => {
+  const w = await world({ config: { models }, codexParts: (c) => codexParts(c, () => undefined) });
+  const [a, b] = ["CODEX_HOT_KEY_A", "CODEX_HOT_KEY_B"];
+  // As the env file left them in process.env at start, when Codex used the ChatGPT login.
+  process.env[a] = "sk-a";
+  process.env[b] = "sk-b";
+  try {
+    const c = { ...editable(w.config), codex: { auth: "apiKey" as const, apiKeyEnv: a } };
+    expect(w.d.settings.save(c)).toEqual({ errors: [], restartRequired: false });
+    expect(process.env[a]).toBeUndefined();
+
+    expect(w.d.settings.save({ ...c, codex: { auth: "apiKey", apiKeyEnv: b } })).toEqual({ errors: [], restartRequired: false });
+    expect(process.env[b]).toBeUndefined();
+
+    process.env[b] = "sk-b2";
+    expect(w.d.settings.setKey(b, "sk-b3")).toEqual({ restartRequired: false });
+    expect(process.env[b]).toBeUndefined();
+  } finally {
+    delete process.env[a];
+    delete process.env[b];
+    await w.d.stop();
+  }
 });
