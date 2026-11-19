@@ -3,7 +3,7 @@ import type { SqliteStore } from "@aoa-dev/sdk";
 import type { CoderRuntime, DomoConfig } from "../config.ts";
 import type { Origin, TaskRecord } from "../domain/task.ts";
 import type { Feed } from "../infra/feed.ts";
-import type { GitHubPrPort } from "../infra/github.ts";
+import type { GitHubPrPort, GitHubReadPort } from "../infra/github.ts";
 import type { Uploads } from "../infra/uploads.ts";
 import type { Kv, TaskLedger } from "../infra/tables.ts";
 import type { RouterChannel } from "../channels/router.ts";
@@ -20,6 +20,7 @@ export type Ctx = {
   feed: Feed;
   uploads: Uploads;
   github: GitHubPrPort;
+  githubRead: GitHubReadPort;
   deferPrPoll?: (taskId: string) => void;
   router: RouterChannel;
   decisions: Decisions;
@@ -49,7 +50,7 @@ export function batchOf(agent: Agent, sessionId: string): Event[] {
   return agent.read.events({ status: "in_run" }).filter((e) => e.resume === sessionId);
 }
 
-/** A batch speaks for the user only if every event in it does (spec §7.3: not the canvas's whole history). */
+/** A batch speaks for the user only if every event in it does. */
 export const batchTrusted = (batch: Event[]) => batch.length > 0 && batch.every((e) => e.trusted);
 
 export function originOf(batch: Event[]): Origin | null {

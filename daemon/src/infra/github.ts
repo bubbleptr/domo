@@ -56,6 +56,27 @@ export type GitHubPrPort = {
   viewPr(repoPath: string, prUrl: string): Promise<PrView>;
 };
 
+const readFields = {
+  issue: "number,title,state,author,labels,body,comments",
+  pr: "number,title,state,mergeable,baseRefName,headRefOid,author,body,comments,reviews,statusCheckRollup",
+} as const;
+
+export type GitHubReadPort = (kind: keyof typeof readFields, cwd: string, number: string, signal: AbortSignal) => AsyncIterable<Uint8Array>;
+
+export const ghRead: GitHubReadPort = async function* (kind, cwd, number, signal) {
+  const proc = Bun.spawn(["gh", kind, "view", number, "--json", readFields[kind]], {
+    cwd, signal, timeout: 10_000, stdin: "ignore", stdout: "pipe", stderr: "ignore",
+    env: { ...process.env, GH_REPO: undefined, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" },
+  });
+  try {
+    yield* proc.stdout;
+    if (await proc.exited !== 0) throw new Error("GitHub read failed.");
+  } finally {
+    proc.kill();
+    await proc.exited;
+  }
+};
+
 const escapeCell = (s: string) => s.replace(/\|/g, "\\|").replace(/[\r\n]+/g, " ").trim();
 const formatMs = (ms: number) => (ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
 

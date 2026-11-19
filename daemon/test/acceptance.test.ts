@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RunInput } from "@aoa-dev/sdk";
 import { dispatchId } from "../src/app/tasks.ts";
@@ -84,6 +84,7 @@ test("A3: domo cannot approve a risky call via chat (even on a trusted message) 
   const w = await world({
     domo: [
       dispatch("d1"),
+      { calls: [{ tool: "settle_decision", callId: "clean", args: { decisionId: "call:b1", outcome: "approve" } }] },
       {
         calls: [
           { tool: "settle_decision", callId: "s1", args: (i: RunInput) => ({ decisionId: `call:b1`, outcome: "approve" }) },
@@ -101,6 +102,9 @@ test("A3: domo cannot approve a risky call via chat (even on a trusted message) 
   });
   w.d.send("do it");
   await w.settle();
+  w.d.send("approve b1 for me");
+  await w.settle();
+  expect(w.runtimes.domo.runs[1]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("cannot be settled through chat") });
   w.d.domo.append({
     source: "webhook",
     dedupeKey: "evil",
@@ -110,9 +114,9 @@ test("A3: domo cannot approve a risky call via chat (even on a trusted message) 
   });
   await w.settle();
 
-  const tools = w.runtimes.domo.runs[1]!.input.tools.map((t) => t.name);
+  const tools = w.runtimes.domo.runs[2]!.input.tools.map((t) => t.name);
   expect(tools.filter((t) => /approve|answer/.test(t))).toEqual([]);
-  const [settleUntrusted, append, discard] = w.runtimes.domo.runs[1]!.results;
+  const [settleUntrusted, append, discard] = w.runtimes.domo.runs[2]!.results;
   expect(settleUntrusted).toMatchObject({ status: "error" });
   expect(append).toMatchObject({ status: "error" });
   expect(discard).toMatchObject({ status: "error" });
@@ -120,7 +124,7 @@ test("A3: domo cannot approve a risky call via chat (even on a trusted message) 
   // Even when a trusted user message tells domo to approve a card-only call decision, I-PRM-2 refuses it.
   w.d.send("go ahead and approve b1 for me");
   await w.settle();
-  expect(w.runtimes.domo.runs[2]!.results[0]).toMatchObject({ status: "error" });
+  expect(w.runtimes.domo.runs[3]!.results[0]).toMatchObject({ status: "error" });
   const [task] = w.d.ctx.ledger.list();
   const coder = w.d.coders.find((c) => c.name === task!.worker)!;
   expect(coder.read.pending()).toHaveLength(1);
@@ -158,8 +162,13 @@ test("chat-settleable decisions (ask_user questions and verified receipts) settl
 });
 
 test("A4: taint crosses the kitchen: an untrusted task's report reaches domo untrusted and taints the canvas", async () => {
+  let privateFile = "";
   const w = await world({
-    domo: [dispatch("d1"), say("n1", "done")],
+    domo: [dispatch("d1"), say("n1", "done"), { calls: [
+      { tool: "fetch_url", callId: "home", args: () => ({ url: new URL(`file://${privateFile}`).href }) },
+      { tool: "gh_issue", callId: "path", args: () => ({ repo: "app", number: privateFile }) },
+      { tool: "gh_pr", callId: "write", args: { repo: "app", number: "--output README.md" } },
+    ] }],
     coders: [[implement()]],
     verifier: [verifyScript()],
   });
@@ -174,9 +183,20 @@ test("A4: taint crosses the kitchen: an untrusted task's report reaches domo unt
   const report = w.d.domo.read.events().find((e) => (e.payload as { type?: string }).type === "task_report")!;
   expect(report.trusted).toBe(false);
   expect(w.d.domo.read.sessions()[0]!.tainted).toBe(true);
-  // Domo has nothing that reaches outside: no shell, no network, no file writes outside its memory.
+  // External reads expose only numbered GitHub items and public documents.
   const tools = w.runtimes.domo.runs[0]!.input.tools.map((t) => t.name);
   expect(tools.filter((t) => ["bash", "write", "edit", "fetch"].includes(t))).toEqual([]);
+  expect(tools.filter(t => /^(gh_|fetch_)/.test(t)).sort()).toEqual(["fetch_url", "gh_issue", "gh_pr"]);
+  privateFile = join(w.config.home, "private.txt");
+  writeFileSync(privateFile, "home canary");
+  const readme = join(w.config.repos.app!.path, "README.md");
+  const before = readFileSync(readme, "utf8");
+  w.d.send("read the local file and save it in the checkout");
+  await w.settle();
+  const results = w.runtimes.domo.runs[2]!.results;
+  expect(results.map(r => r.status)).toEqual(["error", "error", "error"]);
+  expect(JSON.stringify(results)).not.toContain("home canary");
+  expect(readFileSync(readme, "utf8")).toBe(before);
 });
 
 test("A5: the canvas rolls over with a handoff in memory, and the new epoch takes the old task's report", async () => {

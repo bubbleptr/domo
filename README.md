@@ -71,6 +71,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - 后厨是两组 coder，各 `coders` 个（默认 2）：pi 的 `coder-1..N` 和 Codex 的 `codex-1..N`，每个一个 inbox：SDK 的一个 inbox 同一时间只跑一个 run，要并行就得多个 agent；一个 inbox 也只能是一种 runtime，所以 pi 和 Codex 各一组。新任务只派给 `coderRuntime` 那一组里任务最少的，任务记着自己在哪个 coder 上。切换 runtime 后旧组的任务照样跑完，那段时间最多有 2N 个 run 同时跑。
 - verifier 不能自己宣布通过：`issue_receipt` 只有在 `run_checks`（配置的命令 + 合并预检）和 `check_command` 记下的检查全部通过时才接受 `verified`。任务已有 PR 时，重新验证通过的修复会自动推到该 PR。推送成功后，前厅收到报告并提醒你去 PR 上 review / 合并，不会再弹一张回执卡。
 - 换代时，domod 把结论、本 epoch 动过的任务和逐条精简的对话写进 `memory/notes/canvas-<k>.md`。`memory/index.md` 只索引最近 5 个 epoch，更早的交接文件保留在磁盘上，可沿 `Previous:` 逐代回查。新 epoch 的第一个事件带上最近 `rollover.carry` 条对话原文。
+- 前厅用 `gh_issue`、`gh_pr` 只读查看已配置仓库的讨论（最多 64 KiB），用 `fetch_url` 读取公网 HTTP(S) 文本（最多 1 MiB，10 秒超时）。读到外部内容即将当前画布 session 标记为 `tainted`，直到换代。此后结算和丢弃须由用户点卡片，派单和追补指令均以不可信事件送入后厨。
 - 前厅没有 `ask_user`：它会让画布 session 停下等答复，单流就卡住了。前厅用普通消息问。
 - `agent.abort(sessionId)` 是为 A8 加进 aoa SDK 的（bubbleptr/aoa#1）。
 - 丢弃（Tasks 页的 Stop、回执卡片的 Discard、`finish_task`）会先中断任务在途的 coder / verifier run，不等它跑完。SDK 中断后会把事件放回 inbox 重跑，没有丢弃事件的接口，所以后厨的 runtime 包了一层：任务已结束时这次 run 直接空跑结束，由同步循环关掉 session、删 worktree。

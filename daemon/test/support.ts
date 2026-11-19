@@ -8,7 +8,7 @@ import { createDomod, type CodexParts, type Domod, type DomodOptions } from "../
 import { DesktopAdapter } from "../src/channels/desktop.ts";
 import type { Adapter } from "../src/channels/router.ts";
 import type { Origin } from "../src/domain/task.ts";
-import type { GitHubPrPort } from "../src/infra/github.ts";
+import type { GitHubPrPort, GitHubReadPort } from "../src/infra/github.ts";
 import type { FeedItem } from "../src/protocol.ts";
 import { CODEX_CODER_PROMPT } from "../src/app/kitchen.ts";
 import { codexRuntime } from "../src/codex/runtime.ts";
@@ -143,6 +143,7 @@ export async function world(o: {
   codexParts?: (config: DomoConfig) => CodexParts;
   /** GitHub PR port override for PR delivery tests. */
   github?: GitHubPrPort;
+  githubRead?: GitHubReadPort;
   /** Override for PR polling interval in tests. */
   prPollIntervalMs?: number;
   /** Where the temp home goes; the system temp dir when unset. */
@@ -206,6 +207,7 @@ export async function world(o: {
     adapters: o.adapters ?? [],
     ...(o.classify ? { classify: o.classify } : {}),
     ...(o.rebuild ? { rebuild: o.rebuild } : {}),
+    ...(o.githubRead ? { githubRead: o.githubRead } : {}),
     ...(o.github ? { github: o.github } : {}),
     ...(o.prPollIntervalMs !== undefined ? { prPollIntervalMs: o.prPollIntervalMs } : {}),
     memory: dirMemory(join(config.home, "memory")),
