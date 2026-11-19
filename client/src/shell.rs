@@ -361,22 +361,19 @@ fn open_decision(s: &Ui, task_id: &str) -> Option<(u64, DecisionCard)> {
     })
 }
 
-/// "45 s", "2 min", "3 h".
+/// "under a minute", "2 min", "3 h": nothing redraws the page by the second.
 fn elapsed(now_ms: f64, since_ms: f64) -> String {
-    let s = ((now_ms - since_ms) / 1000.0).max(0.0) as i64;
-    match s {
-        s if s < 60 => format!("{s} s"),
-        s if s < 3600 => format!("{} min", s / 60),
-        s => format!("{} h", s / 3600),
+    let min = ((now_ms - since_ms) / 60_000.0).max(0.0) as i64;
+    match min {
+        0 => "under a minute".into(),
+        m if m < 60 => format!("{m} min"),
+        m => format!("{} h", m / 60),
     }
 }
 
 /// What a folded card says under its title: what it is doing, what it asks, how it ended.
 fn board_summary(s: &Ui, tv: &TaskView) -> Option<String> {
     let p = tv.pulse.as_ref();
-    if tv.status == TaskStatus::Dead {
-        return Some(p.and_then(|p| p.last_error.clone()).map_or_else(|| "Stopped before it finished.".into(), |e| format!("Failed: {e}")));
-    }
     if let Some(doing) = p.filter(|p| p.run_started_at.is_some()).and_then(|p| p.doing.as_ref()) {
         return Some(format!("{doing}…"));
     }
@@ -428,9 +425,7 @@ fn board_status(tv: &TaskView, t: &Theme, now: f64) -> El {
         .label(label.clone())
         .child(el().w(12.0).center().child(mark.a11y_hidden()))
         .child(text(label).font(k.ty.small).color(c.text_base).truncate().grow(1.0).shrink().a11y_hidden());
-    if let Some(p) = &tv.pulse {
-        foot = foot.child(text(counts(p)).font(t.mono_small()).color(c.text_muted));
-    } else if tv.updated_at > 0.0 && !is_open(tv.status) {
+    if tv.updated_at > 0.0 && !is_open(tv.status) {
         foot = foot.child(text(ago(now, tv.updated_at)).font(k.ty.small).color(c.text_muted));
     }
     foot
@@ -463,10 +458,10 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
 
     let mut sub = vec![tv.repo.clone()];
     sub.extend(tv.branch.clone());
-    if tv.updated_at > 0.0 {
-        sub.push(ago(now, tv.updated_at));
-    }
     card = card.child(text(sub.join(" · ")).font(t.mono_small()).color(c.text_faint).truncate());
+    if let Some(p) = &tv.pulse {
+        card = card.child(text(counts(p)).font(t.mono_small()).color(c.text_muted).truncate());
+    }
     if let Some(e) = tv.pulse.as_ref().and_then(|p| p.last_error.as_ref()).filter(|_| tv.status != TaskStatus::Dead)
         && !summary.as_deref().is_some_and(|l| l.contains(e.as_str()))
     {
@@ -547,11 +542,12 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
 /// The open decision's own answers, labelled as it labels them. A reply needs words, so it opens on the card in Chat.
 fn decision_actions(seq: u64, d: &DecisionCard, task_id: &str, k: &Kit) -> Vec<El> {
     let mut out = Vec::new();
+    let three_way = d.offers.approve.is_some() && d.offers.deny.is_some() && d.offers.reply.is_some();
     if let Some(deny) = &d.offers.deny {
         let id = d.id.clone();
         out.push(
             Button::new(deny.label.clone())
-                .variant(ButtonVariant::Neutral)
+                .variant(if three_way { ButtonVariant::GhostMuted } else { ButtonVariant::Neutral })
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut Ui| s.decide(&id, DecisionOutcome::Deny, None))
                 .build(k)

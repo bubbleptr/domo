@@ -129,12 +129,6 @@ fn an_opened_card_answers_its_open_decision_with_the_decision_s_own_labels() {
 fn a_dismissed_failure_moves_to_done_and_stays_there() {
     let (mut rt, _) = runtime_with(board);
     click(&mut rt, "expand:task:dead0001");
-    assert!(
-        common::texts(&rt)
-            .iter()
-            .any(|t| t.contains("worktree vanished")),
-        "why it failed"
-    );
     click(&mut rt, "dismiss:task:dead0001");
     assert_eq!(column_of(&rt, "task:dead0001"), "done");
     assert!(

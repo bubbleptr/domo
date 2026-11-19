@@ -70,10 +70,10 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 
 ### 5.1 空间与版心（`design::space` · `design::layout`）
 - **4pt 间距阶梯**：`XXS (2)` · `XS (4)` · `SM (8)` · `MD (12)` · `LG (16)` · `XL (20)` · `XXL (24)`。
-- **统一版心**：Chat、Tasks、Agents 页面内容列统一 `layout::PAGE_MAX_W = 720.0`；Settings 对话框 `760 × 600`。
+- **统一版心**：Chat、Agents 页面与 Tasks 列表视图内容列统一 `layout::PAGE_MAX_W = 720.0`；Tasks 看板铺满面板宽度（见 `board_column`）；Settings 对话框 `760 × 600`。
 - **Chat 双侧对话泳道**：
   - 用户气泡居右、Domo 气泡居左（上限 `BUBBLE_MAX_W = 540.0`）。
-  - Chat 中的凭据卡（`Approval` / `Question` / `Verified` / `Rejected`）及已消解留痕行统一通过 `design::left_lane` 落在左侧 Domo 对话泳道中，卡片按内容自适应宽度（`CARD_MIN_W = 300.0` .. `CARD_MAX_W = 480.0`），短命令保持紧凑、长路径与多文件回执在 `480pt` 处折行，不再横跨切入右侧用户泳道（Tasks / Agents / Settings 页则继续使用铺满 `720pt` 版心的 `surface_card`）。
+  - Chat 中的凭据卡（`Approval` / `Question` / `Verified` / `Rejected`）及已消解留痕行统一通过 `design::left_lane` 落在左侧 Domo 对话泳道中，卡片按内容自适应宽度（`CARD_MIN_W = 300.0` .. `CARD_MAX_W = 480.0`），短命令保持紧凑、长路径与多文件回执在 `480pt` 处折行，不再横跨切入右侧用户泳道（Agents / Settings 页与 Tasks 列表视图则继续使用铺满 `720pt` 版心的 `surface_card`）。
 
 ### 5.2 Domo 专属原语与操作层级
 基础表单控件直接使用 `rune-kit`（`Button`、`TextInput`、`Select`、`Combobox`、`Switch`、`SegmentedControl`、`Toast`、`Sidebar`、`SplitView`、`Toolbar`），Domo 专属布局与凭据一律使用 `design.rs` 导出原语：

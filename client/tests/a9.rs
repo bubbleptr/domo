@@ -211,12 +211,13 @@ fn the_tasks_page_shows_each_open_task_s_pulse_and_stops_it_from_its_opened_card
         s.page = domo::ui::Page::Tasks;
     });
     let texts = common::texts(&rt);
-    for shown in ["Editing daemon/src/infra/feed.ts…", "Running · 2 min", "3 runs · 2 commits"] {
+    for shown in ["Editing daemon/src/infra/feed.ts…", "Running · 2 min"] {
         assert!(texts.iter().any(|t| t == shown), "shows {shown:?} in {texts:?}");
     }
     click(&mut rt, "expand:task:3f2e7d10");
     assert!(common::texts(&rt).iter().any(|t| t == "Last run failed: provider returned 429: rate limited"));
     click(&mut rt, "expand:task:9b1c04aa");
+    assert!(common::texts(&rt).iter().any(|t| t == "3 runs · 2 commits"), "opened, its runs and commits");
     let label =
         |rt: &mut Runtime<Ui>, key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.label.clone());
     assert_eq!(label(&mut rt, "stop:task:9b1c04aa").as_deref(), Some("Stop"));

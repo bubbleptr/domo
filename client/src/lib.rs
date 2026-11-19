@@ -231,7 +231,7 @@ pub fn board_tasks(s: &mut ui::Ui) {
         { "id": "task:pr420000", "repo": "app", "title": "Cache the repo list", "status": "in_review", "branch": "domo/pr420000",
           "prUrl": "https://github.com/org/app/pull/42", "worker": "coder-2", "updatedAt": now - 300_000.0, "pulse": { "runs": 2, "commits": 1 } },
         { "id": "task:dead0001", "repo": "app", "title": "Rename the feed table", "status": "dead", "branch": "domo/dead0001",
-          "updatedAt": now - 3_600_000.0, "pulse": { "runs": 3, "commits": 0, "lastError": "the worktree vanished mid-run" } },
+          "updatedAt": now - 3_600_000.0 },
         { "id": "task:merged01", "repo": "app", "title": "Bump the SDK", "status": "merged", "branch": "domo/merged01",
           "prUrl": "https://github.com/org/app/pull/41", "updatedAt": now - 7_200_000.0 },
     ]);
