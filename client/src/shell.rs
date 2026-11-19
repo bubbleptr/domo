@@ -237,6 +237,7 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
                     .control_size(ControlSize::Small)
                     .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
                         s.page = Page::Chat;
+                        s.reveal(seq);
                         tx.scroll_into_view(format!("item:{seq}"));
                     })
                     .build(k)

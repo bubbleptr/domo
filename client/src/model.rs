@@ -14,6 +14,9 @@ pub enum Older {
     Exhausted,
 }
 
+/// How many items `GET /state` sends (the newest); a snapshot with fewer is the whole history.
+pub const SNAPSHOT_FEED: usize = 200;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Model {
     pub feed: Vec<FeedItem>,
@@ -33,6 +36,9 @@ impl Model {
 
     /// Merges a `/state` snapshot: items by `seq`, tasks and typing replaced.
     pub fn load(&mut self, s: StateSnapshot) {
+        if s.feed.len() < SNAPSHOT_FEED {
+            self.older = Older::Exhausted;
+        }
         for item in s.feed {
             self.upsert(item);
         }
