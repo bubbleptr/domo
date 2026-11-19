@@ -2,6 +2,7 @@
 //! actions in the toolbar inside the panel; Settings, at the sidebar's foot or ⌘,, opens as a dialog over the page.
 
 use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, row, text};
+use rune_kit::Spinner;
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarToggle, SplitView, Toolbar};
 use rune_kit::{
     Button, ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, Select,
@@ -10,9 +11,12 @@ use rune_kit::{
 
 use crate::design::{self, Theme, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
-use crate::protocol::{CODEX_EFFORTS, CodexAuth, CodexState, CoderRuntime, DecisionEvidence, KeyStatus, RepoDelivery, TaskPulse, TaskStatus, TaskView};
+use crate::protocol::{
+    CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, KeyStatus, RepoDelivery,
+    TaskPulse, TaskStatus, TaskView,
+};
 use crate::settings::{Category, CodexCheck, FieldRef, Load, ROLES, Surface};
-use crate::ui::{self, Conn, Page, Ui};
+use crate::ui::{self, Conn, Page, TasksView, Ui};
 
 pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     let t = Theme::for_preset(cx.system_dark(), s.theme);
@@ -24,7 +28,12 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     } else {
         match s.page {
             Page::Chat => ("Chat", ui::chat(s, &t, scale, cx), None),
-            Page::Tasks => ("Tasks", tasks(s, &t), None),
+            Page::Tasks => {
+                // Three columns until the page is too narrow for them; the first frame, unmeasured, assumes they fit.
+                let fits = cx.layout_with("tasks-scroll", |r| r[2] >= board_min_w()).unwrap_or(true);
+                let board = fits && s.tasks_view == TasksView::Board;
+                ("Tasks", tasks(s, &t, board), fits.then(|| tasks_view_picker(s, k)))
+            }
             Page::Agents => ("Agents", agents(s, &t, &mut layer), Some(save_button(s, k, "agents-save"))),
         }
     };
@@ -163,7 +172,7 @@ fn now_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
 }
 
-fn tasks(s: &Ui, t: &Theme) -> El {
+fn tasks(s: &Ui, t: &Theme, board: bool) -> El {
     let k = &t.kit;
     let c = &k.c;
     let mut list = col().key("tasks").w_full().max_w(layout::PAGE_MAX_W).gap(space::MD);
@@ -184,6 +193,14 @@ fn tasks(s: &Ui, t: &Theme) -> El {
         });
     }
     let now = now_ms();
+    if board && !s.model.tasks.is_empty() {
+        return col()
+            .key("tasks-scroll")
+            .w_full()
+            .h_full()
+            .scroll(ScrollSpec { stick_bottom: false })
+            .child(tasks_board(s, t, now).px(space::XXL).py(space::XL));
+    }
     // Open tasks first, newest first within each group.
     let mut order: Vec<&TaskView> = s.model.tasks.iter().collect();
     order.sort_by(|a, b| is_open(b.status).cmp(&is_open(a.status)).then(b.updated_at.total_cmp(&a.updated_at)));
@@ -272,6 +289,306 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
         card = card.child(row().w_full().gap(space::SM).justify_end().children(actions));
     }
     card.key(format!("task:{}", tv.id))
+}
+
+// Tasks: the board
+
+/// Who moves a task next: you, its agents, or no one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    NeedsYou,
+    Running,
+    Done,
+}
+
+fn lane(s: &Ui, tv: &TaskView) -> Lane {
+    match tv.status {
+        TaskStatus::AwaitingUser | TaskStatus::ReadyToMerge => Lane::NeedsYou,
+        TaskStatus::Active | TaskStatus::Verifying | TaskStatus::InReview => Lane::Running,
+        TaskStatus::Dead if !s.dismissed.contains(&tv.id) => Lane::NeedsYou,
+        TaskStatus::Dead | TaskStatus::Merged | TaskStatus::Closed | TaskStatus::Other => Lane::Done,
+    }
+}
+
+/// Done shows this many of its newest until asked for all.
+const DONE_SHOWN: usize = 10;
+
+/// Three columns of the page's padding apart, each at least [`layout::COLUMN_MIN_W`].
+fn board_min_w() -> f32 {
+    3.0 * layout::COLUMN_MIN_W + 2.0 * space::MD + 2.0 * space::XXL
+}
+
+fn tasks_view_picker(s: &Ui, k: &Kit) -> El {
+    SegmentedControl::new(&["Board", "List"], Some(usize::from(s.tasks_view == TasksView::List)))
+        .label("View")
+        .fit()
+        .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| s.set_tasks_view(if i == 1 { TasksView::List } else { TasksView::Board }))
+        .build(k)
+        .key("tasks-view")
+}
+
+fn tasks_board(s: &Ui, t: &Theme, now: f64) -> El {
+    let k = &t.kit;
+    let mut columns = row().key("tasks-board").w_full().gap(space::MD);
+    for (which, key, title) in
+        [(Lane::NeedsYou, "needs-you", "Needs you"), (Lane::Running, "running", "Running"), (Lane::Done, "done", "Done")]
+    {
+        let mut mine: Vec<&TaskView> = s.model.tasks.iter().filter(|tv| lane(s, tv) == which).collect();
+        mine.sort_by(|a, b| b.updated_at.total_cmp(&a.updated_at));
+        let count = mine.len();
+        let shown = if which == Lane::Done && !s.done_all { DONE_SHOWN } else { count };
+        let mut cards: Vec<El> = mine.iter().take(shown).map(|tv| board_card(s, tv, t, now)).collect();
+        if shown < count {
+            cards.push(
+                Button::new(format!("Show all {count}"))
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(|s: &mut Ui| s.done_all = true)
+                    .build(k)
+                    .key("done-all"),
+            );
+        }
+        columns = columns.child(design::board_column(key, title, count, t, cards));
+    }
+    columns
+}
+
+/// The task's decision still waiting in the stream, with its seq.
+fn open_decision(s: &Ui, task_id: &str) -> Option<(u64, DecisionCard)> {
+    s.model.feed.iter().rev().filter(|f| !f.resolved).find_map(|f| {
+        let d = f.decision()?;
+        (d.task_id.as_deref() == Some(task_id)).then_some((f.seq, d))
+    })
+}
+
+/// "45 s", "2 min", "3 h".
+fn elapsed(now_ms: f64, since_ms: f64) -> String {
+    let s = ((now_ms - since_ms) / 1000.0).max(0.0) as i64;
+    match s {
+        s if s < 60 => format!("{s} s"),
+        s if s < 3600 => format!("{} min", s / 60),
+        s => format!("{} h", s / 3600),
+    }
+}
+
+/// What a folded card says under its title: what it is doing, what it asks, how it ended.
+fn board_summary(s: &Ui, tv: &TaskView) -> Option<String> {
+    let p = tv.pulse.as_ref();
+    if tv.status == TaskStatus::Dead {
+        return Some(p.and_then(|p| p.last_error.clone()).map_or_else(|| "Stopped before it finished.".into(), |e| format!("Failed: {e}")));
+    }
+    if let Some(doing) = p.filter(|p| p.run_started_at.is_some()).and_then(|p| p.doing.as_ref()) {
+        return Some(format!("{doing}…"));
+    }
+    if let Some((_, d)) = open_decision(s, &tv.id)
+        && !matches!(d.evidence, DecisionEvidence::Receipt { .. })
+        && let Some(body) = s.model.feed.iter().rev().find(|f| f.decision().is_some_and(|x| x.id == d.id)).map(|f| f.body.clone())
+    {
+        return body.lines().find(|l| !l.trim().is_empty()).map(str::to_owned);
+    }
+    if let Some(r) = tv.receipt() {
+        return Some(ui::checks_line(&r));
+    }
+    p.and_then(|p| p.last_error.as_ref()).map(|e| format!("Last run failed: {e}"))
+}
+
+/// The card's foot: how it stands, and since when, then its runs and commits.
+fn board_status(tv: &TaskView, t: &Theme, now: f64) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let started = tv.pulse.as_ref().and_then(|p| p.run_started_at);
+    let (label, tone) = match tv.status {
+        TaskStatus::Active | TaskStatus::Verifying if started.is_some() => {
+            let what = if tv.status == TaskStatus::Verifying { "Verifying" } else { "Running" };
+            (format!("{what} · {}", elapsed(now, started.unwrap_or(now))), Tone::Active)
+        }
+        TaskStatus::Active => ("Between runs".into(), Tone::Active),
+        TaskStatus::Verifying => ("Verifying".into(), Tone::Active),
+        TaskStatus::InReview => ("In review".into(), Tone::Active),
+        TaskStatus::AwaitingUser => ("Waiting on you".into(), Tone::Attention),
+        TaskStatus::ReadyToMerge => ("Ready to merge".into(), Tone::Pass),
+        TaskStatus::Merged => ("Merged".into(), Tone::Pass),
+        TaskStatus::Closed => ("Closed".into(), Tone::Muted),
+        TaskStatus::Dead => ("Failed".into(), Tone::Danger),
+        TaskStatus::Other => ("Unknown".into(), Tone::Muted),
+    };
+    let sc = t.tone(tone);
+    let mark = if started.is_some() && matches!(tv.status, TaskStatus::Active | TaskStatus::Verifying) {
+        Spinner::new().size(12.0).color(sc.icon).build(k)
+    } else if tv.status == TaskStatus::Dead {
+        icon(&icons::ALERT, 12.0).color(sc.icon)
+    } else {
+        el().size(6.0, 6.0).radius(3.0).fill(sc.icon)
+    };
+    let mut foot = row()
+        .w_full()
+        .gap(space::SM)
+        .center_y()
+        .role("status")
+        .label(label.clone())
+        .child(el().w(12.0).center().child(mark.a11y_hidden()))
+        .child(text(label).font(k.ty.small).color(c.text_base).truncate().grow(1.0).shrink().a11y_hidden());
+    if let Some(p) = &tv.pulse {
+        foot = foot.child(text(counts(p)).font(t.mono_small()).color(c.text_muted));
+    } else if tv.updated_at > 0.0 && !is_open(tv.status) {
+        foot = foot.child(text(ago(now, tv.updated_at)).font(k.ty.small).color(c.text_muted));
+    }
+    foot
+}
+
+/// A board card: folded, its title, a two-line summary and its status; opened, the whole summary, the receipt and
+/// what you can do about it. Keyed `task:<id>`, its title row `expand:<id>`.
+fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let key = format!("expand:{}", tv.id);
+    let open = s.unfolded.contains(&key);
+    let head = row()
+        .w_full()
+        .gap(space::SM)
+        .center_y()
+        .child(text(tv.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink());
+    let head = ui::folding(s, head, key, tv.title.clone(), t);
+    let mut card = design::surface_card(t).px(space::MD).py(space::MD).gap(space::SM).child(head);
+    let receipt = tv.receipt();
+    let summary = board_summary(s, tv);
+    // Opened, a receipt says it all itself.
+    if let Some(line) = summary.clone().filter(|_| !(open && receipt.is_some())) {
+        let line = text(line).font(k.ty.small).color(c.text_muted);
+        card = card.child(if open { line.wrap() } else { line.max_lines(2) });
+    }
+    if !open {
+        return card.child(board_status(tv, t, now)).key(format!("task:{}", tv.id));
+    }
+
+    let mut sub = vec![tv.repo.clone()];
+    sub.extend(tv.branch.clone());
+    if tv.updated_at > 0.0 {
+        sub.push(ago(now, tv.updated_at));
+    }
+    card = card.child(text(sub.join(" · ")).font(t.mono_small()).color(c.text_faint).truncate());
+    if let Some(e) = tv.pulse.as_ref().and_then(|p| p.last_error.as_ref()).filter(|_| tv.status != TaskStatus::Dead)
+        && !summary.as_deref().is_some_and(|l| l.contains(e.as_str()))
+    {
+        card = card.child(text(format!("Last run failed: {e}")).font(k.ty.small).color(t.tone(Tone::Danger).fg).wrap());
+    }
+    if let Some(r) = &receipt {
+        let stale = matches!(tv.status, TaskStatus::Active | TaskStatus::AwaitingUser);
+        card = card.child(ui::receipt_body(s, &tv.id, r, stale, t));
+    }
+    card = card.child(board_status(tv, t, now));
+
+    let mut actions: Vec<El> = Vec::new();
+    let decision = open_decision(s, &tv.id);
+    // Its screenshots and artifacts are on the card in Chat, while that card still waits on a decision.
+    let receipt_card = s.model.feed.iter().rev().find(|f| {
+        !f.resolved
+            && f.decision()
+                .is_some_and(|d| matches!(d.evidence, DecisionEvidence::Receipt { .. }) && d.task_id.as_deref() == Some(tv.id.as_str()))
+    });
+    if let Some(seq) = receipt_card.map(|f| f.seq) {
+        actions.push(
+            Button::new("Show receipt")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
+                    s.page = Page::Chat;
+                    s.reveal(seq);
+                    tx.scroll_into_view(format!("item:{seq}"));
+                })
+                .build(k)
+                .key(format!("receipt:{}", tv.id)),
+        );
+    }
+    if let Some((seq, d)) = &decision {
+        actions.extend(decision_actions(*seq, d, &tv.id, k));
+    }
+    if let Some(url) = tv.pr_url.clone() {
+        actions.push(
+            Button::new("Open PR")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press_tx(move |s: &mut Ui, tx: &mut Tx| s.follow_link(&url, tx))
+                .build(k)
+                .key(format!("pr:{}", tv.id)),
+        );
+    }
+    // A decision on the card is the way forward; Stop and Discard are for the rest.
+    if is_open(tv.status) && decision.is_none() {
+        let running = tv.pulse.as_ref().is_some_and(|p| p.run_started_at.is_some())
+            || matches!(tv.status, TaskStatus::Active | TaskStatus::Verifying);
+        let id = tv.id.clone();
+        actions.push(
+            Button::new(if running { "Stop" } else { "Discard" })
+                .variant(ButtonVariant::Danger)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut Ui| s.discard_task(&id))
+                .build(k)
+                .key(format!("stop:{}", tv.id)),
+        );
+    }
+    if tv.status == TaskStatus::Dead && !s.dismissed.contains(&tv.id) {
+        let id = tv.id.clone();
+        actions.push(
+            Button::new("Dismiss")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut Ui| s.dismiss_task(&id))
+                .build(k)
+                .key(format!("dismiss:{}", tv.id)),
+        );
+    }
+    if !actions.is_empty() {
+        card = card.child(row().w_full().flex_wrap().gap(space::SM).justify_end().children(actions));
+    }
+    card.key(format!("task:{}", tv.id))
+}
+
+/// The open decision's own answers, labelled as it labels them. A reply needs words, so it opens on the card in Chat.
+fn decision_actions(seq: u64, d: &DecisionCard, task_id: &str, k: &Kit) -> Vec<El> {
+    let mut out = Vec::new();
+    if let Some(deny) = &d.offers.deny {
+        let id = d.id.clone();
+        out.push(
+            Button::new(deny.label.clone())
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut Ui| s.decide(&id, DecisionOutcome::Deny, None))
+                .build(k)
+                .key(format!("task-deny:{task_id}")),
+        );
+    }
+    if let Some(reply) = &d.offers.reply {
+        let id = d.id.clone();
+        let only = d.offers.approve.is_none() && d.offers.deny.is_none();
+        let label = if only { "Answer in Chat".to_owned() } else { reply.label.clone() };
+        out.push(
+            Button::new(label)
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
+                    s.page = Page::Chat;
+                    s.reveal(seq);
+                    s.replies.entry(id.clone()).or_insert_with(|| rune::TextEdit::new("")).focused = true;
+                    s.reply_open = Some(id.clone());
+                    tx.scroll_into_view(format!("item:{seq}"));
+                })
+                .build(k)
+                .key(format!("task-reply:{task_id}")),
+        );
+    }
+    if let Some(approve) = &d.offers.approve {
+        let id = d.id.clone();
+        out.push(
+            Button::new(approve.label.clone())
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut Ui| s.decide(&id, DecisionOutcome::Approve, None))
+                .build(k)
+                .key(format!("task-approve:{task_id}")),
+        );
+    }
+    out
 }
 
 // Settings

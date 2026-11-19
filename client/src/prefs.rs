@@ -18,6 +18,26 @@ const SIDEBAR: &str = "sidebar";
 const SUMMON: &str = "summon";
 const SEND_KEY: &str = "sendKey";
 const THEME: &str = "theme";
+const TASKS_VIEW: &str = "tasksView";
+const DISMISSED: &str = "dismissedTasks";
+
+/// How the Tasks page lays its tasks out: three columns by who moves next, or one list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TasksView {
+    #[default]
+    Board,
+    List,
+}
+
+pub fn tasks_view(prefs: &Prefs) -> TasksView {
+    prefs.get(TASKS_VIEW).unwrap_or_default()
+}
+
+/// Failed tasks moved from Needs you to Done.
+pub fn dismissed(prefs: &Prefs) -> std::collections::HashSet<String> {
+    prefs.get(DISMISSED).unwrap_or_default()
+}
 
 pub fn theme(prefs: &Prefs) -> crate::design::ThemePreset {
     prefs.get(THEME).unwrap_or_default()
@@ -93,6 +113,21 @@ impl crate::ui::Ui {
     pub fn set_send_key(&mut self, key: SendKey) {
         self.send_key = key;
         if let Err(e) = self.prefs.set(SEND_KEY, &key) {
+            self.error = Some(e.to_string());
+        }
+    }
+
+    pub fn set_tasks_view(&mut self, view: TasksView) {
+        self.tasks_view = view;
+        if let Err(e) = self.prefs.set(TASKS_VIEW, &view) {
+            self.error = Some(e.to_string());
+        }
+    }
+
+    /// Moves a failed task from Needs you to Done, for good.
+    pub fn dismiss_task(&mut self, id: &str) {
+        self.dismissed.insert(id.to_owned());
+        if let Err(e) = self.prefs.set(DISMISSED, &self.dismissed) {
             self.error = Some(e.to_string());
         }
     }

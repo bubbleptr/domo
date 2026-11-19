@@ -79,6 +79,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 基础表单控件直接使用 `rune-kit`（`Button`、`TextInput`、`Select`、`Combobox`、`Switch`、`SegmentedControl`、`Toast`、`Sidebar`、`SplitView`、`Toolbar`），Domo 专属布局与凭据一律使用 `design.rs` 导出原语：
 
 - **`design::surface_card(t)`**：标准卡片容器（`layer_01`、`0.5pt` `border_base`、`radius.lg`），用于 Tasks / Agents / Settings / 画廊（铺满所属列宽）。
+- **`design::board_column(key, title, count, t, cards)`**：Tasks 看板的一列（`bg_deep` 下沉泳道 + 大写列名 + 计数），三列 `Needs you` / `Running` / `Done` 等宽，单列不窄于 `layout::COLUMN_MIN_W = 196.0`；页面放不下三列时 Tasks 自动退回列表视图。看板卡片默认折叠（标题、两行摘要、状态行），展开后才有回执与操作按钮。
 - **`design::left_lane(child)`**：将 Domo 侧凭据卡或已消解留痕置入 Chat 左侧对话泳道，保证视觉上与用户右栏清楚分区。
 - **`design::ticket_card(tone, tag, title, mono_sub, t, body, footer)`**：三段式账本凭据卡（Header 含标题 + 右侧语义 `status_pill` + 等宽元信息行；纯白/高提亮 `card_bg` 的 Body；上方带 `0.5pt` 分割线且底色为浅灰 `card_footer_bg` 的 Footer 按钮区，去掉了左侧彩色竖条），在 `CARD_MIN_W`–`CARD_MAX_W` 之间随内容自适应伸缩。
 - **`design::status_pill(label, tone, dot, t)`**：五级语义胶囊，内置 `role("status")` 与 `label` 供无障碍与无头测试读取。

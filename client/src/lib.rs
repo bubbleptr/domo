@@ -44,6 +44,11 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 live_tasks(s);
                 s.page = ui::Page::Tasks;
             }),
+            ("tasks-board", |s| {
+                board_tasks(s);
+                s.page = ui::Page::Tasks;
+                s.unfolded.insert("expand:task:f20c258b".into());
+            }),
             ("browsing", browsing),
             ("settings", settings_scene),
             ("settings-computer", |s| settings_at(s, settings::Category::Computer)),
@@ -214,6 +219,23 @@ pub fn live_tasks(s: &mut ui::Ui) {
           "pulse": { "runs": 4, "commits": 1, "runStartedAt": now - 40_000.0, "doing": "Running the checks", "lastError": "provider returned 429: rate limited" } },
     ]);
     tasks.extend(serde_json::from_value::<Vec<protocol::TaskView>>(at_work).expect("tasks at work"));
+    s.apply(protocol::ServerEvent::Tasks { tasks });
+}
+
+/// [`live_tasks`] plus one for each column's other kinds: in review, failed, merged.
+pub fn board_tasks(s: &mut ui::Ui) {
+    live_tasks(s);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64);
+    let mut tasks = s.model.tasks.clone();
+    let more = serde_json::json!([
+        { "id": "task:pr420000", "repo": "app", "title": "Cache the repo list", "status": "in_review", "branch": "domo/pr420000",
+          "prUrl": "https://github.com/org/app/pull/42", "worker": "coder-2", "updatedAt": now - 300_000.0, "pulse": { "runs": 2, "commits": 1 } },
+        { "id": "task:dead0001", "repo": "app", "title": "Rename the feed table", "status": "dead", "branch": "domo/dead0001",
+          "updatedAt": now - 3_600_000.0, "pulse": { "runs": 3, "commits": 0, "lastError": "the worktree vanished mid-run" } },
+        { "id": "task:merged01", "repo": "app", "title": "Bump the SDK", "status": "merged", "branch": "domo/merged01",
+          "prUrl": "https://github.com/org/app/pull/41", "updatedAt": now - 7_200_000.0 },
+    ]);
+    tasks.extend(serde_json::from_value::<Vec<protocol::TaskView>>(more).expect("board tasks"));
     s.apply(protocol::ServerEvent::Tasks { tasks });
 }
 

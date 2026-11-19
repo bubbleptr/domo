@@ -36,6 +36,8 @@ pub mod space {
 /// Shared layout metrics across Chat, Tasks, Agents, Settings, and thumbnails.
 pub mod layout {
     pub const PAGE_MAX_W: f32 = 720.0;
+    /// The narrowest a Tasks board column gets; a page that can't fit three falls back to the list.
+    pub const COLUMN_MIN_W: f32 = 196.0;
     pub const BUBBLE_MAX_W: f32 = 540.0;
     pub const CARD_MIN_W: f32 = 300.0;
     pub const CARD_MAX_W: f32 = 480.0;
@@ -883,6 +885,43 @@ pub fn status_pill(label: impl Into<String>, tone: Tone, dot: bool, t: &Theme) -
 pub fn surface_card(t: &Theme) -> El {
     let c = &t.kit.c;
     col().w_full().gap(space::MD).px(space::LG).py(14.0).radius(t.kit.radius.lg).fill(c.layer_01).border(0.5, c.border_base)
+}
+
+/// A Tasks board column: a sunken lane under its name and count, its cards stacked in it. Keyed `column:<key>`.
+pub fn board_column(key: &str, title: &str, count: usize, t: &Theme, cards: Vec<El>) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let head = row()
+        .w_full()
+        .px(space::XS)
+        .gap(space::SM)
+        .center_y()
+        .child(text(title).font(k.ty.small_medium).color(c.text_muted).text_case(rune::TextCase::Uppercase).truncate().grow(1.0).shrink())
+        .child(
+            row()
+                .h(20.0)
+                .min_w(20.0)
+                .px(6.0)
+                .center()
+                .radius(10.0)
+                .fill(c.layer_01)
+                .child(text(count.to_string()).font(t.mono_small()).color(c.text_muted)),
+        );
+    col()
+        .key(format!("column:{key}"))
+        .role("group")
+        .label(title.to_owned())
+        .w(0.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .self_start()
+        .gap(space::SM)
+        .padding(space::SM)
+        .radius(k.radius.lg)
+        .fill(c.bg_deep)
+        .border(0.5, c.border_muted)
+        .child(head)
+        .children(cards)
 }
 
 /// Places a card or settled footprint in Domo's left conversational lane.

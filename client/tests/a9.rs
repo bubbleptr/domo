@@ -163,6 +163,7 @@ fn show_receipt_on_a_task_brings_its_card_into_view_in_chat() {
         domo::busy(s);
         s.page = domo::ui::Page::Tasks;
     });
+    click(&mut rt, "expand:task:c57a3762");
     click(&mut rt, "receipt:task:c57a3762");
     common::settle(&mut rt);
     assert_eq!(rt.state.page, domo::ui::Page::Chat);
@@ -182,6 +183,7 @@ fn show_receipt_reaches_a_card_older_than_the_chat_draws() {
         }
         s.page = domo::ui::Page::Tasks;
     });
+    click(&mut rt, "expand:task:c57a3762");
     click(&mut rt, "receipt:task:c57a3762");
     common::settle(&mut rt);
     let (rect, _) = rt.presented("item:2").expect("the receipt card is drawn");
@@ -191,36 +193,45 @@ fn show_receipt_reaches_a_card_older_than_the_chat_draws() {
 
 #[test]
 fn a_decided_receipt_has_nothing_to_show_in_chat() {
-    let (rt, _) = runtime_with(|s| {
+    let (mut rt, _) = runtime_with(|s| {
         domo::busy(s);
         for item in s.model.feed.iter_mut().filter(|i| i.decision().is_some_and(|d| d.task_id.as_deref() == Some("task:c57a3762"))) {
             item.resolved = true;
         }
         s.page = domo::ui::Page::Tasks;
     });
+    click(&mut rt, "expand:task:c57a3762");
     assert!(rt.find("receipt:task:c57a3762").is_none(), "a decided card is one line in Chat; the task card already holds the receipt");
 }
 
 #[test]
-fn the_tasks_page_shows_each_open_task_s_pulse_and_stops_it_in_one_click() {
+fn the_tasks_page_shows_each_open_task_s_pulse_and_stops_it_from_its_opened_card() {
     let (mut rt, api) = runtime_with(|s| {
         domo::live_tasks(s);
         s.page = domo::ui::Page::Tasks;
     });
     let texts = common::texts(&rt);
-    for shown in ["Editing daemon/src/infra/feed.ts… · started 2 min ago", "3 runs · 2 commits", "Last run failed: provider returned 429: rate limited"] {
+    for shown in ["Editing daemon/src/infra/feed.ts…", "Running · 2 min", "3 runs · 2 commits"] {
         assert!(texts.iter().any(|t| t == shown), "shows {shown:?} in {texts:?}");
     }
-    let elements = rt.elements();
-    let label = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.label.clone());
-    assert_eq!(label("stop:task:9b1c04aa").as_deref(), Some("Stop"));
-    assert_eq!(label("stop:task:c57a3762").as_deref(), Some("Discard"), "a task between runs is discarded, not stopped");
+    click(&mut rt, "expand:task:3f2e7d10");
+    assert!(common::texts(&rt).iter().any(|t| t == "Last run failed: provider returned 429: rate limited"));
+    click(&mut rt, "expand:task:9b1c04aa");
+    let label =
+        |rt: &mut Runtime<Ui>, key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.label.clone());
+    assert_eq!(label(&mut rt, "stop:task:9b1c04aa").as_deref(), Some("Stop"));
 
     let (w, h, px) = render(&mut rt);
     write_png(&std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("a9-tasks-live.png"), w, h, &px).unwrap();
 
     click(&mut rt, "stop:task:9b1c04aa");
     assert_eq!(api.wire(), [("/tasks/task:9b1c04aa/discard".to_owned(), serde_json::json!({}))]);
+
+    // The list keeps every card open, with Discard for a task between runs.
+    click(&mut rt, "tasks-view/segment1");
+    assert_eq!(label(&mut rt, "stop:task:c57a3762").as_deref(), Some("Discard"), "a task between runs is discarded, not stopped");
+    let shown = common::texts(&rt);
+    assert!(shown.iter().any(|t| t == "Editing daemon/src/infra/feed.ts… · started 2 min ago"), "{shown:?}");
 }
 
 #[test]
@@ -240,8 +251,11 @@ fn chat_shows_what_domo_is_looking_at_until_it_starts_to_answer() {
 fn a_receipt_shows_what_the_commit_touched_and_opens_a_check_s_output_on_click() {
     for page in [domo::ui::Page::Chat, domo::ui::Page::Tasks] {
         let (mut rt, api) = runtime_with(domo::busier_receipt);
-        rt.state.page = page;
+        rt.update(move |s, _| s.page = page);
         common::settle(&mut rt);
+        if page == domo::ui::Page::Tasks {
+            click(&mut rt, "expand:task:c57a3762");
+        }
         let texts = |rt: &mut Runtime<Ui>| rt.elements().iter().filter_map(|e| e.text.clone()).collect::<Vec<String>>();
         let shown = texts(&mut rt);
         assert!(shown.iter().any(|t| t == "4 files changed"), "{page:?}: the diffstat line");
@@ -300,7 +314,8 @@ fn stale_base_shows_commits_ahead_and_in_review_task_offers_open_pr_link() {
 
     click(&mut rt, "page-tasks");
     let shown = common::texts(&rt);
-    assert!(shown.iter().any(|t| t == "in review"), "Tasks shows in review badge in {shown:?}");
+    assert!(shown.iter().any(|t| t == "In review"), "Tasks shows in review in {shown:?}");
+    click(&mut rt, "expand:task:pr420000");
     assert!(rt.find("pr:task:pr420000").is_some(), "Open PR button present");
     click(&mut rt, "pr:task:pr420000");
     assert_eq!(rt.take_url_requests(), ["https://github.com/org/app/pull/42"]);
@@ -316,6 +331,7 @@ fn a_failed_check_stays_in_sight_while_the_rest_fold() {
         }));
         s.page = domo::ui::Page::Tasks;
     });
+    click(&mut rt, "expand:task:c57a3762");
     let shown = common::texts(&rt);
     assert!(shown.iter().any(|t| t == "1 of 2 checks failed · clean merge into main"), "{shown:?}");
     assert!(shown.iter().any(|t| t == "lint"), "the failure is listed while folded");
@@ -326,12 +342,13 @@ fn a_failed_check_stays_in_sight_while_the_rest_fold() {
 
 #[test]
 fn a_receipt_left_from_before_a_rework_says_so_on_the_tasks_page() {
-    let (rt, _) = runtime_with(|s| {
+    let (mut rt, _) = runtime_with(|s| {
         s.load_fixture();
         let task = s.model.tasks.iter_mut().find(|t| t.id == "task:c57a3762").unwrap();
         task.status = domo::protocol::TaskStatus::Active;
         s.page = domo::ui::Page::Tasks;
     });
+    click(&mut rt, "expand:task:c57a3762");
     let shown = common::texts(&rt);
     assert!(shown.iter().any(|t| t == "Before rework · 1 check passed · clean merge into main"), "{shown:?}");
 }
