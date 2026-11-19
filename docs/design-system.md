@@ -63,13 +63,17 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 
 ### 5.1 空间与版心（`design::space` · `design::layout`）
 - **4pt 间距阶梯**：`XXS (2)` · `XS (4)` · `SM (8)` · `MD (12)` · `LG (16)` · `XL (20)` · `XXL (24)`。
-- **统一版心**：Chat、Tasks、Agents 页面内容列统一 `layout::PAGE_MAX_W = 720.0`；对话气泡上限 `BUBBLE_MAX_W = 540.0`；Settings 对话框 `760 × 600`。
+- **统一版心**：Chat、Tasks、Agents 页面内容列统一 `layout::PAGE_MAX_W = 720.0`；Settings 对话框 `760 × 600`。
+- **Chat 双侧对话泳道**：
+  - 用户气泡居右、Domo 气泡居左（上限 `BUBBLE_MAX_W = 540.0`）。
+  - Chat 中的凭据卡（`APPROVAL` / `QUESTION` / `VERIFIED` / `REJECTED`）及已消解留痕行统一通过 `design::left_lane` 落在左侧 Domo 对话泳道中，卡片按内容自适应宽度（`CARD_MIN_W = 300.0` .. `CARD_MAX_W = 480.0`），短命令保持紧凑、长路径与多文件回执在 `480pt` 处折行，不再横跨切入右侧用户泳道（Tasks / Agents / Settings 页则继续使用铺满 `720pt` 版心的 `surface_card`）。
 
 ### 5.2 Domo 专属原语与操作层级
 基础表单控件直接使用 `rune-kit`（`Button`、`TextInput`、`Select`、`Combobox`、`Switch`、`SegmentedControl`、`Toast`、`Sidebar`、`SplitView`、`Toolbar`），Domo 专属布局与凭据一律使用 `design.rs` 导出原语：
 
-- **`design::surface_card(t)`**：标准卡片容器（`layer_01`、`0.5pt` `border_base`、`radius.lg`），用于 Tasks / Agents / Settings / 画廊。
-- **`design::ticket_card(tone, tag, title, mono_sub, t, body)`**：账本凭据卡（左侧 `2.5pt` 语义竖条 + 大写 `stamp` 标签 + 标题 + 等宽元信息行）。
+- **`design::surface_card(t)`**：标准卡片容器（`layer_01`、`0.5pt` `border_base`、`radius.lg`），用于 Tasks / Agents / Settings / 画廊（铺满所属列宽）。
+- **`design::left_lane(child)`**：将 Domo 侧凭据卡或已消解留痕置入 Chat 左侧对话泳道，保证视觉上与用户右栏清楚分区。
+- **`design::ticket_card(tone, tag, title, mono_sub, t, body)`**：账本凭据卡（左侧内嵌 `2.5pt` 语义竖条 + 大写 `stamp` 标签 + 标题 + 等宽元信息行），在 `CARD_MIN_W`–`CARD_MAX_W` 之间随内容自适应伸缩。
 - **`design::status_pill(label, tone, dot, t)`**：五级语义胶囊，内置 `role("status")` 与 `label` 供无障碍与无头测试读取。
 - **`design::code_well(t)`**：内凹等宽代码块（`code_bg` + `0.5pt` `code_border`），用于 `APPROVAL` 命令与折叠展开的 check 日志。
 - **`design::section_head(title, desc, t)`**：卡片标题 + 自动折行副标题。

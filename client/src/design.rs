@@ -35,6 +35,8 @@ pub mod space {
 pub mod layout {
     pub const PAGE_MAX_W: f32 = 720.0;
     pub const BUBBLE_MAX_W: f32 = 540.0;
+    pub const CARD_MIN_W: f32 = 300.0;
+    pub const CARD_MAX_W: f32 = 480.0;
     pub const DIALOG_MAX_W: f32 = 760.0;
     pub const DIALOG_MAX_H: f32 = 600.0;
     pub const SETTINGS_NAV_W: f32 = 176.0;
@@ -529,8 +531,13 @@ pub fn surface_card(t: &Theme) -> El {
     col().w_full().gap(space::MD).px(space::LG).py(14.0).radius(t.kit.radius.lg).fill(c.layer_01).border(0.5, c.border_base)
 }
 
+/// Places a card or settled footprint in Domo's left conversational lane.
+pub fn left_lane(child: El) -> El {
+    row().w_full().justify_start().child(child)
+}
+
 /// Ledger ticket card with a left semantic accent rule, uppercase stamp tag, title, and optional
-/// monospace metadata line.
+/// monospace metadata line. Sizes adaptively to content between `CARD_MIN_W` and `CARD_MAX_W`.
 pub fn ticket_card(tone: Tone, tag: &str, title: &str, mono_sub: &str, t: &Theme, body: impl IntoIterator<Item = El>) -> El {
     let c = &t.kit.c;
     let sc = t.tone(tone);
@@ -548,23 +555,33 @@ pub fn ticket_card(tone: Tone, tag: &str, title: &str, mono_sub: &str, t: &Theme
         .gap(space::XXS)
         .child(row().w_full().gap(space::SM).center_y().child(stamp).child(text(title.to_owned()).font(t.kit.ty.ui_medium).color(c.text_base).truncate().shrink()));
     if !mono_sub.is_empty() {
-        head = head.child(text(mono_sub.to_owned()).font(t.mono_small()).color(c.text_muted).truncate());
+        head = head.child(text(mono_sub.to_owned()).font(t.mono_small()).color(c.text_muted).truncate().shrink());
     }
 
-    let rule = el().w(2.5).mt(10.0).mb(10.0).ml(6.0).radius(1.5).fill(sc.icon).a11y_hidden();
-    let content = col().grow(1.0).shrink().min_w(0.0).pl(10.0).pr(14.0).py(space::MD).gap(space::SM).child(head).children(body);
+    let rule = el()
+        .w(2.5)
+        .radius(1.5)
+        .fill(sc.icon)
+        .pin(Some(6.0), Some(10.0), None, Some(10.0))
+        .a11y_hidden();
 
-    row()
+    col()
         .role("group")
         .label(title.to_owned())
-        .w_full()
-        .items_stretch()
+        .shrink()
+        .min_w(layout::CARD_MIN_W)
+        .max_w(layout::CARD_MAX_W)
+        .pl(18.0)
+        .pr(14.0)
+        .py(space::MD)
+        .gap(space::SM)
         .radius(t.kit.radius.lg)
         .fill(c.layer_01)
         .border(0.5, c.border_base)
         .box_shadow(Shadow { y: 1.0, blur: 2.0, color: Color::BLACK.alpha(if t.dark { 0.20 } else { 0.04 }), ..Shadow::default() })
         .child(rule)
-        .child(content)
+        .child(head)
+        .children(body)
 }
 
 /// Recessed monospace container for commands, tool arguments, and unfolded check logs.
@@ -708,13 +725,17 @@ pub fn gallery(t: &Theme) -> El {
     let check_line = |ok: bool, name: &str, dur: &str| {
         let sc = t.tone(if ok { Tone::Pass } else { Tone::Danger });
         let glyph = if ok { &icons::CHECK } else { &icons::CROSS };
-        row()
+        let mut r = row()
             .w_full()
             .gap(space::SM)
             .center_y()
             .child(el().w(14.0).center().child(icon(glyph, 13.0).color(sc.icon)).a11y_hidden())
-            .child(text(name.to_owned()).font(k.ty.ui).color(c.text_base).grow(1.0).truncate())
-            .child(text(dur.to_owned()).font(t.mono_small()).color(c.text_muted))
+            .child(text(name.to_owned()).font(k.ty.ui).color(c.text_base).truncate().shrink())
+            .child(el().grow(1.0));
+        if !dur.is_empty() {
+            r = r.child(text(dur.to_owned()).font(t.mono_small()).color(c.text_muted));
+        }
+        r
     };
 
     let sample_receipt = ticket_card(
@@ -733,7 +754,8 @@ pub fn gallery(t: &Theme) -> El {
                         .gap(space::SM)
                         .center_y()
                         .child(el().w(14.0).center().child(icon(&icons::DIFF, 13.0).color(c.icon_muted)).a11y_hidden())
-                        .child(text("4 files changed").font(k.ty.ui).color(c.text_base).grow(1.0))
+                        .child(text("4 files changed").font(k.ty.ui).color(c.text_base).truncate().shrink())
+                        .child(el().grow(1.0))
                         .child(text("+58 −9").font(t.mono_small()).color(c.text_muted)),
                 )
                 .child(check_line(true, "cargo test", "1.4 s"))
@@ -761,7 +783,14 @@ pub fn gallery(t: &Theme) -> El {
         );
 
     let left = col().grow(1.0).min_w(0.0).gap(space::MD).child(surfaces).child(typography).child(statuses).child(buttons);
-    let right = col().grow(1.0).min_w(0.0).gap(space::MD).child(bubbles).child(sample_approval).child(sample_receipt).child(resolved_sample);
+    let right = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(space::MD)
+        .child(bubbles)
+        .child(left_lane(sample_approval))
+        .child(left_lane(sample_receipt))
+        .child(resolved_sample);
 
     col()
         .key("design-system")
