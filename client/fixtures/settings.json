@@ -48,6 +48,11 @@
         "modelId": "gpt-5.2",
         "apiKeyEnv": "OPENAI_API_KEY"
       }
+    },
+    "coderRuntime": "pi",
+    "codex": {
+      "auth": "chatgpt",
+      "apiKeyEnv": "OPENAI_API_KEY"
     }
   },
   "keys": {

@@ -8,9 +8,9 @@ use rune_kit::{
     SelectAppearance, ShortcutRecorder, Switch, TextInput, Toast,
 };
 
-use crate::protocol::{Action, KeyStatus, TaskPulse, TaskStatus, TaskView};
+use crate::protocol::{Action, CodexAuth, CodexState, CoderRuntime, KeyStatus, TaskPulse, TaskStatus, TaskView};
 use crate::prefs::SendKey;
-use crate::settings::{Category, FieldRef, Load, ROLES, Surface};
+use crate::settings::{Category, CodexCheck, FieldRef, Load, ROLES, Surface};
 use crate::ui::{self, Conn, Page, Palette, Ui};
 
 static ALERT: Icon = Icon {
@@ -425,20 +425,127 @@ fn role(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize) -> El {
     }
     let block = group(k).key(format!("role:{}", ROLES[i])).child(head);
     let Some(r) = r.filter(|r| r.enabled) else { return block };
+    let mut fields = row().w_full().gap(12.0).flex_wrap().items_start();
+    if ROLES[i] == "coder" {
+        fields = fields.child(coder_runtime(s, k));
+        if st.on_codex() {
+            // The Pi pickers are hidden, but domod may still refuse what they hold.
+            let hidden = ["role:1:provider", "role:1:model"].into_iter().filter_map(|f| field_errors(s, k, f));
+            return codex(s, k, layer, block, fields).children(hidden);
+        }
+    }
     let providers: Vec<String> = st.providers.iter().map(|p| p.id.clone()).collect();
     let models: Vec<String> = st.provider(&r.provider).map(|p| p.models.clone()).unwrap_or_default();
-    // #14: the coder's harness (Pi | Codex) picker goes first in this row.
-    block.child(
-        row()
-            .w_full()
-            .gap(12.0)
-            .flex_wrap()
-            .items_start()
+    let block = block.child(
+        fields
             .child(select(s, k, layer, format!("provider-{i}"), "Provider", 140.0, &providers, &r.provider, &format!("role:{i}:provider"), move |s, v| {
                 s.settings.choose_provider(i, v)
             }))
             .child(model_picker(s, k, layer, i, &models, &r.model_id)),
-    )
+    );
+    if ROLES[i] != "coder" {
+        return block;
+    }
+    // Likewise Codex's, while the coder runs on Pi.
+    block.children(["codex.model", "codex.auth"].into_iter().filter_map(|f| field_errors(s, k, f)))
+}
+
+/// A segmented control as a field of a row, labelled like the selects beside it, with its errors under it. `width` holds
+/// the control's fitted segments, since a field otherwise takes the whole row.
+fn segmented_field(s: &Ui, k: &Kit, label: &str, width: f32, control: El, error_id: &str) -> El {
+    let mut field = Field::new().label(label).control(control).build(k);
+    if let Some(errors) = field_errors(s, k, error_id) {
+        field = field.child(errors);
+    }
+    field.key(error_id.to_owned()).w(width)
+}
+
+/// What runs the coder's tasks: Pi, on the provider and model chosen beside it, or the Codex CLI.
+fn coder_runtime(s: &Ui, k: &Kit) -> El {
+    let on_codex = s.settings.on_codex();
+    let picker = SegmentedControl::new(&["Pi", "Codex"], Some(usize::from(on_codex)))
+        .label("Runtime")
+        .fit()
+        .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| s.set_coder_runtime(if i == 1 { CoderRuntime::Codex } else { CoderRuntime::Pi }))
+        .build(k)
+        .key("coder-runtime");
+    segmented_field(s, k, "Runtime", 132.0, picker, "coderRuntime")
+}
+
+/// The coder on Codex: its model and how it signs in, then whether the CLI is ready and, for an API key, that key's state.
+fn codex(s: &Ui, k: &Kit, layer: &mut Vec<El>, block: El, fields: El) -> El {
+    let c = &k.c;
+    let st = &s.settings;
+    let Some(d) = st.draft.as_ref() else { return block };
+    let status = match &st.codex {
+        CodexCheck::Done(v) => Some(v),
+        _ => None,
+    };
+    let default = match status.and_then(|v| v.default_model.as_deref()) {
+        Some(m) => format!("Default ({m})"),
+        None => "Default".to_owned(),
+    };
+    let mut models = vec![default.clone()];
+    models.extend(status.map(|v| v.models.clone()).unwrap_or_default());
+    // A model saved earlier stays chosen even when the CLI no longer lists it.
+    if let Some(m) = &d.codex.model
+        && !models.contains(m)
+    {
+        models.push(m.clone());
+    }
+    let current = d.codex.model.clone().unwrap_or_else(|| default.clone());
+    let model = select(s, k, layer, "codex-model".into(), "Model", 220.0, &models, &current, "codex.model", move |s, v| {
+        if let Some(d) = s.settings.draft.as_mut() {
+            d.codex.model = (v != default).then(|| v.to_owned());
+        }
+    });
+    let auth = SegmentedControl::new(&["ChatGPT login", "API key"], Some(usize::from(d.codex.auth == CodexAuth::ApiKey)))
+        .label("Sign in with")
+        .fit()
+        .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| {
+            if let Some(d) = s.settings.draft.as_mut() {
+                d.codex.auth = if i == 1 { CodexAuth::ApiKey } else { CodexAuth::ChatGpt };
+            }
+        })
+        .build(k)
+        .key("codex-auth");
+    let mut block = block.child(fields.child(model).child(segmented_field(s, k, "Sign in with", 232.0, auth, "codex.auth")));
+
+    let line = |label: String, variant: BadgeVariant, hint: Option<String>| {
+        let mut r = row().key("codex-status").w_full().gap(8.0).center_y().child(Badge::new(label).variant(variant).build(k));
+        if let Some(h) = hint {
+            r = r.child(text(h).font(k.ty.small).color(c.text_muted).grow(1.0).shrink().wrap());
+        }
+        r
+    };
+    let detail = |v: &crate::protocol::CodexStatus| v.detail.clone().filter(|d| !d.trim().is_empty());
+    let shown = match &st.codex {
+        CodexCheck::Idle => None,
+        CodexCheck::Checking => Some(row().key("codex-status").child(text("Checking…").font(k.ty.small).color(c.text_muted))),
+        CodexCheck::Failed(why) => Some(line("Error".into(), BadgeVariant::Subtle, Some(why.clone()))),
+        CodexCheck::Done(v) => Some(match v.status {
+            CodexState::Ready => line(v.plan.as_deref().map_or_else(|| "Ready".to_owned(), |p| format!("Ready · {p}")), BadgeVariant::Accent, None),
+            // domod's own reason (a key variable that isn't set, node not on its PATH) says more than the usual fix.
+            CodexState::NotLoggedIn => line("Not logged in".into(), BadgeVariant::Subtle, detail(v).or_else(|| Some("Run codex login in a terminal, then open Agents again.".into()))),
+            CodexState::NotFound => line("Not found".into(), BadgeVariant::Subtle, detail(v).or_else(|| Some("Install the Codex CLI: npm install -g @openai/codex.".into()))),
+            CodexState::Error | CodexState::Other => line("Error".into(), BadgeVariant::Subtle, detail(v)),
+        }),
+    };
+    if let Some(shown) = shown {
+        block = block.child(shown);
+    }
+    if let Some((name, status)) = st.codex_key() {
+        let mut key = row().key("codex-key").w_full().gap(8.0).center_y().child(text(name).font(k.ty.small_medium).color(c.text_base).shrink().truncate());
+        if let Some(status) = status {
+            let (label, variant) = key_badge(status);
+            key = key.child(Badge::new(label).variant(variant).build(k));
+        }
+        block = block.child(
+            key.child(el().grow(1.0))
+                .child(Button::new("Open Vault").control_size(ControlSize::Small).variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.open_settings_at(Category::Vault)).build(k).key("codex-open-vault")),
+        );
+    }
+    block
 }
 
 fn repo(s: &Ui, k: &Kit, index: usize) -> El {
@@ -601,16 +708,21 @@ fn pool(s: &Ui, k: &Kit) -> El {
         }
     }
     let open: Vec<&TaskView> = s.model.tasks.iter().filter(|t| is_open(t.status)).collect();
-    let slot_of = |t: &TaskView| t.worker.as_deref().and_then(|w| w.strip_prefix("coder-")).and_then(|n| n.parse::<usize>().ok());
+    // The runtime's workers first, then the other's: a task stays on the worker it started on until it closes.
+    let prefixes = if s.settings.on_codex() { ["codex-", "coder-"] } else { ["coder-", "codex-"] };
+    let slot_of = |t: &TaskView| {
+        let w = t.worker.as_deref()?;
+        prefixes.iter().enumerate().find_map(|(rank, p)| w.strip_prefix(p).and_then(|n| n.parse::<usize>().ok()).map(|n| (rank, n)))
+    };
     // A task on a coder past the draft's count is still on it: domod runs the pool it started with until it restarts.
     // The count itself is capped at the picker's 8: config.json is hand-editable and domod doesn't bound it on read.
     let pool = s.settings.draft.as_ref().map_or(0, |d| d.coders.clamp(0, 8) as usize);
-    let slots: std::collections::BTreeSet<usize> = (1..=pool).chain(open.iter().filter_map(|t| slot_of(t))).collect();
+    let slots: std::collections::BTreeSet<(usize, usize)> = (1..=pool).map(|n| (0, n)).chain(open.iter().filter_map(|t| slot_of(t))).collect();
     let now = now_ms();
-    for n in slots {
-        let name = format!("coder-{n}");
+    for slot in slots {
+        let name = format!("{}{}", prefixes[slot.0], slot.1);
         let mut on = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
-        let mine: Vec<&&TaskView> = open.iter().filter(|t| slot_of(t) == Some(n)).collect();
+        let mine: Vec<&&TaskView> = open.iter().filter(|t| slot_of(t) == Some(slot)).collect();
         if mine.is_empty() {
             on = on.child(text("Idle").font(k.ty.small).color(c.text_faint));
         }
@@ -822,14 +934,18 @@ fn domod_status(s: &Ui, k: &Kit) -> El {
         .child(actions)
 }
 
-fn vault_key(k: &Kit, s: &Ui, name: String, status: KeyStatus) -> El {
-    let c = &k.c;
-    let (label, variant) = match status {
+/// Where a key's value comes from, as a badge.
+fn key_badge(status: KeyStatus) -> (&'static str, BadgeVariant) {
+    match status {
         KeyStatus::Saved => ("Saved", BadgeVariant::Accent),
         KeyStatus::Environment => ("From environment", BadgeVariant::Neutral),
         KeyStatus::Missing | KeyStatus::Other => ("Missing", BadgeVariant::Subtle),
-    };
-    let saved = status == KeyStatus::Saved;
+    }
+}
+
+fn vault_key(k: &Kit, s: &Ui, name: String, status: Option<KeyStatus>) -> El {
+    let c = &k.c;
+    let saved = status == Some(KeyStatus::Saved);
     let value = s.settings.key_values.get(&name).cloned().unwrap_or_else(|| rune::TextEdit::new("").secure());
     let (edit, submit, press) = (name.clone(), name.clone(), name.clone());
     let mut actions = row()
@@ -856,17 +972,12 @@ fn vault_key(k: &Kit, s: &Ui, name: String, status: KeyStatus) -> El {
             Button::new("Remove").variant(ButtonVariant::GhostMuted).on_press(move |s: &mut Ui| s.remove_key(&remove)).build(k).key(format!("vault-remove:{name}")),
         );
     }
-    group(k)
-        .key(format!("vault:{name}"))
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(text(name.clone()).font(k.ty.ui_medium).color(c.text_base).grow(1.0).shrink().truncate())
-                .child(Badge::new(label).variant(variant).build(k).key(format!("vault-status:{name}"))),
-        )
-        .child(actions)
+    let mut head = row().w_full().gap(8.0).center_y().child(text(name.clone()).font(k.ty.ui_medium).color(c.text_base).grow(1.0).shrink().truncate());
+    if let Some(status) = status {
+        let (label, variant) = key_badge(status);
+        head = head.child(Badge::new(label).variant(variant).build(k).key(format!("vault-status:{name}")));
+    }
+    group(k).key(format!("vault:{name}")).child(head).child(actions)
 }
 
 /// The summon shortcut: a switch, the chord (recorded in place), and why it isn't registered if it couldn't be.

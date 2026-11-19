@@ -393,6 +393,79 @@ pub struct EditableConfig {
     /// Where agents work; domod fills it in when unset and keeps it when a save leaves it out.
     #[serde(rename = "workspacesDir", default, skip_serializing_if = "Option::is_none")]
     pub workspaces_dir: Option<String>,
+    /// What runs the coder's tasks. An older domod sends neither this nor `codex`: Pi, with Codex's defaults.
+    #[serde(rename = "coderRuntime", default)]
+    pub coder_runtime: CoderRuntime,
+    #[serde(default)]
+    pub codex: CodexConfig,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CoderRuntime {
+    #[default]
+    Pi,
+    Codex,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CodexAuth {
+    /// The login `codex login` saved.
+    #[default]
+    #[serde(rename = "chatgpt")]
+    ChatGpt,
+    #[serde(rename = "apiKey")]
+    ApiKey,
+}
+
+fn openai_key() -> String {
+    "OPENAI_API_KEY".into()
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CodexConfig {
+    /// Unset: Codex's own default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub auth: CodexAuth,
+    #[serde(rename = "apiKeyEnv", default = "openai_key")]
+    pub api_key_env: String,
+    /// Set only in config.json by hand; Agents keeps it as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bin: Option<String>,
+}
+
+impl Default for CodexConfig {
+    fn default() -> Self {
+        CodexConfig { model: None, auth: CodexAuth::default(), api_key_env: openai_key(), bin: None }
+    }
+}
+
+/// `GET /codex`: whether the Codex CLI is there and signed in, and the models it offers.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexStatus {
+    pub status: CodexState,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub plan: Option<String>,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodexState {
+    Ready,
+    NotLoggedIn,
+    NotFound,
+    Error,
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

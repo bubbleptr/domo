@@ -271,6 +271,8 @@ fn a_change_domod_applied_at_once_says_saved_and_asks_for_no_restart() {
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": false }))));
     assert!(texts(&rt).iter().any(|t| t == "Saved."));
     assert!(rt.find("restart-now").is_none());
+    // The save's reload of what domod now has.
+    api.answer(&mut rt, Ok((200, settings_fixture())));
 
     save_anthropic_key(&mut rt);
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": false }))));
@@ -296,6 +298,8 @@ fn a_restart_still_owed_stays_offered_after_a_change_that_applied_at_once() {
     click(&mut rt, "settings-save");
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
     assert!(rt.state.settings.restart_pending);
+    // The save's reload of what domod now has.
+    api.answer(&mut rt, Ok((200, settings_fixture())));
 
     save_anthropic_key(&mut rt);
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": false }))));

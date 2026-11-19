@@ -62,6 +62,8 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 }
                 s.open_select = Some("provider-3".into());
             }),
+            ("agents-codex", agents_codex),
+            ("codex-approvals", codex_approvals),
             ("agents-select", |s| {
                 agents_scene(s);
                 s.model_pickers[1].step(rune_kit::ComboboxEvent::Toggle { current: None });
@@ -244,6 +246,40 @@ pub fn agents_scene(s: &mut ui::Ui) {
         d.coders = 3;
     }
     s.page = ui::Page::Agents;
+}
+
+/// Agents with the coder on Codex, signed in with an API key not yet in the Vault, and a task still on a Pi coder.
+fn agents_codex(s: &mut ui::Ui) {
+    agents_scene(s);
+    if let Some(d) = s.settings.draft.as_mut() {
+        d.coder_runtime = protocol::CoderRuntime::Codex;
+        d.codex.auth = protocol::CodexAuth::ApiKey;
+    }
+    s.settings.codex = settings::CodexCheck::Done(protocol::CodexStatus {
+        status: protocol::CodexState::Ready,
+        detail: None,
+        plan: Some("plus".into()),
+        models: vec!["gpt-5.5-codex".into(), "gpt-5.5".into()],
+        default_model: Some("gpt-5.5-codex".into()),
+    });
+}
+
+/// Codex's approvals: a command asking for the network and a write outside the worktree, and a patch that moves a file.
+fn codex_approvals(s: &mut ui::Ui) {
+    s.load_fixture();
+    let call = |seq: u64, tool: &str, args: serde_json::Value| {
+        let item = serde_json::json!({
+            "seq": seq, "at": 1794992400000u64, "kind": "approval", "body": tool, "resolved": false,
+            "data": { "callId": format!("c{seq}"), "agent": "codex-1", "kind": "approval", "tool": tool, "args": args, "title": "Clean build", "repo": "app" }
+        });
+        protocol::ServerEvent::Feed { item: serde_json::from_value(item).expect("an approval item") }
+    };
+    s.apply(call(10, "bash", serde_json::json!({
+        "command": "bun install",
+        "cwd": "/Users/me/.domo-workspaces/app/task-f20c258b",
+        "permissions": { "network": { "enabled": true }, "fileSystem": { "write": ["/Users/me/.bun/install/cache"] } }
+    })));
+    s.apply(call(11, "patch", serde_json::json!({ "paths": ["src/build.rs"], "moves": [{ "from": "src/old.rs", "to": "src/new.rs" }], "sha256": "ab12" })));
 }
 
 /// An edited draft that domod refused: errors under their fields, one in the banner.
