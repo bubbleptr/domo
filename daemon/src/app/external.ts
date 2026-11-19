@@ -1,10 +1,11 @@
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 import type { ToolDef } from "@aoa-dev/sdk";
-import type { Ctx } from "./context.ts";
+import { batchOf, type Ctx } from "./context.ts";
 
 const GH_LIMIT = 64 * 1024;
 const WEB_LIMIT = 1024 * 1024;
+const WEB_TIMEOUT_MS = 10_000;
 
 async function boundedText(body: AsyncIterable<Uint8Array>, limit: number, stopAtLimit: boolean) {
   const decoder = new TextDecoder();
@@ -66,7 +67,7 @@ const network = {
   get: (url: URL, options: BunFetchRequestInit) => fetch(url, options),
 };
 
-async function checkedAddress(host: string, resolve: typeof network.resolve, signal: AbortSignal) {
+async function checkedAddresses(host: string, resolve: typeof network.resolve, signal: AbortSignal) {
   let addresses: { address: string }[];
   if (isIP(host)) {
     addresses = [{ address: host }];
@@ -88,30 +89,45 @@ async function checkedAddress(host: string, resolve: typeof network.resolve, sig
   if (!addresses.length || !addresses.every(({ address }) => publicAddress(address))) {
     throw new Error("Only public network addresses are allowed.");
   }
-  return addresses[0]!.address;
+  return addresses.map(({ address }) => address);
+}
+
+async function getDocument(url: URL, net: typeof network, signal: AbortSignal, expiresAt: number) {
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  const addresses = await checkedAddresses(host, net.resolve, signal);
+  for (const [index, ip] of addresses.entries()) {
+    signal.throwIfAborted();
+    // Keep time for the remaining addresses if a route silently drops packets.
+    const remaining = addresses.length - index;
+    const attempt = new AbortController();
+    const timer = remaining > 1 ? setTimeout(() => attempt.abort(), (expiresAt - performance.now()) / remaining) : null;
+    const target = new URL(url);
+    target.hostname = isIP(ip) === 6 ? `[${ip}]` : ip;
+    try {
+      return await net.get(target, {
+        signal: timer ? AbortSignal.any([signal, attempt.signal]) : signal,
+        redirect: "manual", credentials: "omit", proxy: "", keepalive: false,
+        headers: { Host: url.host }, tls: { serverName: host, rejectUnauthorized: true },
+      });
+    } catch {
+      signal.throwIfAborted();
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  throw new Error("HTTP request failed.");
 }
 
 export async function fetchDocument(input: string, net = network, runSignal?: AbortSignal) {
-  const deadline = AbortSignal.timeout(10_000);
+  const expiresAt = performance.now() + WEB_TIMEOUT_MS;
+  const deadline = AbortSignal.timeout(WEB_TIMEOUT_MS);
   const signal = runSignal ? AbortSignal.any([runSignal, deadline]) : deadline;
   let url = new URL(input);
   for (let redirects = 0; ; redirects++) {
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
       throw new Error("Expected an HTTP(S) URL without credentials.");
     }
-    const host = url.hostname.replace(/^\[|\]$/g, "");
-    const ip = await checkedAddress(host, net.resolve, signal);
-    // Pin the connection to the checked IP. Host and TLS still identify the original site.
-    const target = new URL(url);
-    target.hostname = isIP(ip) === 6 ? `[${ip}]` : ip;
-    const response = await net.get(target, {
-      signal, redirect: "manual", credentials: "omit", proxy: "", keepalive: false,
-      headers: { Host: url.host }, tls: { serverName: host, rejectUnauthorized: true },
-    }).catch(() => {
-      signal.throwIfAborted();
-      throw new Error("HTTP request failed.");
-    });
-
+    const response = await getDocument(url, net, signal, expiresAt);
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       await response.body?.cancel();
       if (redirects === 3) throw new Error("Too many redirects.");
@@ -153,11 +169,18 @@ export function externalTools(ctx: Ctx): ToolDef[] {
     },
   });
   return [github("issue"), github("pr"), {
-    name: "fetch_url", description: "Read text from a public HTTP or HTTPS document.",
+    name: "fetch_url", description: "Read a complete public HTTP(S) URL supplied by the user in the current batch. Ask them to paste the link if needed.",
     schema: { type: "object", additionalProperties: false, required: ["url"], properties: { url: { type: "string" } } },
     risk: "low", idempotent: true,
     async execute(raw, c) {
-      const result = await fetchDocument((raw as { url: string }).url, network, c.signal);
+      const { url } = raw as { url: string };
+      const authorized = batchOf(ctx.domo, c.sessionId).some(e => {
+        if (!e.trusted || e.source !== "user_message") return false;
+        const text = (e.payload as { text?: unknown } | null)?.text;
+        return typeof text === "string" && text.match(/https?:\/\/[^\s<>"`]+/giu)?.includes(url);
+      });
+      if (!authorized) throw new Error("Ask the user to paste the complete URL in a new message.");
+      const result = await fetchDocument(url, network, c.signal);
       ctx.store.tx((t) => t.markTainted(c.sessionId));
       return result;
     },

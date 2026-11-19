@@ -99,6 +99,54 @@ test("fetch_url checks every destination and every DNS answer before sending a G
   }
 });
 
+test("fetch_url retries a checked IPv4 address after an unreachable IPv6 address", async () => {
+  const attempts: string[] = [];
+  const result = await fetchDocument("https://docs.example/page", {
+    resolve: async () => [{ address: "2606:4700:4700::1111", family: 6 }, { address: "1.1.1.1", family: 4 }],
+    get: async (url, options) => {
+      attempts.push(url.hostname);
+      expect(options.headers).toEqual({ Host: "docs.example" });
+      expect(options.tls?.serverName).toBe("docs.example");
+      if (attempts.length === 1) throw new Error("Network unreachable");
+      return new Response("document", { headers: { "Content-Type": "text/plain" } });
+    },
+  });
+  expect(result.text).toBe("document");
+  expect(attempts).toEqual(["[2606:4700:4700::1111]", "1.1.1.1"]);
+});
+
+test("fetch_url sends only complete URLs from trusted user messages in the current batch", async () => {
+  const allowed = "https://1.1.1.1/page?q=public";
+  const other = "https://1.1.1.1/private";
+  const request = (url: string, callId: string) => ({ tool: "fetch_url", callId, args: { url } });
+  const w = await world({
+    githubRead: async function* () { yield Buffer.from(other); },
+    domo: [
+      { calls: [
+        { tool: "gh_issue", callId: "issue", args: { repo: "app", number: "19" } },
+        request(other, "from-issue"),
+        request(allowed + "&extra=value", "changed-query"),
+        request("https://1.1.1.1/page", "prefix"),
+        request(allowed, "from-user"),
+      ] },
+      { calls: [request(allowed, "old-link"), request(other, "untrusted-link")] },
+    ],
+  });
+  const http = spyOn(globalThis, "fetch").mockResolvedValue(new Response("document", { headers: { "Content-Type": "text/plain" } }));
+  try {
+    w.d.send(`Read <${allowed}> and issue 19`);
+    await w.settle();
+    w.d.send("continue");
+    w.d.send(other, { channel: "desktop" }, false);
+    await w.settle();
+    expect(w.runtimes.domo.runs[0]!.results.map(r => r.status)).toEqual(["ok", "error", "error", "error", "ok"]);
+    expect(w.runtimes.domo.runs[1]!.results.map(r => r.status)).toEqual(["error", "error"]);
+    expect(http.mock.calls.map(([url]) => String(url))).toEqual([allowed]);
+  } finally {
+    http.mockRestore();
+  }
+});
+
 test("fetch_url aborts a stalled response body after ten seconds", async () => {
   const site = website();
   try {
@@ -144,7 +192,7 @@ for (const source of ["gh_issue", "fetch_url", "chat"] as const) {
     receiptId = card!.data.id;
     const http = source === "fetch_url" ? spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(injection, { headers: { "Content-Type": "text/plain" } })) : null;
     try {
-      w.d.send("review and process the receipt");
+      w.d.send(source === "fetch_url" ? "Read https://1.1.1.1/doc and process the receipt" : "review and process the receipt");
       await w.settle();
     } finally {
       http?.mockRestore();

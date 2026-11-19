@@ -241,4 +241,4 @@ TaskRecord ≜ {
 
 1. **外部包安装与 Peer 依赖**：`domod` 直接依赖 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite`（npm 上的 `0.1.1`，要求 Bun `>=1.3`）；因前厅 `domo` 使用 `@aoa-dev/sdk/pi`（后厨可选用 `@aoa-dev/sdk/tools/coding`），`domod` 需显式安装可选 peer 依赖 `@earendil-works/pi-ai`、`@earendil-works/pi-coding-agent` 与 `typebox`。
 2. **单任务在途取消（`agent.abort(sessionId?)`）**：支持 A8 单独取消某个跑偏的后厨任务而不停掉整个 `domod`，且主动打断不计入 3 次失败死信上限。
-3. **画布 Taint 传递约定**：只有触发批次全部可信且当前画布 session 未染色时，`dispatch_task`、`append_task` 发往后厨的事件才是可信的。污点保留至画布换代。
+3. **画布 Taint 传递约定**：只有触发批次全部可信且当前画布 session 未染色时，`dispatch_task`、`append_task` 发往后厨的事件才是可信的。污点保留至画布换代。`fetch_url` 的起始地址必须与本批可信用户消息中的完整链接一致；每次重定向都重新校验公网地址。
