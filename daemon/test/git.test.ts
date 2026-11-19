@@ -131,6 +131,30 @@ test("on the base, an overlapping edit refuses even when the user's git autostas
   expect(await r.git("stash", "list")).toBe("");
 });
 
+test("a base in the middle of a rebase refuses, even though no worktree has it checked out", async () => {
+  const { repo, git, commit } = await mergeRepo();
+  writeFileSync(join(repo, "a.txt"), "upstream\n");
+  await git("commit", "-qam", "upstream");
+  // Paused: the exec fails after the first pick, HEAD is detached and main is still the rebase's to update.
+  await git("rebase", "-x", "false", "HEAD~1");
+  const base = await git("rev-parse", "main");
+
+  await expect(landMerge(repo, "main", commit, "domo: task")).rejects.toThrow("rebase");
+  expect(await git("rev-parse", "main")).toBe(base);
+});
+
+test("the merge commit is signed when the repo signs its commits", async () => {
+  const { repo, git, commit } = await mergeRepo();
+  const gpg = join(repo, ".git", "fake-gpg");
+  writeFileSync(gpg, '#!/bin/sh\ncat >/dev/null\necho "[GNUPG:] SIG_CREATED " >&2\nprintf -- "-----BEGIN PGP SIGNATURE-----\\nfake\\n-----END PGP SIGNATURE-----\\n"\n', { mode: 0o755 });
+  await git("config", "gpg.program", gpg);
+  await git("config", "commit.gpgSign", "true");
+
+  const merged = await landMerge(repo, "main", commit, "domo: task");
+
+  expect(await git("cat-file", "commit", merged)).toContain("gpgsig");
+});
+
 test("a base checked out in another worktree refuses", async () => {
   const { repo, git, commit } = await mergeRepo();
   await git("switch", "-q", "domo/task");
