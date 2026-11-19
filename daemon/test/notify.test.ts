@@ -19,13 +19,35 @@ test("a window that isn't focused gets a notify event for domo's message; a focu
 
   w.d.send("one");
   await w.settle();
-  expect(events.filter((e) => e.type === "notify")).toEqual([{ type: "notify", title: "Domo", body: "first" }]);
+  const notes = events.filter((e) => e.type === "notify");
+  expect(notes).toEqual([{ type: "notify", id: expect.any(String), title: "Domo", body: "first" }]);
 
   const detach = w.d.desktop.attach(true);
   w.d.send("two");
   await w.settle();
   detach();
   expect(w.notified).toEqual(["first"]);
+});
+
+test("each notification has its own id, the same for every window that gets it", async () => {
+  const w = await world({
+    domo: [
+      { calls: [{ tool: "notify", callId: "n1", args: { body: "same" } }] },
+      { calls: [{ tool: "notify", callId: "n2", args: { body: "same" } }] },
+    ],
+  });
+  const a: ServerEvent[] = [];
+  const b: ServerEvent[] = [];
+  w.d.subscribe((e) => a.push(e));
+  w.d.subscribe((e) => b.push(e));
+  w.d.send("one");
+  await w.settle();
+  w.d.send("two");
+  await w.settle();
+  const ids = (es: ServerEvent[]) => es.flatMap((e) => (e.type === "notify" ? [e.id] : []));
+  expect(ids(a)).toHaveLength(2);
+  expect(new Set(ids(a)).size).toBe(2);
+  expect(ids(b)).toEqual(ids(a));
 });
 
 test("a task that stops after failing three times notifies once", async () => {

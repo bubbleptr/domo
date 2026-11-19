@@ -416,7 +416,14 @@ pub enum ServerEvent {
         label: Option<String>,
     },
     /// Something to post as a system notification; domod sends it only while no focused window is connected.
-    Notify { title: String, body: String },
+    /// `id` is the same for every window that gets it, so windows of one app post it once; absent from a domod
+    /// older than it.
+    Notify {
+        #[serde(default)]
+        id: Option<String>,
+        title: String,
+        body: String,
+    },
     /// An event a newer domod sends that this window doesn't know.
     #[serde(other)]
     Other,
@@ -774,8 +781,9 @@ mod tests {
 
     #[test]
     fn a_notify_event_decodes_with_its_title_and_body() {
-        let ev: ServerEvent = serde_json::from_str(r#"{"type":"notify","title":"Domo · PR merged","body":"PR merged for x.","seq":3}"#).unwrap();
-        assert_eq!(ev, ServerEvent::Notify { title: "Domo · PR merged".into(), body: "PR merged for x.".into() });
+        let ev: ServerEvent =
+            serde_json::from_str(r#"{"type":"notify","id":"n-1","title":"Domo · PR merged","body":"PR merged for x.","seq":3}"#).unwrap();
+        assert_eq!(ev, ServerEvent::Notify { id: Some("n-1".into()), title: "Domo · PR merged".into(), body: "PR merged for x.".into() });
     }
 
     #[test]

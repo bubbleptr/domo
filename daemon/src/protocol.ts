@@ -89,8 +89,11 @@ export type ServerEvent =
   /** domo's step in flight (a file it reads, a task it dispatches); null when it ends or domo starts to answer. */
   | { type: "activity"; label: string | null }
   | { type: "tasks"; tasks: TaskView[] }
-  /** Something the user should hear about while no focused window is connected; the window posts it as a system notification. */
-  | { type: "notify"; title: string; body: string };
+  /**
+   * Something the user should hear about while no focused window is connected; the window posts it as a system
+   * notification under `id`, which every window gets alike, so two windows of one app show it once.
+   */
+  | { type: "notify"; id: string; title: string; body: string };
 
 /** `attachments`: ids from `POST /uploads`. `text` may be empty when there are some. */
 export type SendBody = { text: string; attachments?: string[] };

@@ -87,7 +87,7 @@ export function createDomod(o: DomodOptions) {
   const uploads = new Uploads(join(o.config.home, "uploads"));
   const kv = new Kv(o.store.db);
   const ledger = new TaskLedger(o.store.db, now);
-  const desktop = new DesktopAdapter((title, body) => feed.emit({ type: "notify", title, body }));
+  const desktop = new DesktopAdapter((title, body) => feed.emit({ type: "notify", id: crypto.randomUUID(), title, body }));
   const router = new RouterChannel(feed, kv, [desktop, ...(o.adapters ?? [])]);
   const decisions = new Decisions(feed, router);
   const host = createHost({ store: o.store, clock, log });
