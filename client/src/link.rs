@@ -6,11 +6,12 @@ use std::io::Read;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rune::AppHandle;
+use rune_mac::notify::{self, Notification};
 
 use crate::http::{self, SseSplitter};
 use crate::protocol::{ServerEvent, StateSnapshot};
@@ -90,10 +91,24 @@ impl Link {
             }
             for data in sse.push(&buf[..n]) {
                 match serde_json::from_str::<ServerEvent>(&data) {
+                    // AppKit says whether the app is in front only on the main thread.
+                    Ok(ServerEvent::Notify { id, title, body }) => handle.update(move |_, _| post(id, &title, &body)),
                     Ok(ev) => handle.update(move |s, _| s.apply(ev)),
                     Err(e) => eprintln!("domo: skipped an event that didn't decode ({e}): {data}"),
                 }
             }
         }
     }
+}
+
+/// Posts a system notification as Domo.app (Notification Center shows its name and icon); the first one asks for
+/// permission. A window that came forward since domod sent it skips it, and a build run outside the bundle can't post.
+/// Posted under domod's id, a second window of the app replaces the first one's banner instead of adding its own.
+fn post(id: Option<String>, title: &str, body: &str) {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if notify::app_focused() {
+        return;
+    }
+    let id = id.unwrap_or_else(|| format!("domo-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    notify::post(&Notification::new(id, title).body(body));
 }

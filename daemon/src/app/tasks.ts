@@ -156,7 +156,7 @@ export async function closePrTask(ctx: Ctx, task: TaskRecord, status: "merged" |
     for (const { agent, sessionId } of kitchenSessions(ctx, task)) agent.abort(sessionId);
   }
   const done = await closeTaskSessions(ctx, ctx.ledger.get(task.id)!);
-  ctx.feed.add(noticeKey, "notice", notice);
+  ctx.router.notice(noticeKey, status === "merged" ? "Domo · PR merged" : "Domo · PR closed", notice);
   return done;
 }
 

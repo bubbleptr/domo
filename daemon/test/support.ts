@@ -5,7 +5,6 @@ import { dirMemory, type Clock, type KernelRuntime, type RunInput, type RunResul
 import { sqliteStore } from "@aoa-dev/sdk";
 import { DEFAULTS, type DomoConfig, type RepoConfig } from "../src/config.ts";
 import { createDomod, type CodexParts, type Domod, type DomodOptions } from "../src/app/domod.ts";
-import { DesktopAdapter } from "../src/channels/desktop.ts";
 import type { Adapter } from "../src/channels/router.ts";
 import type { Origin } from "../src/domain/task.ts";
 import type { GitHubPrPort, GitHubReadPort } from "../src/infra/github.ts";
@@ -181,7 +180,6 @@ export async function world(o: {
   const coders = Array.from({ length: config.coders }, (_, i) => new Scripted(o.coders?.[i] ?? []));
   const verifier = new Scripted(o.verifier);
   const notified: string[] = [];
-  const desktop = new DesktopAdapter(async (_t, body) => void notified.push(body));
   const logs: string[] = [];
   const fakes = Array.from({ length: config.coders }, (_, i) => {
     const fake = new FakeCodex();
@@ -203,7 +201,6 @@ export async function world(o: {
     config,
     ...(o.live ? {} : { clock }),
     log: (l) => logs.push(l),
-    desktop,
     adapters: o.adapters ?? [],
     ...(o.classify ? { classify: o.classify } : {}),
     ...(o.rebuild ? { rebuild: o.rebuild } : {}),
@@ -218,6 +215,11 @@ export async function world(o: {
       changed: () => {},
       stop: async () => void (await Promise.all(codexRuntimes.map((r) => r.stop()))),
     },
+  });
+
+  // What a window that isn't focused would show as system notifications.
+  d.subscribe((e) => {
+    if (e.type === "notify") notified.push(e.body);
   });
 
   async function settle(): Promise<void> {

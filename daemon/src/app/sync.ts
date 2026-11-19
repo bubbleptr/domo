@@ -184,7 +184,7 @@ export class Sync {
       if (task.status === "awaiting_user" && !waiting) ctx.ledger.update(task.id, { status: "active" });
       if (coder.read.events({ status: "dead" }).some((e) => e.thread === task.id)) {
         ctx.ledger.update(task.id, { status: "dead" });
-        ctx.feed.add(`dead:${task.id}`, "notice", `${task.title} failed three times in a row and stopped. Its branch ${task.branch} is kept.`);
+        ctx.router.notice(`dead:${task.id}`, "Domo · task stopped", `${task.title} failed three times in a row and stopped. Its branch ${task.branch} is kept.`);
       }
     }
     for (const task of ctx.ledger.list({ includeClosed: true }).filter((t) => t.closePending)) await closeTaskSessions(ctx, task);

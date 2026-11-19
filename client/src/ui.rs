@@ -183,6 +183,12 @@ impl Ui {
         self.sync_images();
     }
 
+    /// A click on one of Domo's system notifications: what it was about is on Chat.
+    pub fn notification_clicked(&mut self) {
+        self.page = Page::Chat;
+        self.close_settings();
+    }
+
     /// Starts decoding receipt screenshots, and fetching from domod the images attached to messages and to the
     /// composer, that aren't on their way yet.
     fn sync_images(&mut self) {

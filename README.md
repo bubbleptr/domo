@@ -78,6 +78,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - 后厨的 `bash` 是中风险：不配 `models.classifier` 时每条 shell 命令（包括 `bun test`）都会变成审批卡片。配上它由 `piClassifier` 先判一遍。coder 自测用 `run_repo_checks`：低风险、不弹卡片，在它的 worktree 里跑仓库配置的 `checks`，跑完删掉检查新生成的未跟踪文件；检查改动的已跟踪文件（格式化、快照）不回滚，只列给 coder。结果不进回执。
 - 附件：模型的输入只有文本，图片要等 domo 调 `read_attachment` 才以图片块交给它（缩到 1568 像素以内；模型不收图片时 pi-ai 换成一行占位）。转给 coder 的附件在每次 run 前复制进 worktree 的 `.domo-attachments/`（里面的 `.gitignore` 是 `*`，不会被提交）：后厨碰不到 `~/.domo` 的任何路径，也碰不到前厅的 `<workspacesDir>/domo`，worktree 外的路径要审批。
 - `protectHome` 关住 `~/.domo`、`<workspacesDir>/domo` 和 `<workspacesDir>/.codex-home`，按参数里的路径字符串拦截，不是沙箱；`run_checks` 和 `run_repo_checks` 会以低风险执行 coder 写的代码（测试本来就是这样跑的）。
+- 系统通知由 Domo.app 自己发（Rune 的 `rune_mac::notify`，UNUserNotificationCenter，带 Domo 的名字和图标），不走 `osascript`：domod 只在没有聚焦窗口连着时往 SSE 推 `notify` 事件。规范说窗口没启动时也要通知，现在 Domo.app 没开就不弹，消息都留在 feed 里。除了 domo 的消息和决策卡片，任务自己结束时也会通知：PR 在 GitHub 上被合并或关闭、任务连续失败三次停下。从 `cargo run` 跑的未打包客户端发不了通知。
 
 ## Codex coder
 

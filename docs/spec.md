@@ -138,7 +138,7 @@ TaskRecord ≜ {
 - **任务继承来源**：`domo` 调用 `dispatch_task` 时，自动将触发本轮的 `origin` 存入 `TaskRecord.origin`。若用户下午在 Telegram 交代任务，晚上任务跑完唤醒 `domo` 时，`report_to_domo` 事件把原 `origin` 带回。
 - **出站路由与格式清洗（`RouterChannel`）**：
   - `RouterChannel.deliver(msg)` 读取关联的 `origin`（无显式关联时取 `last_active_origin`），分发给子适配器：
-    - **Desktop 子适配器**：若 `domo` 窗口在线且聚焦，直接完成 `deliver`（消息经本地 SSE 流已上屏，静默不弹窗）；若窗口在后台或未启动，发系统通知。挂载结构化的 `VerificationReceipt` 元数据供客户端渲染绿勾回执卡片与预览图。
+    - **Desktop 子适配器**：若 `domo` 窗口在线且聚焦，直接完成 `deliver`（消息经本地 SSE 流已上屏，静默不弹窗）；若窗口在后台，经 SSE 发 `notify` 事件，由窗口发系统通知（窗口未启动时不通知，见 README「和规范不同的地方」）。挂载结构化的 `VerificationReceipt` 元数据供客户端渲染绿勾回执卡片与预览图。
     - **IM 子适配器（如 Telegram）**：将标准 Markdown 清洗转换为平台方言（如转义特殊字符、截断超长日志为摘要附件），并将审批请求转换为平台 Inline Keyboard 按钮。
 
 ---

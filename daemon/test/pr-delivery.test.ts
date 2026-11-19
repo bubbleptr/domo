@@ -309,6 +309,12 @@ test("PR watcher polls in_review tasks, dedupes feedback with A4 taint, auto-pus
   const merged = w.d.ctx.ledger.get(task!.id)!;
   expect(merged.status).toBe("merged");
   expect(merged.closePending).toBe(false);
+  // The task finished on GitHub, not on a card the user clicked: a window that isn't focused hears about it, once.
+  const mergedNote = `PR merged for ${task!.title}.`;
+  expect(w.notified.filter((n) => n === mergedNote)).toHaveLength(1);
+  w.clock.advance(60_000);
+  await w.d.sync();
+  expect(w.notified.filter((n) => n === mergedNote)).toHaveLength(1);
   expect(existsSync(join(w.config.workspacesDir, "tasks", "app", task!.id.slice(5)))).toBe(false);
   expect(existsSync(join(w.config.workspacesDir, "verify", "app", task!.id.slice(5)))).toBe(false);
 });
@@ -396,6 +402,7 @@ test("PR watcher: CLOSED on GitHub closes task and worktree while keeping branch
   w.clock.advance(60_000);
   await w.d.sync();
   expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("closed");
+  expect(w.notified).toContain(`PR closed for ${task!.title}; branch ${task!.branch} is kept.`);
   expect(existsSync(join(w.config.workspacesDir, "tasks", "app", task!.id.slice(5)))).toBe(false);
   expect(await sh(["git", "branch", "--list", task!.branch], remote.repo)).toContain(task!.branch);
 });
