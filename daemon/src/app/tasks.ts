@@ -1,6 +1,6 @@
 import { AwaitingApproval, type Agent } from "@aoa-dev/sdk";
 import { branchOf, isOpen, type Origin, type TaskId, type TaskRecord } from "../domain/task.ts";
-import { commitsAhead, currentBranch, isClean, mergeInto, revParse } from "../infra/git.ts";
+import { commitsAhead, landMerge, revParse } from "../infra/git.ts";
 import { poolOf, verifyThread, workerOf, type Ctx } from "./context.ts";
 import type { Forwarded } from "./attachments.ts";
 
@@ -140,8 +140,8 @@ export async function closeTaskSessions(ctx: Ctx, task: TaskRecord): Promise<boo
 }
 
 /**
- * Merges the verified commit (not whatever the branch points to now) into the base in the main checkout, or
- * discards the task. Either way the worktrees go; the branch stays.
+ * Merges the verified commit (not whatever the branch points to now) into the base without disturbing the user's
+ * checkout (`landMerge`), or discards the task. Either way the worktrees go; the branch stays.
  */
 export async function finish(ctx: Ctx, taskId: string, action: "merge" | "discard"): Promise<{ status: string; merged?: string; busy: boolean }> {
   const task = requireOpen(ctx, taskId);
@@ -151,10 +151,7 @@ export async function finish(ctx: Ctx, taskId: string, action: "merge" | "discar
     const repo = ctx.config.repos[task.repo]!;
     const tip = await revParse(repo.path, task.branch);
     if (tip !== r.commit) throw new Error(`Branch ${task.branch} moved past the verified commit ${r.commit.slice(0, 8)}; verify again first.`);
-    if (!(await isClean(repo.path))) throw new Error(`The main checkout of ${task.repo} has uncommitted changes; not merging into it.`);
-    const on = await currentBranch(repo.path);
-    if (on !== repo.base) throw new Error(`The main checkout of ${task.repo} is on ${on}, not ${repo.base}; not merging.`);
-    const merged = await mergeInto(repo.path, r.commit, `domo: ${task.title} (${task.id})`);
+    const merged = await landMerge(repo.path, repo.base, r.commit, `domo: ${task.title} (${task.id})`);
     ctx.ledger.update(task.id, { status: "merged" });
     ctx.feed.resolveReceipts(task.id);
     const done = await closeTaskSessions(ctx, ctx.ledger.get(task.id)!);

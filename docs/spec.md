@@ -151,7 +151,7 @@ TaskRecord ≜ {
 | `dispatch_task` | `{ repo, title, instruction }` | 校验 `repo` 存在 → 生成 `taskId` 写入 `TaskLedger` → 调用 `coder.append`（`thread: taskId`）→ 返回 `{ taskId, branch }`。 |
 | `append_task` | `{ taskId, instruction, interrupt? }` | 校验任务未归档 → 若 `interrupt: true` 先中断 `coder` 在该 Session 上的在途 Run → 调用 `coder.append`（`thread: taskId`，启用 `refuseWhileAwaitingApproval: true` 防误触审批）。 |
 | `inspect_tasks` | `{ taskId?, includeClosed? }` | 聚合 `TaskLedger` 与 `coder.read.sessions()`、`pending()`、最近一次 `runs()` 及分支提交数，供 `domo` 回答「现在做到哪了」。 |
-| `finish_task` | `{ taskId, action: "merge" \| "discard" }` | `merge` 时校验存在 `verified` 回执并在主仓合入 `base` 分支；随后调用 `coder.closeSession(sessionId)` 触发 `session.cleanup` 删除 worktree。`merge` 仅在当次有可信用户明确指令（或客户端按钮直调）时放行。 |
+| `finish_task` | `{ taskId, action: "merge" \| "discard" }` | `merge` 时校验存在 `verified` 回执，用 `merge-tree` / `commit-tree` 生成合并提交并推进 `base` 分支（主仓检出着 `base` 时 fast-forward 它，不碰无关的本地改动）；随后调用 `coder.closeSession(sessionId)` 触发 `session.cleanup` 删除 worktree。`merge` 仅在当次有可信用户明确指令（或客户端按钮直调）时放行。 |
 
 ### 4.2 连续发多条消息讨论同一件事的处理矩阵
 

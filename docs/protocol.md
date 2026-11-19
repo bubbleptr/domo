@@ -11,7 +11,7 @@
 | `GET /uploads/:id` | | 文件原始字节，`content-type` 是它的 `mime`，带 `x-content-type-options: nosniff`；不是图片的加 `content-disposition: attachment`。`id` 不是 16 位十六进制或不存在是 `404` |
 | `POST /send` | `{ text, attachments? }` | `202 { ok: true }`；`attachments` 是 `/uploads` 返回的 `id`，不认识的 id 是 `400`；带了附件时 `text` 可以为空 |
 | `POST /answer` | `{ callId, verdict: "approve" \| "deny", text? }` | `200`；已经答过是 `409` |
-| `POST /tasks/:id/act` | `{ action: "merge" \| "discard" \| "rework", note? }` | `200` 和结果；做不了（没有通过的回执、主仓有未提交改动、分支已经动过）是 `409 { error }`。`discard` 对任何未结束的任务都行，会中断正在跑的 coder / verifier run，不再重跑；分支保留，worktree 里没提交的改动丢掉 |
+| `POST /tasks/:id/act` | `{ action: "merge" \| "discard" \| "rework", note? }` | `200` 和结果；做不了（没有通过的回执、分支已经动过、合并冲突、主仓里没提交的改动碰到合并要改的文件、`base` 在另一个 worktree 里检出）是 `409 { error }`。`merge` 不在主仓里做合并：合并提交由 `git merge-tree` / `commit-tree` 生成；主仓检出着 `base` 时只做 fast-forward，没检出时只移动 `base` 分支。`discard` 对任何未结束的任务都行，会中断正在跑的 coder / verifier run，不再重跑；分支保留，worktree 里没提交的改动丢掉 |
 
 | `GET /settings` | | `SettingsView` |
 | `PUT /settings` | `EditableConfig` | `200 { ok: true, restartRequired: boolean }`；校验不过是 `400 { errors: { path, message }[] }`，文件不动 |

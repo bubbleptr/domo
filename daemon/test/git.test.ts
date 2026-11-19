@@ -1,8 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { changedPaths, sh, workingTree } from "../src/infra/git.ts";
+import { changedPaths, landMerge, MergeConflict, sh, workingTree } from "../src/infra/git.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -30,4 +30,124 @@ test("a same-size rewrite in the second the index was written shows up between t
   utimesSync(join(repo, "gen.json"), t, t);
 
   expect(await changedPaths(repo, before, await workingTree(repo))).toEqual(["gen.json"]);
+});
+
+// landMerge: the verified commit lands on the base branch without disturbing anyone's working copy.
+
+async function mergeRepo() {
+  const repo = mkdtempSync(join(tmpdir(), "domo-land-"));
+  dirs.push(repo);
+  const git = async (...args: string[]) => {
+    const r = await sh(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], repo);
+    return r.out.trim();
+  };
+  await git("init", "-q", "-b", "main");
+  await git("config", "user.name", "t");
+  await git("config", "user.email", "t@t");
+  writeFileSync(join(repo, "a.txt"), "a\n");
+  writeFileSync(join(repo, "shared.txt"), "base\n");
+  await git("add", "-A");
+  await git("commit", "-qm", "init");
+  // The task's branch: one commit that adds feature.txt and edits shared.txt.
+  await git("switch", "-qc", "domo/task");
+  writeFileSync(join(repo, "feature.txt"), "feature\n");
+  writeFileSync(join(repo, "shared.txt"), "task\n");
+  await git("add", "-A");
+  await git("commit", "-qm", "task");
+  const commit = await git("rev-parse", "HEAD");
+  await git("switch", "-q", "main");
+  const read = (f: string) => readFileSync(join(repo, f), "utf8");
+  return { repo, git, commit, read };
+}
+
+test("from another branch, the base ref moves to a merge commit and the checkout is left alone", async () => {
+  const { repo, git, commit, read } = await mergeRepo();
+  const base = await git("rev-parse", "main");
+  await git("switch", "-qc", "mine");
+  writeFileSync(join(repo, "a.txt"), "my edit\n");
+
+  const merged = await landMerge(repo, "main", commit, "domo: task");
+
+  expect(await git("rev-parse", "main")).toBe(merged);
+  expect(await git("rev-parse", `${merged}^1`)).toBe(base);
+  expect(await git("rev-parse", `${merged}^2`)).toBe(commit);
+  expect(await git("rev-parse", "--abbrev-ref", "HEAD")).toBe("mine");
+  expect(read("a.txt")).toBe("my edit\n");
+  expect(existsSync(join(repo, "feature.txt"))).toBe(false);
+});
+
+test("on the base with unrelated edits, staged or not, the merge fast-forwards the checkout and keeps them", async () => {
+  const { repo, git, commit, read } = await mergeRepo();
+  writeFileSync(join(repo, "a.txt"), "unstaged\n");
+  writeFileSync(join(repo, "staged.txt"), "staged\n");
+  await git("add", "staged.txt");
+  writeFileSync(join(repo, "loose.txt"), "untracked\n");
+
+  const merged = await landMerge(repo, "main", commit, "domo: task");
+
+  expect(await git("rev-parse", "HEAD")).toBe(merged);
+  expect(read("feature.txt")).toBe("feature\n");
+  expect(read("a.txt")).toBe("unstaged\n");
+  expect(read("loose.txt")).toBe("untracked\n");
+  expect(await git("diff", "--cached", "--name-only")).toBe("staged.txt");
+});
+
+for (const [name, prepare] of [
+  ["an unstaged edit", async (r: Awaited<ReturnType<typeof mergeRepo>>) => writeFileSync(join(r.repo, "shared.txt"), "mine\n")],
+  [
+    "a staged edit",
+    async (r: Awaited<ReturnType<typeof mergeRepo>>) => {
+      writeFileSync(join(r.repo, "shared.txt"), "mine\n");
+      await r.git("add", "shared.txt");
+    },
+  ],
+  ["an untracked file in the way", async (r: Awaited<ReturnType<typeof mergeRepo>>) => writeFileSync(join(r.repo, "feature.txt"), "mine\n")],
+] as const) {
+  test(`on the base, ${name} to a file the merge touches refuses and changes nothing`, async () => {
+    const r = await mergeRepo();
+    await prepare(r);
+    const base = await r.git("rev-parse", "main");
+    const touched = name === "an untracked file in the way" ? "feature.txt" : "shared.txt";
+
+    const err = await landMerge(r.repo, "main", r.commit, "domo: task").catch((e: Error) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toContain(touched);
+    expect(await r.git("rev-parse", "main")).toBe(base);
+    expect(existsSync(join(r.repo, ".git", "MERGE_HEAD"))).toBe(false);
+    expect(r.read(touched)).toBe("mine\n");
+  });
+}
+
+test("a base checked out in another worktree refuses", async () => {
+  const { repo, git, commit } = await mergeRepo();
+  await git("switch", "-q", "domo/task");
+  const other = mkdtempSync(join(tmpdir(), "domo-land-wt-"));
+  dirs.push(other);
+  rmSync(other, { recursive: true });
+  await git("worktree", "add", "-q", other, "main");
+  const base = await git("rev-parse", "main");
+
+  await expect(landMerge(repo, "main", commit, "domo: task")).rejects.toThrow(other);
+  expect(await git("rev-parse", "main")).toBe(base);
+});
+
+test("a base that moved on still takes the commit when it merges cleanly; a conflict changes nothing", async () => {
+  const { repo, git, commit, read } = await mergeRepo();
+  writeFileSync(join(repo, "a.txt"), "upstream\n");
+  await git("commit", "-qam", "upstream");
+  const merged = await landMerge(repo, "main", commit, "domo: task");
+  expect(read("feature.txt")).toBe("feature\n");
+  expect(read("a.txt")).toBe("upstream\n");
+
+  // Undo, then move the base on in a way that conflicts with the task.
+  await git("reset", "-q", "--hard", `${merged}^1`);
+  writeFileSync(join(repo, "shared.txt"), "upstream\n");
+  await git("commit", "-qam", "conflicting");
+  const base = await git("rev-parse", "main");
+
+  const err = await landMerge(repo, "main", commit, "domo: task").catch((e: Error) => e);
+  expect(err).toBeInstanceOf(MergeConflict);
+  expect(await git("rev-parse", "main")).toBe(base);
+  expect(await git("status", "--porcelain")).toBe("");
 });
