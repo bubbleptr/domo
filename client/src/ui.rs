@@ -4,13 +4,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use rune::tok::{self, Theme, radius, space, type_};
-use rune::{ClipboardContent, Color, Cursor, El, FileDialogOptions, Icon, ScrollSpec, SurfaceFit, TextEdit, Tx, col, edit_access, el, oklch, row, text, text_input, icon};
-use rune_kit::{Markdown, MarkdownStyle};
+use rune::{ClipboardContent, Color, Cursor, El, FileDialogOptions, ScrollSpec, SurfaceFit, TextEdit, Tx, col, edit_access, el, icon, row, text, text_input};
+use rune_kit::{Button, ButtonVariant, Markdown, TextInput};
 use serde_json::Value;
 
 use crate::api::{Api, Upload};
 use crate::attachments::Staging;
+use crate::design::{self, Theme, Tone, icons, layout, space};
 use crate::images::{self, Images};
 use crate::link::Link;
 use crate::markdown::{LinkTarget, link_target};
@@ -84,6 +84,8 @@ pub struct Ui {
     /// Each role's searchable model list (Agents, Settings).
     pub model_pickers: [rune_kit::ComboboxState; 4],
     pub settings: crate::settings::Settings,
+    /// Headless/preview flag for showing the living design-system gallery in place of a page.
+    pub gallery: bool,
 }
 
 pub struct Daemon {
@@ -130,6 +132,7 @@ impl Ui {
             open_select: None,
             model_pickers: Default::default(),
             settings: Default::default(),
+            gallery: false,
         }
     }
 
@@ -308,59 +311,30 @@ impl Ui {
     }
 }
 
-/// The colours the view uses beyond the theme.
-#[derive(Clone, Copy)]
-pub(crate) struct Palette {
-    pub(crate) t: Theme,
-    dark: bool,
-    pub(crate) accent: Color,
-    on_accent: Color,
-    pub(crate) pass: Color,
-    pub(crate) fail: Color,
-    code_bg: Color,
-    /// domo's bubbles: a grey that stands off the panel in either theme.
-    bubble: Color,
-}
-
-pub(crate) fn palette(dark: bool) -> Palette {
-    let t = tok::theme(dark);
-    Palette {
-        t,
-        dark,
-        accent: tok::accent(0, dark),
-        on_accent: oklch(0.99, 0.0, 0.0),
-        pass: if dark { oklch(0.74, 0.16, 150.0) } else { oklch(0.55, 0.15, 150.0) },
-        fail: if dark { oklch(0.68, 0.19, 25.0) } else { oklch(0.55, 0.2, 25.0) },
-        code_bg: if dark { oklch(0.16, 0.004, 265.0) } else { oklch(0.95, 0.004, 265.0) },
-        bubble: if dark { oklch(0.275, 0.005, 265.0) } else { oklch(0.955, 0.003, 265.0) },
-    }
-}
-
-/// How wide the chat column gets; a wider window centers it instead of stretching lines across.
-const CHAT_MAX_W: f32 = 760.0;
-
-/// The chat page: the domod-down warning, the stream of bubbles and cards, the composer.
-pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
-    let mut stream = col().key("stream").w_full().max_w(CHAT_MAX_W).self_center().px(space::S3).py(space::S3).gap(space::S3);
+/// The chat page: the stream of bubbles and cards above the composer.
+pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let mut stream = col().key("stream").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).py(space::MD).gap(space::MD);
     // Reaching the item a few from the oldest fetches the page before it, so it is usually there before the top is. The
     // oldest itself asks too: one flick past tall messages can carry the other by unseen.
     let ahead = OLDER_AHEAD.min(s.model.feed.len().saturating_sub(1));
     for (i, item) in s.model.feed.iter().enumerate() {
-        let mut item = feed_item(s, item, p, scale);
+        let mut item = feed_item(s, item, t, scale);
         if i == 0 || i == ahead {
             item = item.on_visible(|s: &mut Ui, shown, _| if shown { s.load_older() });
         }
         stream = stream.child(item);
     }
     if !s.model.typing.is_empty() {
-        stream = stream.child(bubble_row(false, markdown_text(&s.model.typing, "typing", p.t.text_secondary, p), p).key("typing").opacity(0.6));
+        stream = stream.child(bubble_row(false, markdown_text(&s.model.typing, "typing", c.text_muted, t), t).key("typing").opacity(0.6));
     }
     if let Some(label) = &s.model.activity {
         // Where domo's reply will appear, until it does.
         stream = stream.child(
-            row().key("activity").w_full().gap(space::S2).center_y()
-                .child(icon(&DOMO, 28.0).color(p.t.text))
-                .child(text(format!("{label}…")).font(type_::LABEL).color(p.t.text_secondary).truncate().shrink()),
+            row().key("activity").w_full().gap(space::SM).center_y()
+                .child(icon(&icons::DOMO, 24.0).color(c.icon_base))
+                .child(text(format!("{label}…")).font(k.ty.small).color(c.text_muted).truncate().shrink()),
         );
     }
 
@@ -375,44 +349,22 @@ pub(crate) fn chat(s: &Ui, p: Palette, scale: f32) -> El {
         col().key("viewport").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream),
     );
     if let Some(err) = &s.error {
-        root = root.child(row().key("error").w_full().max_w(CHAT_MAX_W).self_center().px(space::S3).py(space::S1).child(text(err.clone()).font(type_::LABEL).color(p.fail).wrap()));
+        root = root.child(
+            row().key("error").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).py(space::XS)
+                .child(text(err.clone()).font(k.ty.small).color(t.tone(Tone::Danger).fg).wrap()),
+        );
     }
-    root.child(composer(s, p, scale))
+    root.child(composer(s, t, scale))
 }
-
-/// domo's face: a round head with two eyes cut out, so they show whatever it sits on.
-static DOMO: Icon = Icon {
-    name: "domo-avatar",
-    view: 24.0,
-    body: r#"<path fill-rule="evenodd" fill="currentColor" d="M12 1.5a10.5 10.5 0 1 1 0 21a10.5 10.5 0 1 1 0-21ZM8.6 7.6c-1.2 0-2 1.1-2 2.6s.8 2.6 2 2.6s2-1.1 2-2.6s-.8-2.6-2-2.6ZM15.4 7.6c-1.2 0-2 1.1-2 2.6s.8 2.6 2 2.6s2-1.1 2-2.6s-.8-2.6-2-2.6Z"/>"#,
-};
-static PLUS: Icon = Icon {
-    name: "domo-plus",
-    view: 16.0,
-    body: r#"<path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
-};
-static CHEVRON_RIGHT: Icon = Icon {
-    name: "domo-chevron-right",
-    view: 16.0,
-    body: r#"<path d="M6 4L10 8L6 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
-};
-static CHEVRON_DOWN: Icon = Icon {
-    name: "domo-chevron-down",
-    view: 16.0,
-    body: r#"<path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
-};
-static ARROW_UP: Icon = Icon {
-    name: "domo-arrow-up",
-    view: 16.0,
-    body: r#"<path d="M8 12.5V3.5M4 7.5L8 3.5L12 7.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
-};
 
 /// The composer: one rounded bar with + (pick files) on the left and send on the right. Enter sends and Shift+Enter
 /// starts a new line, or with ⌘↵ set in Settings, ⌘Enter sends and Enter starts one; it grows with its lines up to eight, then scrolls. Files picked, pasted into it, or dropped anywhere on
 /// the chat wait above it as chips.
-fn composer(s: &Ui, p: Palette, scale: f32) -> El {
-    let input = text_input(&s.composer, type_::BODY).key("composer").label("Message domo").w_full().color(p.t.text)
-        .placeholder("Message domo", p.t.text_secondary)
+fn composer(s: &Ui, t: &Theme, scale: f32) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let input = text_input(&s.composer, k.ty.body).key("composer").label("Message domo").w_full().color(c.text_base)
+        .placeholder("Message domo", c.text_faint)
         .on_edit(|s: &mut Ui| &mut s.composer)
         // ⌘Return sends whichever key is set; plain Return sends or breaks the line as set.
         .on_input_key(|s: &mut Ui, ev, _| {
@@ -427,26 +379,27 @@ fn composer(s: &Ui, p: Palette, scale: f32) -> El {
             crate::prefs::SendKey::CommandEnter => s.composer.insert("\n"),
         })
         .on_input_paste(|s: &mut Ui, content, _| s.paste_files(content));
-    let ring = if s.drop_over { p.accent } else { p.t.card_border };
+    let ring = if s.drop_over { c.border_focus } else { c.border_base };
     let ready = !s.composer.text.trim().is_empty() || !s.staging.files.is_empty();
-    let attach = round_button("attach", "Attach files", &PLUS, p.bubble, p.t.text_secondary).border(1.0, p.t.card_border)
+    let attach = round_button("attach", "Attach files", &icons::PLUS, c.layer_02, c.icon_muted, t).border(0.5, c.border_base)
         .on_press_tx(|_: &mut Ui, tx: &mut Tx| {
             tx.open_file(FileDialogOptions { title: "Attach".into(), ..Default::default() }, |s: &mut Ui, picked, _| {
                 if let Ok(Some(path)) = picked { s.attach(Upload::File(path)); }
             });
         });
-    let send = round_button("send", "Send", &ARROW_UP, p.accent, p.on_accent).opacity(if ready { 1.0 } else { 0.45 })
+    let send = round_button("send", "Send", &icons::ARROW_UP, c.bg_contrast, c.text_contrast, t)
+        .opacity(if ready { 1.0 } else { 0.40 })
         .on_press(|s: &mut Ui| s.send_composer());
-    let bar = row().key("composer-box").w_full().min_h(48.0).px(8.0).py(8.0).gap(space::S2).items_end()
-        .radius(24.0).fill(p.t.card).border(1.0, ring).shadow(2.0, 12.0, Color::BLACK.alpha(if p.dark { 0.3 } else { 0.06 }))
+    let bar = row().key("composer-box").w_full().min_h(48.0).px(space::SM).py(space::SM).gap(space::SM).items_end()
+        .radius(24.0).fill(c.layer_01).border(1.0, ring).shadow(2.0, 12.0, Color::BLACK.alpha(if t.dark { 0.30 } else { 0.06 }))
         .child(attach)
         .child(el().grow(1.0).min_h(32.0).py(6.0).center_y().child(rune::auto_grow(input, 1, 8)))
         .child(send);
-    let mut dock = col().key("composer-row").w_full().max_w(CHAT_MAX_W).self_center().px(space::S3).pt(space::S2).pb(16.0).gap(space::S2);
+    let mut dock = col().key("composer-row").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).pt(space::SM).pb(space::LG).gap(space::SM);
     if !s.staging.files.is_empty() {
-        let mut chips = row().key("staged").w_full().gap(space::S2).flex_wrap();
+        let mut chips = row().key("staged").w_full().gap(space::SM).flex_wrap();
         for f in &s.staging.files {
-            chips = chips.child(staged_chip(s, f, p, scale));
+            chips = chips.child(staged_chip(s, f, t, scale));
         }
         dock = dock.child(chips);
     }
@@ -454,55 +407,58 @@ fn composer(s: &Ui, p: Palette, scale: f32) -> El {
 }
 
 /// A 32 pt round icon button, the composer's + and send.
-fn round_button(key: &str, label: &str, glyph: &'static Icon, fill: Color, ink: Color) -> El {
-    el().key(key).role("button").label(label).focusable(true).cursor(Cursor::Pointer)
+fn round_button(key: &str, label: &str, glyph: &'static rune::Icon, fill: Color, ink: Color, t: &Theme) -> El {
+    el().key(key).role("button").label(label).focusable(true).focus_ring(2.0, 1.5, t.kit.c.border_focus).cursor(Cursor::Pointer)
         .w(32.0).h(32.0).center().radius(16.0).fill(fill)
-        .child(icon(glyph, 16.0).color(ink))
+        .child(icon(glyph, 16.0).color(ink).a11y_hidden())
 }
 
 /// A file waiting for the next message: a small thumbnail or its name, "uploading…" until domod has it, and ×.
-fn staged_chip(s: &Ui, f: &crate::attachments::Staged, p: Palette, scale: f32) -> El {
+fn staged_chip(s: &Ui, f: &crate::attachments::Staged, t: &Theme, scale: f32) -> El {
+    let k = &t.kit;
+    let c = &k.c;
     let local = f.local;
-    let face = match f.uploaded.as_ref().and_then(|a| thumbnail(s.images.upload(&a.id)?, 40.0, 120.0, scale)) {
+    let face = match f.uploaded.as_ref().and_then(|a| thumbnail(s.images.upload(&a.id)?, 40.0, 120.0, scale, t)) {
         Some(thumb) => thumb,
         None => {
             let line = if f.uploaded.is_some() { f.name.clone() } else { format!("{} · uploading…", f.name) };
-            text(line).font(type_::LABEL).color(p.t.text).truncate().max_w(220.0)
+            text(line).font(k.ty.small).color(c.text_base).truncate().max_w(220.0)
         }
     };
     let remove = row().key(format!("unstage:{local}")).role("button").label(format!("Remove {}", f.name)).focusable(true).cursor(Cursor::Pointer)
-        .size(18.0, 18.0).center().radius(radius::SM).hover(p.t.hover)
+        .size(18.0, 18.0).center().radius(k.radius.sm).hover(c.hover)
         .on_press(move |s: &mut Ui| s.staging.remove(local))
-        .child(text("×").font(type_::LABEL).color(p.t.text_secondary));
-    row().key(format!("staged:{local}")).gap(space::S1).px(space::S1).py(space::S1).center_y().radius(radius::MD).fill(p.t.control_off)
+        .child(icon(k.glyph.close, 12.0).color(c.icon_muted).a11y_hidden());
+    row().key(format!("staged:{local}")).gap(space::XS).px(space::XS).py(space::XS).center_y()
+        .radius(k.radius.md).fill(c.layer_02).border(0.5, c.border_muted)
         .child(face)
         .child(remove)
 }
 
 /// An image fitted within `max_h` × `max_w` points and never above its own size, once it has decoded.
-fn thumbnail(image: &rune::image::Image, max_h: f32, max_w: f32, scale: f32) -> Option<El> {
+fn thumbnail(image: &rune::image::Image, max_h: f32, max_w: f32, scale: f32, t: &Theme) -> Option<El> {
     let [w, h] = image.size()?;
     if w == 0 || h == 0 || image.error().is_some() {
         return None;
     }
-    Some(el().aspect_fit(w as f32 / h as f32).max_w((w as f32 / scale).min(max_w)).max_h(max_h).radius(radius::SM).pixels_fit(image.pixels(), SurfaceFit::Fill))
+    Some(el().aspect_fit(w as f32 / h as f32).max_w((w as f32 / scale).min(max_w)).max_h(max_h).radius(t.kit.radius.sm).pixels_fit(image.pixels(), SurfaceFit::Fill))
 }
 
 /// The files on a user's message: images as thumbnails that open in the default viewer, other files by name and size.
 /// Those are only listed: their bytes are on domod's machine, for domo and the coders.
-fn attachments_view(s: &Ui, item: &FeedItem, p: Palette, scale: f32) -> El {
-    let mut list = col().gap(space::S1);
+fn attachments_view(s: &Ui, item: &FeedItem, t: &Theme, scale: f32) -> El {
+    let mut list = col().gap(space::XS);
     for (i, a) in item.attachments.iter().enumerate() {
         let key = format!("attachment:{}:{i}", item.seq);
-        let thumb = s.images.upload(&a.id).and_then(|image| thumbnail(image, 220.0, 316.0, scale));
+        let thumb = s.images.upload(&a.id).and_then(|image| thumbnail(image, layout::THUMB_MAX_H, layout::THUMB_MAX_W, scale, t));
         let entry = match (thumb, images::image_extension(&a.mime)) {
             (Some(thumb), Some(extension)) => {
                 let id = a.id.clone();
                 thumb.role("button").cursor(Cursor::Pointer).on_press(move |s: &mut Ui| s.api.open_upload(&id, extension))
             }
-            _ => row().gap(space::S2).center_y()
-                .child(text(a.name.clone()).font(type_::LABEL).color(p.on_accent).truncate().shrink())
-                .child(text(size_label(a.size)).font(type_::LABEL).color(p.on_accent).opacity(0.75)),
+            _ => row().gap(space::SM).center_y()
+                .child(text(a.name.clone()).font(t.kit.ty.small_medium).color(t.user_bubble_ink).truncate().shrink())
+                .child(text(size_label(a.size)).font(t.mono_small()).color(t.user_bubble_ink).opacity(0.75)),
         };
         list = list.child(entry.key(key).label(a.name.clone()));
     }
@@ -517,11 +473,11 @@ fn size_label(bytes: u64) -> String {
     }
 }
 
-fn feed_item(s: &Ui, item: &FeedItem, p: Palette, scale: f32) -> El {
+fn feed_item(s: &Ui, item: &FeedItem, t: &Theme, scale: f32) -> El {
     let key = format!("item:{}", item.seq);
     let card = match item.kind {
-        FeedKind::Approval => item.approval().map(|c| approval(s, item, &c, p)),
-        FeedKind::Receipt => item.receipt().map(|c| receipt(s, item, &c, p, scale)),
+        FeedKind::Approval => item.approval().map(|c| approval(s, item, &c, t)),
+        FeedKind::Receipt => item.receipt().map(|c| receipt(s, item, &c, t, scale)),
         _ => None,
     };
     if let Some(card) = card {
@@ -529,105 +485,86 @@ fn feed_item(s: &Ui, item: &FeedItem, p: Palette, scale: f32) -> El {
     }
     match item.kind {
         FeedKind::User => {
-            let mut content = col().gap(space::S2);
+            let mut content = col().gap(space::SM);
             if !item.body.is_empty() {
-                content = content.child(text(item.body.clone()).font(type_::BODY).color(p.on_accent).wrap());
+                content = content.child(text(item.body.clone()).font(t.kit.ty.body).color(t.user_bubble_ink).wrap());
             }
             if !item.attachments.is_empty() {
-                content = content.child(attachments_view(s, item, p, scale));
+                content = content.child(attachments_view(s, item, t, scale));
             }
-            bubble_row(true, content, p)
+            bubble_row(true, content, t)
         }
-        FeedKind::Domo => bubble_row(false, markdown_text(&item.body, &item.seq.to_string(), p.t.text, p), p),
+        FeedKind::Domo => bubble_row(false, markdown_text(&item.body, &item.seq.to_string(), t.kit.c.text_base, t), t),
         // Notices, unknown kinds and cards whose data didn't decode: one small centred line.
-        _ => muted_line(&item.body, p),
+        _ => muted_line(&item.body, t),
     }
     .key(key)
 }
 
-fn muted_line(body: &str, p: Palette) -> El {
-    row().w_full().justify_center().child(text(body.to_owned()).font(type_::LABEL).color(p.t.text_secondary).wrap())
+fn muted_line(body: &str, t: &Theme) -> El {
+    row().w_full().justify_center().child(text(body.to_owned()).font(t.kit.ty.small).color(t.kit.c.text_muted).wrap())
 }
 
 /// Model-written Markdown: paragraphs, lists, links, and code blocks with a copy button keyed `copy:<at>:<n>`. Code
 /// is plain monospace whatever its language, a diff fence included: this is a chat, not a code viewer (spec §1.2).
-fn markdown_text(src: &str, at: &str, color: Color, p: Palette) -> El {
-    let style = MarkdownStyle::neutral(p.dark)
-        .text(color)
-        .link(p.accent)
-        .inline_code_bg(p.code_bg)
-        .code_block(p.code_bg, p.t.card_border)
-        .syntax_highlight(false)
-        .diff(Color::TRANSPARENT, Color::TRANSPARENT)
-        .diff_text(color, color)
-        .diff_hunk(color)
-        .body_font(type_::BODY);
+fn markdown_text(src: &str, at: &str, color: Color, t: &Theme) -> El {
+    let style = t.markdown_style(color);
     let at = at.to_owned();
+    let layer_01 = t.kit.c.layer_01;
+    let border_base = t.kit.c.border_base;
+    let hover = t.kit.c.hover;
+    let icon_muted = t.kit.c.icon_muted;
+    let text_muted = t.kit.c.text_muted;
+    let copy_glyph = t.kit.glyph.copy;
+    let copy_font = t.kit.ty.small_medium;
+    let sm = t.kit.radius.sm;
     Markdown::new(src)
         .scroll_wide(true)
         .on_link_tx(|s: &mut Ui, url, tx| s.follow_link(url, tx))
         .code_frame(move |card, c| {
             let source = c.source.to_owned();
             let copy = row().key(format!("copy:{at}:{}", c.index)).role("button").label("Copy").focusable(true).cursor(Cursor::Pointer)
-                .pin(None, Some(4.0), Some(4.0), None).h(22.0).px(space::S2).center().radius(radius::SM).fill(p.t.card).hover(p.t.hover)
+                .pin(None, Some(4.0), Some(4.0), None).h(22.0).px(space::SM).gap(space::XS).center()
+                .radius(sm).fill(layer_01).border(0.5, border_base).hover(hover)
                 .on_press_tx(move |_: &mut Ui, tx| tx.copy(source.clone()))
-                .child(text("Copy").font(type_::LABEL).color(p.t.text_secondary));
+                .child(icon(copy_glyph, 12.0).color(icon_muted).a11y_hidden())
+                .child(text("Copy").font(copy_font).color(text_muted).a11y_hidden());
             col().w_full().child(card).child(copy)
         })
         .render(&style)
 }
 
-/// A bubble on its side of the stream: the user's on the right in the accent colour, domo's on the left.
-fn bubble_row(mine: bool, content: El, p: Palette) -> El {
-    let bubble = col().max_w(560.0).shrink().px(space::S3).py(space::S2).radius(radius::LG).fill(if mine { p.accent } else { p.bubble })
+/// A bubble on its side of the stream: the user's on the right in monochrome ink, domo's on the left.
+fn bubble_row(mine: bool, content: El, t: &Theme) -> El {
+    let (fill, border) = if mine { (t.user_bubble, t.user_bubble_border) } else { (t.domo_bubble, t.domo_bubble_border) };
+    let bubble = col().max_w(layout::BUBBLE_MAX_W).shrink().px(space::MD).py(space::SM)
+        .radius(t.kit.radius.xl).fill(fill).border(0.5, border)
         .child(content.shrink());
     let r = row().w_full();
     if mine { r.justify_end() } else { r.justify_start() }.child(bubble)
 }
 
-fn button(key: String, label: &str, primary: bool, p: Palette, f: impl Fn(&mut Ui) + 'static) -> El {
-    let (fill, ink) = if primary { (p.accent, p.on_accent) } else { (p.t.control_off, p.t.text) };
-    row().key(key).role("button").label(label).focusable(true).cursor(Cursor::Pointer)
-        .h(28.0).px(space::S3).center().radius(radius::MD).fill(fill).hover(p.t.hover)
-        .on_press(f)
-        .child(text(label.to_owned()).font(type_::LABEL).color(ink))
+fn resolved_line(verb: &str, body: &str, t: &Theme) -> El {
+    row().w_full().px(space::MD).gap(space::SM).center_y()
+        .child(icon(&icons::CHECK, 12.0).color(t.kit.c.icon_faint).a11y_hidden())
+        .child(text(format!("{verb} · {body}")).font(t.kit.ty.small).color(t.kit.c.text_muted).truncate())
 }
 
-fn card(p: Palette) -> El {
-    col().w_full().px(space::S3).py(space::S3).gap(space::S2).radius(radius::LG).fill(p.t.card).border(1.0, p.t.card_border)
-}
-
-/// The kind tag and the task line at the top of a card.
-fn card_header(tag: &str, tag_color: Color, title: &str, sub: &str, p: Palette) -> El {
-    col().w_full().gap(2.0)
-        .child(
-            row().w_full().gap(space::S2).center_y()
-                .child(text(tag.to_owned()).font(type_::SECTION).color(tag_color))
-                .child(text(title.to_owned()).font(type_::TITLE).color(p.t.text).truncate().shrink()),
-        )
-        .child(text(sub.to_owned()).font(type_::LABEL).color(p.t.text_secondary).truncate())
-}
-
-fn resolved_line(verb: &str, body: &str, p: Palette) -> El {
-    row().w_full().px(space::S3).child(text(format!("{verb} · {body}")).font(type_::LABEL).color(p.t.text_secondary).truncate())
-}
-
-fn approval(s: &Ui, item: &FeedItem, c: &ApprovalCard, p: Palette) -> El {
+fn approval(s: &Ui, item: &FeedItem, c: &ApprovalCard, t: &Theme) -> El {
     if item.resolved {
-        return resolved_line("Answered", &item.body, p);
+        return resolved_line("Answered", &item.body, t);
     }
+    let k = &t.kit;
     let question = c.kind == ApprovalKind::Question;
     let title = c.title.clone().unwrap_or_else(|| c.agent.clone());
     let sub = [c.repo.as_deref(), Some(c.agent.as_str())].into_iter().flatten().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-    let mut card = card(p).child(card_header(if question { "QUESTION" } else { "APPROVAL" }, p.accent, &title, &sub, p));
 
-    if question {
-        card = card.child(markdown_text(&item.body, &item.seq.to_string(), p.t.text, p));
+    let body = if question {
+        markdown_text(&item.body, &item.seq.to_string(), k.c.text_base, t)
     } else {
-        let mono = |s: String| text(s).font(type_::BODY.mono()).color(p.t.text).wrap().wrap_anywhere();
-        let muted = |s: String| text(s).font(type_::LABEL.mono()).color(p.t.text_secondary).wrap().wrap_anywhere();
-        let mut call = col().w_full().gap(space::S1).px(space::S2).py(space::S2).radius(radius::SM).fill(p.code_bg)
-            .child(text(c.tool.clone()).font(type_::LABEL).color(p.t.text_secondary));
+        let mono = |s: String| text(s).font(k.ty.mono).color(k.c.text_base).wrap().wrap_anywhere();
+        let muted = |s: String| text(s).font(t.mono_small()).color(k.c.text_muted).wrap().wrap_anywhere();
+        let mut call = design::code_well(t).child(text(c.tool.clone()).font(k.ty.small_medium).color(k.c.text_muted));
         let command = c.args.get("command").and_then(Value::as_str);
         let moves = c.args.get("moves").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
         let moved = |p: &Value| moves.iter().any(|m| m["from"] == *p);
@@ -649,33 +586,57 @@ fn approval(s: &Ui, item: &FeedItem, c: &ApprovalCard, p: Palette) -> El {
             let args = if json.chars().count() > 240 { format!("{}…", json.chars().take(240).collect::<String>()) } else { json };
             call = call.child(mono(args));
         }
-        card = card.child(call);
-    }
+        call
+    };
 
     let id = c.call_id.clone();
     let buttons = if question {
         let field_id = id.clone();
         let edit = s.answers.get(&id).cloned().unwrap_or_else(|| TextEdit::new(""));
-        row().w_full().gap(space::S2).center_y()
+        row().w_full().gap(space::SM).center_y()
             .child(
-                el().grow(1.0).h(30.0).px(space::S2).center_y().radius(radius::MD).fill(p.t.bg).border(1.0, p.t.card_border).child(
-                    text_input(&edit, type_::BODY).key(format!("answer:{id}")).label("Answer").single_line().w_full().color(p.t.text)
-                        .placeholder("Type an answer", p.t.text_secondary)
-                        .on_edit(edit_access(move |s: &mut Ui| s.answers.entry(field_id.clone()).or_insert_with(|| TextEdit::new(""))))
-                        .on_submit({
-                            let id = id.clone();
-                            move |s: &mut Ui, _| s.reply(&id)
-                        }),
-                ),
+                TextInput::new(&edit)
+                    .label("Answer")
+                    .placeholder("Type an answer")
+                    .width(None)
+                    .on_edit(edit_access(move |s: &mut Ui| s.answers.entry(field_id.clone()).or_insert_with(|| TextEdit::new(""))))
+                    .on_submit({
+                        let id = id.clone();
+                        move |s: &mut Ui, _| s.reply(&id)
+                    })
+                    .build(k)
+                    .key(format!("answer:{id}"))
+                    .grow(1.0)
+                    .min_w(0.0),
             )
-            .child(button(format!("reply:{id}"), "Send", true, p, move |s| s.reply(&id)))
+            .child(
+                Button::new("Send")
+                    .variant(ButtonVariant::Contrast)
+                    .on_press(move |s: &mut Ui| s.reply(&id))
+                    .build(k)
+                    .key(format!("reply:{}", c.call_id)),
+            )
     } else {
         let deny = id.clone();
-        row().w_full().gap(space::S2).justify_end()
-            .child(button(format!("deny:{deny}"), "Deny", false, p, move |s| s.answer(&deny, Verdict::Deny)))
-            .child(button(format!("approve:{id}"), "Approve", true, p, move |s| s.answer(&id, Verdict::Approve)))
+        row().w_full().gap(space::SM).justify_end()
+            .child(
+                Button::new("Deny")
+                    .variant(ButtonVariant::Neutral)
+                    .on_press(move |s: &mut Ui| s.answer(&deny, Verdict::Deny))
+                    .build(k)
+                    .key(format!("deny:{}", c.call_id)),
+            )
+            .child(
+                Button::new("Approve")
+                    .variant(ButtonVariant::Contrast)
+                    .on_press(move |s: &mut Ui| s.answer(&id, Verdict::Approve))
+                    .build(k)
+                    .key(format!("approve:{}", c.call_id)),
+            )
     };
-    card.child(buttons)
+
+    let (tone, tag) = if question { (Tone::Active, "QUESTION") } else { (Tone::Attention, "APPROVAL") };
+    design::ticket_card(tone, tag, &title, &sub, t, [body, buttons])
 }
 
 /// What a Codex call asks for beyond running: `+ network`, then `+ write <path>` and `+ read <path>` for each path.
@@ -705,19 +666,21 @@ pub(crate) fn duration(ms: f64) -> String {
     if ms < 1000.0 { format!("{} ms", ms.round()) } else { format!("{:.1} s", ms / 1000.0) }
 }
 
-/// One line of a receipt: a pass or fail mark, a label and an optional detail on the right.
-pub(crate) fn check_row(passed: bool, label: String, detail: String, p: Palette) -> El {
-    let (mark, color) = if passed { ("✓", p.pass) } else { ("✗", p.fail) };
-    row().w_full().gap(space::S2).center_y()
-        .child(text(mark).font(type_::TITLE).color(color).w(14.0))
-        .child(text(label).font(type_::BODY).color(p.t.text).truncate().grow(1.0))
-        .child(text(detail).font(type_::LABEL).color(p.t.text_secondary))
+/// One line of a receipt: a pass or fail mark, a label and an optional monospace detail on the right.
+pub(crate) fn check_row(passed: bool, label: String, detail: String, t: &Theme) -> El {
+    let k = &t.kit;
+    let sc = t.tone(if passed { Tone::Pass } else { Tone::Danger });
+    let glyph = if passed { &icons::CHECK } else { &icons::CROSS };
+    row().w_full().gap(space::SM).center_y()
+        .child(el().w(14.0).center().child(icon(glyph, 13.0).color(sc.icon)).a11y_hidden())
+        .child(text(label).font(k.ty.ui).color(k.c.text_base).truncate().grow(1.0))
+        .child(text(detail).font(t.mono_small()).color(k.c.text_muted))
 }
 
 /// `line` with a chevron that says whether `key` is unfolded, folding or unfolding it when pressed.
-fn folding(s: &Ui, line: El, key: String, label: String, p: Palette) -> El {
-    let chevron = if s.unfolded.contains(&key) { &CHEVRON_DOWN } else { &CHEVRON_RIGHT };
-    let line = line.child(icon(chevron, 12.0).color(p.t.text_secondary));
+fn folding(s: &Ui, line: El, key: String, label: String, t: &Theme) -> El {
+    let chevron = if s.unfolded.contains(&key) { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT };
+    let line = line.child(icon(chevron, 12.0).color(t.kit.c.icon_muted).a11y_hidden());
     line.key(key.clone()).role("button").label(label).cursor(Cursor::Pointer).on_press(move |s: &mut Ui| {
         if !s.unfolded.remove(&key) {
             s.unfolded.insert(key.clone());
@@ -734,50 +697,52 @@ fn line_counts(added: Option<u64>, removed: Option<u64>) -> String {
 
 /// A receipt's evidence, on its card and on the Tasks page: what the commit touched (files folded), each check with
 /// its output folded, and the merge preflight.
-pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, p: Palette) -> El {
-    let mut body = col().w_full().gap(space::S1);
+pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, t: &Theme) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let mut body = col().w_full().gap(space::XS);
     if let Some(d) = &r.diff {
         let key = format!("diff:{task_id}");
         let files = if d.changed == 1 { "1 file changed".to_owned() } else { format!("{} files changed", d.changed) };
-        let line = row().w_full().gap(space::S2).center_y()
-            .child(text("±").font(type_::TITLE).color(p.t.text_secondary).w(14.0))
-            .child(text(files).font(type_::BODY).color(p.t.text).grow(1.0))
-            .child(text(line_counts(Some(d.added), Some(d.removed))).font(type_::LABEL.mono()).color(p.t.text_secondary));
-        body = body.child(folding(s, line, key.clone(), "Files changed".into(), p));
+        let line = row().w_full().gap(space::SM).center_y()
+            .child(el().w(14.0).center().child(icon(&icons::DIFF, 13.0).color(c.icon_muted)).a11y_hidden())
+            .child(text(files).font(k.ty.ui).color(c.text_base).grow(1.0))
+            .child(text(line_counts(Some(d.added), Some(d.removed))).font(t.mono_small()).color(c.text_muted));
+        body = body.child(folding(s, line, key.clone(), "Files changed".into(), t));
         if s.unfolded.contains(&key) {
-            let mut list = col().w_full().gap(2.0).pl(14.0 + space::S2);
+            let mut list = col().w_full().gap(space::XXS).pl(14.0 + space::SM);
             for f in &d.files {
                 list = list.child(
-                    row().w_full().gap(space::S2).center_y()
-                        .child(text(f.path.clone()).font(type_::LABEL.mono()).color(p.t.text).truncate().grow(1.0).shrink())
-                        .child(text(line_counts(f.added, f.removed)).font(type_::LABEL.mono()).color(p.t.text_secondary)),
+                    row().w_full().gap(space::SM).center_y()
+                        .child(text(f.path.clone()).font(t.mono_small()).color(c.text_base).truncate().grow(1.0).shrink())
+                        .child(text(line_counts(f.added, f.removed)).font(t.mono_small()).color(c.text_muted)),
                 );
             }
             let hidden = d.changed.saturating_sub(d.files.len() as u64);
             if hidden > 0 {
-                list = list.child(text(format!("and {hidden} more")).font(type_::LABEL).color(p.t.text_secondary));
+                list = list.child(text(format!("and {hidden} more")).font(k.ty.small).color(c.text_muted));
             }
             body = body.child(list);
         }
     }
     for (i, check) in r.checks.iter().enumerate() {
-        let line = check_row(check.passed, check.name.clone(), duration(check.duration_ms), p);
+        let line = check_row(check.passed, check.name.clone(), duration(check.duration_ms), t);
         // A command that passed and printed nothing has nothing to unfold.
         if check.summary.is_empty() || check.summary == "exit 0" {
             body = body.child(line);
             continue;
         }
         let key = format!("log:{task_id}:{i}");
-        body = body.child(folding(s, line, key.clone(), format!("{} output", check.name), p));
+        body = body.child(folding(s, line, key.clone(), format!("{} output", check.name), t));
         if s.unfolded.contains(&key) {
             // Plain monospace: a test runner's output, not Markdown.
-            let output = el().w_full().px(space::S2).py(space::S2).radius(radius::SM).fill(p.t.bg).border(1.0, p.t.card_border)
-                .child(text(check.summary.clone()).font(type_::LABEL.mono()).color(p.t.text_secondary).wrap().wrap_anywhere());
-            body = body.child(col().w_full().pl(14.0 + space::S2).child(output));
+            let output = design::code_well(t)
+                .child(text(check.summary.clone()).font(t.mono_small()).color(c.text_muted).wrap().wrap_anywhere());
+            body = body.child(col().w_full().pl(14.0 + space::SM).child(output));
         }
     }
     let merge_label = if r.clean_merge { "Clean merge into main" } else { "Conflicts with main" };
-    body.child(check_row(r.clean_merge, merge_label.into(), String::new(), p))
+    body.child(check_row(r.clean_merge, merge_label.into(), String::new(), t))
 }
 
 /// Opens the artifact's file when pressed; keyed `artifact:<taskId>:<index>` and labelled with its label.
@@ -789,81 +754,118 @@ fn artifact_link(task_id: &str, index: usize, a: &Artifact, content: El) -> El {
 
 /// A screenshot fitted to the card's width, at most 220 pt tall and never above its own size, its label under it.
 /// While it decodes, or when the file is missing or isn't an image, the label stands in with a muted line.
-fn screenshot(s: &Ui, task_id: &str, index: usize, a: &Artifact, p: Palette, scale: f32) -> El {
-    let caption = text(a.label.clone()).font(type_::LABEL).color(p.t.text_secondary).truncate();
+fn screenshot(s: &Ui, task_id: &str, index: usize, a: &Artifact, t: &Theme, scale: f32) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let caption = text(a.label.clone()).font(k.ty.small).color(c.text_muted).truncate();
     let image = s.images.get(&a.path);
     let picture = match image.map(|i| (i.size(), i.error().is_some())) {
         Some((Some([w, h]), false)) if w > 0 && h > 0 => {
             let image = image.expect("matched above");
-            let thumb = el().aspect_fit(w as f32 / h as f32).max_w(w as f32 / scale).max_h(220.0).radius(radius::SM)
-                .border(1.0, p.t.card_border).pixels_fit(image.pixels(), SurfaceFit::Fill);
-            return col().w_full().gap(space::S1).child(artifact_link(task_id, index, a, thumb)).child(caption);
+            let thumb = el().aspect_fit(w as f32 / h as f32).max_w(w as f32 / scale).max_h(layout::THUMB_MAX_H)
+                .radius(k.radius.sm).border(0.5, c.border_base).pixels_fit(image.pixels(), SurfaceFit::Fill);
+            return col().w_full().gap(space::XS).child(artifact_link(task_id, index, a, thumb)).child(caption);
         }
         Some((_, false)) => "loading image…",
         _ => "image unavailable",
     };
-    let line = row().w_full().gap(space::S2).child(caption.shrink()).child(text(picture).font(type_::LABEL).color(p.t.text_secondary));
+    let line = row().w_full().gap(space::SM).child(caption.shrink()).child(text(picture).font(k.ty.small).color(c.text_muted));
     artifact_link(task_id, index, a, line)
 }
 
-fn receipt(s: &Ui, item: &FeedItem, c: &ReceiptCard, p: Palette, scale: f32) -> El {
+fn receipt(s: &Ui, item: &FeedItem, c: &ReceiptCard, t: &Theme, scale: f32) -> El {
     if item.resolved {
-        return resolved_line("Handled", &item.body, p);
+        return resolved_line("Handled", &item.body, t);
     }
+    let k = &t.kit;
     let r = &c.receipt;
     let verified = r.verdict == "verified";
     let commit: String = r.commit.chars().take(7).collect();
     let sub = format!("{} · {} · {commit}", c.repo, c.branch);
-    let mut card = card(p).child(card_header(if verified { "VERIFIED" } else { "REJECTED" }, if verified { p.pass } else { p.fail }, &c.title, &sub, p));
 
-    card = card.child(receipt_body(s, &c.task_id, r, p));
-
+    let mut children = vec![receipt_body(s, &c.task_id, r, t)];
     if !r.summary.is_empty() {
-        card = card.child(markdown_text(&r.summary, &item.seq.to_string(), p.t.text_secondary, p));
+        children.push(markdown_text(&r.summary, &item.seq.to_string(), k.c.text_muted, t));
     }
     let artifacts = r.artifacts.iter().enumerate();
     for (i, a) in artifacts.clone().filter(|(_, a)| images::is_image(&a.path)) {
-        card = card.child(screenshot(s, &c.task_id, i, a, p, scale));
+        children.push(screenshot(s, &c.task_id, i, a, t, scale));
     }
     let files: Vec<(usize, &Artifact)> = artifacts.filter(|(_, a)| !images::is_image(&a.path)).collect();
     if !files.is_empty() {
-        let mut list = row().w_full().gap(space::S2).flex_wrap().center_y().child(text("Artifacts").font(type_::LABEL).color(p.t.text_secondary));
+        let mut list = row().w_full().gap(space::SM).flex_wrap().center_y()
+            .child(text("Artifacts").font(k.ty.small).color(k.c.text_muted));
         for (i, a) in files {
-            list = list.child(artifact_link(&c.task_id, i, a, text(a.label.clone()).font(type_::LABEL).color(p.accent)));
+            list = list.child(artifact_link(&c.task_id, i, a, text(a.label.clone()).font(t.mono_small()).color(k.c.text_accent)));
         }
-        card = card.child(list);
+        children.push(list);
     }
 
     let id = c.task_id.clone();
     if s.rework.as_deref() == Some(id.as_str()) {
         let (field_id, send) = (id.clone(), id.clone());
         let edit = s.notes.get(&id).cloned().unwrap_or_else(|| TextEdit::new(""));
-        card = card.child(
-            el().w_full().h(30.0).px(space::S2).center_y().radius(radius::MD).fill(p.t.bg).border(1.0, p.t.card_border).child(
-                text_input(&edit, type_::BODY).key(format!("note:{id}")).label("What to fix").single_line().w_full().color(p.t.text)
-                    .placeholder("What should change?", p.t.text_secondary)
-                    .on_edit(edit_access(move |s: &mut Ui| s.notes.entry(field_id.clone()).or_insert_with(|| TextEdit::new(""))))
-                    .on_submit({
-                        let id = id.clone();
-                        move |s: &mut Ui, _| s.send_back(&id)
-                    }),
-            ),
+        children.push(
+            TextInput::new(&edit)
+                .label("What to fix")
+                .placeholder("What should change?")
+                .width(None)
+                .on_edit(edit_access(move |s: &mut Ui| s.notes.entry(field_id.clone()).or_insert_with(|| TextEdit::new(""))))
+                .on_submit({
+                    let id = id.clone();
+                    move |s: &mut Ui, _| s.send_back(&id)
+                })
+                .build(k)
+                .key(format!("note:{id}")),
         );
-        return card.child(
-            row().w_full().gap(space::S2).justify_end()
-                .child(button(format!("cancel-note:{id}"), "Cancel", false, p, move |s| s.rework = None))
-                .child(button(format!("send-back:{id}"), "Send back", true, p, move |s| s.send_back(&send))),
+        children.push(
+            row().w_full().gap(space::SM).justify_end()
+                .child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(move |s: &mut Ui| s.rework = None)
+                        .build(k)
+                        .key(format!("cancel-note:{id}")),
+                )
+                .child(
+                    Button::new("Send back")
+                        .variant(ButtonVariant::Contrast)
+                        .on_press(move |s: &mut Ui| s.send_back(&send))
+                        .build(k)
+                        .key(format!("send-back:{id}")),
+                ),
+        );
+    } else {
+        let (merge, rework, discard) = (id.clone(), id.clone(), id.clone());
+        children.push(
+            row().w_full().gap(space::SM).justify_end()
+                .child(
+                    Button::new("Discard")
+                        .variant(ButtonVariant::GhostMuted)
+                        .on_press(move |s: &mut Ui| s.act(&discard, Action::Discard, None))
+                        .build(k)
+                        .key(format!("discard:{id}")),
+                )
+                .child(
+                    Button::new("Send back…")
+                        .variant(ButtonVariant::Neutral)
+                        .on_press(move |s: &mut Ui| {
+                            s.notes.entry(rework.clone()).or_insert_with(|| TextEdit::new("")).focused = true;
+                            s.rework = Some(rework.clone());
+                        })
+                        .build(k)
+                        .key(format!("rework:{id}")),
+                )
+                .child(
+                    Button::new("Merge")
+                        .variant(ButtonVariant::Contrast)
+                        .on_press(move |s: &mut Ui| s.act(&merge, Action::Merge, None))
+                        .build(k)
+                        .key(format!("merge:{id}")),
+                ),
         );
     }
 
-    let (merge, rework, discard) = (id.clone(), id.clone(), id.clone());
-    card.child(
-        row().w_full().gap(space::S2).justify_end()
-            .child(button(format!("discard:{id}"), "Discard", false, p, move |s| s.act(&discard, Action::Discard, None)))
-            .child(button(format!("rework:{id}"), "Send back…", false, p, move |s| {
-                s.notes.entry(rework.clone()).or_insert_with(|| TextEdit::new("")).focused = true;
-                s.rework = Some(rework.clone());
-            }))
-            .child(button(format!("merge:{id}"), "Merge", true, p, move |s| s.act(&merge, Action::Merge, None))),
-    )
+    let (tone, tag) = if verified { (Tone::Pass, "VERIFIED") } else { (Tone::Danger, "REJECTED") };
+    design::ticket_card(tone, tag, &c.title, &sub, t, children)
 }

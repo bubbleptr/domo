@@ -1,112 +1,96 @@
 //! The window's frame: an inset split view whose sidebar picks Chat, Tasks or Agents, with each page's title and
 //! actions in the toolbar inside the panel; Settings, at the sidebar's foot or ⌘,, opens as a dialog over the page.
 
-use rune::{Cx, El, Icon, ScrollSpec, Tx, col, el, row, text};
+use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarToggle, SplitView, Toolbar};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, Select,
+    Button, ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, Select,
     SelectAppearance, ShortcutRecorder, Switch, TextInput, Toast,
 };
 
-use crate::protocol::{Action, CodexAuth, CodexState, CoderRuntime, KeyStatus, TaskPulse, TaskStatus, TaskView};
+use crate::design::{self, Theme, Tone, icons, layout, space};
 use crate::prefs::SendKey;
+use crate::protocol::{Action, CodexAuth, CodexState, CoderRuntime, KeyStatus, TaskPulse, TaskStatus, TaskView};
 use crate::settings::{Category, CodexCheck, FieldRef, Load, ROLES, Surface};
-use crate::ui::{self, Conn, Page, Palette, Ui};
-
-static ALERT: Icon = Icon {
-    name: "domo-alert",
-    view: 16.0,
-    body: r#"<path d="M8 2.5L14 13H2Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M8 6.5V9M8 11V11.01" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
-};
-static CHAT: Icon = Icon {
-    name: "domo-chat",
-    view: 16.0,
-    body: r#"<path d="M3 4.5C3 3.67 3.67 3 4.5 3H11.5C12.33 3 13 3.67 13 4.5V9.5C13 10.33 12.33 11 11.5 11H7L4.5 13V11H4.5C3.67 11 3 10.33 3 9.5Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#,
-};
-static TASKS: Icon = Icon {
-    name: "domo-tasks",
-    view: 16.0,
-    body: r#"<path d="M3.5 5L5 6.5L7.5 3.5M3.5 11L5 12.5L7.5 9.5M9.5 5H13M9.5 11H13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
-};
-static AGENTS: Icon = Icon {
-    name: "domo-agents",
-    view: 16.0,
-    body: r#"<circle cx="6" cy="5.5" r="2.2" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M2 13C2 10.8 3.8 9.5 6 9.5S10 10.8 10 13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/><circle cx="11.2" cy="6" r="1.7" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M11.5 9.6C13 9.8 14 10.9 14 12.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" fill="none"/>"#,
-};
-static SLIDERS: Icon = Icon {
-    name: "domo-sliders",
-    view: 16.0,
-    body: r#"<path d="M3 5H13M3 11H13" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><circle cx="6" cy="5" r="1.6" fill="currentColor"/><circle cx="10.5" cy="11" r="1.6" fill="currentColor"/>"#,
-};
+use crate::ui::{self, Conn, Page, Ui};
 
 pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
-    let dark = cx.system_dark();
-    let k = Kit::neutral(dark);
-    let p = ui::palette(dark);
+    let t = Theme::new(cx.system_dark());
+    let k = &t.kit;
     let scale = cx.env().scale;
     let mut layer = Vec::new();
-    let (title, main, trailing) = match s.page {
-        Page::Chat => ("Chat", ui::chat(s, p, scale), None),
-        Page::Tasks => ("Tasks", tasks(s, &k, p), None),
-        Page::Agents => ("Agents", agents(s, &k, &mut layer), Some(save_button(s, &k, "agents-save"))),
+    let (title, main, trailing) = if s.gallery {
+        ("Design System", design::gallery(&t), None)
+    } else {
+        match s.page {
+            Page::Chat => ("Chat", ui::chat(s, &t, scale), None),
+            Page::Tasks => ("Tasks", tasks(s, &t), None),
+            Page::Agents => ("Agents", agents(s, &t, &mut layer), Some(save_button(s, k, "agents-save"))),
+        }
     };
     let mut toolbar = Toolbar::new().title(title);
     if let Some(t) = trailing {
         toolbar = toolbar.trailing(t);
     }
     let split = SplitView::new(main)
-        .sidebar(&s.sidebar, |s: &mut Ui| &mut s.sidebar, sidebar(s, &k))
+        .sidebar(&s.sidebar, |s: &mut Ui| &mut s.sidebar, sidebar(s, k))
         .toolbar(toolbar)
         .titlebar_inset(cx.titlebar_inset())
-        .frame_inset(8.0)
+        .frame_inset(space::SM)
         .toolbar_in_panel()
         .sidebar_padding(18.0, 10.0)
         .sidebar_toggle(SidebarToggle::new().size(ControlSize::Large).past_lights(16.0).edge(18.0).gap(4.0).in_header())
         .reduced_motion(cx.is_reduced_motion())
-        .build(&k);
+        .build(k);
     if s.conn == Conn::Down {
-        layer.push(domod_down(s, &k));
+        layer.push(domod_down(s, &t));
     }
     if let Some(at) = s.settings_open {
-        settings_dialog(s, &k, at, &mut layer);
+        settings_dialog(s, &t, at, &mut layer);
     }
     rune_kit::root(split, layer)
 }
 
 /// While domod can't be reached: a toast that stays until it can, top right under the toolbar (the composer holds the
 /// bottom), with a restart when the app runs domod itself.
-fn domod_down(s: &Ui, k: &Kit) -> El {
+fn domod_down(s: &Ui, t: &Theme) -> El {
+    let k = &t.kit;
     let mut toast = Toast::new("domod-down", "domod is not running")
         .description(format!("Reconnecting to {}", s.sock))
-        .icon(k, &ALERT);
+        .lead(icon(&icons::ALERT, 16.0).color(t.tone(Tone::Danger).icon));
     if s.daemon.as_ref().is_some_and(|d| d.managed.is_some()) {
         toast = toast.action(k, "Restart domod", true, |s: &mut Ui, _| {
             s.restart_domod();
         });
     }
-    col().key("toast-region").role("region").label("Notifications").pin(None, Some(64.0), Some(24.0), None).child(toast.build(k))
+    col().key("toast-region").role("region").label("Notifications").pin(None, Some(64.0), Some(space::XXL), None).child(toast.build(k))
 }
 
 fn sidebar(s: &Ui, k: &Kit) -> El {
-    let page_row = |label: &str, icon: &'static Icon, page: Page, key: &str, open: fn(&mut Ui)| {
-        let mut r = SidebarRow::new(label).icon(icon).height(32.0).selected(s.page == page);
+    let page_row = |label: &str, glyph: &'static rune::Icon, page: Page, key: &str, open: fn(&mut Ui)| {
+        let mut r = SidebarRow::new(label).icon(glyph).height(32.0).selected(!s.gallery && s.page == page);
         let open_tasks = s.model.tasks.iter().filter(|t| is_open(t.status)).count();
         if page == Page::Tasks && open_tasks > 0 {
             r = r.detail(open_tasks.to_string());
         }
-        r.on_select(move |s: &mut Ui, _: &mut Tx| open(s)).build(k).key(key.to_owned())
+        r.on_select(move |s: &mut Ui, _: &mut Tx| {
+            s.gallery = false;
+            open(s);
+        })
+        .build(k)
+        .key(key.to_owned())
     };
     Sidebar::new()
         .label("Pages")
         .inset(0.0)
-        .header_padding(0.0, 8.0)
-        .row_gap(2.0)
-        .child(page_row("Chat", &CHAT, Page::Chat, "page-chat", |s| s.page = Page::Chat))
-        .child(page_row("Tasks", &TASKS, Page::Tasks, "page-tasks", |s| s.page = Page::Tasks))
-        .child(page_row("Agents", &AGENTS, Page::Agents, "page-agents", Ui::open_agents))
+        .header_padding(0.0, space::SM)
+        .row_gap(space::XXS)
+        .child(page_row("Chat", &icons::CHAT, Page::Chat, "page-chat", |s| s.page = Page::Chat))
+        .child(page_row("Tasks", &icons::TASKS, Page::Tasks, "page-tasks", |s| s.page = Page::Tasks))
+        .child(page_row("Agents", &icons::AGENTS, Page::Agents, "page-agents", Ui::open_agents))
         .footer(
             SidebarRow::new("Settings")
-                .icon(&SLIDERS)
+                .icon(&icons::SLIDERS)
                 .height(32.0)
                 .selected(s.settings_open.is_some())
                 .on_select(|s: &mut Ui, _: &mut Tx| s.open_settings())
@@ -122,18 +106,18 @@ fn is_open(status: TaskStatus) -> bool {
 
 // Tasks
 
-fn status_badge(status: TaskStatus, k: &Kit) -> El {
-    let (label, variant) = match status {
-        TaskStatus::Active => ("running", BadgeVariant::Neutral),
-        TaskStatus::Verifying => ("verifying", BadgeVariant::Neutral),
-        TaskStatus::AwaitingUser => ("waiting on you", BadgeVariant::Accent),
-        TaskStatus::ReadyToMerge => ("ready to merge", BadgeVariant::Accent),
-        TaskStatus::Merged => ("merged", BadgeVariant::Subtle),
-        TaskStatus::Closed => ("closed", BadgeVariant::Subtle),
-        TaskStatus::Dead => ("failed", BadgeVariant::Subtle),
-        TaskStatus::Other => ("unknown", BadgeVariant::Subtle),
+fn status_badge(status: TaskStatus, t: &Theme) -> El {
+    let (label, tone, dot) = match status {
+        TaskStatus::Active => ("running", Tone::Active, true),
+        TaskStatus::Verifying => ("verifying", Tone::Active, true),
+        TaskStatus::AwaitingUser => ("waiting on you", Tone::Attention, true),
+        TaskStatus::ReadyToMerge => ("ready to merge", Tone::Pass, true),
+        TaskStatus::Merged => ("merged", Tone::Muted, false),
+        TaskStatus::Closed => ("closed", Tone::Muted, false),
+        TaskStatus::Dead => ("failed", Tone::Danger, false),
+        TaskStatus::Other => ("unknown", Tone::Muted, false),
     };
-    Badge::new(label).variant(variant).build(k)
+    design::status_pill(label, tone, dot, t)
 }
 
 /// "just now", "4 min ago", "3 h ago", "2 d ago".
@@ -158,17 +142,18 @@ fn counts(p: &TaskPulse) -> String {
 }
 
 /// What an open task is doing: the step in flight and since when, its counts, and its last failure.
-fn pulse(t: &TaskView, p: &TaskPulse, k: &Kit, now: f64) -> El {
+fn pulse(t: &TaskView, p: &TaskPulse, theme: &Theme, now: f64) -> El {
+    let k = &theme.kit;
     let c = &k.c;
     // Between runs the badge says enough; only the counts are added.
-    let mut line = row().w_full().gap(8.0).center_y();
+    let mut line = row().w_full().gap(space::SM).center_y();
     if let Some(at) = p.run_started_at {
         let step = p.doing.clone().unwrap_or_else(|| if t.status == TaskStatus::Verifying { "Verifying".into() } else { "Thinking".into() });
         line = line.child(text(format!("{step}… · started {}", ago(now, at))).font(k.ty.small).color(c.text_base).truncate().grow(1.0).shrink());
     }
-    let mut block = col().key(format!("pulse:{}", t.id)).w_full().gap(2.0).child(line.child(text(counts(p)).font(k.ty.small).color(c.text_muted)));
+    let mut block = col().key(format!("pulse:{}", t.id)).w_full().gap(space::XXS).child(line.child(text(counts(p)).font(theme.mono_small()).color(c.text_muted)));
     if let Some(e) = &p.last_error {
-        block = block.child(text(format!("Last run failed: {e}")).font(k.ty.small).color(c.danger.fg).wrap());
+        block = block.child(text(format!("Last run failed: {e}")).font(k.ty.small).color(theme.tone(Tone::Danger).fg).wrap());
     }
     block
 }
@@ -177,9 +162,10 @@ fn now_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
 }
 
-fn tasks(s: &Ui, k: &Kit, p: Palette) -> El {
+fn tasks(s: &Ui, t: &Theme) -> El {
+    let k = &t.kit;
     let c = &k.c;
-    let mut list = col().key("tasks").w_full().max_w(680.0).gap(12.0);
+    let mut list = col().key("tasks").w_full().max_w(layout::PAGE_MAX_W).gap(space::MD);
     if s.model.tasks.is_empty() {
         list = list.child(text("No tasks yet. Ask domo for something in Chat.").key("tasks-empty").font(k.ty.body).color(c.text_muted));
     }
@@ -187,48 +173,44 @@ fn tasks(s: &Ui, k: &Kit, p: Palette) -> El {
     // Open tasks first, newest first within each group.
     let mut order: Vec<&TaskView> = s.model.tasks.iter().collect();
     order.sort_by(|a, b| is_open(b.status).cmp(&is_open(a.status)).then(b.updated_at.total_cmp(&a.updated_at)));
-    for t in order {
-        list = list.child(task_card(s, t, k, p, now));
+    for task in order {
+        list = list.child(task_card(s, task, t, now));
     }
     col().key("tasks-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(
-        col().w_full().px(24.0).py(20.0).items_center().child(list),
+        col().w_full().px(space::XXL).py(space::XL).items_center().child(list),
     )
 }
 
-fn task_card(s: &Ui, t: &TaskView, k: &Kit, p: Palette, now: f64) -> El {
+fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
+    let k = &t.kit;
     let c = &k.c;
-    let mut sub = vec![t.repo.clone()];
-    if let Some(b) = &t.branch {
+    let mut sub = vec![tv.repo.clone()];
+    if let Some(b) = &tv.branch {
         sub.push(b.clone());
     }
-    if t.updated_at > 0.0 {
-        sub.push(ago(now, t.updated_at));
+    if tv.updated_at > 0.0 {
+        sub.push(ago(now, tv.updated_at));
     }
-    let mut card = col()
-        .w_full()
-        .gap(8.0)
-        .px(16.0)
-        .py(12.0)
-        .radius(8.0)
-        .fill(c.layer_01)
-        .border(0.5, c.border_muted)
+    let mut card = design::surface_card(t)
+        .gap(space::SM)
+        .py(space::MD)
         .child(
             row()
                 .w_full()
-                .gap(8.0)
+                .gap(space::SM)
                 .center_y()
-                .child(text(t.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink())
-                .child(status_badge(t.status, k)),
+                .child(text(tv.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink())
+                .child(status_badge(tv.status, t)),
         )
-        .child(text(sub.join(" · ")).font(k.ty.small).color(c.text_muted).truncate());
-    if let Some(p) = t.pulse.as_ref().filter(|_| is_open(t.status)) {
-        card = card.child(pulse(t, p, k, now));
+        .child(text(sub.join(" · ")).font(t.mono_small()).color(c.text_muted).truncate());
+    if let Some(p) = tv.pulse.as_ref().filter(|_| is_open(tv.status)) {
+        card = card.child(pulse(tv, p, t, now));
     }
     let mut actions: Vec<El> = Vec::new();
-    if let Some(r) = t.receipt() {
-        card = card.child(ui::receipt_body(s, &t.id, &r, p));
+    if let Some(r) = tv.receipt() {
+        card = card.child(ui::receipt_body(s, &tv.id, &r, t));
         // The receipt card in the stream, if the feed still holds it.
-        let seq = s.model.feed.iter().rev().find(|f| f.receipt().is_some_and(|rc| rc.task_id == t.id)).map(|f| f.seq);
+        let seq = s.model.feed.iter().rev().find(|f| f.receipt().is_some_and(|rc| rc.task_id == tv.id)).map(|f| f.seq);
         if let Some(seq) = seq {
             actions.push(
                 Button::new("Show receipt")
@@ -239,27 +221,27 @@ fn task_card(s: &Ui, t: &TaskView, k: &Kit, p: Palette, now: f64) -> El {
                         tx.scroll_into_view(format!("item:{seq}"));
                     })
                     .build(k)
-                    .key(format!("receipt:{}", t.id)),
+                    .key(format!("receipt:{}", tv.id)),
             );
         }
     }
-    if is_open(t.status) {
+    if is_open(tv.status) {
         // Discard stops a run in flight too; the branch stays, uncommitted work in the worktree goes.
-        let running = t.pulse.as_ref().is_some_and(|p| p.run_started_at.is_some()) || matches!(t.status, TaskStatus::Active | TaskStatus::Verifying);
-        let id = t.id.clone();
+        let running = tv.pulse.as_ref().is_some_and(|p| p.run_started_at.is_some()) || matches!(tv.status, TaskStatus::Active | TaskStatus::Verifying);
+        let id = tv.id.clone();
         actions.push(
             Button::new(if running { "Stop" } else { "Discard" })
                 .variant(ButtonVariant::Danger)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut Ui| s.act(&id, Action::Discard, None))
                 .build(k)
-                .key(format!("stop:{}", t.id)),
+                .key(format!("stop:{}", tv.id)),
         );
     }
     if !actions.is_empty() {
-        card = card.child(row().w_full().gap(8.0).justify_end().children(actions));
+        card = card.child(row().w_full().gap(space::SM).justify_end().children(actions));
     }
-    card.key(format!("task:{}", t.id))
+    card.key(format!("task:{}", tv.id))
 }
 
 // Settings
@@ -275,15 +257,10 @@ fn save_button(s: &Ui, k: &Kit, key: &str) -> El {
         .key(key.to_owned())
 }
 
-fn group(k: &Kit) -> El {
-    let c = &k.c;
-    col().w_full().gap(12.0).px(16.0).py(14.0).radius(8.0).fill(c.layer_01).border(0.5, c.border_muted)
-}
-
 fn field_errors(s: &Ui, k: &Kit, field: &str) -> Option<El> {
     let errors = s.settings.errors_for(field);
     (!errors.is_empty()).then(|| {
-        col().key(format!("error:{field}")).gap(2.0).children(
+        col().key(format!("error:{field}")).gap(space::XXS).children(
             errors.iter().map(|e| text(e.clone()).font(k.ty.small).color(k.c.danger.fg).wrap()),
         )
     })
@@ -394,22 +371,13 @@ const ROLE_TEXT: [(&str, &str); 4] = [
     ("Classifier", "Judges the coders' shell commands and lets the safe ones run. Without it, each one asks you first."),
 ];
 
-fn role_head(k: &Kit, i: usize) -> El {
-    let c = &k.c;
-    let (name, desc) = ROLE_TEXT[i];
-    col()
-        .grow(1.0)
-        .shrink()
-        .gap(1.0)
-        .child(text(name).font(k.ty.ui_medium).color(c.text_base))
-        .child(text(desc).font(k.ty.small).color(c.text_muted).wrap())
-}
-
 /// A role's card: what it does, and once settings load, its provider and model.
-fn role(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize) -> El {
+fn role(s: &Ui, t: &Theme, layer: &mut Vec<El>, i: usize) -> El {
+    let k = &t.kit;
     let st = &s.settings;
     let r = st.draft.as_ref().and_then(|d| d.roles.get(i));
-    let mut head = row().w_full().gap(12.0).center_y().child(role_head(k, i));
+    let (name, desc) = ROLE_TEXT[i];
+    let mut head = row().w_full().gap(space::MD).center_y().child(design::section_head(name, desc, t));
     if ROLES[i] == "classifier"
         && let Some(r) = r
     {
@@ -417,21 +385,20 @@ fn role(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize) -> El {
             Switch::new(r.enabled)
                 .label("Use a classifier")
                 .hide_label()
-                .standard()
                 .on_toggle(move |s: &mut Ui| s.toggle_role(i))
                 .build(k)
                 .key("classifier-switch"),
         );
     }
-    let block = group(k).key(format!("role:{}", ROLES[i])).child(head);
+    let block = design::surface_card(t).key(format!("role:{}", ROLES[i])).child(head);
     let Some(r) = r.filter(|r| r.enabled) else { return block };
-    let mut fields = row().w_full().gap(12.0).flex_wrap().items_start();
+    let mut fields = row().w_full().gap(space::MD).flex_wrap().items_start();
     if ROLES[i] == "coder" {
         fields = fields.child(coder_runtime(s, k));
         if st.on_codex() {
             // The Pi pickers are hidden, but domod may still refuse what they hold.
             let hidden = ["role:1:provider", "role:1:model"].into_iter().filter_map(|f| field_errors(s, k, f));
-            return codex(s, k, layer, block, fields).children(hidden);
+            return codex(s, t, layer, block, fields).children(hidden);
         }
     }
     let providers: Vec<String> = st.providers.iter().map(|p| p.id.clone()).collect();
@@ -473,7 +440,8 @@ fn coder_runtime(s: &Ui, k: &Kit) -> El {
 }
 
 /// The coder on Codex: its model and how it signs in, then whether the CLI is ready and, for an API key, that key's state.
-fn codex(s: &Ui, k: &Kit, layer: &mut Vec<El>, block: El, fields: El) -> El {
+fn codex(s: &Ui, t: &Theme, layer: &mut Vec<El>, block: El, fields: El) -> El {
+    let k = &t.kit;
     let c = &k.c;
     let st = &s.settings;
     let Some(d) = st.draft.as_ref() else { return block };
@@ -511,8 +479,8 @@ fn codex(s: &Ui, k: &Kit, layer: &mut Vec<El>, block: El, fields: El) -> El {
         .key("codex-auth");
     let mut block = block.child(fields.child(model).child(segmented_field(s, k, "Sign in with", 232.0, auth, "codex.auth")));
 
-    let line = |label: String, variant: BadgeVariant, hint: Option<String>| {
-        let mut r = row().key("codex-status").w_full().gap(8.0).center_y().child(Badge::new(label).variant(variant).build(k));
+    let line = |label: String, tone: Tone, dot: bool, hint: Option<String>| {
+        let mut r = row().key("codex-status").w_full().gap(space::SM).center_y().child(design::status_pill(label, tone, dot, t));
         if let Some(h) = hint {
             r = r.child(text(h).font(k.ty.small).color(c.text_muted).grow(1.0).shrink().wrap());
         }
@@ -522,23 +490,23 @@ fn codex(s: &Ui, k: &Kit, layer: &mut Vec<El>, block: El, fields: El) -> El {
     let shown = match &st.codex {
         CodexCheck::Idle => None,
         CodexCheck::Checking => Some(row().key("codex-status").child(text("Checking…").font(k.ty.small).color(c.text_muted))),
-        CodexCheck::Failed(why) => Some(line("Error".into(), BadgeVariant::Subtle, Some(why.clone()))),
+        CodexCheck::Failed(why) => Some(line("Error".into(), Tone::Danger, false, Some(why.clone()))),
         CodexCheck::Done(v) => Some(match v.status {
-            CodexState::Ready => line(v.plan.as_deref().map_or_else(|| "Ready".to_owned(), |p| format!("Ready · {p}")), BadgeVariant::Accent, None),
+            CodexState::Ready => line(v.plan.as_deref().map_or_else(|| "Ready".to_owned(), |p| format!("Ready · {p}")), Tone::Pass, true, None),
             // domod's own reason (a key variable that isn't set, node not on its PATH) says more than the usual fix.
-            CodexState::NotLoggedIn => line("Not logged in".into(), BadgeVariant::Subtle, detail(v).or_else(|| Some("Run codex login in a terminal, then open Agents again.".into()))),
-            CodexState::NotFound => line("Not found".into(), BadgeVariant::Subtle, detail(v).or_else(|| Some("Install the Codex CLI: npm install -g @openai/codex.".into()))),
-            CodexState::Error | CodexState::Other => line("Error".into(), BadgeVariant::Subtle, detail(v)),
+            CodexState::NotLoggedIn => line("Not logged in".into(), Tone::Attention, false, detail(v).or_else(|| Some("Run codex login in a terminal, then open Agents again.".into()))),
+            CodexState::NotFound => line("Not found".into(), Tone::Attention, false, detail(v).or_else(|| Some("Install the Codex CLI: npm install -g @openai/codex.".into()))),
+            CodexState::Error | CodexState::Other => line("Error".into(), Tone::Danger, false, detail(v)),
         }),
     };
     if let Some(shown) = shown {
         block = block.child(shown);
     }
     if let Some((name, status)) = st.codex_key() {
-        let mut key = row().key("codex-key").w_full().gap(8.0).center_y().child(text(name).font(k.ty.small_medium).color(c.text_base).shrink().truncate());
+        let mut key = row().key("codex-key").w_full().gap(space::SM).center_y().child(text(name).font(k.ty.mono).color(c.text_base).shrink().truncate());
         if let Some(status) = status {
-            let (label, variant) = key_badge(status);
-            key = key.child(Badge::new(label).variant(variant).build(k));
+            let (label, tone) = key_tone(status);
+            key = key.child(design::status_pill(label, tone, false, t));
         }
         block = block.child(
             key.child(el().grow(1.0))
@@ -548,16 +516,17 @@ fn codex(s: &Ui, k: &Kit, layer: &mut Vec<El>, block: El, fields: El) -> El {
     block
 }
 
-fn repo(s: &Ui, k: &Kit, index: usize) -> El {
+fn repo(s: &Ui, t: &Theme, index: usize) -> El {
+    let k = &t.kit;
     let c = &k.c;
     let r = &s.settings.draft.as_ref().expect("drawn with a draft").repos[index];
     let id = r.id;
-    let mut block = group(k)
+    let mut block = design::surface_card(t)
         .key(format!("repo:{id}"))
         .child(
             row()
                 .w_full()
-                .gap(12.0)
+                .gap(space::MD)
                 .items_start()
                 .child(input(s, k, "Name", FieldRef::RepoName(id), &format!("repo:{id}:name"), Some(160.0), "app"))
                 .child(input(s, k, "Base branch", FieldRef::RepoBase(id), &format!("repo:{id}:base"), Some(160.0), "main")),
@@ -573,26 +542,24 @@ fn repo(s: &Ui, k: &Kit, index: usize) -> El {
             row()
                 .key(format!("check:{cid}"))
                 .w_full()
-                .gap(8.0)
+                .gap(space::SM)
                 .items_start()
                 .child(input(s, k, "Name", FieldRef::CheckName(id, cid), &format!("check:{cid}:name"), Some(120.0), "tests"))
                 .child(input(s, k, "Command", FieldRef::CheckCmd(id, cid), &format!("check:{cid}:cmd"), None, "bun test"))
                 .child(input(s, k, "Artifacts", FieldRef::CheckArtifacts(id, cid), &format!("check:{cid}:artifacts"), Some(150.0), "out/shot.png"))
-                .child(
-                    // Down past the fields' labels, level with their inputs.
+                .child(design::field_aligned(
                     Button::new("Remove")
                         .variant(ButtonVariant::GhostMuted)
                         .on_press(move |s: &mut Ui| s.remove_check(id, cid))
                         .build(k)
-                        .key(format!("remove-check:{cid}"))
-                        .mt(24.0),
-                ),
+                        .key(format!("remove-check:{cid}")),
+                )),
         );
     }
     block.child(
         row()
             .w_full()
-            .gap(8.0)
+            .gap(space::SM)
             .child(Button::new("Add check").variant(ButtonVariant::Outline).on_press(move |s: &mut Ui| s.add_check(id)).build(k).key(format!("add-check:{id}")))
             .child(el().grow(1.0))
             .child(Button::new("Remove repo").variant(ButtonVariant::GhostMuted).on_press(move |s: &mut Ui| s.remove_repo(id)).build(k).key(format!("remove-repo:{id}"))),
@@ -601,7 +568,7 @@ fn repo(s: &Ui, k: &Kit, index: usize) -> El {
 
 fn scroll_page(key: &str, page: El) -> El {
     col().key(key.to_owned()).w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(
-        col().w_full().px(24.0).pt(20.0).pb(40.0).items_center().child(page),
+        col().w_full().px(space::XXL).pt(space::XL).pb(40.0).items_center().child(page),
     )
 }
 
@@ -621,12 +588,14 @@ fn settings_status(s: &Ui, k: &Kit) -> El {
 
 /// What the last load or write said, errors to look at, and why domod waits in setup; shared by both surfaces of the
 /// one draft.
-fn banner(s: &Ui, k: &Kit, here: Surface) -> Option<El> {
+fn banner(s: &Ui, t: &Theme, here: Surface) -> Option<El> {
+    let k = &t.kit;
     let c = &k.c;
+    let danger = t.tone(Tone::Danger).fg;
     let st = &s.settings;
     let mut notes: Vec<El> = Vec::new();
     if let Some(why) = &st.setup {
-        let mut line = row().w_full().gap(8.0).center_y();
+        let mut line = row().w_full().gap(space::SM).center_y();
         line = match here {
             Surface::Agents => line
                 .child(text(format!("{why}. Choose the models, add their keys in Settings → Vault, and save to start domod.")).font(k.ty.small).color(c.text_base).grow(1.0).shrink().wrap())
@@ -638,11 +607,11 @@ fn banner(s: &Ui, k: &Kit, here: Surface) -> Option<El> {
     if st.draft.is_some()
         && let Load::Failed(why) = &st.load
     {
-        notes.push(text(format!("Couldn't refresh from domod: {why}")).font(k.ty.small).color(c.danger.fg).wrap());
+        notes.push(text(format!("Couldn't refresh from domod: {why}")).font(k.ty.small).color(danger).wrap());
     }
-    notes.extend(st.attention(here).into_iter().chain(st.banner.iter().cloned()).map(|b| text(b).font(k.ty.small).color(c.danger.fg).wrap()));
+    notes.extend(st.attention(here).into_iter().chain(st.banner.iter().cloned()).map(|b| text(b).font(k.ty.small).color(danger).wrap()));
     if let Some(n) = &st.notice {
-        let mut line = row().w_full().gap(8.0).center_y().child(text(n.clone()).font(k.ty.small).color(c.text_base).grow(1.0).shrink().wrap());
+        let mut line = row().w_full().gap(space::SM).center_y().child(text(n.clone()).font(k.ty.small).color(c.text_base).grow(1.0).shrink().wrap());
         if st.restart_pending && s.daemon.as_ref().is_some_and(|d| d.managed.is_some()) {
             line = line.child(
                 Button::new("Restart now").control_size(ControlSize::Small).on_press(|s: &mut Ui| {
@@ -656,25 +625,27 @@ fn banner(s: &Ui, k: &Kit, here: Surface) -> Option<El> {
         }
         notes.push(line);
     }
-    (!notes.is_empty()).then(|| col().key("settings-banner").w_full().gap(6.0).px(14.0).py(10.0).radius(8.0).fill(c.layer_02).children(notes))
+    (!notes.is_empty()).then(|| col().key("settings-banner").w_full().gap(6.0).px(14.0).py(10.0).radius(k.radius.lg).fill(c.layer_01).border(0.5, c.border_base).children(notes))
 }
 
 // Agents
 
-fn agents(s: &Ui, k: &Kit, layer: &mut Vec<El>) -> El {
-    let mut page = col().w_full().max_w(680.0).gap(16.0);
-    if let Some(b) = banner(s, k, Surface::Agents) {
+fn agents(s: &Ui, t: &Theme, layer: &mut Vec<El>) -> El {
+    let k = &t.kit;
+    let mut page = col().w_full().max_w(layout::PAGE_MAX_W).gap(space::LG);
+    if let Some(b) = banner(s, t, Surface::Agents) {
         page = page.child(b);
     }
     if s.settings.draft.is_none() {
         page = page.child(settings_status(s, k));
     }
-    let coder = role(s, k, layer, 1).child(pool(s, k));
-    scroll_page("agents", page.child(role(s, k, layer, 0)).child(coder).child(role(s, k, layer, 2)))
+    let coder = role(s, t, layer, 1).child(pool(s, t));
+    scroll_page("agents", page.child(role(s, t, layer, 0)).child(coder).child(role(s, t, layer, 2)))
 }
 
 /// The coder pool: how many run side by side, and what each is on now.
-fn pool(s: &Ui, k: &Kit) -> El {
+fn pool(s: &Ui, t: &Theme) -> El {
+    let k = &t.kit;
     let c = &k.c;
     let mut block = col().key("pool").w_full().gap(10.0);
     if let Some(d) = s.settings.draft.as_ref() {
@@ -691,16 +662,9 @@ fn pool(s: &Ui, k: &Kit) -> El {
         block = block.child(
             row()
                 .w_full()
-                .gap(12.0)
+                .gap(space::MD)
                 .center_y()
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .gap(1.0)
-                        .child(text("Concurrency").font(k.ty.small_medium).color(c.text_base))
-                        .child(text("How many tasks run side by side.").font(k.ty.small).color(c.text_muted).wrap()),
-                )
+                .child(design::section_head("Concurrency", "How many tasks run side by side.", t))
                 .child(picker),
         );
         if let Some(errors) = field_errors(s, k, "coders") {
@@ -710,32 +674,32 @@ fn pool(s: &Ui, k: &Kit) -> El {
     let open: Vec<&TaskView> = s.model.tasks.iter().filter(|t| is_open(t.status)).collect();
     // The runtime's workers first, then the other's: a task stays on the worker it started on until it closes.
     let prefixes = if s.settings.on_codex() { ["codex-", "coder-"] } else { ["coder-", "codex-"] };
-    let slot_of = |t: &TaskView| {
-        let w = t.worker.as_deref()?;
+    let slot_of = |tv: &TaskView| {
+        let w = tv.worker.as_deref()?;
         prefixes.iter().enumerate().find_map(|(rank, p)| w.strip_prefix(p).and_then(|n| n.parse::<usize>().ok()).map(|n| (rank, n)))
     };
     // A task on a coder past the draft's count is still on it: domod runs the pool it started with until it restarts.
     // The count itself is capped at the picker's 8: config.json is hand-editable and domod doesn't bound it on read.
     let pool = s.settings.draft.as_ref().map_or(0, |d| d.coders.clamp(0, 8) as usize);
-    let slots: std::collections::BTreeSet<(usize, usize)> = (1..=pool).map(|n| (0, n)).chain(open.iter().filter_map(|t| slot_of(t))).collect();
+    let slots: std::collections::BTreeSet<(usize, usize)> = (1..=pool).map(|n| (0, n)).chain(open.iter().filter_map(|tv| slot_of(tv))).collect();
     let now = now_ms();
     for slot in slots {
         let name = format!("{}{}", prefixes[slot.0], slot.1);
         let mut on = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
-        let mine: Vec<&&TaskView> = open.iter().filter(|t| slot_of(t) == Some(slot)).collect();
+        let mine: Vec<&&TaskView> = open.iter().filter(|tv| slot_of(tv) == Some(slot)).collect();
         if mine.is_empty() {
             on = on.child(text("Idle").font(k.ty.small).color(c.text_faint));
         }
-        for t in mine {
-            let mut entry = col().w_full().gap(2.0).child(
+        for tv in mine {
+            let mut entry = col().w_full().gap(space::XXS).child(
                 row()
                     .w_full()
-                    .gap(8.0)
+                    .gap(space::SM)
                     .center_y()
-                    .child(text(t.title.clone()).font(k.ty.small_medium).color(c.text_base).truncate().grow(1.0).shrink())
-                    .child(status_badge(t.status, k)),
+                    .child(text(tv.title.clone()).font(k.ty.small_medium).color(c.text_base).truncate().grow(1.0).shrink())
+                    .child(status_badge(tv.status, t)),
             );
-            if let Some(p) = &t.pulse
+            if let Some(p) = &tv.pulse
                 && let Some(doing) = &p.doing
             {
                 let since = p.run_started_at.map(|at| format!(" · started {}", ago(now, at))).unwrap_or_default();
@@ -747,13 +711,13 @@ fn pool(s: &Ui, k: &Kit) -> El {
             row()
                 .key(format!("slot:{name}"))
                 .w_full()
-                .gap(12.0)
+                .gap(space::MD)
                 .items_start()
-                .px(12.0)
-                .py(8.0)
-                .radius(6.0)
+                .px(space::MD)
+                .py(space::SM)
+                .radius(k.radius.md)
                 .fill(c.layer_02)
-                .child(text(name).font(k.ty.small_medium).color(c.text_muted).w(64.0))
+                .child(text(name).font(t.mono_small()).color(c.text_muted).w(64.0))
                 .child(on),
         );
     }
@@ -765,7 +729,8 @@ fn pool(s: &Ui, k: &Kit) -> El {
 /// The Settings dialog: categories on the left, the chosen one's cards on the right, Save in its header while the
 /// draft has changes. Lists opened in it are built into their own layer and go on top of the dialog, which would
 /// otherwise cover them.
-fn settings_dialog(s: &Ui, k: &Kit, at: Category, layer: &mut Vec<El>) {
+fn settings_dialog(s: &Ui, t: &Theme, at: Category, layer: &mut Vec<El>) {
+    let k = &t.kit;
     let c = &k.c;
     let mut popovers = Vec::new();
     let pills = Category::ALL.map(|cat| {
@@ -776,22 +741,22 @@ fn settings_dialog(s: &Ui, k: &Kit, at: Category, layer: &mut Vec<El>) {
         }
         r.on_select(move |s: &mut Ui, _: &mut Tx| s.open_settings_at(cat)).build(k).key(format!("settings-cat:{}", cat.id()))
     });
-    let nav = col().key("settings-categories").w(176.0).h_full().gap(2.0).px(10.0).py(4.0).children(pills);
+    let nav = col().key("settings-categories").w(layout::SETTINGS_NAV_W).h_full().gap(space::XXS).px(10.0).py(space::XS).children(pills);
 
-    let mut cards = col().w_full().gap(16.0).child(text(at.label()).font(k.ty.body_medium).color(c.text_base));
-    if let Some(b) = banner(s, k, Surface::Settings(at)) {
+    let mut cards = col().w_full().gap(space::LG).child(text(at.label()).font(k.ty.body_medium).color(c.text_base));
+    if let Some(b) = banner(s, t, Surface::Settings(at)) {
         cards = cards.child(b);
     }
-    cards = cards.children(category(s, k, at, &mut popovers));
+    cards = cards.children(category(s, t, at, &mut popovers));
     let body = col()
         .key("settings-body")
         .grow(1.0)
         .min_w(0.0)
         .h_full()
         .scroll(ScrollSpec { stick_bottom: false })
-        .child(col().w_full().pl(12.0).pr(24.0).pt(4.0).pb(24.0).child(cards));
+        .child(col().w_full().pl(space::MD).pr(space::XXL).pt(space::XS).pb(space::XXL).child(cards));
 
-    let mut header = row().key("settings-header").w_full().gap(8.0).pl(20.0).pr(12.0).py(12.0).center_y().child(
+    let mut header = row().key("settings-header").w_full().gap(space::SM).pl(space::XL).pr(space::MD).py(space::MD).center_y().child(
         text("Settings").font(k.ty.ui_medium).color(c.text_base).grow(1.0),
     );
     if s.settings.dirty() || s.settings.saving {
@@ -810,61 +775,54 @@ fn settings_dialog(s: &Ui, k: &Kit, at: Category, layer: &mut Vec<El>) {
         .role("dialog")
         .label("Settings")
         .w_full()
-        .max_w(760.0)
+        .max_w(layout::DIALOG_MAX_W)
         .h_full()
-        .max_h(600.0)
-        .radius(10.0)
-        .fill(c.layer_01)
+        .max_h(layout::DIALOG_MAX_H)
+        .radius(k.radius.xl)
+        .fill(c.bg_base)
+        .border(0.5, c.border_base)
         .child(header)
         .child(row().w_full().grow(1.0).min_h(0.0).child(nav).child(body))
         .token_motion(k.motion.overlay);
     let panel = k.elevate(panel, &k.elevation.overlay).modal(true, |s: &mut Ui| s.close_settings()).modal_click_outside(true);
     layer.push(el().key("settings-scrim").absolute(0.0, 0.0).w_full().h_full().fill(c.scrim).token_motion(k.motion.overlay).a11y_hidden());
-    layer.push(el().key("settings-layer").absolute(0.0, 0.0).w_full().h_full().padding(24.0).center().child(panel));
+    layer.push(el().key("settings-layer").absolute(0.0, 0.0).w_full().h_full().padding(space::XXL).center().child(panel));
     layer.extend(popovers);
 }
 
-fn category(s: &Ui, k: &Kit, at: Category, layer: &mut Vec<El>) -> Vec<El> {
+fn category(s: &Ui, t: &Theme, at: Category, layer: &mut Vec<El>) -> Vec<El> {
+    let k = &t.kit;
     // General and domod's status need no domod settings; the rest edit the draft.
     match at {
-        Category::General => return vec![summon(s, k), send_key(s, k)],
-        Category::Computer if s.settings.draft.is_none() => return vec![settings_status(s, k), domod_status(s, k)],
+        Category::General => return vec![summon(s, t), send_key(s, t)],
+        Category::Computer if s.settings.draft.is_none() => return vec![settings_status(s, k), domod_status(s, t)],
         _ if s.settings.draft.is_none() => return vec![settings_status(s, k)],
         _ => {}
     }
     match at {
         Category::General => unreachable!("returned above"),
-        Category::Computer => vec![workspaces(s, k), domod_status(s, k)],
+        Category::Computer => vec![workspaces(s, t), domod_status(s, t)],
         Category::Repositories => {
             let d = s.settings.draft.as_ref().expect("checked above");
-            let mut repos: Vec<El> = (0..d.repos.len()).map(|i| repo(s, k, i)).collect();
+            let mut repos: Vec<El> = (0..d.repos.len()).map(|i| repo(s, t, i)).collect();
             repos.push(row().child(Button::new("Add repo").variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.add_repo()).build(k).key("add-repo")));
             repos
         }
-        Category::Permissions => vec![role(s, k, layer, 3)],
+        Category::Permissions => vec![role(s, t, layer, 3)],
         Category::Vault => {
             let mut out = vec![text("API keys live in domod's env file, readable only by you. A value is never shown again once saved.").font(k.ty.small).color(k.c.text_muted).wrap()];
             let keys = s.settings.vault();
             if keys.is_empty() {
                 out.push(text("No keys yet: each agent's provider on Agents names the key it needs.").key("vault-empty").font(k.ty.body).color(k.c.text_faint).wrap());
             }
-            out.extend(keys.into_iter().map(|(name, status)| vault_key(k, s, name, status)));
+            out.extend(keys.into_iter().map(|(name, status)| vault_key(t, s, name, status)));
             out
         }
     }
 }
 
-/// A card's title and what it is for, beside its control.
-fn card_head(k: &Kit, title: &str, desc: &str) -> El {
-    col()
-        .grow(1.0)
-        .shrink()
-        .gap(1.0)
-        .child(text(title.to_owned()).font(k.ty.ui_medium).color(k.c.text_base))
-        .child(text(desc.to_owned()).font(k.ty.small).color(k.c.text_muted).wrap())
-}
-
-fn send_key(s: &Ui, k: &Kit) -> El {
+fn send_key(s: &Ui, t: &Theme) -> El {
+    let k = &t.kit;
     let picked = match s.send_key {
         SendKey::Enter => 0,
         SendKey::CommandEnter => 1,
@@ -879,7 +837,9 @@ fn send_key(s: &Ui, k: &Kit) -> El {
         SendKey::Enter => "Return sends a message; Shift+Return starts a new line.",
         SendKey::CommandEnter => "⌘Return sends a message; Return starts a new line.",
     };
-    group(k).key("send-key-card").child(row().w_full().gap(12.0).center_y().child(card_head(k, "Send messages with", desc)).child(picker))
+    design::surface_card(t)
+        .key("send-key-card")
+        .child(row().w_full().gap(space::MD).center_y().child(design::section_head("Send messages with", desc, t)).child(picker))
 }
 
 /// `~/…` as the shell would read it, for `open`.
@@ -890,67 +850,70 @@ fn expand_home(path: &str) -> String {
     }
 }
 
-fn workspaces(s: &Ui, k: &Kit) -> El {
+fn workspaces(s: &Ui, t: &Theme) -> El {
+    let k = &t.kit;
     let field = input(s, k, "Workspaces folder", FieldRef::WorkspacesDir, "workspacesDir", None, "~/.domo-workspaces");
-    let open = Button::new("Open in Finder")
-        .variant(ButtonVariant::Outline)
-        .on_press(|s: &mut Ui| {
-            let path = expand_home(s.settings.get(FieldRef::WorkspacesDir).text.trim());
-            s.api.open_path(&path);
-        })
-        .build(k)
-        .key("open-workspaces")
-        // Down past the field's label, level with its input.
-        .mt(24.0);
-    group(k)
+    let open = design::field_aligned(
+        Button::new("Open in Finder")
+            .variant(ButtonVariant::Outline)
+            .on_press(|s: &mut Ui| {
+                let path = expand_home(s.settings.get(FieldRef::WorkspacesDir).text.trim());
+                s.api.open_path(&path);
+            })
+            .build(k)
+            .key("open-workspaces"),
+    );
+    design::surface_card(t)
         .key("workspaces")
-        .child(card_head(k, "Workspaces", "Where the agents work, outside ~/.domo: domo's own folder, and a worktree for each task's coder and verifier. Changing it restarts domod, once no task is open."))
-        .child(row().w_full().gap(8.0).items_start().child(field).child(open))
+        .child(design::section_head("Workspaces", "Where the agents work, outside ~/.domo: domo's own folder, and a worktree for each task's coder and verifier. Changing it restarts domod, once no task is open.", t))
+        .child(row().w_full().gap(space::SM).items_start().child(field).child(open))
 }
 
-fn domod_status(s: &Ui, k: &Kit) -> El {
-    let (label, variant) = match (s.conn, &s.settings.setup) {
-        (Conn::Up, Some(_)) => ("Setup", BadgeVariant::Accent),
-        (Conn::Up, None) => ("Running", BadgeVariant::Accent),
-        (Conn::Connecting, _) => ("Connecting", BadgeVariant::Subtle),
-        (Conn::Down, _) => ("Not running", BadgeVariant::Subtle),
+fn domod_status(s: &Ui, t: &Theme) -> El {
+    let k = &t.kit;
+    let (label, tone, dot) = match (s.conn, &s.settings.setup) {
+        (Conn::Up, Some(_)) => ("Setup", Tone::Attention, true),
+        (Conn::Up, None) => ("Running", Tone::Pass, true),
+        (Conn::Connecting, _) => ("Connecting", Tone::Muted, false),
+        (Conn::Down, _) => ("Not running", Tone::Danger, false),
     };
-    let mut actions = row().gap(8.0).center_y().child(Button::new("Open log").variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.open_domod_log()).build(k).key("open-log"));
+    let mut actions = row().gap(space::SM).center_y().child(Button::new("Open log").variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.open_domod_log()).build(k).key("open-log"));
     if s.daemon.as_ref().is_some_and(|d| d.managed.is_some()) {
         actions = actions.child(Button::new("Restart").variant(ButtonVariant::GhostMuted).on_press(|s: &mut Ui| {
             s.restart_domod();
         }).build(k).key("restart-domod"));
     }
-    group(k)
+    design::surface_card(t)
         .key("domod")
         .child(
             row()
                 .w_full()
-                .gap(12.0)
+                .gap(space::MD)
                 .center_y()
-                .child(card_head(k, "domod", &format!("The service the agents run in, at {}.", s.sock)))
-                .child(Badge::new(label).variant(variant).build(k).key("domod-status")),
+                .child(design::section_head("domod", &format!("The service the agents run in, at {}.", s.sock), t))
+                .child(design::status_pill(label, tone, dot, t).key("domod-status")),
         )
         .child(actions)
 }
 
-/// Where a key's value comes from, as a badge.
-fn key_badge(status: KeyStatus) -> (&'static str, BadgeVariant) {
+/// Where a key's value comes from, mapped onto Domo's semantic tones.
+fn key_tone(status: KeyStatus) -> (&'static str, Tone) {
     match status {
-        KeyStatus::Saved => ("Saved", BadgeVariant::Accent),
-        KeyStatus::Environment => ("From environment", BadgeVariant::Neutral),
-        KeyStatus::Missing | KeyStatus::Other => ("Missing", BadgeVariant::Subtle),
+        KeyStatus::Saved => ("Saved", Tone::Pass),
+        KeyStatus::Environment => ("From environment", Tone::Muted),
+        KeyStatus::Missing | KeyStatus::Other => ("Missing", Tone::Attention),
     }
 }
 
-fn vault_key(k: &Kit, s: &Ui, name: String, status: Option<KeyStatus>) -> El {
+fn vault_key(t: &Theme, s: &Ui, name: String, status: Option<KeyStatus>) -> El {
+    let k = &t.kit;
     let c = &k.c;
     let saved = status == Some(KeyStatus::Saved);
     let value = s.settings.key_values.get(&name).cloned().unwrap_or_else(|| rune::TextEdit::new("").secure());
     let (edit, submit, press) = (name.clone(), name.clone(), name.clone());
     let mut actions = row()
         .w_full()
-        .gap(8.0)
+        .gap(space::SM)
         .center_y()
         .child(
             TextInput::new(&value)
@@ -972,38 +935,38 @@ fn vault_key(k: &Kit, s: &Ui, name: String, status: Option<KeyStatus>) -> El {
             Button::new("Remove").variant(ButtonVariant::GhostMuted).on_press(move |s: &mut Ui| s.remove_key(&remove)).build(k).key(format!("vault-remove:{name}")),
         );
     }
-    let mut head = row().w_full().gap(8.0).center_y().child(text(name.clone()).font(k.ty.ui_medium).color(c.text_base).grow(1.0).shrink().truncate());
+    let mut head = row()
+        .w_full()
+        .gap(space::SM)
+        .center_y()
+        .child(text(name.clone()).font(k.ty.mono).color(c.text_base).grow(1.0).shrink().truncate());
     if let Some(status) = status {
-        let (label, variant) = key_badge(status);
-        head = head.child(Badge::new(label).variant(variant).build(k).key(format!("vault-status:{name}")));
+        let (label, tone) = key_tone(status);
+        head = head.child(design::status_pill(label, tone, false, t).key(format!("vault-status:{name}")));
     }
-    group(k).key(format!("vault:{name}")).child(head).child(actions)
+    design::surface_card(t).key(format!("vault:{name}")).child(head).child(actions)
 }
 
 /// The summon shortcut: a switch, the chord (recorded in place), and why it isn't registered if it couldn't be.
-fn summon(s: &Ui, k: &Kit) -> El {
-    let c = &k.c;
+fn summon(s: &Ui, t: &Theme) -> El {
+    let k = &t.kit;
     let on = s.summon.enabled;
-    let mut block = group(k)
+    let mut block = design::surface_card(t)
         .key("summon")
         .child(
             row()
                 .w_full()
-                .gap(12.0)
+                .gap(space::MD)
                 .center_y()
-                .child(
-                    col()
-                        .grow(1.0)
-                        .shrink()
-                        .gap(1.0)
-                        .child(text("Summon shortcut").font(k.ty.ui_medium).color(c.text_base))
-                        .child(text("From any app, brings Domo forward with the composer focused. Pressed in Domo, it hides the window.").font(k.ty.small).color(c.text_muted).wrap()),
-                )
+                .child(design::section_head(
+                    "Summon shortcut",
+                    "From any app, brings Domo forward with the composer focused. Pressed in Domo, it hides the window.",
+                    t,
+                ))
                 .child(
                     Switch::new(on)
                         .label("Use a summon shortcut")
                         .hide_label()
-                        .standard()
                         .on_toggle(|s: &mut Ui| s.toggle_summon())
                         .build(k)
                         .key("summon-switch"),
@@ -1017,7 +980,7 @@ fn summon(s: &Ui, k: &Kit) -> El {
                 .build(k),
         );
     if let Some(why) = &s.summon.problem {
-        block = block.child(text(why.clone()).key("summon-problem").font(k.ty.small).color(c.danger.fg).wrap());
+        block = block.child(text(why.clone()).key("summon-problem").font(k.ty.small).color(t.tone(Tone::Danger).fg).wrap());
     }
     block
 }

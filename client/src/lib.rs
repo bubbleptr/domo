@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod attachments;
+pub mod design;
 pub mod domod;
 pub mod http;
 pub mod images;
@@ -68,6 +69,7 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 agents_scene(s);
                 s.model_pickers[1].step(rune_kit::ComboboxEvent::Toggle { current: None });
             }),
+            ("design-system", design_system),
         ],
         setup: Some(|s, waker| s.images.set_waker(waker)),
         families: ("Inter", "ui-monospace"),
@@ -80,6 +82,13 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
 /// The state of a run with no daemon behind it (headless renders and scenes).
 pub fn offline() -> ui::Ui {
     ui::Ui::new(std::sync::Arc::new(api::NoApi), socket_path().display().to_string())
+}
+
+/// The design system's living headless gallery (tokens, semantic tones, primitives, and cards).
+pub fn design_system(s: &mut ui::Ui) {
+    s.conn = ui::Conn::Up;
+    s.sidebar = s.sidebar.collapsed();
+    s.gallery = true;
 }
 
 /// The fixture plus what it lacks: a question card, domo mid-reply and a receipt's "Send back…" note open.
