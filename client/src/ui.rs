@@ -15,6 +15,7 @@ use crate::images::{self, Images};
 use crate::link::Link;
 use crate::markdown::{LinkTarget, link_target};
 use crate::model::{Model, Older};
+pub use crate::prefs::TasksView;
 use crate::protocol::{
     Artifact, Attachment, DecisionCard, DecisionEvidence, DecisionOutcome, DecisionTone, FeedItem, FeedKind, FeedPage, Request,
     ServerEvent, StateSnapshot, TaskStatus, VerificationReceipt,
@@ -94,6 +95,11 @@ pub struct Ui {
     /// The oldest seq the chat draws, once Load earlier or Show receipt reached back; `None` is the newest
     /// [`CHAT_WINDOW`]. A floor, so items arriving below never take away the history above.
     pub chat_floor: Option<u64>,
+    pub tasks_view: TasksView,
+    /// Failed tasks moved to Done ([`crate::prefs::dismissed`]).
+    pub dismissed: HashSet<String>,
+    /// Done shows every task, not only the newest.
+    pub done_all: bool,
 }
 
 pub struct Daemon {
@@ -112,6 +118,7 @@ impl Ui {
     /// A window that starts as `prefs` says: the sidebar as it was left, the summon shortcut as set.
     pub fn with_prefs(api: Arc<dyn Api>, sock: String, prefs: rune::prefs::Prefs) -> Ui {
         let sidebar = crate::prefs::sidebar(&prefs);
+        let (tasks_view, dismissed) = (crate::prefs::tasks_view(&prefs), crate::prefs::dismissed(&prefs));
         Ui {
             model: Model::default(),
             conn: Conn::Connecting,
@@ -142,6 +149,9 @@ impl Ui {
             settings: Default::default(),
             gallery: false,
             chat_floor: None,
+            tasks_view,
+            dismissed,
+            done_all: false,
         }
     }
 
@@ -655,7 +665,7 @@ fn resolved_line(verb: &str, body: &str, t: &Theme) -> El {
     )
 }
 
-fn call_evidence(tool: &str, args: &Value, t: &Theme) -> El {
+pub(crate) fn call_evidence(tool: &str, args: &Value, t: &Theme) -> El {
     let k = &t.kit;
     let mono = |s: String| text(s).font(k.ty.mono).color(k.c.text_base).wrap().wrap_anywhere();
     let muted = |s: String| text(s).font(t.mono_small()).color(k.c.text_muted).wrap().wrap_anywhere();
@@ -735,7 +745,7 @@ fn mark_row(passed: bool, tone: Tone, label: String, detail: String, t: &Theme) 
 }
 
 /// `line` with a chevron that says whether `key` is unfolded, folding or unfolding it when pressed.
-fn folding(s: &Ui, line: El, key: String, label: String, t: &Theme) -> El {
+pub(crate) fn folding(s: &Ui, line: El, key: String, label: String, t: &Theme) -> El {
     let chevron = if s.unfolded.contains(&key) { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT };
     let line = line.child(icon(chevron, 12.0).color(t.kit.c.icon_muted).a11y_hidden());
     line.key(key.clone()).role("button").label(label).cursor(Cursor::Pointer).on_press(move |s: &mut Ui| {
@@ -796,15 +806,7 @@ pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, stale
         .filter(|&n| n > 0);
     let failed = r.checks.iter().filter(|c| !c.passed).count();
     let total = r.checks.len();
-    let merge = if r.clean_merge { format!("clean merge into {target}") } else { format!("conflicts with {target}") };
-    let mut summary = match (total, failed) {
-        // Receipts from before domod recorded checks hold only the merge preflight.
-        (0, _) if r.clean_merge => format!("Clean merge into {target}"),
-        (0, _) => format!("Conflicts with {target}"),
-        (1, 0) => format!("1 check passed · {merge}"),
-        (n, 0) => format!("{n} checks passed · {merge}"),
-        (n, f) => format!("{f} of {n} checks failed · {merge}"),
-    };
+    let mut summary = checks_line(r);
     if stale {
         summary = format!("Before rework · {summary}");
     }
@@ -847,6 +849,21 @@ pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, stale
         body = body.child(rows);
     }
     body
+}
+
+/// "1 check passed · clean merge into main": a receipt's checks and merge preflight in one line.
+pub(crate) fn checks_line(r: &VerificationReceipt) -> String {
+    let target = r.base.as_deref().unwrap_or("main");
+    let failed = r.checks.iter().filter(|c| !c.passed).count();
+    let merge = if r.clean_merge { format!("clean merge into {target}") } else { format!("conflicts with {target}") };
+    match (r.checks.len(), failed) {
+        // Receipts from before domod recorded checks hold only the merge preflight.
+        (0, _) if r.clean_merge => format!("Clean merge into {target}"),
+        (0, _) => format!("Conflicts with {target}"),
+        (1, 0) => format!("1 check passed · {merge}"),
+        (n, 0) => format!("{n} checks passed · {merge}"),
+        (n, f) => format!("{f} of {n} checks failed · {merge}"),
+    }
 }
 
 /// Opens the artifact's file when pressed; keyed `artifact:<taskId>:<index>` and labelled with its label.
