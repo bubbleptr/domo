@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export type CheckConfig = {
   name: string;
@@ -23,8 +23,13 @@ export type RepoConfig = {
 export type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string };
 
 export type DomoConfig = {
-  /** Data directory: database, memory, worktrees, socket. */
+  /** Data directory: database, memory, socket, keys. Nothing in the kitchen may touch it. */
   home: string;
+  /**
+   * Where agents work, outside `home` (`workspacesDir`, default `<home>-workspaces`): `domo/` is domo's own working directory,
+   * `tasks/<repo>/<hex>` and `verify/<repo>/<hex>` the coder's and verifier's worktrees.
+   */
+  workspacesDir: string;
   repos: Record<string, RepoConfig>;
   /** How many coders run tasks side by side; one inbox runs one task at a time. */
   coders: number;
@@ -54,6 +59,20 @@ export const DEFAULTS = {
 
 export const defaultHome = () => process.env.DOMO_HOME ?? join(homedir(), ".domo");
 
+/** `workspacesDir` as config.json gives it (absolute, or `~/…`), resolved; `<home>-workspaces` when unset. */
+export const workspacesDirOf = (home: string, raw: string | undefined) =>
+  raw ? resolve(raw.replace(/^~(?=\/|$)/, homedir())) : `${resolve(home)}-workspaces`;
+
+/** `p` is `dir` or inside it, compared by path segment. */
+export const within = (dir: string, p: string) => {
+  const rel = relative(dir, p);
+  return rel === "" || !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
+};
+
+/** Why `ws` can't hold the workspaces, or null: inside the home (or holding it) the kitchen would reach domo's data. */
+export const workspacesProblem = (home: string, ws: string) =>
+  within(resolve(home), ws) || within(ws, resolve(home)) ? "must be outside domo's home" : null;
+
 /**
  * Why domod can't run its agents yet, or null when it can: a first run has no config.json, or one whose models the
  * Settings page has not filled in. domod then serves only what the app needs to reach Settings.
@@ -77,8 +96,12 @@ export function loadConfig(home = defaultHome()): DomoConfig {
     if (!/^[\w.-]+$/.test(name)) throw new Error(`Repo name ${JSON.stringify(name)} must be a plain word.`);
     repos[name] = { path: resolve(r.path), base: r.base ?? "main", checks: r.checks ?? [] };
   }
+  const workspacesDir = workspacesDirOf(home, raw.workspacesDir);
+  const wsProblem = workspacesProblem(home, workspacesDir);
+  if (wsProblem) throw new Error(`${file}: workspacesDir ${workspacesDir} ${wsProblem}.`);
   return {
     home,
+    workspacesDir,
     repos,
     coders: raw.coders ?? DEFAULTS.coders,
     debounceMs: { ...DEFAULTS.debounceMs, ...raw.debounceMs },

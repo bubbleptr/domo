@@ -112,7 +112,7 @@ test("discarding a task with a run in flight stops it: the run is aborted, never
   const [task] = w.d.ctx.ledger.list();
   const coder = w.d.coders.find((c) => c.name === task!.worker)!;
   const runtime = w.runtimes.coders[w.d.coders.indexOf(coder)]!;
-  const dir = join(w.config.home, "worktrees", "app", task!.id.slice(5));
+  const dir = join(w.config.workspacesDir, "tasks", "app", task!.id.slice(5));
 
   const draining = coder.step.worker();
   await runtime.started(1);
@@ -143,7 +143,7 @@ test("discarding a task mid-verification stops the verifier too", async () => {
 
   expect(w.runtimes.verifier.runs).toHaveLength(1);
   expect(w.d.ctx.ledger.get(task!.id)).toMatchObject({ status: "closed", closePending: false });
-  expect(existsSync(join(w.config.home, "verify", "app", task!.id.slice(5)))).toBe(false);
+  expect(existsSync(join(w.config.workspacesDir, "verify", "app", task!.id.slice(5)))).toBe(false);
 });
 
 test("a task discarded before its coder starts never runs, and the worktree its queued event opens goes again", async () => {
@@ -158,7 +158,7 @@ test("a task discarded before its coder starts never runs, and the worktree its 
   expect(w.runtimes.coders[w.d.coders.indexOf(coder)]!.runs).toHaveLength(0);
   expect(coder.read.events({ status: "dead" })).toEqual([]);
   expect(w.d.ctx.ledger.get(task!.id)).toMatchObject({ status: "closed", closePending: false });
-  expect(existsSync(join(w.config.home, "worktrees", "app", task!.id.slice(5)))).toBe(false);
+  expect(existsSync(join(w.config.workspacesDir, "tasks", "app", task!.id.slice(5)))).toBe(false);
 });
 
 test("the last error is the latest run's across coder and verifier: a failed rework after a rejection shows", async () => {

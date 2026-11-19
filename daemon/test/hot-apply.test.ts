@@ -155,3 +155,20 @@ test("a role that stops naming its key variable waits for a restart, which reads
   expect(builds).toBe(0);
   expect(w.d.ctx.config.models.domo.apiKeyEnv).toBe("DEEPSEEK_API_KEY");
 });
+
+test("the workspaces directory moves only with no open task, and only on a restart", async () => {
+  const w = await world({ config: { models }, domo: [dispatch("d1")] });
+  w.d.send("add a feature");
+  await w.d.domo.step.worker();
+  const task = w.d.ctx.ledger.list()[0]!;
+
+  const moved = { ...editable(w.config), workspacesDir: join(w.home, "elsewhere") };
+  const refused = w.d.settings.save(moved);
+  expect(refused.errors.map((e) => e.path)).toEqual(["workspacesDir"]);
+  expect(refused.errors[0]!.message).toContain("open task");
+
+  await w.d.act(task.id, { action: "discard" });
+  await w.settle();
+  expect(w.d.settings.save(moved)).toEqual({ errors: [], restartRequired: true });
+  expect(w.d.ctx.config.workspacesDir).toBe(w.config.workspacesDir);
+});

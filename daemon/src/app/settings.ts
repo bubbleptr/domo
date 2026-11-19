@@ -1,13 +1,15 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
-import type { CheckConfig, ModelConfig } from "../config.ts";
+import { workspacesDirOf, workspacesProblem, type CheckConfig, type ModelConfig } from "../config.ts";
 
 /** What the settings screen edits; everything else in config.json is kept as it is. */
 export type EditableConfig = {
   repos: Record<string, { path: string; base: string; checks: CheckConfig[] }>;
   coders: number;
   models: { domo: ModelConfig; coder: ModelConfig; verifier: ModelConfig; classifier?: ModelConfig | null };
+  /** As config.json gives it (absolute or `~/…`); the view fills in the default. Absent on a save keeps the file's. */
+  workspacesDir?: string;
 };
 
 /** Where a key comes from: the env file, the environment domod started with, or nowhere. Never its value. */
@@ -56,9 +58,14 @@ function writeAtomic(path: string, content: string, mode?: number): void {
 }
 
 /** Every problem with `c`, by the field it is in. Empty when it may be written. */
-export function validate(c: EditableConfig): SettingsError[] {
+export function validate(c: EditableConfig, home: string): SettingsError[] {
   const errors: SettingsError[] = [];
   const err = (path: string, message: string) => errors.push({ path, message });
+  if (c.workspacesDir !== undefined) {
+    const w = c.workspacesDir;
+    const problem = isAbsolute(w) || w.startsWith("~/") ? workspacesProblem(home, workspacesDirOf(home, w)) : "an absolute path";
+    if (problem) err("workspacesDir", problem);
+  }
   if (!Number.isInteger(c.coders) || c.coders < 1 || c.coders > 8) err("coders", "between 1 and 8");
   for (const [name, r] of Object.entries(c.repos ?? {})) {
     const at = `repos.${name}`;
@@ -109,6 +116,7 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
         repos: Object.fromEntries(Object.entries(r.repos ?? {}).map(([n, x]) => [n, { path: x.path, base: x.base ?? "main", checks: x.checks ?? [] }])),
         coders: r.coders ?? 2,
         models: r.models ?? ({} as EditableConfig["models"]),
+        workspacesDir: r.workspacesDir ?? workspacesDirOf(home, undefined),
       };
       const saved = readEnvFile(envFile);
       const names = new Set([...saved.keys(), ...Object.values(config.models ?? {}).flatMap((m) => (m?.apiKeyEnv ? [m.apiKeyEnv] : []))]);
@@ -118,12 +126,13 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
 
     /** Writes the editable fields over config.json, or returns why not; `refused` adds the caller's own reasons. */
     save(c: EditableConfig, refused: SettingsError[] = []): SettingsError[] {
-      const errors = [...validate(c), ...refused];
+      const errors = [...validate(c, home), ...refused];
       if (errors.length) return errors;
       const models = { ...c.models };
       if (models.classifier == null) delete models.classifier;
       mkdirSync(home, { recursive: true });
-      writeAtomic(configFile, `${JSON.stringify({ ...raw(), repos: c.repos, coders: c.coders, models }, null, 2)}\n`);
+      const ws = c.workspacesDir === undefined ? {} : { workspacesDir: c.workspacesDir };
+      writeAtomic(configFile, `${JSON.stringify({ ...raw(), repos: c.repos, coders: c.coders, models, ...ws }, null, 2)}\n`);
       return [];
     },
 

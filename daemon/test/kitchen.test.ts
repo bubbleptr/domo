@@ -42,7 +42,7 @@ test("merge takes the verified commit into the base and removes the worktree; a 
   const [task] = w.d.ctx.ledger.list();
   expect(task!.status).toBe("ready_to_merge");
   const repo = w.config.repos.app!.path;
-  const wt = join(w.config.home, "worktrees", "app", task!.id.slice(5));
+  const wt = join(w.config.workspacesDir, "tasks", "app", task!.id.slice(5));
 
   writeFileSync(join(repo, "dirty.txt"), "x");
   await expect(w.d.act(task!.id, { action: "merge" })).rejects.toThrow("uncommitted changes");
@@ -61,16 +61,20 @@ test("merge takes the verified commit into the base and removes the worktree; a 
   expect(w.d.ctx.feed.open("receipt")).toEqual([]);
 });
 
-test("the kitchen cannot reach domo's own data, but works freely in its worktree", () => {
-  const rule = protectHome("/Users/u/.domo");
-  const ctx = { tainted: false, workdir: "/Users/u/.domo/worktrees/app/abcd1234" } as Parameters<typeof rule.match>[1];
+test("the kitchen cannot reach any of domo's home or domo's own workspace, but works freely in its worktree", () => {
+  const rule = protectHome("/Users/u/.domo", "/Users/u/.domo-workspaces");
+  const ctx = { tainted: false, workdir: "/Users/u/.domo-workspaces/tasks/app/abcd1234" } as Parameters<typeof rule.match>[1];
   const m = (tool: string, args: object) => rule.match({ tool, args }, ctx);
   expect(m("bash", { command: "sqlite3 /Users/u/.domo/domo.db 'update deferred'" })).toBe("block");
-  expect(m("read", { path: "../../../config.json" })).toBe("block");
   expect(m("write", { path: "/Users/u/.domo/memory/index.md", content: "x" })).toBe("block");
   expect(m("write", { path: "src/a.ts", content: "/Users/u/.domo is where domo lives" })).toBe("block");
+  // No subpath of the home is open, the old worktree folders included.
+  expect(m("read", { path: "/Users/u/.domo/worktrees/app/abcd1234/a.ts" })).toBe("block");
+  expect(m("read", { path: "/Users/u/.domo/workspaces/tasks/app/abcd1234/a.ts" })).toBe("block");
+  expect(m("read", { path: "../../../domo/notes.md" })).toBe("block");
   expect(m("read", { path: "src/a.ts" })).toBeNull();
-  expect(m("bash", { command: "bun test /Users/u/.domo/worktrees/app/abcd1234/test" })).toBeNull();
+  expect(m("bash", { command: "bun test /Users/u/.domo-workspaces/tasks/app/abcd1234/test" })).toBeNull();
+  expect(m("read", { path: "/Users/u/.domo-workspaces/verify/app/abcd1234/a.ts" })).toBeNull();
 });
 
 test("a task sent back and verified again gets a fresh receipt card for the new commit", async () => {
@@ -203,7 +207,7 @@ test("the coder runs the repo's own checks without an approval card, and what th
   expect(output.changed).toEqual(["README.md"]);
 
   const [task] = w.d.ctx.ledger.list();
-  const wt = join(w.config.home, "worktrees", "app", task!.id.slice(5));
+  const wt = join(w.config.workspacesDir, "tasks", "app", task!.id.slice(5));
   expect(existsSync(join(wt, "feature.txt"))).toBe(true);
   expect(existsSync(join(wt, "report.log"))).toBe(false);
   // Nothing recorded for a receipt: these are the coder's own runs.
@@ -310,7 +314,7 @@ test("run_repo_checks removes exactly the files the checks made, odd names inclu
   await w.settle();
   const [, ran] = w.runtimes.coders[0]!.runs[0]!.results;
   expect(ran).toMatchObject({ status: "ok", output: { removed: [" README.md"], changed: ["gen.json"] } });
-  const wt = join(w.config.home, "worktrees", "app", w.d.ctx.ledger.list()[0]!.id.slice(5));
+  const wt = join(w.config.workspacesDir, "tasks", "app", w.d.ctx.ledger.list()[0]!.id.slice(5));
   expect(readFileSync(join(wt, "README.md"), "utf8")).toBe("coder's edit\n");
   expect(existsSync(join(wt, " README.md"))).toBe(false);
 });

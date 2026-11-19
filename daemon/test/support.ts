@@ -144,6 +144,7 @@ export async function world(o: {
   }
   const config: DomoConfig = {
     home: join(home, "domo"),
+    workspacesDir: join(home, "domo-workspaces"),
     repos,
     coders: 2,
     debounceMs: { domo: 0, coder: 0, verifier: 0 },

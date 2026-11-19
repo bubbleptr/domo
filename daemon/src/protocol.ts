@@ -51,7 +51,7 @@ export type TaskPulse = {
   lastError: string | null;
 };
 
-export type TaskView = Pick<TaskRecord, "id" | "repo" | "title" | "status" | "branch" | "receipt" | "createdAt" | "updatedAt"> & {
+export type TaskView = Pick<TaskRecord, "id" | "repo" | "title" | "status" | "branch" | "receipt" | "worker" | "createdAt" | "updatedAt"> & {
   /** Only on open tasks. */
   pulse?: TaskPulse;
 };
@@ -90,6 +90,7 @@ export const taskView = (t: TaskRecord): TaskView => ({
   status: t.status,
   branch: t.branch,
   receipt: t.receipt,
+  worker: t.worker,
   createdAt: t.createdAt,
   updatedAt: t.updatedAt,
 });
