@@ -52,6 +52,8 @@ export type TaskPulse = {
   runs: number;
   /** Commits on the branch beyond its base; null until counted. */
   commits: number | null;
+  /** Commits `base` moved ahead since a verified receipt was issued; absent when 0 or irrelevant. */
+  baseAhead?: number;
   /** When the run in flight began; null between runs. */
   runStartedAt: number | null;
   /** The step in flight, as a short label (`Reading src/app.ts`); never a command's full text. */
@@ -61,6 +63,7 @@ export type TaskPulse = {
 };
 
 export type TaskView = Pick<TaskRecord, "id" | "repo" | "title" | "status" | "branch" | "receipt" | "worker" | "createdAt" | "updatedAt"> & {
+  prUrl?: string;
   /** Only on open tasks. */
   pulse?: TaskPulse;
 };
@@ -97,6 +100,7 @@ export const taskView = (t: TaskRecord): TaskView => ({
   title: t.title,
   status: t.status,
   branch: t.branch,
+  ...(t.prUrl ? { prUrl: t.prUrl } : {}),
   receipt: t.receipt,
   worker: t.worker,
   createdAt: t.createdAt,

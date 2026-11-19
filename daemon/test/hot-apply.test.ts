@@ -211,3 +211,14 @@ test("a Codex key leaves domod's environment as soon as Settings points Codex at
     await w.d.stop();
   }
 });
+
+test("switching a repo's delivery between local and pr applies at once without a restart", async () => {
+  const w = await world({ config: { models } });
+  const next = editable(w.config);
+  next.repos.app!.delivery = "pr";
+  expect(w.d.settings.save(next)).toEqual({ errors: [], restartRequired: false });
+  expect(w.d.ctx.config.repos.app!.delivery).toBe("pr");
+  next.repos.app!.delivery = "local";
+  expect(w.d.settings.save(next)).toEqual({ errors: [], restartRequired: false });
+  expect(w.d.ctx.config.repos.app!.delivery).toBe("local");
+});

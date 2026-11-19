@@ -54,6 +54,8 @@
           "receipt": {
             "commit": "2349f56f25957d71cf41aaff5b437cf94bb59faf",
             "cleanMerge": true,
+            "base": "main",
+            "baseCommit": "1111111111111111111111111111111111111111",
             "diff": {
               "changed": 1,
               "added": 1,
@@ -156,6 +158,8 @@
       "receipt": {
         "commit": "2349f56f25957d71cf41aaff5b437cf94bb59faf",
         "cleanMerge": true,
+        "base": "main",
+        "baseCommit": "1111111111111111111111111111111111111111",
         "diff": {
           "changed": 1,
           "added": 1,

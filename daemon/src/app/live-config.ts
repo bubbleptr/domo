@@ -136,6 +136,11 @@ export function liveSettings(
   };
 }
 
-/** The repos of `c` as `loadConfig` would read them (`base` defaulted), to compare against the running ones. */
+/** The repos of `c` as `loadConfig` would read them (`base` and `delivery` defaulted), to compare against the running ones. */
 const loadedRepos = (c: { repos: DomoConfig["repos"] }): DomoConfig["repos"] =>
-  Object.fromEntries(Object.entries(c.repos ?? {}).map(([n, r]) => [n, { ...r, path: typeof r?.path === "string" ? resolve(r.path) : r?.path, base: r?.base ?? "main" }]));
+  Object.fromEntries(
+    Object.entries(c.repos ?? {}).map(([n, r]) => [
+      n,
+      { ...r, path: typeof r?.path === "string" ? resolve(r.path) : r?.path, base: r?.base ?? "main", delivery: r?.delivery ?? "local" },
+    ]),
+  );

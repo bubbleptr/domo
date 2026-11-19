@@ -322,3 +322,20 @@ fn the_summon_shortcut_takes_typing_from_a_settings_field_to_the_composer() {
     assert_eq!(rt.state.composer.text, "hi");
     assert!(rt.state.settings.key_values.get("ANTHROPIC_API_KEY").is_none_or(|e| e.text.is_empty()), "the key field got none of it");
 }
+
+#[test]
+fn switching_repo_delivery_to_github_pr_marks_draft_dirty_and_saves_pr_mode() {
+    let (mut rt, api) = opened_at(Category::Repositories);
+    let site = rt.state.settings.draft.as_ref().unwrap().repos[1].id;
+    common::scroll_to(&mut rt, &format!("repo-delivery:{site}"));
+    click(&mut rt, &format!("repo-delivery:{site}/segment1"));
+    assert!(rt.state.settings.dirty());
+
+    click(&mut rt, "settings-save");
+    let (method, path, body) = api.calls.lock().unwrap().last().cloned().unwrap();
+    assert_eq!((method.as_str(), path.as_str()), ("PUT", "/settings"));
+    assert_eq!(body.unwrap()["repos"]["site"]["delivery"], "pr");
+
+    api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "repos.site.delivery", "message": "local or pr" }] }))));
+    assert!(rt.find(&format!("error:repo:{site}:delivery")).is_some());
+}

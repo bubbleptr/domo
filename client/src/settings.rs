@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use crate::api::Answer;
 use crate::protocol::{
-    CheckConfig, CodexAuth, CodexConfig, CodexStatus, CoderRuntime, EditableConfig, KeyStatus, ModelConfig, Models, Provider, RepoConfig, SettingsError,
-    SettingsView,
+    CheckConfig, CodexAuth, CodexConfig, CodexStatus, CoderRuntime, EditableConfig, KeyStatus, ModelConfig, Models, Provider, RepoConfig,
+    RepoDelivery, SettingsError, SettingsView,
 };
 use crate::ui::Ui;
 
@@ -42,6 +42,7 @@ pub struct RepoDraft {
     pub name: TextEdit,
     pub path: TextEdit,
     pub base: TextEdit,
+    pub delivery: RepoDelivery,
     pub checks: Vec<CheckDraft>,
 }
 
@@ -117,7 +118,7 @@ impl Draft {
                     timeout_ms: k.timeout_ms,
                 })
                 .collect();
-            d.repos.push(RepoDraft { id, name: edit(name), path: edit(&r.path), base: edit(&r.base), checks });
+            d.repos.push(RepoDraft { id, name: edit(name), path: edit(&r.path), base: edit(&r.base), delivery: r.delivery, checks });
         }
         d
     }
@@ -159,7 +160,7 @@ impl Draft {
                         }
                     })
                     .collect();
-                (trimmed(&r.name), RepoConfig { path: trimmed(&r.path), base: trimmed(&r.base), checks })
+                (trimmed(&r.name), RepoConfig { path: trimmed(&r.path), base: trimmed(&r.base), delivery: r.delivery, checks })
             })
             .collect();
         let workspaces_dir = trimmed(&self.workspaces_dir);
@@ -198,6 +199,7 @@ impl Draft {
             out.push((at.clone(), format!("repo:{}:name", r.id)));
             out.push((format!("{at}.path"), format!("repo:{}:path", r.id)));
             out.push((format!("{at}.base"), format!("repo:{}:base", r.id)));
+            out.push((format!("{at}.delivery"), format!("repo:{}:delivery", r.id)));
             for (i, k) in r.checks.iter().enumerate() {
                 let ck = format!("{at}.checks.{i}");
                 out.push((ck.clone(), format!("check:{}:name", k.id)));
@@ -230,7 +232,7 @@ impl Draft {
 
     pub fn add_repo(&mut self) {
         let id = self.id();
-        self.repos.push(RepoDraft { id, name: edit(""), path: edit(""), base: edit("main"), checks: Vec::new() });
+        self.repos.push(RepoDraft { id, name: edit(""), path: edit(""), base: edit("main"), delivery: RepoDelivery::Local, checks: Vec::new() });
     }
 
     pub fn add_check(&mut self, repo: u64) {

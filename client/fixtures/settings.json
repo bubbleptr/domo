@@ -4,6 +4,7 @@
       "app": {
         "path": "/Users/me/code/app",
         "base": "main",
+        "delivery": "local",
         "checks": [
           {
             "name": "tests",
@@ -22,6 +23,7 @@
       "site": {
         "path": "/Users/me/code/site",
         "base": "main",
+        "delivery": "local",
         "checks": [
           {
             "name": "build",

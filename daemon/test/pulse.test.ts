@@ -192,3 +192,25 @@ test("domo thinking before it calls a tool or speaks shows as Thinking, and its 
   expect(cleared).toBeNull();
   expect(labels(events)).toHaveLength(2);
 });
+
+test("ready_to_merge tasks report baseAhead on pulse once base moves past verification, and omit it at 0", async () => {
+  const w = await world({ domo: [dispatch], coders: [[implement()]], verifier: [verifyScript()] });
+  w.d.send("go");
+  await w.settle();
+
+  const [task] = w.d.ctx.ledger.list();
+  const view = () => w.d.state().tasks.find((t) => t.id === task!.id)!;
+  expect(view().status).toBe("ready_to_merge");
+  expect(view().pulse?.baseAhead).toBeUndefined();
+
+  const repo = w.config.repos.app!.path;
+  writeFileSync(join(repo, "upstream-1.txt"), "1\n");
+  await sh(["git", "add", "-A"], repo);
+  await sh(["git", "commit", "-qm", "upstream 1"], repo);
+  writeFileSync(join(repo, "upstream-2.txt"), "2\n");
+  await sh(["git", "add", "-A"], repo);
+  await sh(["git", "commit", "-qm", "upstream 2"], repo);
+  await w.d.sync();
+
+  expect(view().pulse?.baseAhead).toBe(2);
+});

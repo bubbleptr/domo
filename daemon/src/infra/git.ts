@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
 import { dirname } from "node:path";
+import type { RepoConfig } from "../config.ts";
 import type { DiffFile, DiffStat } from "../domain/task.ts";
 
 export type Run = { code: number; out: string; err: string };
@@ -51,6 +52,27 @@ export const head = (cwd: string) => git(["rev-parse", "HEAD"], cwd);
 export const isClean = async (cwd: string) => (await git(["status", "--porcelain"], cwd)) === "";
 export const checkout = (cwd: string, rev: string) => git(["checkout", "--quiet", "--detach", rev], cwd);
 export const revParse = (cwd: string, rev: string) => git(["rev-parse", rev], cwd);
+
+export async function refExists(repo: string, ref: string): Promise<boolean> {
+  return (await sh(["git", "rev-parse", "--verify", "--quiet", ref], repo)).code === 0;
+}
+
+/** Updates `refs/remotes/origin/<base>` even on single-branch clones or force-pushes. */
+export async function fetchBase(repo: string, base: string): Promise<void> {
+  await git(["fetch", "--quiet", "origin", `+refs/heads/${base}:refs/remotes/origin/${base}`], repo);
+}
+
+export async function pushBranch(repo: string, branch: string, forceWithLease = false): Promise<void> {
+  await git(["push", ...(forceWithLease ? ["--force-with-lease"] : []), "-u", "origin", branch], repo);
+}
+
+/** The base ref a task compares and branches from: `origin/<base>` in PR mode when present locally, else `<base>`. */
+export async function repoBaseRef(repo: Pick<RepoConfig, "path" | "base" | "delivery">): Promise<string> {
+  if (repo.delivery === "pr" && (await refExists(repo.path, `refs/remotes/origin/${repo.base}`))) {
+    return `origin/${repo.base}`;
+  }
+  return repo.base;
+}
 
 /** The files `rev` changes since it left `base`, capped at `limit` listed; totals count them all. */
 export async function diffStat(repo: string, base: string, rev: string, limit: number): Promise<DiffStat> {

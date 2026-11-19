@@ -10,7 +10,7 @@ use rune_kit::{
 
 use crate::design::{self, Theme, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
-use crate::protocol::{CodexAuth, CodexState, CoderRuntime, DecisionEvidence, KeyStatus, TaskPulse, TaskStatus, TaskView};
+use crate::protocol::{CodexAuth, CodexState, CoderRuntime, DecisionEvidence, KeyStatus, RepoDelivery, TaskPulse, TaskStatus, TaskView};
 use crate::settings::{Category, CodexCheck, FieldRef, Load, ROLES, Surface};
 use crate::ui::{self, Conn, Page, Ui};
 
@@ -101,7 +101,7 @@ fn sidebar(s: &Ui, k: &Kit) -> El {
 }
 
 fn is_open(status: TaskStatus) -> bool {
-    matches!(status, TaskStatus::Active | TaskStatus::Verifying | TaskStatus::AwaitingUser | TaskStatus::ReadyToMerge)
+    matches!(status, TaskStatus::Active | TaskStatus::Verifying | TaskStatus::AwaitingUser | TaskStatus::ReadyToMerge | TaskStatus::InReview)
 }
 
 // Tasks
@@ -112,6 +112,7 @@ fn status_badge(status: TaskStatus, t: &Theme) -> El {
         TaskStatus::Verifying => ("verifying", Tone::Active, true),
         TaskStatus::AwaitingUser => ("waiting on you", Tone::Attention, true),
         TaskStatus::ReadyToMerge => ("ready to merge", Tone::Pass, true),
+        TaskStatus::InReview => ("in review", Tone::Active, true),
         TaskStatus::Merged => ("merged", Tone::Muted, false),
         TaskStatus::Closed => ("closed", Tone::Muted, false),
         TaskStatus::Dead => ("failed", Tone::Danger, false),
@@ -239,6 +240,16 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
                     .key(format!("receipt:{}", tv.id)),
             );
         }
+    }
+    if let Some(url) = tv.pr_url.clone() {
+        actions.push(
+            Button::new("Open PR")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press_tx(move |s: &mut Ui, tx: &mut Tx| s.follow_link(&url, tx))
+                .build(k)
+                .key(format!("pr:{}", tv.id)),
+        );
     }
     if is_open(tv.status) {
         // Discard stops a run in flight too; the branch stays, uncommitted work in the worktree goes.
@@ -536,15 +547,27 @@ fn repo(s: &Ui, t: &Theme, index: usize) -> El {
     let c = &k.c;
     let r = &s.settings.draft.as_ref().expect("drawn with a draft").repos[index];
     let id = r.id;
+    let delivery_picker = SegmentedControl::new(&["Local", "GitHub PR"], Some(usize::from(r.delivery == RepoDelivery::Pr)))
+        .label("Delivery")
+        .fit()
+        .on_pick(move |s: &mut Ui, i: usize, _: &mut Tx| {
+            if let Some(repo) = s.settings.draft.as_mut().and_then(|d| d.repos.iter_mut().find(|x| x.id == id)) {
+                repo.delivery = if i == 1 { RepoDelivery::Pr } else { RepoDelivery::Local };
+            }
+        })
+        .build(k)
+        .key(format!("repo-delivery:{id}"));
     let mut block = design::surface_card(t)
         .key(format!("repo:{id}"))
         .child(
             row()
                 .w_full()
                 .gap(space::MD)
+                .flex_wrap()
                 .items_start()
-                .child(input(s, k, "Name", FieldRef::RepoName(id), &format!("repo:{id}:name"), Some(160.0), "app"))
-                .child(input(s, k, "Base branch", FieldRef::RepoBase(id), &format!("repo:{id}:base"), Some(160.0), "main")),
+                .child(input(s, k, "Name", FieldRef::RepoName(id), &format!("repo:{id}:name"), Some(140.0), "app"))
+                .child(input(s, k, "Base branch", FieldRef::RepoBase(id), &format!("repo:{id}:base"), Some(140.0), "main"))
+                .child(segmented_field(s, k, "Delivery", 176.0, delivery_picker, &format!("repo:{id}:delivery"))),
         )
         .child(input(s, k, "Path", FieldRef::RepoPath(id), &format!("repo:{id}:path"), None, "/Users/you/code/app"));
     block = block.child(text("Checks").font(k.ty.small_medium).color(c.text_muted));

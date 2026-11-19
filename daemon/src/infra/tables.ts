@@ -94,12 +94,15 @@ export function migrate(db: Database): void {
     trusted INTEGER NOT NULL,
     session_id TEXT,
     branch TEXT NOT NULL,
+    pr_url TEXT,
     receipt TEXT,
     status TEXT NOT NULL,
     close_pending INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`);
+  const taskColumns = db.query<{ name: string }, []>("PRAGMA table_info(domo_tasks)").all().map((c) => c.name);
+  if (!taskColumns.includes("pr_url")) db.run("ALTER TABLE domo_tasks ADD COLUMN pr_url TEXT");
   db.run(`CREATE TABLE IF NOT EXISTS domo_checks (
     task_id TEXT NOT NULL,
     commit_sha TEXT NOT NULL,
@@ -132,6 +135,7 @@ type TaskRow = {
   trusted: number;
   session_id: string | null;
   branch: string;
+  pr_url: string | null;
   receipt: string | null;
   status: string;
   close_pending: number;
@@ -148,6 +152,7 @@ const toTask = (r: TaskRow): TaskRecord => ({
   trusted: r.trusted === 1,
   sessionId: r.session_id,
   branch: r.branch,
+  prUrl: r.pr_url ?? null,
   receipt: r.receipt === null ? null : (JSON.parse(r.receipt) as VerificationReceipt),
   status: r.status as TaskStatus,
   closePending: r.close_pending === 1,
@@ -162,7 +167,7 @@ export class TaskLedger {
     private readonly now: () => number,
   ) {}
 
-  insert(t: Omit<TaskRecord, "createdAt" | "updatedAt" | "receipt" | "sessionId" | "closePending">): TaskRecord {
+  insert(t: Omit<TaskRecord, "createdAt" | "updatedAt" | "receipt" | "sessionId" | "prUrl" | "closePending">): TaskRecord {
     const at = this.now();
     this.db
       .query(
@@ -183,18 +188,19 @@ export class TaskLedger {
     return o.includeClosed ? all : all.filter((t) => !["merged", "closed", "dead"].includes(t.status));
   }
 
-  update(id: string, patch: Partial<Pick<TaskRecord, "status" | "receipt" | "sessionId" | "closePending" | "trusted">>): TaskRecord {
+  update(id: string, patch: Partial<Pick<TaskRecord, "status" | "receipt" | "sessionId" | "prUrl" | "closePending" | "trusted">>): TaskRecord {
     const cur = this.get(id);
     if (!cur) throw new Error(`No task ${id}.`);
     const next = { ...cur, ...patch };
     this.db
       .query(
-        "UPDATE domo_tasks SET status = ?, receipt = ?, session_id = ?, close_pending = ?, trusted = ?, updated_at = ? WHERE id = ?",
+        "UPDATE domo_tasks SET status = ?, receipt = ?, session_id = ?, pr_url = ?, close_pending = ?, trusted = ?, updated_at = ? WHERE id = ?",
       )
       .run(
         next.status,
         next.receipt === null ? null : JSON.stringify(next.receipt),
         next.sessionId,
+        next.prUrl,
         next.closePending ? 1 : 0,
         next.trusted ? 1 : 0,
         this.now(),

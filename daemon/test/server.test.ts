@@ -211,6 +211,7 @@ function stable(state: StateSnapshot, uploadId: string): string {
   const tasks = [...state.tasks].sort((a, b) => named[a.title]!.localeCompare(named[b.title]!));
   let json = JSON.stringify({ ...state, tasks }, null, 2);
   const fake = "2349f56f25957d71cf41aaff5b437cf94bb59faf";
+  const fakeBase = "1111111111111111111111111111111111111111";
   for (const t of state.tasks) {
     json = json.replaceAll(t.id.slice("task:".length), named[t.title]!);
     if (t.receipt) {
@@ -218,6 +219,7 @@ function stable(state: StateSnapshot, uploadId: string): string {
         .replaceAll(t.receipt.commit, fake)
         .replaceAll(t.receipt.commit.slice(0, 12), fake.slice(0, 12))
         .replaceAll(t.receipt.commit.slice(0, 7), fake.slice(0, 7));
+      if (t.receipt.baseCommit) json = json.replaceAll(t.receipt.baseCommit, fakeBase);
     }
   }
   return json.replaceAll(uploadId, "0123456789abcdef").replace(/"durationMs": \d+/g, '"durationMs": 2');

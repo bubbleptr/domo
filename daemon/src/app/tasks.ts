@@ -1,6 +1,7 @@
 import { AwaitingApproval, type Agent } from "@aoa-dev/sdk";
 import { branchOf, isOpen, type Origin, type TaskId, type TaskRecord } from "../domain/task.ts";
-import { commitsAhead, landMerge, MergeConflict, revParse } from "../infra/git.ts";
+import { commitsAhead, fetchBase, landMerge, MergeConflict, mergesCleanly, pushBranch, repoBaseRef, revParse } from "../infra/git.ts";
+import { formatPrBody } from "../infra/github.ts";
 import { poolOf, verifyThread, workerOf, type Ctx } from "./context.ts";
 import type { Forwarded } from "./attachments.ts";
 
@@ -71,8 +72,8 @@ export function appendTo(
     }
     throw err;
   }
-  // The verified commit is no longer what the task is about.
-  if (task.status === "ready_to_merge" || task.status === "verifying") {
+  // The verified commit (or PR under review) is no longer the latest instruction for this task.
+  if (task.status === "ready_to_merge" || task.status === "verifying" || task.status === "in_review") {
     ctx.ledger.update(task.id, { status: "active" });
     ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
   }
@@ -95,13 +96,14 @@ export async function inspect(ctx: Ctx, o: { taskId?: string; includeClosed?: bo
       const last = runs.at(-1) ?? null;
       const repo = ctx.config.repos[t.repo];
       let commits: number | null = null;
-      if (repo) commits = await commitsAhead(repo.path, repo.base, t.branch).catch(() => null);
+      if (repo) commits = await commitsAhead(repo.path, await repoBaseRef(repo), t.branch).catch(() => null);
       return {
         taskId: t.id,
         repo: t.repo,
         title: t.title,
         status: t.status,
         branch: t.branch,
+        prUrl: t.prUrl,
         commits,
         runs: runs.length,
         running: coder?.read.events({ status: "in_run" }).some((e) => e.resume === sessionId) ?? false,
@@ -146,11 +148,27 @@ export async function closeTaskSessions(ctx: Ctx, task: TaskRecord): Promise<boo
   return !busy;
 }
 
+/** Finalizes an `in_review` task once its PR has merged or closed on GitHub, closing sessions/worktrees and posting a notice. */
+export async function closePrTask(ctx: Ctx, task: TaskRecord, status: "merged" | "closed", noticeKey: string, notice: string): Promise<boolean> {
+  ctx.ledger.update(task.id, { status });
+  ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
+  if (status === "closed") {
+    for (const { agent, sessionId } of kitchenSessions(ctx, task)) agent.abort(sessionId);
+  }
+  const done = await closeTaskSessions(ctx, ctx.ledger.get(task.id)!);
+  ctx.feed.add(noticeKey, "notice", notice);
+  return done;
+}
+
 /**
- * Merges the verified commit (not whatever the branch points to now) into the base without disturbing the user's
- * checkout (`landMerge`), or discards the task. Either way the worktrees go; the branch stays.
+ * Delivers a verified commit (merged locally via `landMerge` or pushed and opened as a GitHub PR), or discards the task.
+ * Local merges and discards remove worktrees while keeping the branch; opening a PR leaves coder & worktree open until merge/close.
  */
-export async function finish(ctx: Ctx, taskId: string, action: "merge" | "discard"): Promise<{ status: string; merged?: string; note?: string; busy: boolean }> {
+export async function finish(
+  ctx: Ctx,
+  taskId: string,
+  action: "merge" | "discard",
+): Promise<{ status: string; merged?: string; prUrl?: string; note?: string; busy: boolean }> {
   const task = requireOpen(ctx, taskId);
   if (action === "merge") {
     const r = task.receipt;
@@ -158,6 +176,47 @@ export async function finish(ctx: Ctx, taskId: string, action: "merge" | "discar
     const repo = ctx.config.repos[task.repo]!;
     const tip = await revParse(repo.path, task.branch);
     if (tip !== r.commit) throw new Error(`Branch ${task.branch} moved past the verified commit ${r.commit.slice(0, 8)}; verify again first.`);
+    if (repo.delivery === "pr" || task.prUrl !== null) {
+      await fetchBase(repo.path, repo.base);
+      const remoteBase = await revParse(repo.path, `origin/${repo.base}`);
+      if (!(await mergesCleanly(repo.path, remoteBase, r.commit))) {
+        appendTo(ctx, {
+          taskId: task.id,
+          kind: "rework",
+          trusted: task.trusted,
+          key: `drift:${task.id}:${r.commit}:${remoteBase}`,
+          instruction:
+            `origin/${repo.base} has moved on, and your verified commit ${r.commit.slice(0, 8)} no longer merges into it cleanly. ` +
+            `Run \`git fetch origin ${repo.base} && git rebase origin/${repo.base}\` in your worktree, resolve the conflicts, ` +
+            "check the result, and submit_for_review again.",
+        });
+        const note = `${task.title} no longer merges cleanly into origin/${repo.base}; sent back to the coder to rebase.`;
+        ctx.feed.add(`drift:${task.id}:${remoteBase}`, "notice", note);
+        return { status: "active", note, busy: false };
+      }
+      await pushBranch(repo.path, task.branch, task.prUrl !== null);
+      if (task.prUrl === null) {
+        const prUrl = await ctx.github.createPr({
+          repoPath: repo.path,
+          base: repo.base,
+          head: task.branch,
+          title: task.title,
+          body: formatPrBody(task, r),
+        });
+        ctx.ledger.update(task.id, { status: "in_review", prUrl });
+        ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
+        ctx.deferPrPoll?.(task.id);
+        const note = `Opened PR for ${task.title}: ${prUrl}`;
+        ctx.feed.add(`finish:${task.id}:${r.commit}`, "notice", note);
+        return { status: "in_review", prUrl, note, busy: false };
+      }
+      ctx.ledger.update(task.id, { status: "in_review" });
+      ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
+      ctx.deferPrPoll?.(task.id);
+      const note = `Pushed fix for ${task.title} to ${task.prUrl}.`;
+      ctx.feed.add(`pr-push:${task.id}:${r.commit}`, "notice", note);
+      return { status: "in_review", prUrl: task.prUrl, note, busy: false };
+    }
     let merged: string;
     try {
       merged = await landMerge(repo.path, repo.base, r.commit, `domo: ${task.title} (${task.id})`);
