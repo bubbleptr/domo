@@ -441,7 +441,9 @@ fn thumbnail(image: &rune::image::Image, max_h: f32, max_w: f32, scale: f32, t: 
     if w == 0 || h == 0 || image.error().is_some() {
         return None;
     }
-    Some(el().aspect_fit(w as f32 / h as f32).max_w((w as f32 / scale).min(max_w)).max_h(max_h).radius(t.kit.radius.sm).pixels_fit(image.pixels(), SurfaceFit::Fill))
+    let ratio = w as f32 / h as f32;
+    let max_w = (w as f32 / scale).min(max_w).min(max_h * ratio);
+    Some(el().aspect_fit(ratio).max_w(max_w).max_h(max_h).radius(t.kit.radius.sm).pixels_fit(image.pixels(), SurfaceFit::Fill))
 }
 
 /// The files on a user's message: images as thumbnails that open in the default viewer, other files by name and size.
@@ -545,9 +547,11 @@ fn bubble_row(mine: bool, content: El, t: &Theme) -> El {
 }
 
 fn resolved_line(verb: &str, body: &str, t: &Theme) -> El {
-    row().w_full().px(space::MD).gap(space::SM).center_y()
-        .child(icon(&icons::CHECK, 12.0).color(t.kit.c.icon_faint).a11y_hidden())
-        .child(text(format!("{verb} · {body}")).font(t.kit.ty.small).color(t.kit.c.text_muted).truncate())
+    design::left_lane(
+        row().max_w(layout::CARD_MAX_W).shrink().px(6.0).gap(space::SM).center_y()
+            .child(icon(&icons::CHECK, 12.0).color(t.kit.c.icon_faint).a11y_hidden())
+            .child(text(format!("{verb} · {body}")).font(t.kit.ty.small).color(t.kit.c.text_muted).truncate().shrink()),
+    )
 }
 
 fn approval(s: &Ui, item: &FeedItem, c: &ApprovalCard, t: &Theme) -> El {
@@ -636,7 +640,7 @@ fn approval(s: &Ui, item: &FeedItem, c: &ApprovalCard, t: &Theme) -> El {
     };
 
     let (tone, tag) = if question { (Tone::Active, "QUESTION") } else { (Tone::Attention, "APPROVAL") };
-    design::ticket_card(tone, tag, &title, &sub, t, [body, buttons])
+    design::left_lane(design::ticket_card(tone, tag, &title, &sub, t, [body, buttons]).key(format!("card:{}", item.seq)))
 }
 
 /// What a Codex call asks for beyond running: `+ network`, then `+ write <path>` and `+ read <path>` for each path.
@@ -671,10 +675,14 @@ pub(crate) fn check_row(passed: bool, label: String, detail: String, t: &Theme) 
     let k = &t.kit;
     let sc = t.tone(if passed { Tone::Pass } else { Tone::Danger });
     let glyph = if passed { &icons::CHECK } else { &icons::CROSS };
-    row().w_full().gap(space::SM).center_y()
+    let mut r = row().w_full().gap(space::SM).center_y()
         .child(el().w(14.0).center().child(icon(glyph, 13.0).color(sc.icon)).a11y_hidden())
-        .child(text(label).font(k.ty.ui).color(k.c.text_base).truncate().grow(1.0))
-        .child(text(detail).font(t.mono_small()).color(k.c.text_muted))
+        .child(text(label).font(k.ty.ui).color(k.c.text_base).truncate().shrink())
+        .child(el().grow(1.0));
+    if !detail.is_empty() {
+        r = r.child(text(detail).font(t.mono_small()).color(k.c.text_muted));
+    }
+    r
 }
 
 /// `line` with a chevron that says whether `key` is unfolded, folding or unfolding it when pressed.
@@ -706,7 +714,8 @@ pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, t: &T
         let files = if d.changed == 1 { "1 file changed".to_owned() } else { format!("{} files changed", d.changed) };
         let line = row().w_full().gap(space::SM).center_y()
             .child(el().w(14.0).center().child(icon(&icons::DIFF, 13.0).color(c.icon_muted)).a11y_hidden())
-            .child(text(files).font(k.ty.ui).color(c.text_base).grow(1.0))
+            .child(text(files).font(k.ty.ui).color(c.text_base).truncate().shrink())
+            .child(el().grow(1.0))
             .child(text(line_counts(Some(d.added), Some(d.removed))).font(t.mono_small()).color(c.text_muted));
         body = body.child(folding(s, line, key.clone(), "Files changed".into(), t));
         if s.unfolded.contains(&key) {
@@ -714,7 +723,8 @@ pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, t: &T
             for f in &d.files {
                 list = list.child(
                     row().w_full().gap(space::SM).center_y()
-                        .child(text(f.path.clone()).font(t.mono_small()).color(c.text_base).truncate().grow(1.0).shrink())
+                        .child(text(f.path.clone()).font(t.mono_small()).color(c.text_base).truncate().shrink())
+                        .child(el().grow(1.0))
                         .child(text(line_counts(f.added, f.removed)).font(t.mono_small()).color(c.text_muted)),
                 );
             }
@@ -762,7 +772,9 @@ fn screenshot(s: &Ui, task_id: &str, index: usize, a: &Artifact, t: &Theme, scal
     let picture = match image.map(|i| (i.size(), i.error().is_some())) {
         Some((Some([w, h]), false)) if w > 0 && h > 0 => {
             let image = image.expect("matched above");
-            let thumb = el().aspect_fit(w as f32 / h as f32).max_w(w as f32 / scale).max_h(layout::THUMB_MAX_H)
+            let ratio = w as f32 / h as f32;
+            let max_w = (w as f32 / scale).min(layout::THUMB_MAX_H * ratio);
+            let thumb = el().aspect_fit(ratio).max_w(max_w).max_h(layout::THUMB_MAX_H)
                 .radius(k.radius.sm).border(0.5, c.border_base).pixels_fit(image.pixels(), SurfaceFit::Fill);
             return col().w_full().gap(space::XS).child(artifact_link(task_id, index, a, thumb)).child(caption);
         }
@@ -867,5 +879,5 @@ fn receipt(s: &Ui, item: &FeedItem, c: &ReceiptCard, t: &Theme, scale: f32) -> E
     }
 
     let (tone, tag) = if verified { (Tone::Pass, "VERIFIED") } else { (Tone::Danger, "REJECTED") };
-    design::ticket_card(tone, tag, &c.title, &sub, t, children)
+    design::left_lane(design::ticket_card(tone, tag, &c.title, &sub, t, children).key(format!("card:{}", item.seq)))
 }
