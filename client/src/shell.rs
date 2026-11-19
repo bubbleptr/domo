@@ -2,7 +2,7 @@
 //! actions in the toolbar inside the panel; Settings, at the sidebar's foot or ⌘,, opens as a dialog over the page.
 
 use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, row, text};
-use rune_kit::Spinner;
+use rune_kit::Loader;
 use rune_kit::shell::{Sidebar, SidebarRow, SidebarToggle, SplitView, Toolbar};
 use rune_kit::{
     Button, ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, Select,
@@ -416,7 +416,7 @@ fn board_status(tv: &TaskView, waiting: bool, t: &Theme, now: f64) -> El {
     };
     let sc = t.tone(tone);
     let mark = if !waiting && started.is_some() && matches!(tv.status, TaskStatus::Active | TaskStatus::Verifying) {
-        Spinner::new().size(12.0).color(sc.icon).build(k)
+        Loader::new().size(12.0).color(sc.icon).build(k)
     } else if tv.status == TaskStatus::Dead {
         icon(&icons::ALERT, 12.0).color(sc.icon)
     } else {
