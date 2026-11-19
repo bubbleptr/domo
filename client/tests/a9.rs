@@ -172,6 +172,18 @@ fn show_receipt_on_a_task_brings_its_card_into_view_in_chat() {
 }
 
 #[test]
+fn a_decided_receipt_has_nothing_to_show_in_chat() {
+    let (rt, _) = runtime_with(|s| {
+        domo::busy(s);
+        for item in s.model.feed.iter_mut().filter(|i| i.decision().is_some_and(|d| d.task_id.as_deref() == Some("task:c57a3762"))) {
+            item.resolved = true;
+        }
+        s.page = domo::ui::Page::Tasks;
+    });
+    assert!(rt.find("receipt:task:c57a3762").is_none(), "a decided card is one line in Chat; the task card already holds the receipt");
+}
+
+#[test]
 fn the_tasks_page_shows_each_open_task_s_pulse_and_stops_it_in_one_click() {
     let (mut rt, api) = runtime_with(|s| {
         domo::live_tasks(s);
