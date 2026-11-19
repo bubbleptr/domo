@@ -1,5 +1,5 @@
 //! The chat stream headless: domo's Markdown (code blocks with a copy button, lists, links), the multi-line composer,
-//! and older history loading as the stream is scrolled back.
+//! and the window of recent items with Load earlier at its top.
 
 mod common;
 
@@ -175,9 +175,9 @@ fn message(seq: u64) -> serde_json::Value {
     serde_json::json!({ "seq": seq, "at": 0, "kind": kind, "body": format!("message {seq}"), "data": null, "origin": null, "resolved": false })
 }
 
-/// Sixty messages, seq 101 to 160, the newest at the bottom.
+/// A long-running window: 260 messages, seq 1001 to 1260, more than the chat draws, with older history on domod.
 fn long_history(s: &mut Ui) {
-    let feed: Vec<serde_json::Value> = (101..=160).map(message).collect();
+    let feed: Vec<serde_json::Value> = (1001..=1260).map(message).collect();
     s.load(serde_json::from_value(serde_json::json!({ "feed": feed, "tasks": [], "typing": "" })).unwrap());
     s.conn = domo::ui::Conn::Up;
 }
@@ -190,7 +190,7 @@ fn feed_calls(api: &common::Recorder) -> Vec<String> {
     api.history.lock().unwrap().clone()
 }
 
-/// Wheels the stream back until its oldest item shows at the top.
+/// Wheels the stream back as far as it goes.
 fn scroll_to_top(rt: &mut Runtime<Ui>) {
     for _ in 0..200 {
         rt.wheel(600.0, 400.0, 400.0);
@@ -199,45 +199,79 @@ fn scroll_to_top(rt: &mut Runtime<Ui>) {
     settle(rt);
 }
 
-#[test]
-fn scrolling_back_loads_older_history_once_and_keeps_the_view_still() {
-    let (mut rt, api) = runtime_with(long_history);
-    assert!(feed_calls(&api).is_empty(), "nothing is asked while the newest messages are in view");
+fn drawn(rt: &Runtime<Ui>, seq: u64) -> bool {
+    rt.find(&format!("item:{seq}")).is_some()
+}
 
-    scroll_to_top(&mut rt);
-    assert_eq!(feed_calls(&api), ["GET /feed?before=101&limit=50"]);
-    scroll_to_top(&mut rt);
-    assert_eq!(feed_calls(&api).len(), 1, "one request at a time");
-
-    let y = |rt: &Runtime<Ui>| rt.presented("item:101").expect("the oldest message").0[1];
-    let before = y(&rt);
-    api.answer_history(&mut rt, Ok((200, page(51, 100, true))));
-    assert_eq!(rt.state.model.feed.first().map(|f| f.seq), Some(51));
-    assert!((y(&rt) - before).abs() < 1.0, "what was on screen stays put: {before} → {}", y(&rt));
-
-    scroll_to_top(&mut rt);
-    assert_eq!(feed_calls(&api).last().unwrap(), "GET /feed?before=51&limit=50");
-    api.answer_history(&mut rt, Ok((200, page(1, 50, false))));
-    scroll_to_top(&mut rt);
-    assert_eq!(feed_calls(&api).len(), 2, "nothing older to ask for");
+fn top(rt: &Runtime<Ui>, seq: u64) -> f32 {
+    rt.presented(&format!("item:{seq}")).unwrap_or_else(|| panic!("item:{seq} is drawn")).0[1]
 }
 
 #[test]
-fn one_jump_to_the_top_past_tall_oldest_messages_still_loads_older_history() {
+fn the_chat_draws_the_newest_two_hundred_and_scrolling_back_stops_there() {
+    let (mut rt, api) = runtime_with(long_history);
+    assert!(drawn(&rt, 1260) && drawn(&rt, 1061), "the newest 200 are drawn");
+    assert!(!drawn(&rt, 1060), "nothing older than them is");
+    scroll_to_top(&mut rt);
+    assert!(rt.presented("load-earlier").is_some_and(|(r, _)| r[1] >= 0.0), "Load earlier waits at the top");
+    let label = rt.elements().iter().find(|e| e.key.as_deref() == Some("load-earlier")).and_then(|e| e.label.clone());
+    assert_eq!(label.as_deref(), Some("Load earlier"));
+    assert!(feed_calls(&api).is_empty(), "scrolling alone asks domod for nothing");
+    snap(&mut rt, "chat-load-earlier.png");
+}
+
+#[test]
+fn load_earlier_shows_the_batch_above_then_fetches_older_history_keeping_the_view_still() {
+    let (mut rt, api) = runtime_with(long_history);
+    scroll_to_top(&mut rt);
+
+    // The window already holds 60 more: the first press shows 50 of them without asking domod.
+    let before = top(&rt, 1061);
+    click(&mut rt, "load-earlier");
+    assert!(drawn(&rt, 1011) && !drawn(&rt, 1010), "the next 50 are drawn");
+    assert!((top(&rt, 1061) - before).abs() < 1.0, "what was on screen stays put: {before} → {}", top(&rt, 1061));
+    assert!(feed_calls(&api).is_empty());
+
+    scroll_to_top(&mut rt);
+    click(&mut rt, "load-earlier");
+    assert!(drawn(&rt, 1001), "the last ten held here");
+    assert!(feed_calls(&api).is_empty());
+
+    // Nothing more is held: the next press fetches the page before the oldest, once however often it is pressed.
+    scroll_to_top(&mut rt);
+    click(&mut rt, "load-earlier");
+    click(&mut rt, "load-earlier");
+    assert_eq!(feed_calls(&api), ["GET /feed?before=1001&limit=50"]);
+
+    let before = top(&rt, 1001);
+    api.answer_history(&mut rt, Ok((200, page(951, 1000, false))));
+    assert!(drawn(&rt, 951), "the fetched page is drawn");
+    assert!((top(&rt, 1001) - before).abs() < 1.0, "what was on screen stays put: {before} → {}", top(&rt, 1001));
+    scroll_to_top(&mut rt);
+    assert!(rt.find("load-earlier").is_none(), "domod has nothing older and the window holds nothing hidden");
+}
+
+#[test]
+fn a_new_message_never_takes_away_the_history_just_loaded() {
+    let (mut rt, _) = runtime_with(long_history);
+    scroll_to_top(&mut rt);
+    click(&mut rt, "load-earlier");
+    rt.update(|s, _| s.apply(serde_json::from_value(serde_json::json!({ "type": "feed", "item": message(1261) })).unwrap()));
+    settle(&mut rt);
+    assert!(drawn(&rt, 1011), "the oldest loaded is still drawn while domo talks");
+}
+
+#[test]
+fn a_short_chat_has_nothing_earlier_to_load() {
     let (mut rt, api) = runtime_with(|s| {
-        // The oldest four are pasted logs, each taller than the window, so one flick can carry the fifth past unseen.
-        let tall = (1..=80).map(|i| format!("log line {i}")).collect::<Vec<_>>().join("\n");
-        let mut feed: Vec<serde_json::Value> = (101..=160).map(message).collect();
-        for item in &mut feed[..4] {
-            item["body"] = tall.clone().into();
-        }
+        let feed: Vec<serde_json::Value> = (1..=30).map(message).collect();
         s.load(serde_json::from_value(serde_json::json!({ "feed": feed, "tasks": [], "typing": "" })).unwrap());
         s.conn = domo::ui::Conn::Up;
     });
-    rt.wheel(600.0, 400.0, 1_000_000.0);
-    settle(&mut rt);
-    assert!(rt.presented("item:101").is_some_and(|(r, _)| r[1] > 0.0 && r[1] < domo::SIZE.1), "at the top");
-    assert_eq!(feed_calls(&api), ["GET /feed?before=101&limit=50"]);
+    scroll_to_top(&mut rt);
+    assert!(drawn(&rt, 1));
+    assert!(rt.find("load-earlier").is_none(), "a snapshot under 200 is the whole history");
+    assert!(feed_calls(&api).is_empty());
 }
 
 fn fixtures() -> PathBuf {

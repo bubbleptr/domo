@@ -159,7 +159,7 @@ type ServerEvent =
 ## 客户端约定
 
 - 启动先 `GET /state`，再连 `/events`；断线重连后再拉一次 `/state`，按 `seq` 合并。
-- 往上翻到最旧的几条时用 `GET /feed?before=<最旧的 seq>` 拉前一页，按 `seq` 合并，屏幕上的内容不跳；`more: false` 后不再拉。
+- 聊天只画最新的 200 条（快照不足 200 条即全部历史）；顶部的「Load earlier」先多画手里已有的 50 条，没有了再用 `GET /feed?before=<最旧的 seq>` 拉前一页，按 `seq` 合并，屏幕上的内容不跳；`more: false` 后不再拉。
 - 粘贴的图片、粘贴或拖进窗口的文件先 `POST /uploads`，发送时把 id 放进 `/send` 的 `attachments`；上传还没完成时不发。用户消息上的图片（png/jpeg/gif/webp）用 `GET /uploads/:id` 取来显示缩略图，点开时取到临时文件、用默认看图程序打开；其他文件只显示名字和大小。
 - 消息正文是 Markdown：代码块等宽显示、带复制按钮，不按语言着色（包括 diff）；链接只打开 `http`/`https`/`mailto`，本机绝对路径在 Finder 里显示出来，不打开；其他链接点了没反应。用户自己的消息按原样显示。
 - 窗口聚焦时用 `?focused=1` 连接：此时 domod 不发系统通知。焦点变化时重连。

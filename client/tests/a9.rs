@@ -172,6 +172,24 @@ fn show_receipt_on_a_task_brings_its_card_into_view_in_chat() {
 }
 
 #[test]
+fn show_receipt_reaches_a_card_older_than_the_chat_draws() {
+    let (mut rt, _) = runtime_with(|s| {
+        domo::busy(s);
+        // 250 later messages push the receipt card (seq 2) out of the newest 200.
+        for seq in 100..350u64 {
+            let item = serde_json::json!({ "seq": seq, "at": 0, "kind": "user", "body": format!("message {seq}"), "data": null, "origin": null, "resolved": false });
+            s.apply(domo::protocol::ServerEvent::Feed { item: serde_json::from_value(item).unwrap() });
+        }
+        s.page = domo::ui::Page::Tasks;
+    });
+    click(&mut rt, "receipt:task:c57a3762");
+    common::settle(&mut rt);
+    let (rect, _) = rt.presented("item:2").expect("the receipt card is drawn");
+    let viewport = rt.presented("viewport").expect("the chat viewport").0;
+    assert!(rect[1] >= viewport[1] - 1.0 && rect[1] < viewport[1] + viewport[3], "the card's top is on screen: {rect:?} in {viewport:?}");
+}
+
+#[test]
 fn a_decided_receipt_has_nothing_to_show_in_chat() {
     let (rt, _) = runtime_with(|s| {
         domo::busy(s);

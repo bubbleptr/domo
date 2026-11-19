@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rune::{ClipboardContent, Color, Cursor, Cx, El, FileDialogOptions, ScrollSpec, SurfaceFit, TextEdit, Tx, col, edit_access, el, icon, row, text, text_input};
-use rune_kit::{Button, ButtonVariant, Markdown, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Markdown, TextInput};
 use serde_json::Value;
 
 use crate::api::{Api, Upload};
@@ -22,9 +22,12 @@ use crate::protocol::{
 
 pub const FIXTURE: &str = include_str!("../fixtures/state.json");
 
-/// How many older items one `GET /feed` asks for, and how far from the oldest item shown it is asked.
-const OLDER_PAGE: usize = 50;
-const OLDER_AHEAD: usize = 4;
+/// How many of the newest items the chat draws. Every commit (each streamed token among them) rebuilds and lays out
+/// every drawn item, about 4 µs per short message in release: 200 is under 1 ms, 2,000 would spend a 120 Hz frame.
+/// It is also what `GET /state` sends, so a fresh window draws all it has.
+const CHAT_WINDOW: usize = crate::model::SNAPSHOT_FEED;
+/// How many more items one Load earlier draws, and one `GET /feed` asks for.
+const EARLIER_BATCH: usize = 50;
 
 const WAIT_FOR_UPLOADS: &str = "Wait for the files to finish uploading.";
 
@@ -88,6 +91,9 @@ pub struct Ui {
     pub settings: crate::settings::Settings,
     /// Headless/preview flag for showing the living design-system gallery in place of a page.
     pub gallery: bool,
+    /// The oldest seq the chat draws, once Load earlier or Show receipt reached back; `None` is the newest
+    /// [`CHAT_WINDOW`]. A floor, so items arriving below never take away the history above.
+    pub chat_floor: Option<u64>,
 }
 
 pub struct Daemon {
@@ -135,6 +141,7 @@ impl Ui {
             model_pickers: Default::default(),
             settings: Default::default(),
             gallery: false,
+            chat_floor: None,
         }
     }
 
@@ -217,6 +224,7 @@ impl Ui {
             return;
         }
         self.post(Request::Send { text, attachments });
+        self.chat_floor = None;
         self.composer.clear();
         // Only the files: local ids keep counting, so a late answer for a removed file finds no chip to land on.
         self.staging.files.clear();
@@ -264,7 +272,32 @@ impl Ui {
         }
     }
 
-    /// Fetches the page of history before the oldest item shown, unless one is on its way or there is none.
+    /// Index in `model.feed` of the first item the chat draws.
+    pub(crate) fn chat_start(&self) -> usize {
+        match self.chat_floor {
+            Some(seq) => self.model.feed.partition_point(|f| f.seq < seq),
+            None => self.model.feed.len().saturating_sub(CHAT_WINDOW),
+        }
+    }
+
+    /// Lowers the chat's floor to `seq` if it is above it, so the item with that seq is drawn.
+    pub(crate) fn reveal(&mut self, seq: u64) {
+        if self.model.feed.get(self.chat_start()).is_none_or(|f| seq < f.seq) {
+            self.chat_floor = Some(seq);
+        }
+    }
+
+    /// Load earlier: draws the next batch the window already holds, or fetches it from domod when it holds none.
+    fn load_earlier(&mut self, tx: &mut Tx) {
+        let start = self.chat_start();
+        if start == 0 {
+            return self.load_older();
+        }
+        tx.keep_on_screen(format!("item:{}", self.model.feed[start].seq));
+        self.chat_floor = Some(self.model.feed[start.saturating_sub(EARLIER_BATCH)].seq);
+    }
+
+    /// Fetches the page of history before the oldest item held, unless one is on its way or there is none.
     fn load_older(&mut self) {
         let Some(before) = self.model.older_wanted() else { return };
         self.model.older = Older::Loading;
@@ -277,6 +310,9 @@ impl Ui {
                 Ok(page) => {
                     // At the very top the viewport's scroll anchor lets new rows above show; hold the old first one.
                     tx.keep_on_screen(format!("item:{before}"));
+                    if let Some(first) = page.feed.first() {
+                        s.reveal(first.seq);
+                    }
                     s.model.older_page(page);
                     s.sync_images();
                 }
@@ -286,7 +322,7 @@ impl Ui {
                 }
             }
         };
-        self.api.call("GET", &format!("/feed?before={before}&limit={OLDER_PAGE}"), None, Box::new(reply));
+        self.api.call("GET", &format!("/feed?before={before}&limit={EARLIER_BATCH}"), None, Box::new(reply));
     }
 
     pub(crate) fn decide(&mut self, id: &str, outcome: DecisionOutcome, text: Option<String>) {
@@ -334,15 +370,23 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
                 ),
         );
     }
-    // Reaching the item a few from the oldest fetches the page before it, so it is usually there before the top is. The
-    // oldest itself asks too: one flick past tall messages can carry the other by unseen.
-    let ahead = OLDER_AHEAD.min(s.model.feed.len().saturating_sub(1));
-    for (i, item) in s.model.feed.iter().enumerate() {
-        let mut item = feed_item(s, item, t, scale);
-        if i == 0 || i == ahead {
-            item = item.on_visible(|s: &mut Ui, shown, _| if shown { s.load_older() });
-        }
-        stream = stream.child(item);
+    let start = s.chat_start();
+    if start > 0 || (s.model.older != Older::Exhausted && !s.model.feed.is_empty()) {
+        let loading = start == 0 && s.model.older == Older::Loading;
+        stream = stream.child(
+            row().w_full().justify_center().child(
+                Button::new(if loading { "Loading…" } else { "Load earlier" })
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .disabled(loading)
+                    .on_press_tx(|s: &mut Ui, tx: &mut Tx| s.load_earlier(tx))
+                    .build(k)
+                    .key("load-earlier"),
+            ),
+        );
+    }
+    for item in &s.model.feed[start..] {
+        stream = stream.child(feed_item(s, item, t, scale));
     }
     if !s.model.typing.is_empty() {
         stream = stream.child(bubble_row(false, markdown_text(&s.model.typing, "typing", c.text_muted, t), t).key("typing").opacity(0.6));

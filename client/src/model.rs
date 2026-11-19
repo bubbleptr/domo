@@ -14,6 +14,9 @@ pub enum Older {
     Exhausted,
 }
 
+/// How many items `GET /state` sends (the newest); a snapshot with fewer is the whole history.
+pub const SNAPSHOT_FEED: usize = 200;
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Model {
     pub feed: Vec<FeedItem>,
@@ -33,6 +36,10 @@ impl Model {
 
     /// Merges a `/state` snapshot: items by `seq`, tasks and typing replaced.
     pub fn load(&mut self, s: StateSnapshot) {
+        // domod in setup mode sends an empty feed whatever its database holds.
+        if s.setup_required.is_none() && s.feed.len() < SNAPSHOT_FEED {
+            self.older = Older::Exhausted;
+        }
         for item in s.feed {
             self.upsert(item);
         }
@@ -144,6 +151,22 @@ mod tests {
         // Resolving an item the window never saw changes nothing.
         m.apply(ServerEvent::Resolved { seq: 99 });
         assert_eq!(seqs(&m), [5]);
+    }
+
+    #[test]
+    fn a_short_snapshot_is_the_whole_history_but_a_setup_placeholder_is_not() {
+        let snapshot = |feed: Vec<FeedItem>, setup: Option<&str>| StateSnapshot {
+            feed, tasks: vec![], typing: String::new(), activity: None, setup_required: setup.map(str::to_owned),
+        };
+        let mut m = Model::default();
+        // domod in setup mode sends an empty feed whatever its database holds; the snapshot after the restart is full.
+        m.load(snapshot(vec![], Some("no model")));
+        m.load(snapshot((1..=200).map(|seq| item(seq, "user")).collect(), None));
+        assert_eq!(m.older_wanted(), Some(1));
+
+        let mut m = Model::default();
+        m.load(snapshot(vec![item(1, "user")], None));
+        assert_eq!(m.older_wanted(), None);
     }
 
     #[test]
