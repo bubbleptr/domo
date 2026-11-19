@@ -61,6 +61,31 @@ test("merge takes the verified commit into the base and removes the worktree, ke
   expect(w.d.ctx.feed.open("receipt")).toEqual([]);
 });
 
+test("merge after the base moved on in a conflicting way sends the task back to its coder to rebase, changing nothing", async () => {
+  const w = await world({ domo: [dispatch], coders: [[implement()]], verifier: [verifyScript()] });
+  w.d.send("go");
+  await w.settle();
+  const [task] = w.d.ctx.ledger.list();
+  expect(task!.status).toBe("ready_to_merge");
+  const repo = w.config.repos.app!.path;
+  writeFileSync(join(repo, "feature.txt"), "someone else's\n");
+  await sh(["git", "add", "-A"], repo);
+  await sh(["git", "commit", "-qm", "upstream"], repo);
+  const base = await sh(["git", "rev-parse", "main"], repo);
+
+  const r = await w.d.act(task!.id, { action: "merge" });
+  await w.settle();
+
+  expect(r).toMatchObject({ status: "active" });
+  expect(await sh(["git", "rev-parse", "main"], repo)).toBe(base);
+  expect(await sh(["git", "status", "--porcelain"], repo)).toBe("");
+  expect(w.d.ctx.feed.open("receipt")).toEqual([]);
+  const coder = w.d.coders.find((c) => c.name === task!.worker)!;
+  const rework = coder.read.events().find((e) => (e.payload as { type?: string }).type === "rework")!;
+  expect((rework.payload as { text: string }).text).toContain("rebase");
+  expect(rework.trusted).toBe(task!.trusted);
+});
+
 test("the kitchen cannot reach any of domo's home or domo's own workspace, but works freely in its worktree", () => {
   const rule = protectHome("/Users/u/.domo", "/Users/u/.domo-workspaces");
   const ctx = { tainted: false, workdir: "/Users/u/.domo-workspaces/tasks/app/abcd1234" } as Parameters<typeof rule.match>[1];

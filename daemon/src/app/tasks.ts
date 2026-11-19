@@ -1,6 +1,6 @@
 import { AwaitingApproval, type Agent } from "@aoa-dev/sdk";
 import { branchOf, isOpen, type Origin, type TaskId, type TaskRecord } from "../domain/task.ts";
-import { commitsAhead, landMerge, revParse } from "../infra/git.ts";
+import { commitsAhead, landMerge, MergeConflict, revParse } from "../infra/git.ts";
 import { poolOf, verifyThread, workerOf, type Ctx } from "./context.ts";
 import type { Forwarded } from "./attachments.ts";
 
@@ -143,7 +143,7 @@ export async function closeTaskSessions(ctx: Ctx, task: TaskRecord): Promise<boo
  * Merges the verified commit (not whatever the branch points to now) into the base without disturbing the user's
  * checkout (`landMerge`), or discards the task. Either way the worktrees go; the branch stays.
  */
-export async function finish(ctx: Ctx, taskId: string, action: "merge" | "discard"): Promise<{ status: string; merged?: string; busy: boolean }> {
+export async function finish(ctx: Ctx, taskId: string, action: "merge" | "discard"): Promise<{ status: string; merged?: string; note?: string; busy: boolean }> {
   const task = requireOpen(ctx, taskId);
   if (action === "merge") {
     const r = task.receipt;
@@ -151,7 +151,26 @@ export async function finish(ctx: Ctx, taskId: string, action: "merge" | "discar
     const repo = ctx.config.repos[task.repo]!;
     const tip = await revParse(repo.path, task.branch);
     if (tip !== r.commit) throw new Error(`Branch ${task.branch} moved past the verified commit ${r.commit.slice(0, 8)}; verify again first.`);
-    const merged = await landMerge(repo.path, repo.base, r.commit, `domo: ${task.title} (${task.id})`);
+    let merged: string;
+    try {
+      merged = await landMerge(repo.path, repo.base, r.commit, `domo: ${task.title} (${task.id})`);
+    } catch (err) {
+      if (!(err instanceof MergeConflict)) throw err;
+      // The base moved on since the receipt. Catching up is the coder's work, and a fresh receipt follows.
+      appendTo(ctx, {
+        taskId: task.id,
+        kind: "rework",
+        trusted: task.trusted,
+        key: `drift:${task.id}:${r.commit}:${err.base}`,
+        instruction:
+          `${repo.base} has moved on, and your verified commit ${r.commit.slice(0, 8)} no longer merges into it cleanly. ` +
+          `Rebase ${task.branch} onto the current ${repo.base} (git rebase ${repo.base} in your worktree), resolve the conflicts, ` +
+          "check the result, and submit_for_review again.",
+      });
+      const note = `${task.title} no longer merges cleanly into ${repo.base}; sent back to the coder to rebase.`;
+      ctx.feed.add(`drift:${task.id}:${err.base}`, "notice", note);
+      return { status: "active", note, busy: false };
+    }
     ctx.ledger.update(task.id, { status: "merged" });
     ctx.feed.resolveReceipts(task.id);
     const done = await closeTaskSessions(ctx, ctx.ledger.get(task.id)!);

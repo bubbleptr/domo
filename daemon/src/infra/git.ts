@@ -118,8 +118,15 @@ export async function mergesCleanly(repo: string, base: string, rev: string): Pr
   return r.code === 0;
 }
 
-/** `rev` does not merge into the base without conflicts. Nothing was changed. */
-export class MergeConflict extends Error {}
+/** `rev` does not merge into the base, at commit `base`, without conflicts. Nothing was changed. */
+export class MergeConflict extends Error {
+  constructor(
+    message: string,
+    readonly base: string,
+  ) {
+    super(message);
+  }
+}
 
 /**
  * The worktree that holds `ref`, as a real path: checked out there, or being rebased there (HEAD is detached while a
@@ -152,7 +159,7 @@ export async function landMerge(repo: string, base: string, rev: string, message
   const ref = `refs/heads/${base}`;
   const from = await git(["rev-parse", "--verify", `${ref}^{commit}`], repo);
   const m = await sh(["git", "merge-tree", "--write-tree", from, rev], repo);
-  if (m.code === 1) throw new MergeConflict(`${rev.slice(0, 8)} does not merge cleanly into ${base} as it is now.`);
+  if (m.code === 1) throw new MergeConflict(`${rev.slice(0, 8)} does not merge cleanly into ${base} as it is now.`, from);
   if (m.code !== 0) throw new Error(`git merge-tree failed: ${m.err.trim()}`);
   const tree = m.out.split("\n")[0]!.trim();
   // commit-tree ignores commit.gpgSign, which merge --no-ff honoured.
