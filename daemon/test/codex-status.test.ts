@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { chatgptTokenBroker } from "../src/codex/broker.ts";
 import { codexStatus, findCodex, modelCatalog } from "../src/codex/status.ts";
-import type { CodexConfig } from "../src/config.ts";
+import { DEFAULTS, type CodexConfig } from "../src/config.ts";
 import type { Spawn } from "../src/codex/rpc.ts";
 import { FakeCodex, NEVER } from "./codex-fake.ts";
 
@@ -49,7 +49,7 @@ function setup(o: { config?: Partial<CodexConfig>; account?: unknown; spawn?: Sp
   let now = 0;
   let broker: ReturnType<typeof chatgptTokenBroker> | null = null;
   const status = codexStatus({
-    settings: () => ({ auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY", bin, ...o.config }),
+    settings: () => ({ ...DEFAULTS.codex, bin, ...o.config }),
     keySet: (name) => (o.keys ?? []).includes(name),
     broker: (codexBin) => (broker ??= chatgptTokenBroker({ codexBin, spawn })),
     catalog: (codexBin) => modelCatalog({ codexBin, spawn }),
@@ -126,7 +126,7 @@ test("a catalog app-server that never answers is closed when the probe times out
   fake.handlers.initialize = () => NEVER;
   let home = "";
   const status = codexStatus({
-    settings: () => ({ auth: "apiKey", apiKeyEnv: "CODEX_KEY", bin: executable("#!/bin/sh") }),
+    settings: () => ({ ...DEFAULTS.codex, auth: "apiKey", apiKeyEnv: "CODEX_KEY", bin: executable("#!/bin/sh") }),
     keySet: () => true,
     broker: () => {
       throw new Error("no broker under an API key");

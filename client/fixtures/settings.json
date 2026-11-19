@@ -54,7 +54,8 @@
     "coderRuntime": "pi",
     "codex": {
       "auth": "chatgpt",
-      "apiKeyEnv": "OPENAI_API_KEY"
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "effort": "high"
     }
   },
   "keys": {

@@ -10,7 +10,7 @@ use rune_kit::{
 
 use crate::design::{self, Theme, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
-use crate::protocol::{CodexAuth, CodexState, CoderRuntime, DecisionEvidence, KeyStatus, RepoDelivery, TaskPulse, TaskStatus, TaskView};
+use crate::protocol::{CODEX_EFFORTS, CodexAuth, CodexState, CoderRuntime, DecisionEvidence, KeyStatus, RepoDelivery, TaskPulse, TaskStatus, TaskView};
 use crate::settings::{Category, CodexCheck, FieldRef, Load, ROLES, Surface};
 use crate::ui::{self, Conn, Page, Ui};
 
@@ -440,7 +440,7 @@ fn role(s: &Ui, t: &Theme, layer: &mut Vec<El>, i: usize) -> El {
         return block;
     }
     // Likewise Codex's, while the coder runs on Pi.
-    block.children(["codex.model", "codex.auth"].into_iter().filter_map(|f| field_errors(s, k, f)))
+    block.children(["codex.model", "codex.effort", "codex.auth"].into_iter().filter_map(|f| field_errors(s, k, f)))
 }
 
 /// A segmented control as a field of a row, labelled like the selects beside it, with its errors under it. `width` holds
@@ -493,6 +493,15 @@ fn codex(s: &Ui, t: &Theme, layer: &mut Vec<El>, block: El, fields: El) -> El {
             d.codex.model = (v != default).then(|| v.to_owned());
         }
     });
+    let mut efforts: Vec<String> = CODEX_EFFORTS.iter().map(|e| (*e).to_owned()).collect();
+    if !efforts.contains(&d.codex.effort) {
+        efforts.push(d.codex.effort.clone());
+    }
+    let effort = select(s, k, layer, "codex-effort".into(), "Reasoning", 120.0, &efforts, &d.codex.effort, "codex.effort", |s, v| {
+        if let Some(d) = s.settings.draft.as_mut() {
+            d.codex.effort = v.to_owned();
+        }
+    });
     let auth = SegmentedControl::new(&["ChatGPT login", "API key"], Some(usize::from(d.codex.auth == CodexAuth::ApiKey)))
         .label("Sign in with")
         .fit()
@@ -503,7 +512,7 @@ fn codex(s: &Ui, t: &Theme, layer: &mut Vec<El>, block: El, fields: El) -> El {
         })
         .build(k)
         .key("codex-auth");
-    let mut block = block.child(fields.child(model).child(segmented_field(s, k, "Sign in with", 232.0, auth, "codex.auth")));
+    let mut block = block.child(fields.child(model).child(effort).child(segmented_field(s, k, "Sign in with", 232.0, auth, "codex.auth")));
 
     let line = |label: String, tone: Tone, dot: bool, hint: Option<String>| {
         let mut r = row().key("codex-status").w_full().gap(space::SM).center_y().child(design::status_pill(label, tone, dot, t));

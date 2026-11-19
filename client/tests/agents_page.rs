@@ -263,6 +263,33 @@ fn the_codex_model_s_default_entry_leaves_it_unset() {
 }
 
 #[test]
+fn the_codex_reasoning_effort_is_picked_beside_the_model_and_saved() {
+    let (mut rt, api) = on_codex();
+    api.answer(&mut rt, Ok((200, codex_status("ready"))));
+    click(&mut rt, "codex-effort-trigger");
+    let options: Vec<String> = rt.elements().into_iter().filter(|e| e.role == "option").filter_map(|e| e.label).collect();
+    assert_eq!(options, ["low", "medium", "high", "xhigh", "max"]);
+    let max = rt.elements().into_iter().find(|e| e.role == "option" && e.label.as_deref() == Some("max")).unwrap();
+    click(&mut rt, &max.path);
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().codex.effort, "max");
+
+    click(&mut rt, "agents-save");
+    let (_, path, body) = api.calls.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(path, "/settings");
+    assert_eq!(body.unwrap()["codex"]["effort"], "max");
+    api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "codex.effort", "message": "low, medium, high, xhigh, max" }] }))));
+    assert!(rt.find("error:codex.effort").is_some(), "the refusal sits under the effort");
+}
+
+#[test]
+fn an_old_domod_s_codex_settings_read_as_high_effort() {
+    let mut view = settings_fixture();
+    view["config"]["codex"].as_object_mut().unwrap().remove("effort");
+    let old: domo::protocol::SettingsView = serde_json::from_value(view).unwrap();
+    assert_eq!(old.config.codex.effort, "high");
+}
+
+#[test]
 fn the_save_carries_the_runtime_and_codex_and_an_api_key_shows_its_vault_status() {
     // A variable domod hasn't reported on, as before API-key sign-in is saved.
     let mut view = settings_fixture();
@@ -290,7 +317,7 @@ fn the_save_carries_the_runtime_and_codex_and_an_api_key_shows_its_vault_status(
     assert_eq!((method.as_str(), path.as_str()), ("PUT", "/settings"));
     let body = body.unwrap();
     assert_eq!(body["coderRuntime"], "codex");
-    assert_eq!(body["codex"], json!({ "auth": "apiKey", "apiKeyEnv": "CODEX_OPENAI_KEY" }));
+    assert_eq!(body["codex"], json!({ "auth": "apiKey", "apiKeyEnv": "CODEX_OPENAI_KEY", "effort": "high" }));
 
     api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "codex.model", "message": "unknown model" }] }))));
     assert!(rt.find("error:codex.model").is_some(), "the refusal sits under the Codex model");
@@ -302,7 +329,7 @@ fn the_save_carries_the_runtime_and_codex_and_an_api_key_shows_its_vault_status(
     assert_eq!(api.calls.lock().unwrap().last().map(|c| (c.0.clone(), c.1.clone())), Some(("GET".into(), "/settings".into())));
     let mut saved = settings_fixture();
     saved["config"]["coderRuntime"] = json!("codex");
-    saved["config"]["codex"] = json!({ "auth": "apiKey", "apiKeyEnv": "CODEX_OPENAI_KEY" });
+    saved["config"]["codex"] = json!({ "auth": "apiKey", "apiKeyEnv": "CODEX_OPENAI_KEY", "effort": "high" });
     saved["keys"]["CODEX_OPENAI_KEY"] = json!("environment");
     api.answer(&mut rt, Ok((200, codex_status("ready"))));
     api.answer(&mut rt, Ok((200, saved)));

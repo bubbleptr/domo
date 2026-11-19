@@ -30,9 +30,17 @@ export type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: strin
 /** Which runtime new tasks' coders run on: pi with domo's coding tools, or a local `codex app-server`. */
 export type CoderRuntime = "pi" | "codex";
 
+/**
+ * How hard Codex's model reasons. Every model Codex lists supports these; `ultra` (automatic task delegation) is left
+ * out, as some models lack it and it would hand work to agents inside a sandbox domo pins.
+ */
+export const CODEX_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type CodexEffort = (typeof CODEX_EFFORTS)[number];
+
 export type CodexConfig = {
   /** Unset: Codex's own default (the one `model/list` marks). */
   model?: string;
+  effort: CodexEffort;
   /** The user's ChatGPT login (lent by `codex login`), or an API key from `apiKeyEnv`. */
   auth: "chatgpt" | "apiKey";
   apiKeyEnv: string;
@@ -73,7 +81,7 @@ export type DomoConfig = {
 export const DEFAULTS = {
   coders: 2,
   coderRuntime: "pi",
-  codex: { auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY" },
+  codex: { auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY", effort: "high" },
   debounceMs: { domo: 200, coder: 800, verifier: 500 },
   rollover: { maxMessages: 400, idleMs: 12 * 3_600_000, carry: 10 },
   checkTimeoutMs: 5 * 60_000,

@@ -183,6 +183,7 @@ impl Draft {
             ("coderRuntime", "coderRuntime"),
             ("codex", "coderRuntime"),
             ("codex.model", "codex.model"),
+            ("codex.effort", "codex.effort"),
             ("codex.auth", "codex.auth"),
             ("codex.apiKeyEnv", "codex.auth"),
             ("codex.bin", "coderRuntime"),

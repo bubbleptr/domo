@@ -113,11 +113,11 @@ test("the coder runtime and Codex settings show with their defaults, round-trip,
   try {
     const before = await view();
     expect(before.config.coderRuntime).toBe("pi");
-    expect(before.config.codex).toEqual({ auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY" });
+    expect(before.config.codex).toEqual({ auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY", effort: "high" });
     expect(before.keys.OPENAI_API_KEY).toBeUndefined();
 
     const base = { repos: {}, coders: 2, models };
-    const codex = { model: "gpt-5.6-luna", auth: "apiKey" as const, apiKeyEnv: "CODEX_KEY", bin: "/opt/homebrew/bin/codex" };
+    const codex = { model: "gpt-5.6-luna", auth: "apiKey" as const, apiKeyEnv: "CODEX_KEY", effort: "max" as const, bin: "/opt/homebrew/bin/codex" };
     expect((await put("/settings", { ...base, coderRuntime: "codex", codex })).status).toBe(200);
     const after = await view();
     expect(after.config.coderRuntime).toBe("codex");
@@ -129,10 +129,10 @@ test("the coder runtime and Codex settings show with their defaults, round-trip,
     expect((await view()).config.codex).toEqual(codex);
     expect(JSON.parse(readFileSync(join(w.config.home, "config.json"), "utf8")).coderRuntime).toBe("codex");
 
-    const r = await put("/settings", { ...base, coderRuntime: "claude", codex: { auth: "oauth", apiKeyEnv: "not a name", bin: "codex" } });
+    const r = await put("/settings", { ...base, coderRuntime: "claude", codex: { auth: "oauth", apiKeyEnv: "not a name", effort: "ultra", bin: "codex" } });
     expect(r.status).toBe(400);
     const { errors } = (await r.json()) as { errors: { path: string }[] };
-    expect(errors.map((e) => e.path).sort()).toEqual(["coderRuntime", "codex.apiKeyEnv", "codex.auth", "codex.bin"]);
+    expect(errors.map((e) => e.path).sort()).toEqual(["coderRuntime", "codex.apiKeyEnv", "codex.auth", "codex.bin", "codex.effort"]);
   } finally {
     server.stop(true);
   }
@@ -143,10 +143,10 @@ test("an empty or null Codex model or binary means unset, and a null codex keeps
   try {
     const base = { repos: {}, coders: 2, models };
     expect((await put("/settings", { ...base, codex: { model: "", auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY", bin: null } })).status).toBe(200);
-    expect((await view()).config.codex).toEqual({ auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY" });
+    expect((await view()).config.codex).toEqual({ auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY", effort: "high" });
     expect(JSON.parse(readFileSync(join(w.config.home, "config.json"), "utf8")).codex).toEqual({ auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY" });
     expect((await put("/settings", { ...base, coderRuntime: null, codex: null })).status).toBe(200);
-    expect((await view()).config).toMatchObject({ coderRuntime: "pi", codex: { auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY" } });
+    expect((await view()).config).toMatchObject({ coderRuntime: "pi", codex: { auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY", effort: "high" } });
   } finally {
     server.stop(true);
   }

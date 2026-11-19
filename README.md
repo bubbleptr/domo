@@ -50,7 +50,7 @@ scripts/launchd.sh status
 - 密钥从 `apiKeyEnv` 指的环境变量读出后即从环境里删掉，后厨的子进程拿不到；`codex.auth` 是 `apiKey` 时 `codex.apiKeyEnv` 也一样，在 Settings 里切过去时立即删。没写 `apiKeyEnv` 的角色由 domod 按 pi-ai 的默认变量名（如 openai 的 `OPENAI_API_KEY`）从 shell 或 `~/.domo/env` 读出 key 显式交给它，所以和 Codex 共用这个变量也不受影响。
 - `telegram` 可选：只听 `chatId` 这个会话，消息按用户本人处理；审批和回执卡片变成按钮。
 - `coderRuntime`（默认 `"pi"`）选新任务的 coder：`"pi"` 是 `models.coder` 加 domo 的编码工具，`"codex"` 是本机的 `codex app-server`。在 Agents 页切换立即生效，已开的任务留在原来的 coder 上跑完。
-- `codex` 是 Codex coder 的设置：`model`（不设用 Codex 自己的默认）、`auth`（`"chatgpt"` 借用本机 `codex login` 的登录，默认；`"apiKey"` 用 `apiKeyEnv` 指的 key，默认 `OPENAI_API_KEY`）、`bin`（codex 的绝对路径，不设就在 domod 的 PATH 上找）。
+- `codex` 是 Codex coder 的设置：`model`（不设用 Codex 自己的默认）、`effort`（推理强度 `low` / `medium` / `high` / `xhigh` / `max`，默认 `high`）、`auth`（`"chatgpt"` 借用本机 `codex login` 的登录，默认；`"apiKey"` 用 `apiKeyEnv` 指的 key，默认 `OPENAI_API_KEY`）、`bin`（codex 的绝对路径，不设就在 domod 的 PATH 上找）。
 
 ## 测试
 
@@ -82,7 +82,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 
 `coderRuntime: "codex"` 时 coder 是本机的 `codex app-server`（需要 codex-cli 0.154 或更新）。每个 `codex-i` 在 domod 整个生命周期里有一个 runtime，第一次派到任务时才起 app-server。
 
-- 沙箱：codex 自己执行命令和改文件，跑在 domod 钉死的 `domo` 权限配置里：全盘只读、worktree 和临时目录可写、没有网络；`~/.domo`、前厅的 `<workspacesDir>/domo`、Codex 自己的 home 连读都不行。这些都用 `-c` 参数钉住，任何配置文件放松不了。
+- 沙箱：codex 自己执行命令和改文件，跑在 domod 钉死的 `domo` 权限配置里：全盘只读、worktree 和临时目录可写、没有网络；`~/.domo`、前厅的 `<workspacesDir>/domo`、Codex 自己的 home 连读都不行。模型和推理强度也一样，这些都用 `-c` 参数钉住，任何配置文件放松不了。
 - 登录：worker 用 `<workspacesDir>/.codex-home`（`0700`，空的，不读你的 `~/.codex/config.toml` 和全局 `AGENTS.md`）。ChatGPT 登录时，domod 另起一个 app-server 跑在你自己的 `~/.codex` 上当 token broker，worker 只拿到 access token，刷新也走它，refresh token 只有一份。API key 登录时 key 从 Settings → Vault 或启动时的环境读，不留在 domod 的环境里；codex 会把它写进 `.codex-home/auth.json`（`0600`）。Codex 的沙箱读不到这个目录，pi 的 coder 和 verifier 被 `protectHome` 挡在外面。
 - 工具：codex 只拿到 domo 的 `commit`、`run_repo_checks`、`submit_for_review`、`ask_user`。`.git` 在沙箱外，codex 自己 `git commit` 会失败，所以提交只能走 `commit`。仓库的 `AGENTS.md` codex 自己读，domod 只在第一次 run 前补上 `CLAUDE.md`。没有 MCP、web search、ChatGPT apps 和 plugins。
 - 审批：codex 要出沙箱时带上追加权限（写某个路径、联网）发请求，变成一张审批卡片，批准只放行那一次。没带追加权限的升级请求（批了也还是在沙箱里跑）和碰到禁区路径的请求不问用户，直接拒掉，再开一轮告诉 codex 为什么；一个 run 最多这样追两轮。classifier 不判 Codex 的请求。

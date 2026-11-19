@@ -37,8 +37,9 @@ type EditableConfig = {
   models: { domo: ModelConfig; coder: ModelConfig; verifier: ModelConfig; classifier?: ModelConfig | null };
   workspacesDir?: string;             // 绝对路径或 ~/…，必须在 home 外（不在里面也不包含它）；视图里未设时给默认的 <home>-workspaces，保存时缺省则不动
   coderRuntime?: "pi" | "codex";      // 新任务交给哪个 coder 池；视图里默认 "pi"，保存时缺省则不动
-  codex?: {                           // 视图里补齐 auth、apiKeyEnv 的默认值；保存时缺省则不动
+  codex?: {                           // 视图里补齐 auth、apiKeyEnv、effort 的默认值；保存时缺省则不动
     model?: string;                   // 不设就用 Codex 自己的默认（GET /codex 的 defaultModel）
+    effort?: "low" | "medium" | "high" | "xhigh" | "max"; // 推理强度，默认 high；不提供 ultra（自动派子任务，部分模型也不支持）
     auth?: "chatgpt" | "apiKey";      // 默认 chatgpt：借用本机 `codex login` 的登录
     apiKeyEnv?: string;               // 默认 OPENAI_API_KEY；auth 是 apiKey 时它出现在视图的 keys 里
     bin?: string;                     // codex 可执行文件的绝对路径；不设就在 domod 的 PATH 上找
@@ -61,7 +62,7 @@ type SettingsView = {
 };
 ```
 
-校验错误的 `path` 指向字段，例如 `coders`、`repos.app.path`、`repos.app.base`（分支不存在）、`repos.app.delivery`（须为 `"local"` 或 `"pr"`）、`repos.app.checks.0.artifacts.1`、`models.coder.modelId`、`workspacesDir`、`coderRuntime`、`codex.auth`、`codex.apiKeyEnv`（要是变量名）、`codex.bin`（要是绝对路径）。
+校验错误的 `path` 指向字段，例如 `coders`、`repos.app.path`、`repos.app.base`（分支不存在）、`repos.app.delivery`（须为 `"local"` 或 `"pr"`）、`repos.app.checks.0.artifacts.1`、`models.coder.modelId`、`workspacesDir`、`coderRuntime`、`codex.auth`、`codex.effort`（`low` 到 `max` 之一）、`codex.apiKeyEnv`（要是变量名）、`codex.bin`（要是绝对路径）。
 
 `GET /codex` 在 `chatgpt` 登录下问 token broker（一个跑在用户自己 `~/.codex` 上的 app-server）：`account/read` 给登录状态和套餐，`model/list` 给模型。`apiKey` 登录下只看 key 有没有设（Settings → Vault 或 domod 启动时的环境），模型来自一个空 `CODEX_HOME` 的临时 app-server。找不到 codex、或它是 `#!/usr/bin/env node` 的脚本而 PATH 上没有 node，是 `not_found`；端点本身不会报错。
 

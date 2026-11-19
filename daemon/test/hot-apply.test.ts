@@ -176,10 +176,10 @@ test("the workspaces directory moves only with no open task, and only on a resta
 
 test("the coder runtime and Codex settings apply at once; a save that leaves them out keeps them", async () => {
   const w = await world({ config: { models: { ...models, verifier: { provider: "deepseek", modelId: "deepseek-flash" } } } });
-  const c = { ...editable(w.config), coderRuntime: "codex" as const, codex: { model: "gpt-5.6-luna", auth: "apiKey" as const, apiKeyEnv: "CODEX_KEY" } };
+  const c = { ...editable(w.config), coderRuntime: "codex" as const, codex: { model: "gpt-5.6-luna", auth: "apiKey" as const, apiKeyEnv: "CODEX_KEY", effort: "high" as const } };
   expect(w.d.settings.save(c)).toEqual({ errors: [], restartRequired: false });
   expect(w.d.ctx.config.coderRuntime).toBe("codex");
-  expect(w.d.ctx.config.codex).toEqual({ model: "gpt-5.6-luna", auth: "apiKey", apiKeyEnv: "CODEX_KEY" });
+  expect(w.d.ctx.config.codex).toEqual({ model: "gpt-5.6-luna", auth: "apiKey", apiKeyEnv: "CODEX_KEY", effort: "high" });
 
   expect(w.d.settings.save(editable(w.config))).toEqual({ errors: [], restartRequired: false });
   expect(w.d.ctx.config.coderRuntime).toBe("codex");
