@@ -79,6 +79,7 @@ pub struct Ui {
     /// The category it opens on next: the one it was left on.
     pub settings_category: crate::settings::Category,
     pub send_key: crate::prefs::SendKey,
+    pub theme: design::ThemePreset,
     /// The key of the one open select (Agents, Settings), if any.
     pub open_select: Option<String>,
     /// Each role's searchable model list (Agents, Settings).
@@ -128,6 +129,7 @@ impl Ui {
             settings_open: None,
             settings_category: Default::default(),
             send_key: crate::prefs::send_key(&prefs),
+            theme: crate::prefs::theme(&prefs),
             prefs,
             open_select: None,
             model_pickers: Default::default(),
@@ -316,6 +318,25 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32) -> El {
     let k = &t.kit;
     let c = &k.c;
     let mut stream = col().key("stream").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).py(space::MD).gap(space::MD);
+    if s.model.feed.is_empty() && s.model.typing.is_empty() && s.model.activity.is_none() && t.is_editorial() {
+        stream = stream.child(
+            col()
+                .key("chat-empty-editorial")
+                .w_full()
+                .pt(64.0)
+                .pb(space::XXL)
+                .items_center()
+                .gap(space::MD)
+                .child(icon(&design::illustrations::WRITING_DESK, 124.0).color(c.text_base))
+                .child(text("What shall we tend to?").font(t.editorial_display()).color(c.text_base))
+                .child(
+                    text("Leave a note below — domo sorts the work and returns with verified receipts.")
+                        .font(t.editorial_italic())
+                        .color(c.text_muted)
+                        .wrap(),
+                ),
+        );
+    }
     // Reaching the item a few from the oldest fetches the page before it, so it is usually there before the top is. The
     // oldest itself asks too: one flick past tall messages can carry the other by unseen.
     let ahead = OLDER_AHEAD.min(s.model.feed.len().saturating_sub(1));
@@ -331,9 +352,10 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32) -> El {
     }
     if let Some(label) = &s.model.activity {
         // Where domo's reply will appear, until it does.
+        let crest = if t.is_editorial() { &design::illustrations::DOMO_CREST } else { &icons::DOMO };
         stream = stream.child(
             row().key("activity").w_full().gap(space::SM).center_y()
-                .child(icon(&icons::DOMO, 24.0).color(c.icon_base))
+                .child(icon(crest, 24.0).color(c.icon_base))
                 .child(text(format!("{label}…")).font(k.ty.small).color(c.text_muted).truncate().shrink()),
         );
     }
@@ -390,8 +412,9 @@ fn composer(s: &Ui, t: &Theme, scale: f32) -> El {
     let send = round_button("send", "Send", &icons::ARROW_UP, c.bg_contrast, c.text_contrast, t)
         .opacity(if ready { 1.0 } else { 0.40 })
         .on_press(|s: &mut Ui| s.send_composer());
+    let bar_fill = if t.is_editorial() && !t.dark { t.card_bg } else { c.layer_01 };
     let bar = row().key("composer-box").w_full().min_h(48.0).px(space::SM).py(space::SM).gap(space::SM).items_end()
-        .radius(24.0).fill(c.layer_01).border(1.0, ring).shadow(2.0, 12.0, Color::BLACK.alpha(if t.dark { 0.30 } else { 0.06 }))
+        .radius(24.0).fill(bar_fill).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color)
         .child(attach)
         .child(el().grow(1.0).min_h(32.0).py(6.0).center_y().child(rune::auto_grow(input, 1, 8)))
         .child(send);
@@ -406,7 +429,7 @@ fn composer(s: &Ui, t: &Theme, scale: f32) -> El {
     dock.child(bar)
 }
 
-/// A 32 pt round icon button, the composer's + and send.
+/// A 32 pt round button, the composer's + and send.
 fn round_button(key: &str, label: &str, glyph: &'static rune::Icon, fill: Color, ink: Color, t: &Theme) -> El {
     el().key(key).role("button").label(label).focusable(true).focus_ring(2.0, 1.5, t.kit.c.border_focus).cursor(Cursor::Pointer)
         .w(32.0).h(32.0).center().radius(16.0).fill(fill)
@@ -548,7 +571,7 @@ fn bubble_row(mine: bool, content: El, t: &Theme) -> El {
 
 fn resolved_line(verb: &str, body: &str, t: &Theme) -> El {
     design::left_lane(
-        row().max_w(layout::CARD_MAX_W).shrink().px(6.0).gap(space::SM).center_y()
+        row().max_w(layout::CARD_MAX_W).shrink().px(space::XS).gap(space::SM).center_y()
             .child(icon(&icons::CHECK, 12.0).color(t.kit.c.icon_faint).a11y_hidden())
             .child(text(format!("{verb} · {body}")).font(t.kit.ty.small).color(t.kit.c.text_muted).truncate().shrink()),
     )
@@ -639,8 +662,8 @@ fn approval(s: &Ui, item: &FeedItem, c: &ApprovalCard, t: &Theme) -> El {
             )
     };
 
-    let (tone, tag) = if question { (Tone::Active, "QUESTION") } else { (Tone::Attention, "APPROVAL") };
-    design::left_lane(design::ticket_card(tone, tag, &title, &sub, t, [body, buttons]).key(format!("card:{}", item.seq)))
+    let (tone, tag) = if question { (Tone::Active, "Question") } else { (Tone::Attention, "Approval") };
+    design::left_lane(design::ticket_card(tone, tag, &title, &sub, t, [body], buttons).key(format!("card:{}", item.seq)))
 }
 
 /// What a Codex call asks for beyond running: `+ network`, then `+ write <path>` and `+ read <path>` for each path.
@@ -814,7 +837,7 @@ fn receipt(s: &Ui, item: &FeedItem, c: &ReceiptCard, t: &Theme, scale: f32) -> E
     }
 
     let id = c.task_id.clone();
-    if s.rework.as_deref() == Some(id.as_str()) {
+    let footer = if s.rework.as_deref() == Some(id.as_str()) {
         let (field_id, send) = (id.clone(), id.clone());
         let edit = s.notes.get(&id).cloned().unwrap_or_else(|| TextEdit::new(""));
         children.push(
@@ -830,54 +853,51 @@ fn receipt(s: &Ui, item: &FeedItem, c: &ReceiptCard, t: &Theme, scale: f32) -> E
                 .build(k)
                 .key(format!("note:{id}")),
         );
-        children.push(
-            row().w_full().gap(space::SM).justify_end()
-                .child(
-                    Button::new("Cancel")
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(move |s: &mut Ui| s.rework = None)
-                        .build(k)
-                        .key(format!("cancel-note:{id}")),
-                )
-                .child(
-                    Button::new("Send back")
-                        .variant(ButtonVariant::Contrast)
-                        .on_press(move |s: &mut Ui| s.send_back(&send))
-                        .build(k)
-                        .key(format!("send-back:{id}")),
-                ),
-        );
+        row().w_full().gap(space::SM).justify_end()
+            .child(
+                Button::new("Cancel")
+                    .variant(ButtonVariant::Neutral)
+                    .on_press(move |s: &mut Ui| s.rework = None)
+                    .build(k)
+                    .key(format!("cancel-note:{id}")),
+            )
+            .child(
+                Button::new("Send back")
+                    .variant(ButtonVariant::Contrast)
+                    .on_press(move |s: &mut Ui| s.send_back(&send))
+                    .build(k)
+                    .key(format!("send-back:{id}")),
+            )
     } else {
         let (merge, rework, discard) = (id.clone(), id.clone(), id.clone());
-        children.push(
-            row().w_full().gap(space::SM).justify_end()
-                .child(
-                    Button::new("Discard")
-                        .variant(ButtonVariant::GhostMuted)
-                        .on_press(move |s: &mut Ui| s.act(&discard, Action::Discard, None))
-                        .build(k)
-                        .key(format!("discard:{id}")),
-                )
-                .child(
-                    Button::new("Send back…")
-                        .variant(ButtonVariant::Neutral)
-                        .on_press(move |s: &mut Ui| {
-                            s.notes.entry(rework.clone()).or_insert_with(|| TextEdit::new("")).focused = true;
-                            s.rework = Some(rework.clone());
-                        })
-                        .build(k)
-                        .key(format!("rework:{id}")),
-                )
-                .child(
-                    Button::new("Merge")
-                        .variant(ButtonVariant::Contrast)
-                        .on_press(move |s: &mut Ui| s.act(&merge, Action::Merge, None))
-                        .build(k)
-                        .key(format!("merge:{id}")),
-                ),
-        );
-    }
+        row().w_full().gap(space::SM).center_y()
+            .child(
+                Button::new("Discard")
+                    .variant(ButtonVariant::GhostMuted)
+                    .on_press(move |s: &mut Ui| s.act(&discard, Action::Discard, None))
+                    .build(k)
+                    .key(format!("discard:{id}")),
+            )
+            .child(el().grow(1.0))
+            .child(
+                Button::new("Send back…")
+                    .variant(ButtonVariant::Neutral)
+                    .on_press(move |s: &mut Ui| {
+                        s.notes.entry(rework.clone()).or_insert_with(|| TextEdit::new("")).focused = true;
+                        s.rework = Some(rework.clone());
+                    })
+                    .build(k)
+                    .key(format!("rework:{id}")),
+            )
+            .child(
+                Button::new("Merge")
+                    .variant(ButtonVariant::Contrast)
+                    .on_press(move |s: &mut Ui| s.act(&merge, Action::Merge, None))
+                    .build(k)
+                    .key(format!("merge:{id}")),
+            )
+    };
 
-    let (tone, tag) = if verified { (Tone::Pass, "VERIFIED") } else { (Tone::Danger, "REJECTED") };
-    design::left_lane(design::ticket_card(tone, tag, &c.title, &sub, t, children).key(format!("card:{}", item.seq)))
+    let (tone, tag) = if verified { (Tone::Pass, "Verified") } else { (Tone::Danger, "Rejected") };
+    design::left_lane(design::ticket_card(tone, tag, &c.title, &sub, t, children, footer).key(format!("card:{}", item.seq)))
 }

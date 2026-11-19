@@ -8,14 +8,14 @@ use rune_kit::{
     SelectAppearance, ShortcutRecorder, Switch, TextInput, Toast,
 };
 
-use crate::design::{self, Theme, Tone, icons, layout, space};
+use crate::design::{self, Theme, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
 use crate::protocol::{Action, CodexAuth, CodexState, CoderRuntime, KeyStatus, TaskPulse, TaskStatus, TaskView};
 use crate::settings::{Category, CodexCheck, FieldRef, Load, ROLES, Surface};
 use crate::ui::{self, Conn, Page, Ui};
 
 pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
-    let t = Theme::new(cx.system_dark());
+    let t = Theme::for_preset(cx.system_dark(), s.theme);
     let k = &t.kit;
     let scale = cx.env().scale;
     let mut layer = Vec::new();
@@ -167,7 +167,20 @@ fn tasks(s: &Ui, t: &Theme) -> El {
     let c = &k.c;
     let mut list = col().key("tasks").w_full().max_w(layout::PAGE_MAX_W).gap(space::MD);
     if s.model.tasks.is_empty() {
-        list = list.child(text("No tasks yet. Ask domo for something in Chat.").key("tasks-empty").font(k.ty.body).color(c.text_muted));
+        list = list.child(if t.is_editorial() {
+            col()
+                .key("tasks-empty-editorial")
+                .w_full()
+                .pt(56.0)
+                .pb(space::XL)
+                .items_center()
+                .gap(space::MD)
+                .child(icon(&design::illustrations::ARCHIVAL_LEDGER, 116.0).color(c.text_base))
+                .child(text("The kitchen is quiet").font(t.editorial_display()).color(c.text_base))
+                .child(text("No tasks yet. Ask domo for something in Chat.").key("tasks-empty").font(t.editorial_italic()).color(c.text_muted))
+        } else {
+            text("No tasks yet. Ask domo for something in Chat.").key("tasks-empty").font(k.ty.body).color(c.text_muted)
+        });
     }
     let now = now_ms();
     // Open tasks first, newest first within each group.
@@ -632,7 +645,34 @@ fn banner(s: &Ui, t: &Theme, here: Surface) -> Option<El> {
 
 fn agents(s: &Ui, t: &Theme, layer: &mut Vec<El>) -> El {
     let k = &t.kit;
+    let c = &k.c;
     let mut page = col().w_full().max_w(layout::PAGE_MAX_W).gap(space::LG);
+    if t.is_editorial() {
+        page = page.child(
+            design::surface_card(t)
+                .key("agents-atelier")
+                .child(
+                    row()
+                        .w_full()
+                        .gap(space::MD)
+                        .center_y()
+                        .child(icon(&design::illustrations::ATELIER_WORKSHOP, 80.0).color(c.text_base))
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .shrink()
+                                .gap(1.0)
+                                .child(text("The Atelier").font(t.editorial_heading()).color(c.text_base))
+                                .child(
+                                    text("Front-desk domo routes requests to isolated kitchen coders; an independent verifier signs every receipt before merge.")
+                                        .font(k.ty.small)
+                                        .color(c.text_muted)
+                                        .wrap(),
+                                ),
+                        ),
+                ),
+        );
+    }
     if let Some(b) = banner(s, t, Surface::Agents) {
         page = page.child(b);
     }
@@ -794,7 +834,7 @@ fn category(s: &Ui, t: &Theme, at: Category, layer: &mut Vec<El>) -> Vec<El> {
     let k = &t.kit;
     // General and domod's status need no domod settings; the rest edit the draft.
     match at {
-        Category::General => return vec![summon(s, t), send_key(s, t)],
+        Category::General => return vec![summon(s, t), send_key(s, t), theme_card(s, t)],
         Category::Computer if s.settings.draft.is_none() => return vec![settings_status(s, k), domod_status(s, t)],
         _ if s.settings.draft.is_none() => return vec![settings_status(s, k)],
         _ => {}
@@ -840,6 +880,27 @@ fn send_key(s: &Ui, t: &Theme) -> El {
     design::surface_card(t)
         .key("send-key-card")
         .child(row().w_full().gap(space::MD).center_y().child(design::section_head("Send messages with", desc, t)).child(picker))
+}
+
+fn theme_card(s: &Ui, t: &Theme) -> El {
+    let k = &t.kit;
+    let picked = usize::from(s.theme == ThemePreset::WarmPaper);
+    let picker = SegmentedControl::new(&["Monochrome", "Warm Paper"], Some(picked))
+        .label("Theme")
+        .fit()
+        .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| {
+            let preset = if i == 1 { ThemePreset::WarmPaper } else { ThemePreset::Monochrome };
+            s.set_theme(preset);
+        })
+        .build(k)
+        .key("theme-picker");
+    let desc = match s.theme {
+        ThemePreset::Monochrome => "Monochrome ink surfaces; colour reserved for status signals.",
+        ThemePreset::WarmPaper => "Light warm cotton paper, muted terracotta accents, and humanist SVG illustrations.",
+    };
+    design::surface_card(t)
+        .key("theme-card")
+        .child(row().w_full().gap(space::MD).center_y().child(design::section_head("Theme", desc, t)).child(picker))
 }
 
 /// `~/…` as the shell would read it, for `open`.
