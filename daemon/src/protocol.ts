@@ -2,23 +2,32 @@
  * The local protocol between domod and its clients (spec §5.1). Documented in docs/protocol.md; the Rust client
  * mirrors these shapes and reads the same fixtures.
  */
+import type {
+  DecisionAnswer,
+  DecisionCard,
+  DecisionEvidence,
+  DecisionOffer,
+  DecisionOffers,
+  DecisionOutcome,
+  DecisionReplyOffer,
+  DecisionTone,
+  EvidenceRow,
+} from "./domain/decision.ts";
 import type { Origin, TaskRecord, VerificationReceipt } from "./domain/task.ts";
 
-export type FeedKind = "user" | "domo" | "approval" | "receipt" | "notice";
-
-export type ApprovalCard = {
-  callId: string;
-  agent: string;
-  /** `question` takes a typed answer; the others are approve / deny. */
-  kind: "approval" | "question" | "harness" | "admit";
-  tool: string;
-  args: unknown;
-  taskId: string | null;
-  title: string | null;
-  repo: string | null;
+export type {
+  DecisionAnswer,
+  DecisionCard,
+  DecisionEvidence,
+  DecisionOffer,
+  DecisionOffers,
+  DecisionOutcome,
+  DecisionReplyOffer,
+  DecisionTone,
+  EvidenceRow,
 };
 
-export type ReceiptCard = { taskId: string; title: string; repo: string; branch: string; receipt: VerificationReceipt };
+export type FeedKind = "user" | "domo" | "decision" | "notice";
 
 /** A file the user attached to a message, kept by domod (`POST /uploads`); its bytes are at `GET /uploads/:id`. */
 export type Attachment = { id: string; name: string; mime: string; size: number };
@@ -28,10 +37,10 @@ export type FeedItem = {
   at: number;
   kind: FeedKind;
   body: string;
-  /** `ApprovalCard` for `approval`, `ReceiptCard` for `receipt`. */
-  data: ApprovalCard | ReceiptCard | null;
+  /** `DecisionCard` for `decision`. */
+  data: DecisionCard | null;
   origin: Origin | null;
-  /** A card that has been acted on (answered, merged, discarded, superseded). */
+  /** A card that has been acted on (approved, denied, replied, discarded, superseded). */
   resolved: boolean;
   /** Files on a user's message; absent when there are none. */
   attachments?: Attachment[];
@@ -80,8 +89,7 @@ export type ServerEvent =
 
 /** `attachments`: ids from `POST /uploads`. `text` may be empty when there are some. */
 export type SendBody = { text: string; attachments?: string[] };
-export type AnswerBody = { callId: string; verdict: "approve" | "deny"; text?: string };
-export type ActBody = { action: "merge" | "discard" | "rework"; note?: string };
+export type DecideBody = DecisionAnswer;
 
 export const taskView = (t: TaskRecord): TaskView => ({
   id: t.id,

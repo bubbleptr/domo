@@ -34,10 +34,10 @@ fn every_server_event_from_a_real_domod_decodes_and_requests_round_trip() {
         for data in split.push(&buf[..n]) {
             let e: ServerEvent = serde_json::from_str(&data).unwrap_or_else(|err| panic!("{err}: {data}"));
             if let ServerEvent::Feed { item } = &e
-                && item.kind == FeedKind::Approval && !answered {
-                    let call_id = item.data["callId"].as_str().unwrap().to_string();
-                    let answer = format!(r#"{{"callId":"{call_id}","verdict":"deny","text":"not now"}}"#);
-                    let (status, _) = request(&sock, "POST", "/answer", Some(answer.as_bytes())).unwrap();
+                && item.kind == FeedKind::Decision && !answered {
+                    let decision_id = item.data["id"].as_str().unwrap().to_string();
+                    let answer = r#"{"outcome":"deny","text":"not now"}"#;
+                    let (status, _) = request(&sock, "POST", &format!("/decisions/{decision_id}"), Some(answer.as_bytes())).unwrap();
                     assert_eq!(status, 200);
                     answered = true;
                 }
@@ -47,7 +47,7 @@ fn every_server_event_from_a_real_domod_decodes_and_requests_round_trip() {
         let has = |f: fn(&ServerEvent) -> bool| seen.iter().any(f);
         if kinds(FeedKind::User)
             && kinds(FeedKind::Domo)
-            && kinds(FeedKind::Approval)
+            && kinds(FeedKind::Decision)
             && has(|e| matches!(e, ServerEvent::Typing { .. }))
             && has(|e| matches!(e, ServerEvent::Tasks { tasks } if tasks.iter().any(|t| t.pulse.is_some())))
             && has(|e| matches!(e, ServerEvent::Activity { label: Some(_) }))

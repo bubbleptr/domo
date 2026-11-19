@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { codexParts } from "../src/main.ts";
-import type { ApprovalCard } from "../src/protocol.ts";
 import { cleanup, sh, world, type Script } from "./support.ts";
 
 // domod with real Codex coders: the real codexParts, a real `codex app-server` on the machine's ChatGPT login, under
@@ -76,14 +75,13 @@ test.skipIf(!live)(
       w.d.send("write the note");
       await w.settle();
       const [task] = w.d.ctx.ledger.list();
-      const card = w.d.ctx.feed.open("approval")[0];
+      const card = w.d.ctx.decisions.open({ kind: "call" })[0];
       expect(card).toBeDefined();
-      const data = card!.data as ApprovalCard;
-      expect(data).toMatchObject({ agent: "codex-1", kind: "harness", tool: "bash", taskId: task!.id });
+      expect(card!.data).toMatchObject({ agent: "codex-1", taskId: task!.id, evidence: { kind: "call", callKind: "harness", tool: "bash" } });
       expect(existsSync(target)).toBe(false);
       console.error(`codex e2e: card "${card!.body}" after ${((Date.now() - started) / 1000).toFixed(0)} s`);
 
-      await w.d.answer({ callId: data.callId, verdict: "approve" });
+      await w.d.decide(card!.data.id, { outcome: "approve" });
       await w.settle();
       expect(readFileSync(target, "utf8").trim()).toBe("hi");
       const coder = w.d.coders.find((c) => c.name === "codex-1")!;

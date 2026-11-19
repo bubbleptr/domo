@@ -1,13 +1,11 @@
 import type { Agent, PendingCall, RunActivity } from "@aoa-dev/sdk";
 import { LAST_ORIGIN } from "../channels/router.ts";
+import { callDecisionId, type DecisionCard } from "../domain/decision.ts";
 import type { Origin } from "../domain/task.ts";
-import type { ApprovalCard } from "../protocol.ts";
 import type { Canvas } from "./canvas.ts";
 import { errorText, taskOfSession, type Ctx } from "./context.ts";
 import { closeTaskSessions } from "./tasks.ts";
 import { Pulse, toolLabel } from "./pulse.ts";
-
-export const cardKey = (callId: string) => `card:${callId}`;
 
 function cardBody(p: PendingCall, title: string | null): string {
   const args = (p.args ?? {}) as Record<string, unknown>;
@@ -123,28 +121,52 @@ export class Sync {
     for (const agent of this.kitchen()) {
       for (const p of agent.read.pending()) {
         pendingIds.add(p.callId);
-        if (ctx.feed.byKey(cardKey(p.callId))) continue;
+        const id = callDecisionId(p.callId);
+        if (ctx.decisions.get(id)) continue;
         const task = taskOfSession(ctx, agent, p.sessionId);
-        const data: ApprovalCard = {
-          callId: p.callId,
-          agent: agent.name,
-          kind: p.kind,
-          tool: p.tool,
-          args: p.args,
-          taskId: task?.id ?? null,
-          title: task?.title ?? null,
-          repo: task?.repo ?? null,
-        };
+        const repo = task?.repo ?? null;
+        const args = (p.args ?? {}) as Record<string, unknown>;
+        const subtitle = [repo, agent.name].filter(Boolean).join(" · ") || null;
+        const card: DecisionCard =
+          p.kind === "question"
+            ? {
+                id,
+                kind: "call",
+                tag: "Question",
+                tone: "active",
+                subject: task?.title ?? agent.name,
+                agent: agent.name,
+                taskId: task?.id ?? null,
+                repo,
+                subtitle,
+                offers: { reply: { label: "Send" } },
+                chatSettles: true,
+                evidence: { kind: "generic", summary: String(args.question ?? args.text ?? JSON.stringify(args)) },
+              }
+            : {
+                id,
+                kind: "call",
+                tag: "Approval",
+                tone: "attention",
+                subject: task?.title ?? agent.name,
+                agent: agent.name,
+                taskId: task?.id ?? null,
+                repo,
+                subtitle,
+                offers: { approve: { label: "Allow" }, deny: { label: "Deny" } },
+                chatSettles: false,
+                evidence: { kind: "call", callKind: p.kind, tool: p.tool, args: p.args },
+              };
         const origin = task?.origin ?? ctx.kv.get<Origin>(LAST_ORIGIN) ?? { channel: "desktop" };
-        await ctx.router.card(cardKey(p.callId), "approval", cardBody(p, task?.title ?? null), data, origin);
+        await ctx.decisions.raise({ card, body: cardBody(p, task?.title ?? null), origin });
         // A coder waiting on the user holds the task; the verifier waiting on a check's approval leaves it verifying.
         if (task && task.status === "active" && agent !== ctx.verifier) ctx.ledger.update(task.id, { status: "awaiting_user" });
       }
     }
-    for (const card of ctx.feed.open("approval")) {
-      const data = card.data as ApprovalCard;
-      if (pendingIds.has(data.callId)) continue;
-      ctx.feed.resolve(card.key);
+    for (const item of ctx.decisions.open({ kind: "call" })) {
+      const callId = item.data.id.startsWith("call:") ? item.data.id.slice("call:".length) : item.data.id;
+      if (pendingIds.has(callId)) continue;
+      ctx.decisions.resolve(item.data.id);
     }
     for (const task of ctx.ledger.list()) {
       const coder = ctx.coders.find((c) => c.name === task.worker);

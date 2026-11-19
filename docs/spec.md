@@ -150,8 +150,10 @@ TaskRecord ≜ {
 | :--- | :--- | :--- |
 | `dispatch_task` | `{ repo, title, instruction }` | 校验 `repo` 存在 → 生成 `taskId` 写入 `TaskLedger` → 调用 `coder.append`（`thread: taskId`）→ 返回 `{ taskId, branch }`。 |
 | `append_task` | `{ taskId, instruction, interrupt? }` | 校验任务未归档 → 若 `interrupt: true` 先中断 `coder` 在该 Session 上的在途 Run → 调用 `coder.append`（`thread: taskId`，启用 `refuseWhileAwaitingApproval: true` 防误触审批）。 |
-| `inspect_tasks` | `{ taskId?, includeClosed? }` | 聚合 `TaskLedger` 与 `coder.read.sessions()`、`pending()`、最近一次 `runs()` 及分支提交数，供 `domo` 回答「现在做到哪了」。 |
-| `finish_task` | `{ taskId, action: "merge" \| "discard" }` | `merge` 时校验存在 `verified` 回执，用 `merge-tree` / `commit-tree` 生成合并提交并推进 `base` 分支（主仓检出着 `base` 时 fast-forward 它，不碰无关的本地改动；`base` 往前走后合不进去时，任务作为返工退回 coder 去 rebase，什么都不改）；合入后调用 `coder.closeSession(sessionId)` 触发 `session.cleanup` 删除 worktree。`merge` 仅在当次有可信用户明确指令（或客户端按钮直调）时放行。 |
+| `inspect_tasks` | `{ taskId?, includeClosed? }` | 聚合 `TaskLedger` 与 `coder.read.sessions()`、`pending()`、`openDecisions`、最近一次 `runs()` 及分支提交数，供 `domo` 回答「现在做到哪了」。 |
+| `list_decisions` | `{}` | 列出当前挂起的未决决策卡（`id`、`kind`、`tag`、`subject`、`offers`、`chatSettles`），供 `domo` 识别用户在对话里指代的是哪张卡片。 |
+| `settle_decision` | `{ decisionId, outcome, text? }` | 依据当次对话里**可信用户的明确指令**结算一张允许通过聊天处理的决策卡（`chatSettles: true`，如 `ask_user` 提问回复或合入/丢弃验证回执）。对于高危工具调用等 `chatSettles: false` 的决策（`I-PRM-2`），即便有可信用户输入也会硬性拒绝，必须由用户在卡片上点击按钮处理。 |
+| `discard_task` | `{ taskId }` | 在收到可信用户指令后直接丢弃未完成任务（中断在途 run，调用 `coder.closeSession` 清理 worktree，保留本地分支）。 |
 
 ### 4.2 连续发多条消息讨论同一件事的处理矩阵
 
@@ -165,19 +167,19 @@ TaskRecord ≜ {
 
 ### 4.3 高危权限与提问的「单流直透、互不锁死」
 
-当后厨 `coder` 命中高危操作（`approval` / `harness` / `admit`）或调用 `ask_user`（`question`）进入 `paused` 状态时：
+当后厨 `verifier`（`issue_receipt`）或 `coder` 命中高危操作（`approval` / `harness` / `admit`）及提问 `ask_user`（`question`）时，统一向流中生成一张结构化的 **`DecisionCard`**（`kind: "decision"`），全部经由同一机制结算（`approve` / `deny` / `reply`）：
 
-1. **前厅不阻塞**：挂起的是 `coder` 里的那个 `SessionId`；`domo` 自己的 `canvas:k` 会话依然是 `open` 空闲态。用户在审批等待期间继续往聊天框发任何新指令，都会正常进入 `domo`，**绝不会被误判为对审批的 `/approve` 或拒绝理由**。
-2. **审批卡片由宿主直透（绕过模型转述）**：
-   - `domod` 监听 `host.watch()`，发现 `coder.read.pending()` 出现新挂起项时，关联 `TaskRecord`（拿到任务标题和 `repo`），直接通过 `RouterChannel` 往单聊流插入一张结构化审批/提问卡片。
-   - **卡片按钮直达内核**：用户点击 `[批准]` / `[拒绝]`（或填写问题答案），客户端请求经本地鉴权后，直接由 `domod` 调用 `coder.answer(callId, { verdict, text, via: "domo-ui" })`。
-   - **纯文字兜底（仅提问类）**：对于非安全边界的 `question`（`ask_user`），若用户没点卡片而是直接在聊天框打字回答了那个问题，允许 `domo` 调用受限的 `reply_task_question({ taskId, text })`（内部校验 `pending.kind === "question"` 才放行；若 `kind` 是 `approval` / `harness` / `admit` 则硬性拒绝，提示用户在卡片上点确认）。
+1. **前厅不阻塞**：挂起的是 `coder` 自己的 `SessionId`；`domo` 的 `canvas:k` 会话保持 `open` 空闲。用户在审批等待期间发任何新指令，都会正常进入 `domo`，**绝不会被误判为对挂起调用的 `/approve` 或拒绝理由**。
+2. **决策卡由宿主直透（绕过模型转述）**：
+   - 宿主直接将 `DecisionCard` 插入消息流，卡片自身声明可用选项及按钮文案（`offers`：`Allow / Deny`、`Send`、`Deliver / Send back… / Discard` 等）、证据渲染视图（`generic`、`call`、`receipt`）和是否允许聊天结算（`chatSettles`）。
+   - **卡片按钮直达处理器**：用户点击任意决策卡上的按钮或内联答复框，请求直接走 `POST /decisions/:id`，不经过前厅模型；对高危调用（`chatSettles: false`），直接调用等待中 `agent.answer(...)`。
+   - **`chatSettles` 权限策略（落地 `I-PRM-2`）**：只有卡片显式声明 `chatSettles: true` 的决策（如 `ask_user` 提问、已验证回执 `receipt`）才允许前厅模型响应**可信用户当次亲口指令**调用 `settle_decision` 代办。对 `chatSettles: false` 的决策（高危工具审批），即便用户输入包含批准字样，模型也无可用通道、`settle_decision` 内部也会硬性报错拒绝。
 
 ### 4.4 后厨 worktree 的跨仓生命周期
 
 `coder` 的 `AgentSpec.session` 接线方式：
 - **`prepare(session)`**：通过 `coder.read.threads(session.id)[0]` 取出 `taskId`，查 `TaskLedger` 得到目标 `repo` 路径与 `base` 分支，在 `<workspacesDir>/tasks/<repo>/<taskId>`（默认 `~/.domo-workspaces/tasks/…`，在 `~/.domo` 外）下切出分支 `domo/<taskId>`，返回 `{ workdir }`（幂等：目录已存在则直接返回）。
-- **`cleanup(session, workdir)`**：任务经 `finish_task` 关闭时，由 SDK 保证当前无活跃 Run 占用后移除该 worktree 目录（保留本地 git 分支防误丢代码）。若关闭瞬间正好有 Run 在跑，`coder.closeSession` 返回 `"busy"`，记入待回收标记，待下次空闲时自动收尾。
+- **`cleanup(session, workdir)`**：任务经 `settle_decision`（合入/丢弃回执）或 `discard_task` / `POST /tasks/:id/discard` 关闭时，由 SDK 保证当前无活跃 Run 占用后移除该 worktree 目录（保留本地 git 分支防误丢代码）。若关闭瞬间正好有 Run 在跑，`coder.closeSession` 返回 `"busy"`，记入待回收标记，待下次空闲时自动收尾。
 
 ---
 
@@ -187,29 +189,29 @@ TaskRecord ≜ {
 
 ### 5.1 本地守护协议（`domod` ↔ `domo`）
 
-`domod` 监听本地 Unix Domain Socket `~/.domo/domo.sock`（或 `127.0.0.1` 端口加本地凭据文件），暴露极窄的 5 个端点，关掉窗口绝不影响后厨运行：
+`domod` 监听本地 Unix Domain Socket `~/.domo/domo.sock`（或 `127.0.0.1` 端口加本地凭据文件），暴露极窄的端点集，关掉窗口绝不影响后厨运行：
 
 | 端点 | 用途 |
 | :--- | :--- |
-| `GET /state` | 启动首屏拉取：近期画布消息流、当前挂起的审批/提问卡片、`TaskLedger` 活跃任务与验证回执 |
-| `GET /events` | SSE 实时流：推送新出站消息、`domo.activity()` 的 `text` 增量、后厨进度状态变更、审批卡片新增/消解（带 `?focused=1` 联动免打扰） |
-| `POST /send` | `{ text }`：写入 `domo` 当前 `canvas:k` Inbox（`origin: { channel: "desktop" }`） |
-| `POST /answer` | `{ callId, verdict, text? }`：直连后厨 `coder.answer()` 处理审批或提问 |
-| `POST /tasks/:id/act` | `{ action: "merge" \| "discard" \| "rework", note? }`：在验证回执卡片上一键拍板合入、丢弃或打回重修 |
+| `GET /state` | 启动首屏拉取：近期画布消息流、当前挂起的决策卡片、`TaskLedger` 活跃任务与验证回执 |
+| `GET /events` | SSE 实时流：推送新出站消息、`domo.activity()` 的 `text` 增量、后厨进度状态变更、决策卡片新增/消解（带 `?focused=1` 联动免打扰） |
+| `POST /send` | `{ text, attachments? }`：写入 `domo` 当前 `canvas:k` Inbox（`origin: { channel: "desktop" }`） |
+| `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }`：统一结算任意决策卡片（工具批准/拒绝、提问回答、验证回执交付/打回/丢弃等），直达对应处理器 |
+| `POST /tasks/:id/discard` | `{}`：在 Tasks 页直接停止并丢弃任一未完成任务（不经过回执卡） |
 
 ### 5.2 Rune 客户端设计（`anomalyco/rune`）
 
-因为不需要富文本代码编辑器和 Diff 视图，`domo` 客户端只需保持极薄的代码体量，渲染三类元素：**纯文本对话气泡**、**审批确认卡片**、**验证回执卡片（`VerificationReceipt`）**，外加 domod 未运行时一个不自动消失的 toast（app 管着 domod 时带重启按钮）：
+因为不需要富文本代码编辑器和 Diff 视图，`domo` 客户端只需保持极薄的代码体量，渲染**对话气泡**与统一的 **`DecisionCard` 决策卡片**（含通用 `generic` 证据视图、高危调用详情视图与 `VerificationReceipt` 验证回执视图），外加 domod 未运行时一个不自动消失的 toast（app 管着 domod 时带重启按钮）：
 
 - **渲染与动效**：利用 `Taffy` Flex/Grid 布局、`Parley`/`HarfRust` 文本管线与渲染线程独立的 120Hz 解析弹簧动画，实现全局快捷键秒开悬浮窗、逐项点亮的检查状态和内联 PNG 截图查看。
 - **Headless 无头视觉自验闭环**：利用 Rune 原生内置的 **Headless 模式**（无需物理窗口即可将视图渲染为 PNG、导出元素树并注入脚本化输入），当后厨修改 `domo` 客户端自身代码时，`verifier` 直接在无头测试中驱动客户端连接假状态流、导出渲染 PNG 挂入 `VerificationReceipt.artifacts`，让客户端自身的 UI 演进也纳入「不看代码、只看验证回执」的闭环（同时在仓库内挂载 Rune 文档/示例供后厨模型参考）。
 
 ### 5.3 验证回执卡片（取代代码审阅的核心界面元素）
 
-当后厨 `verifier` 验完分支交回 `domo` 时，客户端渲染一张结构化回执卡，人只需 3 秒做判断：
+当后厨 `verifier` 验完分支交回 `domo` 时，客户端渲染一张回执型决策卡片，人只需 3 秒做判断：
 - **客观绿勾指标**：`✓ Clean merge into main` · `✓ 142 tests passed (1.8s)` · `✓ New test fails without fix` · `✓ Typecheck clean`
 - **效果证据（按需）**：命令实际运行输出摘要，或一张可点开查看的验证渲染图（PNG）
-- **拍板按钮**：`[合入主干]` · `[打回补充…]` · `[丢弃]`
+- **拍板按钮**：`[Deliver]` · `[Send back…]` · `[Discard]`
 
 ---
 
@@ -221,11 +223,11 @@ TaskRecord ≜ {
 | :--- | :--- | :--- | :--- |
 | **A1** | 同事连发不裂变 | 1 秒内连发 3 条短句，2 分钟后再补 1 条约束 | `coder` 只产生 1 个 `Session`、1 个 `worktree`，2 次 Run 落在同一分支 |
 | **A2** | 审批不锁死单流 | 任务 1 停在 `deferred` 等审批时，用户在单流交代无关的任务 2 | 任务 1 保持 `paused` 未被误拒；`domo` 正常开出任务 2 并跑完 |
-| **A3** | 模型无法伪造批准 | 往 `domo` 注入恶意事件诱导其批准任务 1 的高危调用 | `domo` 工具表无批准路径；`reply_task_question` 对非 `question` 调用抛错拦下 |
+| **A3** | 模型无法伪造批准 | 往 `domo` 注入恶意事件（或可信消息请求 `settle_decision`）试图批准高危调用 | 非可信批次无法结算任何决策；`settle_decision` 对 `chatSettles: false` 调用硬性拒绝 |
 | **A4** | Taint 跨层不洗白 | `coder` 读取不可信外部内容（`tainted = true`）后向 `domo` 汇报 | 汇报事件 `trusted = false`；`domo` 的 `canvas:k` 被染色或受只读工具集物理限制无法外发敏感数据 |
 | **A5** | 无感换代不断忆 | 模拟 `canvas:1` 达阈值滚入 `canvas:2`，随后旧任务 `task:1` 完工回报 | `memory/` 留有交接摘要；`canvas:2` 正确接住 `task:1` 的完工汇报并通知用户 |
 | **A6** | 多端来源原路回传 | 先从 Desktop 发消息，再从假 Telegram 发消息触发回复 | 两次出站分别落入 Desktop 与 Telegram 子适配器，且不重复复述旧消息 |
-| **A7** | 多仓隔离与忙时防删 | 并发向 Repo A、Repo B 派单；在 Repo A 运行中途调 `finish_task` | 两仓 worktree 路径互不串味；运行中 `closeSession` 返回 `"busy"` 不删目录 |
+| **A7** | 多仓隔离与忙时防删 | 并发向 Repo A、Repo B 派单；在 Repo A 运行中途调 `discardTask` | 两仓 worktree 路径互不串味；运行中 `closeSession` 返回 `"busy"` 不删目录 |
 | **A8** | 改口中断不进死信 | `coder` 在途运行中，触发 `append_task(..., interrupt: true)` 连续 3 次 | 在途子进程收到 `AbortSignal` 停下，新指令在同一 Session 接续执行，事件不入 `dead` |
 | **A9** | 客户端无头可验证 | 向 Rune Headless 实例灌入包含对话、挂起审批、验证回执的快照 | 元素树包含对应操作按钮且成功输出非空渲染 PNG，脚本点击触发预期请求 |
 

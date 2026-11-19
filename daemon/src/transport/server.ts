@@ -2,11 +2,11 @@ import { chmodSync, existsSync, rmSync } from "node:fs";
 import type { Domod } from "../app/domod.ts";
 import { errorText } from "../app/context.ts";
 import { MAX_UPLOAD_BYTES, onWire, type Stored } from "../infra/uploads.ts";
-import type { ActBody, AnswerBody, Attachment, SendBody, ServerEvent } from "../protocol.ts";
+import type { Attachment, DecideBody, SendBody, ServerEvent } from "../protocol.ts";
 import type { EditableConfig } from "../app/settings.ts";
 
 /** What the endpoints use of a domod; a first-run domod in setup mode (`setupDomod`) offers the same. */
-export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "answer" | "act" | "settings" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
+export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "discardTask" | "settings" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
 
 export type ServeOptions = { unix: string } | { port: number; hostname?: string; token: string };
 
@@ -105,12 +105,22 @@ export function serve(d: Served, o: ServeOptions) {
         d.send(b.text, { channel: "desktop" }, true, attachments);
         return json({ ok: true }, 202);
       }
-      if (req.method === "POST" && url.pathname === "/answer") {
-        const b = await body<AnswerBody>(req, (b) =>
-          typeof b.callId !== "string" ? "callId is required" : b.verdict !== "approve" && b.verdict !== "deny" ? "verdict is approve or deny" : null,
+      if (req.method === "POST" && url.pathname.startsWith("/decisions/")) {
+        const id = decodeURIComponent(url.pathname.slice("/decisions/".length));
+        if (!id || id.includes("/")) return bad("not found", 404);
+        const b = await body<Record<string, unknown>>(req, (b) =>
+          b.outcome !== "approve" && b.outcome !== "deny" && b.outcome !== "reply"
+            ? "outcome is approve, deny or reply"
+            : b.text !== undefined && typeof b.text !== "string"
+              ? "text must be a string"
+              : null,
         );
-        const r = await d.answer(b);
-        return r.status === "dropped" ? bad("already answered", 409) : json({ ok: true });
+        const text = typeof b.text === "string" ? b.text : undefined;
+        const answer: DecideBody =
+          b.outcome === "reply"
+            ? { outcome: "reply", text: text ?? "" }
+            : { outcome: b.outcome as "approve" | "deny", ...(text !== undefined ? { text } : {}) };
+        return json(await d.decide(id, answer));
       }
       if (req.method === "GET" && url.pathname === "/settings") return json(d.settings.view());
       if (req.method === "GET" && url.pathname === "/codex") return json(await d.codex());
@@ -129,10 +139,9 @@ export function serve(d: Served, o: ServeOptions) {
         }
         return json({ ok: true, restartRequired: r.restartRequired });
       }
-      const act = /^\/tasks\/(task:[0-9a-f]{8})\/act$/.exec(url.pathname);
-      if (req.method === "POST" && act) {
-        const b = await body<ActBody>(req, (b) => (["merge", "discard", "rework"].includes(b.action as string) ? null : "action is merge, discard or rework"));
-        return json(await d.act(act[1]!, b));
+      const discard = /^\/tasks\/(task:[0-9a-f]{8})\/discard$/.exec(url.pathname);
+      if (req.method === "POST" && discard) {
+        return json(await d.discardTask(discard[1]!));
       }
       return bad("not found", 404);
     } catch (err) {

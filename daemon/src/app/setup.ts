@@ -27,8 +27,8 @@ export function setupDomod(
     send: refuse,
     upload: refuse,
     attachment: () => null,
-    answer: async () => refuse(),
-    act: async () => refuse(),
+    decide: async () => refuse(),
+    discardTask: async () => refuse(),
     settings: {
       view: files.view,
       save: (c) => {

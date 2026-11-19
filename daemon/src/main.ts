@@ -222,8 +222,7 @@ async function main() {
         text: (text, origin) => d.send(text, origin),
         button: async (data) => {
           const b = parseButton(data);
-          if (b?.kind === "answer") await d.answer({ callId: b.callId, verdict: b.verdict }, "telegram");
-          else if (b?.kind === "act") await d.act(b.taskId, { action: b.action });
+          if (b) await d.decide(b.id, { outcome: b.outcome }, "telegram");
         },
       },
       (line) => console.error(line),

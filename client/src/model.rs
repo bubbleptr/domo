@@ -136,10 +136,10 @@ mod tests {
     #[test]
     fn a_resolved_card_stays_resolved_when_a_stale_snapshot_arrives() {
         let mut m = Model::default();
-        m.apply(ServerEvent::Feed { item: item(5, "approval") });
+        m.apply(ServerEvent::Feed { item: item(5, "decision") });
         m.apply(ServerEvent::Resolved { seq: 5 });
         assert!(m.feed[0].resolved);
-        m.load(StateSnapshot { feed: vec![item(5, "approval")], tasks: vec![], typing: String::new(), activity: None, setup_required: None });
+        m.load(StateSnapshot { feed: vec![item(5, "decision")], tasks: vec![], typing: String::new(), activity: None, setup_required: None });
         assert!(m.feed[0].resolved);
         // Resolving an item the window never saw changes nothing.
         m.apply(ServerEvent::Resolved { seq: 99 });

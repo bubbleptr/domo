@@ -26,7 +26,7 @@ test("with its loops running, domod takes a message to a receipt card on its own
   });
   w.d.start();
   try {
-    const receipt = first(w.d.subscribe, (e) => e.type === "feed" && e.item.kind === "receipt");
+    const receipt = first(w.d.subscribe, (e) => e.type === "feed" && e.item.kind === "decision" && e.item.data?.evidence.kind === "receipt");
     w.d.send("add feature.txt to app");
     await receipt;
     const [task] = w.d.ctx.ledger.list();
@@ -36,7 +36,7 @@ test("with its loops running, domod takes a message to a receipt card on its own
     w.d.ctx.coders[1]!.append({ source: "agent_message", dedupeKey: "x", thread: "task:00000000", payload: {}, trusted: true });
     w.d.ctx.ledger.insert({ id: "task:00000000", repo: "app", title: "held", origin: { channel: "desktop" }, worker: "coder-2", trusted: true, branch: "domo/00000000", status: "active" });
     await w.runtimes.coders[1]!.started(1);
-    expect(((await w.d.act("task:00000000", { action: "discard" })) as { busy: boolean }).busy).toBe(true);
+    expect(((await w.d.discardTask("task:00000000")) as { busy: boolean }).busy).toBe(true);
     const before = w.d.syncPasses;
     await Bun.sleep(300);
     expect(w.d.syncPasses - before).toBeLessThan(5);

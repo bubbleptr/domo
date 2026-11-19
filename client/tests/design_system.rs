@@ -47,13 +47,13 @@ fn fixture_cards_remain_on_screen_and_clickable_in_light_mode() {
     let (pixels, _) = px.as_chunks::<4>();
     assert!(pixels.iter().any(|p| *p != pixels[0]), "light fixture frame is blank");
 
-    click(&mut rt, "approve:b1");
-    click(&mut rt, "merge:task:c57a3762");
+    click(&mut rt, "approve:call:b1");
+    click(&mut rt, "approve:receipt:task:c57a3762:2349f56f2595");
     assert_eq!(
         api.wire(),
         [
-            ("/answer".to_owned(), serde_json::json!({ "callId": "b1", "verdict": "approve" })),
-            ("/tasks/task:c57a3762/act".to_owned(), serde_json::json!({ "action": "merge" })),
+            ("/decisions/call:b1".to_owned(), serde_json::json!({ "outcome": "approve" })),
+            ("/decisions/receipt:task:c57a3762:2349f56f2595".to_owned(), serde_json::json!({ "outcome": "approve" })),
         ]
     );
 }
@@ -130,13 +130,13 @@ fn warm_paper_gallery_welcome_and_fixture_render_and_stay_interactive() {
         let (cpixels, _) = cpx.as_chunks::<4>();
         assert!(cpixels.iter().any(|p| *p != cpixels[0]), "dark={dark}: paper chat frame is blank");
 
-        click(&mut chat_rt, "approve:b1");
-        click(&mut chat_rt, "merge:task:c57a3762");
+        click(&mut chat_rt, "approve:call:b1");
+        click(&mut chat_rt, "approve:receipt:task:c57a3762:2349f56f2595");
         assert_eq!(
             api.wire(),
             [
-                ("/answer".to_owned(), serde_json::json!({ "callId": "b1", "verdict": "approve" })),
-                ("/tasks/task:c57a3762/act".to_owned(), serde_json::json!({ "action": "merge" })),
+                ("/decisions/call:b1".to_owned(), serde_json::json!({ "outcome": "approve" })),
+                ("/decisions/receipt:task:c57a3762:2349f56f2595".to_owned(), serde_json::json!({ "outcome": "approve" })),
             ]
         );
     }

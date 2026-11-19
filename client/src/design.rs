@@ -1121,7 +1121,7 @@ pub fn gallery(t: &Theme) -> El {
             .gap(space::SM)
             .justify_end()
             .child(Button::new("Deny").variant(ButtonVariant::Neutral).build(k).key("gallery-deny"))
-            .child(Button::new("Approve").variant(ButtonVariant::Contrast).build(k).key("gallery-approve")),
+            .child(Button::new("Allow").variant(ButtonVariant::Contrast).build(k).key("gallery-approve")),
     )
     .key("gallery-approval");
 
@@ -1169,7 +1169,7 @@ pub fn gallery(t: &Theme) -> El {
             .child(Button::new("Discard").variant(ButtonVariant::GhostMuted).build(k).key("gallery-discard"))
             .child(el().grow(1.0))
             .child(Button::new("Send back…").variant(ButtonVariant::Neutral).build(k).key("gallery-rework"))
-            .child(Button::new("Merge").variant(ButtonVariant::Contrast).build(k).key("gallery-merge")),
+            .child(Button::new("Deliver").variant(ButtonVariant::Contrast).build(k).key("gallery-merge")),
     )
     .key("gallery-receipt");
 
@@ -1180,8 +1180,8 @@ pub fn gallery(t: &Theme) -> El {
             col()
                 .w_full()
                 .gap(space::XS)
-                .child(row().w_full().gap(space::SM).center_y().child(icon(&icons::CHECK, 12.0).color(t.tone(Tone::Pass).icon)).child(text("Handled · Add feature file: feature.txt exists").font(k.ty.small).color(c.text_muted).truncate()))
-                .child(row().w_full().gap(space::SM).center_y().child(icon(&icons::CROSS, 12.0).color(c.icon_faint)).child(text("Answered · Denied bash rm -rf build").font(k.ty.small).color(c.text_muted).truncate())),
+                .child(row().w_full().gap(space::SM).center_y().child(icon(&icons::CHECK, 12.0).color(t.tone(Tone::Pass).icon)).child(text("Decided · Add feature file: feature.txt exists").font(k.ty.small).color(c.text_muted).truncate()))
+                .child(row().w_full().gap(space::SM).center_y().child(icon(&icons::CROSS, 12.0).color(c.icon_faint)).child(text("Decided · Denied bash rm -rf build").font(k.ty.small).color(c.text_muted).truncate())),
         );
 
     let artwork_card = |key: &str,

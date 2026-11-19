@@ -1,5 +1,87 @@
 import type { Database } from "bun:sqlite";
+import { callDecisionId, decisionKey, receiptDecisionId, type DecisionCard } from "../domain/decision.ts";
 import type { Origin, RecordedCheck, TaskId, TaskRecord, TaskStatus, VerificationReceipt } from "../domain/task.ts";
+
+type LegacyApproval = {
+  callId: string;
+  agent?: string;
+  kind?: "approval" | "question" | "harness" | "admit";
+  tool?: string;
+  args?: unknown;
+  taskId?: string | null;
+  title?: string | null;
+  repo?: string | null;
+};
+
+type LegacyReceipt = {
+  taskId: string;
+  title?: string;
+  repo?: string;
+  branch?: string;
+  receipt: VerificationReceipt;
+};
+
+/** Converts pre-#49 `approval` / `receipt` feed rows into unified `decision` rows in place. */
+function migrateLegacyFeedCards(db: Database): void {
+  const rows = db
+    .query<{ seq: number; key: string; kind: string; body: string; data: string | null }, []>(
+      "SELECT seq, key, kind, body, data FROM domo_feed WHERE kind IN ('approval', 'receipt') ORDER BY seq",
+    )
+    .all();
+  for (const row of rows) {
+    if (!row.data) continue;
+    const raw = JSON.parse(row.data) as LegacyApproval | LegacyReceipt;
+    let card: DecisionCard;
+    if (row.kind === "approval") {
+      const old = raw as LegacyApproval;
+      const isQuestion = old.kind === "question";
+      const agent = old.agent ?? "";
+      const repo = old.repo ?? null;
+      const id = callDecisionId(old.callId);
+      card = {
+        id,
+        kind: "call",
+        tag: isQuestion ? "Question" : "Approval",
+        tone: isQuestion ? "active" : "attention",
+        subject: old.title ?? (agent || "Approval"),
+        agent,
+        taskId: old.taskId ?? null,
+        repo,
+        subtitle: [repo, agent].filter(Boolean).join(" · ") || null,
+        offers: isQuestion ? { reply: { label: "Send" } } : { approve: { label: "Allow" }, deny: { label: "Deny" } },
+        chatSettles: isQuestion,
+        evidence: isQuestion
+          ? { kind: "generic", summary: row.body }
+          : { kind: "call", callKind: old.kind === "harness" || old.kind === "admit" ? old.kind : "approval", tool: old.tool ?? "", args: old.args ?? {} },
+      };
+    } else {
+      const old = raw as LegacyReceipt;
+      const commit = String(old.receipt?.commit ?? "");
+      const id = receiptDecisionId(old.taskId, commit || String(row.seq));
+      const verified = old.receipt?.verdict === "verified";
+      const repo = old.repo ?? null;
+      const branch = old.branch ?? "";
+      card = {
+        id,
+        kind: "receipt",
+        tag: verified ? "Verified" : "Rejected",
+        tone: verified ? "pass" : "danger",
+        subject: old.title ?? old.taskId,
+        agent: "verifier",
+        taskId: old.taskId,
+        repo,
+        subtitle: [repo, branch, commit.slice(0, 7)].filter(Boolean).join(" · ") || null,
+        offers: { approve: { label: "Deliver" }, deny: { label: "Discard" }, reply: { label: "Send back…", submitLabel: "Send back", optional: true } },
+        chatSettles: true,
+        evidence: { kind: "receipt", branch, receipt: old.receipt },
+      };
+    }
+    const desiredKey = decisionKey(card.id);
+    const conflict = db.query<{ seq: number }, [string, number]>("SELECT seq FROM domo_feed WHERE key = ? AND seq != ?").get(desiredKey, row.seq);
+    const key = conflict ? row.key : desiredKey;
+    db.query("UPDATE domo_feed SET key = ?, kind = 'decision', data = ? WHERE seq = ?").run(key, JSON.stringify(card), row.seq);
+  }
+}
 
 /** Domo's own tables, next to the host's in the same database and connection (spec §3). */
 export function migrate(db: Database): void {
@@ -38,6 +120,7 @@ export function migrate(db: Database): void {
   // Added after the table: a database from before has no such column yet.
   const feedColumns = db.query<{ name: string }, []>("PRAGMA table_info(domo_feed)").all().map((c) => c.name);
   if (!feedColumns.includes("attachments")) db.run("ALTER TABLE domo_feed ADD COLUMN attachments TEXT");
+  migrateLegacyFeedCards(db);
 }
 
 type TaskRow = {

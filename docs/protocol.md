@@ -10,8 +10,8 @@
 | `POST /uploads?name=<文件名>` | 文件原始字节 | `201 Attachment`；存进 `~/.domo/uploads/<id>/<name>`，名字只留最后一段、去掉控制字符。超过 20 MB 是 `413`，空文件或没给 `name` 是 `400` |
 | `GET /uploads/:id` | | 文件原始字节，`content-type` 是它的 `mime`，带 `x-content-type-options: nosniff`；不是图片的加 `content-disposition: attachment`。`id` 不是 16 位十六进制或不存在是 `404` |
 | `POST /send` | `{ text, attachments? }` | `202 { ok: true }`；`attachments` 是 `/uploads` 返回的 `id`，不认识的 id 是 `400`；带了附件时 `text` 可以为空 |
-| `POST /answer` | `{ callId, verdict: "approve" \| "deny", text? }` | `200`；已经答过是 `409` |
-| `POST /tasks/:id/act` | `{ action: "merge" \| "discard" \| "rework", note? }` | `200` 和结果；`base` 往前走了、合不进去时不报错：任务退回 coder 去 rebase，返回 `{ status: "active", note }`。做不了（没有通过的回执、分支已经动过、主仓里没提交的改动碰到合并要改的文件、`base` 在另一个 worktree 里检出）是 `409 { error }`。`merge` 不在主仓里做合并：合并提交由 `git merge-tree` / `commit-tree` 生成；主仓检出着 `base` 时只做 fast-forward，没检出时只移动 `base` 分支。`discard` 对任何未结束的任务都行，会中断正在跑的 coder / verifier run，不再重跑；分支保留，worktree 里没提交的改动丢掉 |
+| `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }` | `200` 和结果；`id` 是 `DecisionCard.id`（需做 URL 编码，或直接拼 path）。对已解决的卡片、未被 `offers` 提供的 outcome、缺少必填 `text` 的 `reply`，或无法满足的前提（如回执分支已移动、主仓未提交改动冲突、`base` 在其他 worktree 检出）返回 `409 { error }`；结构非法返回 `400`。若回执合入遇到 `base` 往前走导致冲突，任务自动退回 coder rebase 并返回 `{ status: "active", note }` |
+| `POST /tasks/:id/discard` | `{}` | `200 { status: "closed", busy }`；直接在 Tasks 页停止并丢弃任何未结束任务：中断在途 coder / verifier run、resolve 关联回执决策并安排清理 worktree，保留分支、丢掉 worktree 内未提交改动 |
 
 | `GET /settings` | | `SettingsView` |
 | `PUT /settings` | `EditableConfig` | `200 { ok: true, restartRequired: boolean }`；校验不过是 `400 { errors: { path, message }[] }`，文件不动 |
@@ -74,35 +74,58 @@ type StateSnapshot = { feed: FeedItem[]; tasks: TaskView[]; typing: string; acti
 type FeedItem = {
   seq: number;              // 单调递增，客户端按它排序、去重
   at: number;               // 毫秒时间戳
-  kind: "user" | "domo" | "approval" | "receipt" | "notice";
+  kind: "user" | "domo" | "decision" | "notice";
   body: string;             // Markdown；卡片的一句话说明
-  data: ApprovalCard | ReceiptCard | null;
+  data: DecisionCard | null;
   origin: { channel: string; replyTo?: string } | null;
-  resolved: boolean;        // 卡片已处理（答复、合入、丢弃或被新指令作废）
+  resolved: boolean;        // 卡片已处理（approve / deny / reply、discard 或被新指令作废）
   attachments?: Attachment[]; // 用户消息带的文件；没有就不出现
 };
 
 type Attachment = { id: string; name: string; mime: string; size: number };  // 字节在 GET /uploads/:id；domod 那边的路径不出现在协议里
 
-type ApprovalCard = {
-  callId: string; agent: string;   // agent：coder-i（pi）、codex-i（Codex）或 verifier
-  kind: "approval" | "question" | "harness" | "admit";   // question 要文字答复，其余是批准 / 拒绝
-  tool: string; args: unknown;
-  taskId: string | null; title: string | null; repo: string | null;
+type DecisionOutcome = "approve" | "deny" | "reply";
+type DecisionTone = "pass" | "attention" | "active" | "danger" | "muted";
+
+type DecisionOffer = { label: string };
+type DecisionReplyOffer = { label: string; submitLabel?: string; optional?: boolean };
+type DecisionOffers = { approve?: DecisionOffer; deny?: DecisionOffer; reply?: DecisionReplyOffer };
+
+type DecisionCard = {
+  id: string;                      // 稳定决策 ID（例如 "call:<callId>"、"receipt:<taskId>:<commit12>" 或自定义 ID）
+  kind: string;                    // 领域路由键："call" | "receipt" | 自定义类型
+  tag: string;                     // 卡片状态胶囊文案（"Approval"、"Question"、"Verified" 等）
+  tone: DecisionTone;
+  subject: string;                 // 决策一句话主题 / 任务标题
+  agent: string;                   // 发起方（coder-i、codex-i、verifier 或 domo）
+  taskId: string | null;
+  repo: string | null;
+  subtitle?: string | null;        // 头部等宽副标题（如 "app · coder-2" 或 "app · domo/c57a3762 · 2349f56"）
+  offers: DecisionOffers;          // 本张卡片提供哪些 outcome 及其按钮文案（如 Allow / Deny、Deliver / Send back… / Discard）
+  chatSettles: boolean;            // 是否允许前厅 domo 通过 settle_decision 代办；高危调用固定 false（I-PRM-2）
+  evidence: DecisionEvidence;
 };
-// Codex 要出沙箱时是 kind: "harness"，args 原样显示：
+
+type EvidenceRow = { label: string; value: string; mono?: boolean };
+
+type DecisionEvidence =
+  | { kind: "generic"; summary?: string; rows?: EvidenceRow[]; artifacts?: Artifact[] }
+  | { kind: "call"; callKind: "approval" | "harness" | "admit"; tool: string; args: unknown }
+  | { kind: "receipt"; branch: string; receipt: VerificationReceipt };
+// Codex 要出沙箱时 evidence.kind == "call" 且 callKind == "harness"，args 原样显示：
 //   bash        { command, cwd?, permissions? }    permissions 是要追加的权限，如 { network: { enabled: true } }、{ fileSystem: { write: ["/path"] } }
 //   patch       { paths, moves?, sha256 }          改动的文件（绝对路径）、改名的去向、内容哈希
 //   permissions { permissions }                    本轮剩下的命令都要的追加权限
 // 卡片的 body 给 bash 带上权限摘要，如 "bash curl … (+ network, + write /path)"。
+// 旧库里的 kind: "approval" / "receipt" 行会在 domod 启动 migrate(db) 时自动原地升级为 kind: "decision"。
 
-type ReceiptCard = { taskId: string; title: string; repo: string; branch: string; receipt: VerificationReceipt };
+type Artifact = { label: string; path: string };
 
 type VerificationReceipt = {
   commit: string; cleanMerge: boolean;
   diff?: { changed: number; added: number; removed: number; files: { path: string; added: number | null; removed: number | null }[] };
   checks: { name: string; passed: boolean; summary: string; durationMs: number }[];
-  artifacts: { label: string; path: string }[];
+  artifacts: Artifact[];
   verdict: "verified" | "rejected"; summary: string;
 };
 
@@ -140,7 +163,7 @@ type ServerEvent =
 - `activity` 是聊天里 domo 回话前的一行临时状态，收到 `label: null` 或 `kind: "domo"` 的 `feed` 时清掉。
 - 不认识的事件类型、字段照常忽略：协议只加不删。
 - `tasks` 只在列表 JSON 变了时发：pulse 在工具调用开始、结束和 run 结束时变，不随 token 变；提交数只在提交或 run 结束后重数。
-- 审批卡片的按钮调 `/answer`，直接交给等待的后厨 agent，不经过前厅模型。`question` 卡片带输入框，`verdict` 填 `approve`，答案放 `text`。
-- `receipt.artifacts[].path` 是 domod 所在机器上的本地文件（`~/.domo/artifacts/…`），由仓库配置里检查的 `artifacts` 或 verifier 的 `check_command` 产出，模型不能自己指定。图片（png/jpg/gif/webp）在卡片上内联显示，点开看原图；其他文件列出标签。
+- 全部交互卡片统一走 `kind: "decision"`（`POST /decisions/:id`）。按钮文案直接渲染 `offers.{approve,deny,reply}` 声明的 `label`（例如工具调用的 `Allow / Deny`、验证回执的 `Deliver / Send back… / Discard`、提问卡的内联输入与 `Send`）。回复输入框在 `chatSettles: true` 时显示 `"What should change? Or just tell domo."`，否则显示 `"What should change?"`。
+- `evidence.artifacts[].path` 与 `receipt.artifacts[].path` 均为 `domod` 所在机器上的本地文件（`~/.domo/artifacts/…`），由仓库配置检查的 `artifacts`、verifier 的 `check_command` 或域内决策提供方产出，图片（png/jpg/gif/webp）在卡片上内联显示、点开看原图；其他文件列出标签。
 - `receipt.diff` 是候选提交相对 `base` 的 diffstat（`git diff --numstat base...commit`）：`changed`、`added`、`removed` 计全部文件，`files` 按路径排序、最多 50 个；二进制文件的行数是 `null`。之前签发的回执没有这个字段。`checks[].summary` 是命令输出的最后 12 行（超时时以 `timed out after …` 开头），卡片上点检查行展开。
-- 回执卡片（`kind: "receipt"`、`resolved: false`）的三个按钮：合入 → `merge`，打回 → `rework`（`note` 是补充说明），丢弃 → `discard`。
+- Tasks 页对未完成任务点击 Stop / Discard 直接调用 `POST /tasks/:id/discard`。客户端同时保留对旧版 `kind: "approval"` / `"receipt"` 数据的宽容解码映射，确保旧数据仍可渲染。

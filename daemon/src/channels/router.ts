@@ -2,14 +2,14 @@ import type { Channel, OutMsg } from "@aoa-dev/sdk";
 import type { Origin } from "../domain/task.ts";
 import type { Kv } from "../infra/tables.ts";
 import type { Feed } from "../infra/feed.ts";
-import type { ApprovalCard, FeedItem, ReceiptCard } from "../protocol.ts";
+import type { DecisionCard, FeedItem } from "../protocol.ts";
 
 /** One way out to the user: the desktop, or an IM (spec §3.2). */
 export interface Adapter {
   readonly channel: string;
   /** A message from domo, in Markdown. */
   message(text: string, origin: Origin): Promise<void>;
-  /** A card: an approval or question from the kitchen, or a receipt to decide on. */
+  /** A decision card to act on. */
   card(item: FeedItem, origin: Origin): Promise<void>;
 }
 
@@ -45,9 +45,9 @@ export class RouterChannel implements Channel {
     await this.adapterFor(origin).message(item.body, origin);
   }
 
-  /** Puts a card in the feed and in front of the user where the work came from; once per key. */
-  async card(key: string, kind: "approval" | "receipt", body: string, data: ApprovalCard | ReceiptCard, origin: Origin): Promise<FeedItem | null> {
-    const item = this.feed.add(key, kind, body, { data, origin });
+  /** Puts a decision card in the feed and in front of the user where the work came from; once per key. */
+  async card(key: string, body: string, data: DecisionCard, origin: Origin): Promise<FeedItem | null> {
+    const item = this.feed.add(key, "decision", body, { data, origin });
     if (item) await this.adapterFor(origin).card(item, origin);
     return item;
   }

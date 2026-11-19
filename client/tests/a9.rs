@@ -7,10 +7,12 @@ mod common;
 use std::sync::Arc;
 
 use common::{Recorder, click, press, render, runtime_with};
-use domo::protocol::{Action, Request};
+use domo::protocol::{DecisionOutcome, Request};
 use domo::ui::Ui;
 use rune::render::write_png;
 use rune::{Key, Runtime};
+
+const RECEIPT_ID: &str = "receipt:task:c57a3762:2349f56f2595";
 
 fn fixture_runtime() -> (Runtime<Ui>, Arc<Recorder>) {
     runtime_with(Ui::load_fixture)
@@ -23,12 +25,15 @@ fn a9_the_fixture_renders_its_cards_and_their_buttons_reach_domod() {
     // The tree holds every card's controls, labelled for the accessibility tree too.
     let elements = rt.elements();
     let label = |key: &str| elements.iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.label.clone());
+    let approve_receipt = format!("approve:{RECEIPT_ID}");
+    let reply_receipt = format!("reply:{RECEIPT_ID}");
+    let deny_receipt = format!("deny:{RECEIPT_ID}");
     for (key, name) in [
-        ("approve:b1", "Approve"),
-        ("deny:b1", "Deny"),
-        ("merge:task:c57a3762", "Merge"),
-        ("rework:task:c57a3762", "Send back…"),
-        ("discard:task:c57a3762", "Discard"),
+        ("approve:call:b1", "Allow"),
+        ("deny:call:b1", "Deny"),
+        (approve_receipt.as_str(), "Deliver"),
+        (reply_receipt.as_str(), "Send back…"),
+        (deny_receipt.as_str(), "Discard"),
         ("composer", "Message domo"),
         ("send", "Send"),
     ] {
@@ -48,13 +53,13 @@ fn a9_the_fixture_renders_its_cards_and_their_buttons_reach_domod() {
     write_png(&png, w, h, &px).unwrap();
     assert!(std::fs::metadata(&png).unwrap().len() > 0);
 
-    click(&mut rt, "approve:b1");
-    click(&mut rt, "merge:task:c57a3762");
+    click(&mut rt, "approve:call:b1");
+    click(&mut rt, &approve_receipt);
     assert_eq!(
         api.wire(),
         [
-            ("/answer".to_owned(), serde_json::json!({ "callId": "b1", "verdict": "approve" })),
-            ("/tasks/task:c57a3762/act".to_owned(), serde_json::json!({ "action": "merge" })),
+            ("/decisions/call:b1".to_owned(), serde_json::json!({ "outcome": "approve" })),
+            (format!("/decisions/{RECEIPT_ID}"), serde_json::json!({ "outcome": "approve" })),
         ]
     );
 }
@@ -62,15 +67,58 @@ fn a9_the_fixture_renders_its_cards_and_their_buttons_reach_domod() {
 #[test]
 fn send_back_opens_a_note_that_goes_out_with_rework() {
     let (mut rt, api) = fixture_runtime();
-    click(&mut rt, "rework:task:c57a3762");
-    assert!(rt.find("merge:task:c57a3762").is_none(), "the note replaces the decision buttons");
-    rt.state.notes.get_mut("task:c57a3762").expect("a note field").replace_text("cover the empty case");
-    click(&mut rt, "send-back:task:c57a3762");
+    let approve_key = format!("approve:{RECEIPT_ID}");
+    click(&mut rt, &format!("reply:{RECEIPT_ID}"));
+    assert!(rt.find(&approve_key).is_none(), "the reply field replaces the decision buttons");
+    assert!(rt.find(&format!("reply-input:{RECEIPT_ID}")).is_some(), "the reply field is rendered");
+    assert_eq!(domo::ui::reply_placeholder(true), "What should change? Or just tell domo.");
+    rt.state.replies.get_mut(RECEIPT_ID).expect("a reply field").replace_text("cover the empty case");
+    click(&mut rt, &format!("send-reply:{RECEIPT_ID}"));
     assert_eq!(
         *api.posts.lock().unwrap(),
-        [Request::Act { task_id: "task:c57a3762".into(), action: Action::Rework, note: Some("cover the empty case".into()) }]
+        [Request::Decide { id: RECEIPT_ID.into(), outcome: DecisionOutcome::Reply, text: Some("cover the empty case".into()) }]
     );
-    assert!(rt.find("merge:task:c57a3762").is_some(), "until domod resolves the card, its buttons come back");
+    assert!(rt.find(&approve_key).is_some(), "until domod resolves the card, its buttons come back");
+}
+
+#[test]
+fn generic_decision_card_renders_rows_artifacts_custom_labels_and_settles_with_no_special_code() {
+    let (mut rt, api) = runtime_with(|s| {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        s.conn = domo::ui::Conn::Up;
+        let item = serde_json::json!({
+            "seq": 1, "at": 0, "kind": "decision", "body": "Ship release v2.4?", "origin": null, "resolved": false,
+            "data": {
+                "id": "custom:deploy-1", "kind": "release", "tag": "Release", "tone": "active",
+                "subject": "Ship v2.4", "agent": "domo", "subtitle": "app · production", "chatSettles": false,
+                "offers": {
+                    "approve": { "label": "Ship" },
+                    "deny": { "label": "Hold" },
+                    "reply": { "label": "Delay…", "submitLabel": "Delay" }
+                },
+                "evidence": {
+                    "kind": "generic",
+                    "summary": "All canary metrics are **green**.",
+                    "rows": [{ "label": "Version", "value": "v2.4.0", "mono": true }],
+                    "artifacts": [{ "label": "canary: shot.png", "path": fixtures.join("shot.png") }]
+                }
+            }
+        });
+        s.apply(domo::protocol::ServerEvent::Feed { item: serde_json::from_value(item).unwrap() });
+        s.images.wait();
+    });
+    let shown = common::texts(&rt);
+    for expected in ["Ship v2.4", "Version", "v2.4.0", "Ship", "Hold", "Delay…"] {
+        assert!(shown.iter().any(|t| t == expected), "missing {expected:?} in {shown:?}");
+    }
+    assert!(rt.presented("artifact:custom:deploy-1:0").is_some(), "generic evidence screenshot renders");
+
+    click(&mut rt, "reply:custom:deploy-1");
+    assert!(rt.find("reply-input:custom:deploy-1").is_some(), "custom decision opens reply field");
+    assert_eq!(domo::ui::reply_placeholder(false), "What should change?");
+    click(&mut rt, "cancel-reply:custom:deploy-1");
+    click(&mut rt, "approve:custom:deploy-1");
+    assert_eq!(api.wire(), [("/decisions/custom:deploy-1".to_owned(), serde_json::json!({ "outcome": "approve" }))]);
 }
 
 #[test]
@@ -142,7 +190,7 @@ fn the_tasks_page_shows_each_open_task_s_pulse_and_stops_it_in_one_click() {
     write_png(&std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("a9-tasks-live.png"), w, h, &px).unwrap();
 
     click(&mut rt, "stop:task:9b1c04aa");
-    assert_eq!(api.wire(), [("/tasks/task:9b1c04aa/act".to_owned(), serde_json::json!({ "action": "discard" }))]);
+    assert_eq!(api.wire(), [("/tasks/task:9b1c04aa/discard".to_owned(), serde_json::json!({}))]);
 }
 
 #[test]
