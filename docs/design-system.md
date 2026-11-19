@@ -11,8 +11,8 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 1. **极简黑白墨色主调**：日常表面、边框、气泡、主操作按钮全部使用纯中性黑白灰（OKLCH 无色相墨色阶梯），最大程度减少视觉噪音，让注意力自然落在**状态与决策**上。
 2. **彩色只属于语义状态**：绿色（通过）、琥珀色（等你拍板）、蓝色（运行中/交互提问）、红色（失败/拒绝/告警）是全界面唯四的彩色信号，禁止装饰性用色。
 3. **人话与机器事实字体分离**：
-   - `Inter`（`kit.ty.*`）负责人类对话、标题、按钮与说明。
-   - `ui-monospace`（`kit.ty.mono` / `theme.mono_small()`）专用于**机器可核验事实**：Commit SHA、分支名、文件路径、diffstat（`+58 −9`）、待批命令、检查耗时与测试输出。
+   - `SF Pro`（macOS 系统字体 `"System Font"`，缺失时回退内置 `Inter`；`kit.ty.*`）负责人类对话、标题、按钮与说明。
+   - `ui-monospace`（macOS 上即 `SF Mono`；`kit.ty.mono` / `theme.mono_small()`）专用于**机器可核验事实**：Commit SHA、分支名、文件路径、diffstat（`+58 −9`）、待批命令、检查耗时与测试输出。
 
 ---
 
@@ -26,7 +26,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 在此之上，客户端通过 `ThemePreset` 提供可在 `Settings → General → Theme` 实时切换的策展主题（存入本机 `prefs.json` 的 `"theme"` 键，未知或损坏值自动回落至 `Monochrome`）：
 
 - **`ThemePreset::Monochrome`（默认）**：纯中性黑白墨色，主按钮对比度 `≥ 10:1`。
-- **`ThemePreset::WarmPaper`**：轻暖棉纸表面阶梯与柔和圆角、淡赤陶主按钮（对比度门限 `≥ 4.5:1`，经 `design::tests` 单元测试锁定），常规 UI、对话气泡与按钮维持 `Inter` + `ui-monospace`，仅在空状态与插画区域使用 `Iowan Old Style` 衬线，并搭配 `design::illustrations::*` 的双色自适应（`ColorAndCurrent`）SVG 插画与印章。
+- **`ThemePreset::WarmPaper`**：轻暖棉纸表面阶梯与柔和圆角、淡赤陶主按钮（对比度门限 `≥ 4.5:1`，经 `design::tests` 单元测试锁定），常规 UI、对话气泡与按钮维持 `SF Pro` + `SF Mono`，仅在空状态与插画区域使用 `Iowan Old Style` 衬线，并搭配 `design::illustrations::*` 的双色自适应（`ColorAndCurrent`）SVG 插画与印章。
 
 ---
 

@@ -1026,21 +1026,21 @@ pub fn gallery(t: &Theme) -> El {
             .key("gallery-type")
             .child(section_head(
                 "Typography Separation",
-                "Inter carries all UI & chat prose; Serif is reserved for empty states & illustrations; mono marks facts.",
+                "SF Pro carries all UI & chat prose; Serif is reserved for empty states & illustrations; mono marks facts.",
                 t,
             ))
             .child(
                 col()
                     .w_full()
                     .gap(space::XS)
-                    .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("UI & Chat · Inter clean sans").font(k.ty.ui_medium).color(c.text_base).truncate().shrink()).child(text("13 / 20").font(t.mono_small()).color(c.text_faint)))
+                    .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("UI & Chat · SF Pro system sans").font(k.ty.ui_medium).color(c.text_base).truncate().shrink()).child(text("13 / 20").font(t.mono_small()).color(c.text_faint)))
                     .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("Empty State · Editorial Serif").font(t.editorial_heading()).color(c.text_muted).truncate().shrink()).child(text("14.5 / 21").font(t.mono_small()).color(c.text_faint)))
                     .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("domo/c57a3762 · 2349f56 · +58 −9").font(t.mono_small()).color(c.text_base).truncate().shrink()).child(text("mono 11 / 16").font(t.mono_small()).color(c.text_faint))),
             )
     } else {
         surface_card(t)
             .key("gallery-type")
-            .child(section_head("Typography Separation", "Inter carries human prose; ui-monospace marks machine facts.", t))
+            .child(section_head("Typography Separation", "SF Pro carries human prose; SF Mono marks machine facts.", t))
             .child(
                 col()
                     .w_full()
