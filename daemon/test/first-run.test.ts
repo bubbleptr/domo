@@ -58,7 +58,7 @@ for (const [name, config] of [
 
       const send = await call("/send", { method: "POST", body: JSON.stringify({ text: "hi" }), headers: { "content-type": "application/json" } });
       expect(send.status).toBe(409);
-      expect(((await send.json()) as { error: string }).error).toContain("Settings");
+      expect(((await send.json()) as { error: string }).error).toContain("Agents");
 
       // The app restarts domod after saving by the pid file.
       expect(existsSync(join(home, "domod.pid"))).toBe(true);

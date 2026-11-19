@@ -13,7 +13,7 @@ bun run domod
 cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo test` 含 A9，`-- --snap out.png --scene fixture` 不连 domod 渲染夹具
 ```
 
-`scripts/build-app.sh` 打包成 `~/Applications/Domo.app`，打开时自己拉起 domod。窗口左栏是 Chat · Tasks · Agents，Settings 在底部；Chat 里 Enter 发送、Shift+Enter 换行，往上翻会一页 50 条地拉更早的记录；截图可以直接粘贴，文件可以拖进窗口（单个最大 20 MB，存在 `~/.domo/uploads/`）。Agents 选 domo、coder、verifier 各用哪个模型和 coder 并发数，并显示每个 coder 正在做哪个任务；Settings 改 key、classifier、仓库和检查；两页编辑同一份草稿，多数改动保存即生效，不打断正在跑的任务，改 coder 数这类才需要重启 domod。key 写进 `~/.domo/env`（0600），界面只显示「已保存 / 来自环境 / 缺失」，不回显值。⌃⌥⌘D 从任意应用唤起窗口并聚焦输入框，在 Domo 里再按一次隐藏窗口；Settings 的 Window 一节可改键或关掉。这一项和侧栏的收起与宽度存在本机 `~/Library/Application Support/dev.domo.app/prefs.json`，不进 domod 的配置。
+`scripts/build-app.sh` 打包成 `~/Applications/Domo.app`，打开时自己拉起 domod。窗口左栏是 Chat · Tasks · Agents，底部的 Settings（或 ⌘,）在当前页上打开设置对话框；Chat 里 Enter 发送、Shift+Enter 换行（Settings → General 可改成 ⌘↵ 发送、Enter 换行），往上翻会一页 50 条地拉更早的记录；截图可以直接粘贴，文件可以拖进窗口（单个最大 20 MB，存在 `~/.domo/uploads/`）。Agents 选 domo、coder、verifier 各用哪个模型和 coder 并发数，并显示每个 coder 正在做哪个任务；设置对话框分 General（唤起快捷键、发送键）、Computer（`workspacesDir` 与 domod 状态、日志）、Repositories（仓库和检查）、Permissions（classifier）、Vault（所有 key）。两处编辑同一份草稿，多数改动保存即生效，不打断正在跑的任务，改 coder 数、`workspacesDir` 这类才需要重启 domod。key 写进 `~/.domo/env`（0600），Vault 只显示「已保存 / 来自环境 / 缺失」，不回显值。⌃⌥⌘D 从任意应用唤起窗口并聚焦输入框，在 Domo 里再按一次隐藏窗口；General 里可改键或关掉。这两项和侧栏的收起与宽度存在本机 `~/Library/Application Support/dev.domo.app/prefs.json`，不进 domod 的配置。
 
 开机常驻（macOS LaunchAgent，登录时启动、退出自动拉起，日志在 `~/.domo/domod.log`）：
 

@@ -1,5 +1,5 @@
 //! The window's own preferences, kept on this Mac rather than in domod's config: the sidebar's width and whether it
-//! shows, and the shortcut that summons the window from any app. A `rune::prefs` file,
+//! shows, the shortcut that summons the window from any app, and which Return sends a message. A `rune::prefs` file,
 //! `~/Library/Application Support/dev.domo.app/prefs.json`.
 
 use rune::Shortcut;
@@ -16,6 +16,20 @@ pub const DEFAULT_SUMMON: &str = "ctrl+alt+super+d";
 
 const SIDEBAR: &str = "sidebar";
 const SUMMON: &str = "summon";
+const SEND_KEY: &str = "sendKey";
+
+/// What sends the composer's message: Return (Shift+Return breaks the line), or ⌘Return (Return breaks it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SendKey {
+    #[default]
+    Enter,
+    CommandEnter,
+}
+
+pub fn send_key(prefs: &Prefs) -> SendKey {
+    prefs.get(SEND_KEY).unwrap_or_default()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sidebar {
@@ -71,6 +85,13 @@ struct Stored {
 }
 
 impl crate::ui::Ui {
+    pub fn set_send_key(&mut self, key: SendKey) {
+        self.send_key = key;
+        if let Err(e) = self.prefs.set(SEND_KEY, &key) {
+            self.error = Some(e.to_string());
+        }
+    }
+
     /// Saves the sidebar once it settles after a change, so a drag writes once, as it ends. From `poll`.
     pub fn remember_sidebar(&mut self) {
         let now = Sidebar::of(&self.sidebar);
@@ -166,6 +187,17 @@ mod tests {
             save_summon(&mut Prefs::at(file.path()), &set).unwrap();
             assert_eq!(summon(&Prefs::at(file.path())), set);
         }
+    }
+
+    #[test]
+    fn the_send_key_survives_a_relaunch_and_an_unknown_one_means_return() {
+        let file = File::new("send-key");
+        let mut ui = crate::ui::Ui::with_prefs(std::sync::Arc::new(crate::api::NoApi), "/tmp/domo-test.sock".into(), Prefs::at(file.path()));
+        assert_eq!(ui.send_key, SendKey::Enter);
+        ui.set_send_key(SendKey::CommandEnter);
+        assert_eq!(send_key(&Prefs::at(file.path())), SendKey::CommandEnter);
+        file.write(r#"{ "sendKey": "shiftEnter" }"#);
+        assert_eq!(send_key(&Prefs::at(file.path())), SendKey::Enter);
     }
 
     #[test]

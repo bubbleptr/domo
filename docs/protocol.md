@@ -21,13 +21,13 @@
 
 ## 设置
 
-设置页只改 `~/.domo/config.json` 里的 `repos`、`coders`、`models`、`workspacesDir`，其他字段（`rollover`、`debounceMs`、`telegram`）原样保留。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 domod 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
+Agents 页和设置对话框只改 `~/.domo/config.json` 里的 `repos`、`coders`、`models`、`workspacesDir`，其他字段（`rollover`、`debounceMs`、`telegram`）原样保留。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 domod 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
 
 - 立即生效（`restartRequired: false`）：仓库的增删和检查、模型、这些模型用到的 key。
 - 要重启（`restartRequired: true`，内存里一项都不改，文件已写好）：`coders`、`workspacesDir`、加上或去掉 classifier、Telegram 的 token、手改过的 `rollover` / `debounceMs` / `telegram`，以及有角色没写 `apiKeyEnv` 时改模型或改 key（它读 provider 默认的变量，只有重启才会重新载入）。客户端在没有任务运行时自己重启 domod，有任务时提示用户。
 - 拒绝（`400`，`path` 是 `repos.<name>`）：删掉还有未完成任务（含已丢弃、但 run 还没结束、worktree 还没删的任务）的仓库，或改它的 `path` / `base`；有这样的任务时改 `workspacesDir`（`path` 是 `workspacesDir`）。
 
-首次运行时 `config.json` 不存在，或 `models` 缺 domo/coder/verifier 中任何一个，domod 进入设置模式：`/state` 返回空快照并带上 `setupRequired`（原因），客户端据此直接打开设置页，`/events` 只发 keepalive（客户端靠这两个判断 domod 在线），`/settings` 与 `/settings/keys` 照常可用，其余端点返回 409 并提示去设置页。保存后客户端照常重启 domod，它就以完整模式起来。
+首次运行时 `config.json` 不存在，或 `models` 缺 domo/coder/verifier 中任何一个，domod 进入设置模式：`/state` 返回空快照并带上 `setupRequired`（原因），客户端据此直接打开 Agents 页（key 在 Settings → Vault），`/events` 只发 keepalive（客户端靠这两个判断 domod 在线），`/settings` 与 `/settings/keys` 照常可用，其余端点返回 409 并提示去设置页。保存后客户端照常重启 domod，它就以完整模式起来。
 
 ```ts
 type EditableConfig = {

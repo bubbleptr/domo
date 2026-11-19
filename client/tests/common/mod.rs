@@ -104,6 +104,7 @@ pub fn runtime_themed(load: fn(&mut Ui), dark: bool) -> (Runtime<Ui>, Arc<Record
     load(&mut state);
     state.images.wait();
     let mut rt = Runtime::new(state, domo::shell::view, domo::SIZE, Env::new(dark, SCALE));
+    rt.on_key = domo::spec().on_key;
     let (sans, mono) = domo::spec().families;
     rt.text.set_families(sans, mono);
     settle(&mut rt);

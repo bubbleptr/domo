@@ -44,6 +44,7 @@ impl Ui {
             Press::Hide
         } else {
             self.page = Page::Chat;
+            self.close_settings();
             self.composer.focused = true;
             Press::Show
         };
@@ -56,7 +57,7 @@ impl Ui {
         Some(press)
     }
 
-    /// Takes the running app's handle and registers the shortcut as set. A refusal shows on the Settings page.
+    /// Takes the running app's handle and registers the shortcut as set. A refusal shows in Settings → General.
     pub fn start_summon(&mut self, handle: AppHandle<Ui>) {
         self.summon.handle = Some(handle);
         if !self.summon.enabled {
@@ -132,9 +133,11 @@ mod tests {
     #[test]
     fn pressing_from_another_app_lands_on_the_composer_and_pressing_again_hides() {
         let mut s = ui();
-        s.page = Page::Settings;
+        s.page = Page::Agents;
+        s.open_settings();
         assert_eq!(s.summon_pressed(), Some(Press::Show));
         assert_eq!(s.page, Page::Chat, "the composer is on Chat");
+        assert_eq!(s.settings_open, None, "not under the Settings dialog");
         assert!(s.composer.focused);
 
         // The window came forward and took focus; the next press puts it away.
@@ -147,11 +150,11 @@ mod tests {
     #[test]
     fn pressing_the_chord_while_recording_a_new_one_leaves_the_window_be() {
         let mut s = ui();
-        s.page = Page::Settings;
+        s.page = Page::Agents;
         s.summon.focused = true;
         s.summon.recorder.begin();
         assert_eq!(s.summon_pressed(), None, "the desktop takes the chord before the recorder can");
-        assert_eq!(s.page, Page::Settings);
+        assert_eq!(s.page, Page::Agents);
     }
 
     #[test]

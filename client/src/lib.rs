@@ -45,6 +45,10 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             }),
             ("browsing", browsing),
             ("settings", settings_scene),
+            ("settings-computer", |s| settings_at(s, settings::Category::Computer)),
+            ("settings-repos", |s| settings_at(s, settings::Category::Repositories)),
+            ("settings-permissions", |s| settings_at(s, settings::Category::Permissions)),
+            ("settings-vault", |s| settings_at(s, settings::Category::Vault)),
             ("settings-errors", settings_errors),
             ("agents", agents_scene),
             ("setup", |s| {
@@ -52,7 +56,14 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 s.settings.setup = Some("No config at /Users/me/.domo/config.json".into());
             }),
             ("settings-select", |s| {
-                settings_scene(s);
+                settings_at(s, settings::Category::Permissions);
+                if let Some(d) = s.settings.draft.as_mut() {
+                    d.roles[3] = settings::RoleDraft { enabled: true, provider: "openai".into(), model_id: "gpt-5-mini".into(), key_env: rune::TextEdit::new("") };
+                }
+                s.open_select = Some("provider-3".into());
+            }),
+            ("agents-select", |s| {
+                agents_scene(s);
                 s.model_pickers[1].step(rune_kit::ComboboxEvent::Toggle { current: None });
             }),
         ],
@@ -214,11 +225,15 @@ fn receipt_image(s: &mut ui::Ui) {
 
 pub const SETTINGS_FIXTURE: &str = include_str!("../fixtures/settings.json");
 
-/// The Settings page over the hand-written `/settings` reply in `fixtures/settings.json`.
+/// The Settings dialog over Chat, with the hand-written `/settings` reply in `fixtures/settings.json`.
 pub fn settings_scene(s: &mut ui::Ui) {
+    settings_at(s, settings::Category::General);
+}
+
+fn settings_at(s: &mut ui::Ui, category: settings::Category) {
     s.load_fixture();
     s.settings.loaded(serde_json::from_str(SETTINGS_FIXTURE).expect("settings fixture decodes"));
-    s.page = ui::Page::Settings;
+    s.settings_open = Some(category);
 }
 
 /// The Agents page over the same reply, with the pool busy: [`live_tasks`] on three coders.
@@ -233,7 +248,7 @@ pub fn agents_scene(s: &mut ui::Ui) {
 
 /// An edited draft that domod refused: errors under their fields, one in the banner.
 fn settings_errors(s: &mut ui::Ui) {
-    settings_scene(s);
+    settings_at(s, settings::Category::Repositories);
     let Some(d) = s.settings.draft.as_mut() else { return };
     let site = d.repos[1].id;
     if let Some(e) = d.field(settings::FieldRef::RepoBase(site)) {

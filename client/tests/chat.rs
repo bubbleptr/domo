@@ -317,12 +317,15 @@ fn while_domod_is_down_a_toast_says_so_on_every_page_and_offers_a_restart_when_t
     assert!(rt.find("domod-down").is_none(), "nothing while domod is up");
     assert!(rt.find("status").is_none(), "no bar over the chat");
 
-    for page in [domo::ui::Page::Chat, domo::ui::Page::Tasks, domo::ui::Page::Agents, domo::ui::Page::Settings] {
+    for (page, dialog) in [(domo::ui::Page::Chat, false), (domo::ui::Page::Tasks, false), (domo::ui::Page::Agents, false), (domo::ui::Page::Chat, true)] {
         let (mut rt, _) = runtime_with(|s| {
             s.load_fixture();
             s.conn = domo::ui::Conn::Down;
         });
         rt.state.page = page;
+        if dialog {
+            rt.state.settings_open = Some(domo::settings::Category::General);
+        }
         common::settle(&mut rt);
         let sock = rt.state.sock.clone();
         assert!(rt.find("domod-down").is_some(), "{page:?}: the toast");
@@ -346,4 +349,23 @@ fn while_domod_is_down_a_toast_says_so_on_every_page_and_offers_a_restart_when_t
 
 fn restart_shown(rt: &Runtime<Ui>) -> bool {
     rt.elements().iter().any(|e| e.label.as_deref() == Some("Restart domod"))
+}
+
+#[test]
+fn with_command_return_to_send_return_starts_a_new_line() {
+    let (mut rt, api) = runtime_with(|s| {
+        s.load_fixture();
+        s.set_send_key(domo::prefs::SendKey::CommandEnter);
+    });
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("first".into()));
+    press(&mut rt, Key::Enter);
+    press(&mut rt, Key::Text("second".into()));
+    assert!(api.wire().is_empty(), "Return sent nothing");
+    assert_eq!(rt.state.composer.text, "first\nsecond");
+
+    rt.key(KeyEvent { key: Key::Enter, mods: Mods { cmd: true, ..Mods::default() } });
+    settle(&mut rt);
+    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "first\nsecond".into(), attachments: vec![] }]);
+    assert_eq!(rt.state.composer.text, "");
 }

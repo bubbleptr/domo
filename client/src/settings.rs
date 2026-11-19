@@ -1,9 +1,9 @@
-//! The Settings page's state: the draft being edited, how it maps to `EditableConfig`, where domod's validation
+//! The state behind Agents and the Settings dialog: the one draft both edit, how it maps to `EditableConfig`, where domod's validation
 //! errors belong, and the requests to `/settings` and `/settings/keys` (docs/protocol.md §设置).
 //!
 //! Repos and checks are keyed by ids held in the draft, never by their names, so a field keeps focus while its
 //! repo is renamed and an error stays on the field it was reported for. Key values live only in the secure field
-//! until Save key takes them out and clears it; they are never part of the draft or the config.
+//! until the Vault's Save takes them out and clears it; they are never part of the draft or the config.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -46,14 +46,14 @@ pub struct Draft {
     pub roles: Vec<RoleDraft>,
     pub repos: Vec<RepoDraft>,
     pub coders: i64,
+    pub workspaces_dir: TextEdit,
     next_id: u64,
 }
 
 /// A text field of the draft, for the view's `on_edit` bindings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldRef {
-    KeyEnv(usize),
-    KeyValue(usize),
+    WorkspacesDir,
     RepoName(u64),
     RepoPath(u64),
     RepoBase(u64),
@@ -72,7 +72,13 @@ fn trimmed(e: &TextEdit) -> String {
 
 impl Draft {
     pub fn from_config(c: &EditableConfig) -> Draft {
-        let mut d = Draft { roles: Vec::new(), repos: Vec::new(), coders: c.coders, next_id: 0 };
+        let mut d = Draft {
+            roles: Vec::new(),
+            repos: Vec::new(),
+            coders: c.coders,
+            workspaces_dir: edit(c.workspaces_dir.as_deref().unwrap_or("")),
+            next_id: 0,
+        };
         d.roles = ROLES
             .iter()
             .map(|role| match c.models.get(role) {
@@ -143,18 +149,18 @@ impl Draft {
                 (trimmed(&r.name), RepoConfig { path: trimmed(&r.path), base: trimmed(&r.base), checks })
             })
             .collect();
-        EditableConfig { repos, coders: self.coders, models }
+        let workspaces_dir = trimmed(&self.workspaces_dir);
+        EditableConfig { repos, coders: self.coders, models, workspaces_dir: (!workspaces_dir.is_empty()).then_some(workspaces_dir) }
     }
 
     /// Each field's path as domod's validation names it, given the names as they are now, and the field it
     /// belongs to (`FieldRef`-like ids that outlive renames).
     pub fn wire_paths(&self) -> Vec<(String, String)> {
-        let mut out = vec![("coders".to_owned(), "coders".to_owned())];
+        let mut out = vec![("coders".to_owned(), "coders".to_owned()), ("workspacesDir".to_owned(), "workspacesDir".to_owned())];
         for (i, role) in ROLES.iter().enumerate() {
+            // The key variable follows the provider and has no field of its own: its complaints go under the provider.
             out.push((format!("models.{role}"), format!("role:{i}:provider")));
-            out.push((format!("models.{role}.provider"), format!("role:{i}:provider")));
             out.push((format!("models.{role}.modelId"), format!("role:{i}:model")));
-            out.push((format!("models.{role}.apiKeyEnv"), format!("role:{i}:keyEnv")));
         }
         for r in &self.repos {
             let at = format!("repos.{}", trimmed(&r.name));
@@ -172,10 +178,14 @@ impl Draft {
         out
     }
 
-    /// Problems domod would reject that the draft can't even express: a repo without a name, or two with one.
+    /// Problems domod would reject that the draft can't even express: a repo without a name, or two with one, and an
+    /// emptied workspaces folder (left out of a save, it would stay as it was while the field showed nothing).
     pub fn local_errors(&self) -> Vec<(String, String)> {
         let mut seen = HashMap::new();
         let mut out = Vec::new();
+        if trimmed(&self.workspaces_dir).is_empty() {
+            out.push(("workspacesDir".to_owned(), "required".to_owned()));
+        }
         for r in &self.repos {
             let name = trimmed(&r.name);
             if name.is_empty() {
@@ -203,8 +213,7 @@ impl Draft {
         let repo = |id: u64| self.repos.iter().find(|r| r.id == id);
         let check = |rid: u64, cid: u64| repo(rid).and_then(|r| r.checks.iter().find(|k| k.id == cid));
         match f {
-            FieldRef::KeyEnv(i) => self.roles.get(i).map(|r| &r.key_env),
-            FieldRef::KeyValue(_) => None,
+            FieldRef::WorkspacesDir => Some(&self.workspaces_dir),
             FieldRef::RepoName(id) => repo(id).map(|r| &r.name),
             FieldRef::RepoPath(id) => repo(id).map(|r| &r.path),
             FieldRef::RepoBase(id) => repo(id).map(|r| &r.base),
@@ -222,8 +231,7 @@ impl Draft {
             repo(d, rid)?.checks.iter_mut().find(|k| k.id == cid)
         }
         match f {
-            FieldRef::KeyEnv(i) => self.roles.get_mut(i).map(|r| &mut r.key_env),
-            FieldRef::KeyValue(_) => None,
+            FieldRef::WorkspacesDir => Some(&mut self.workspaces_dir),
             FieldRef::RepoName(id) => repo(self, id).map(|r| &mut r.name),
             FieldRef::RepoPath(id) => repo(self, id).map(|r| &mut r.path),
             FieldRef::RepoBase(id) => repo(self, id).map(|r| &mut r.base),
@@ -252,15 +260,59 @@ pub fn place(errors: &[SettingsError], paths: &[(String, String)]) -> (HashMap<S
     (fields, banner)
 }
 
-/// Where a field is edited: the three agents' models and the coder pool on Agents, the rest in Settings.
+/// The Settings dialog's categories, in the order its list shows them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Category {
+    #[default]
+    General,
+    Computer,
+    Repositories,
+    Permissions,
+    Vault,
+}
+
+impl Category {
+    pub const ALL: [Category; 5] = [Category::General, Category::Computer, Category::Repositories, Category::Permissions, Category::Vault];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Category::General => "General",
+            Category::Computer => "Computer",
+            Category::Repositories => "Repositories",
+            Category::Permissions => "Permissions",
+            Category::Vault => "Vault",
+        }
+    }
+
+    /// For element keys: `settings-cat:<id>`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Category::General => "general",
+            Category::Computer => "computer",
+            Category::Repositories => "repositories",
+            Category::Permissions => "permissions",
+            Category::Vault => "vault",
+        }
+    }
+}
+
+/// Where a field is edited: the three agents' models and the coder pool on Agents, the rest in a category of Settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
     Agents,
-    Settings,
+    Settings(Category),
 }
 
 pub fn surface(field: &str) -> Surface {
-    if field == "coders" || ["role:0:", "role:1:", "role:2:"].iter().any(|p| field.starts_with(p)) { Surface::Agents } else { Surface::Settings }
+    if field == "coders" || ["role:0:", "role:1:", "role:2:"].iter().any(|p| field.starts_with(p)) {
+        Surface::Agents
+    } else if field == "workspacesDir" {
+        Surface::Settings(Category::Computer)
+    } else if field.starts_with("role:3:") {
+        Surface::Settings(Category::Permissions)
+    } else {
+        Surface::Settings(Category::Repositories)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -289,8 +341,8 @@ pub struct Settings {
     /// Why domod is in setup mode, from `/state`; none once it runs its agents.
     pub setup: Option<String>,
     pub saving: bool,
-    /// The secure key fields, by role index. Cleared when their value is sent.
-    pub key_values: HashMap<usize, TextEdit>,
+    /// The Vault's secure fields, by key name. Cleared when their value is sent.
+    pub key_values: HashMap<String, TextEdit>,
     /// Where an edit to a field that no longer exists goes.
     scratch: TextEdit,
 }
@@ -319,9 +371,6 @@ impl Settings {
     }
 
     pub fn field(&mut self, f: FieldRef) -> &mut TextEdit {
-        if let FieldRef::KeyValue(i) = f {
-            return self.key_values.entry(i).or_insert_with(|| TextEdit::new("").secure());
-        }
         match self.draft.as_mut().and_then(|d| d.field(f)) {
             Some(e) => e,
             None => &mut self.scratch,
@@ -330,29 +379,48 @@ impl Settings {
 
     /// A copy of a field for the view to draw (the draft keeps the one edits go to).
     pub fn get(&self, f: FieldRef) -> TextEdit {
-        let found = match f {
-            FieldRef::KeyValue(i) => self.key_values.get(&i),
-            _ => self.draft.as_ref().and_then(|d| d.get(f)),
-        };
-        found.cloned().unwrap_or_else(|| TextEdit::new(""))
+        self.draft.as_ref().and_then(|d| d.get(f)).cloned().unwrap_or_else(|| TextEdit::new(""))
+    }
+
+    pub fn key_value(&mut self, name: &str) -> &mut TextEdit {
+        self.key_values.entry(name.to_owned()).or_insert_with(|| TextEdit::new("").secure())
+    }
+
+    /// Every key the Vault lists: those domod reports, and the one each role in the draft reads.
+    pub fn vault(&self) -> Vec<(String, KeyStatus)> {
+        let mut out = self.keys.clone();
+        for i in 0..ROLES.len() {
+            if self.draft.as_ref().is_some_and(|d| d.roles[i].enabled)
+                && let Some((name, status)) = self.key_status(i)
+            {
+                out.insert(name, status);
+            }
+        }
+        out.into_iter().collect()
     }
 
     /// Lines at the top for errors under fields, which may be scrolled out of sight or on the other surface.
     pub fn attention(&self, here: Surface) -> Vec<String> {
         let fields = |n: usize| if n == 1 { "1 field needs".to_owned() } else { format!("{n} fields need") };
+        let surfaces = std::iter::once(Surface::Agents).chain(Category::ALL.map(Surface::Settings));
         let mut out = Vec::new();
-        for there in [Surface::Agents, Surface::Settings] {
-            let n = self.errors.keys().filter(|f| surface(f) == there).count();
+        for there in surfaces {
+            let n = self.errors_on(there);
             if n == 0 {
                 continue;
             }
-            out.push(match (there == here, there) {
-                (true, _) => format!("{} attention below.", fields(n)),
-                (false, Surface::Agents) => format!("{} attention on Agents.", fields(n)),
-                (false, Surface::Settings) => format!("{} attention in Settings.", fields(n)),
+            out.push(match (there == here, there, here) {
+                (true, ..) => format!("{} attention below.", fields(n)),
+                (false, Surface::Agents, _) => format!("{} attention on Agents.", fields(n)),
+                (false, Surface::Settings(c), Surface::Settings(_)) => format!("{} attention in {}.", fields(n), c.label()),
+                (false, Surface::Settings(c), Surface::Agents) => format!("{} attention in Settings → {}.", fields(n), c.label()),
             });
         }
         out
+    }
+
+    pub fn errors_on(&self, there: Surface) -> usize {
+        self.errors.keys().filter(|f| surface(f) == there).count()
     }
 
     pub fn errors_for(&self, field: &str) -> &[String] {
@@ -402,10 +470,32 @@ impl Settings {
 }
 
 impl Ui {
-    /// Shows the Settings page and fetches what domod has (once per visit; a draft with edits survives).
+    /// Opens the Settings dialog over the page, where it was left, and fetches what domod has (a draft with edits
+    /// survives).
     pub fn open_settings(&mut self) {
-        self.page = crate::ui::Page::Settings;
-        self.refresh_settings();
+        self.open_settings_at(self.settings_open.unwrap_or(self.settings_category));
+    }
+
+    pub fn open_settings_at(&mut self, category: Category) {
+        if self.settings_open.is_none() {
+            self.refresh_settings();
+        }
+        self.close_popovers();
+        self.settings_open = Some(category);
+        self.settings_category = category;
+    }
+
+    pub fn close_settings(&mut self) {
+        self.close_popovers();
+        self.settings_open = None;
+    }
+
+    /// The lists open over the page or the dialog, which go with whatever they opened from.
+    fn close_popovers(&mut self) {
+        self.open_select = None;
+        for p in &mut self.model_pickers {
+            p.close();
+        }
     }
 
     /// Shows the Agents page, which edits the same draft.
@@ -494,29 +584,32 @@ impl Ui {
         });
     }
 
-    /// Sends the typed key for a role's variable and clears the field at once: the request is the only copy.
-    pub fn save_key(&mut self, role: usize) {
-        let Some((name, _)) = self.settings.key_status(role) else { return };
-        // A role with no variable named reads the provider's default one, which may not be this name: name it,
-        // so the next Save points the role at the key just stored.
-        if let Some(r) = self.settings.draft.as_mut().and_then(|d| d.roles.get_mut(role))
-            && r.key_env.text.trim().is_empty()
-        {
-            r.key_env = TextEdit::new(&name);
+    /// Sends the typed value for a key and clears the field at once: the request is the only copy.
+    pub fn save_key(&mut self, name: &str) {
+        // A role with no variable named reads its provider's default one: name it, so it keeps reading this key if the
+        // provider's default ever changes.
+        for i in 0..ROLES.len() {
+            let reads = self.settings.key_status(i).is_some_and(|(n, _)| n == name);
+            if let Some(r) = self.settings.draft.as_mut().and_then(|d| d.roles.get_mut(i))
+                && reads
+                && r.key_env.text.trim().is_empty()
+            {
+                r.key_env = TextEdit::new(name);
+            }
         }
-        let Some(field) = self.settings.key_values.get_mut(&role) else { return };
+        let Some(field) = self.settings.key_values.get_mut(name) else { return };
         let value = field.text.trim().to_owned();
         field.clear();
         if value.is_empty() {
             return;
         }
-        self.put_key(name, value);
+        self.put_key(name.to_owned(), value);
     }
 
     /// Removes a saved key from domod's env file.
-    pub fn remove_key(&mut self, role: usize) {
-        if let Some((name, KeyStatus::Saved)) = self.settings.key_status(role) {
-            self.put_key(name, String::new());
+    pub fn remove_key(&mut self, name: &str) {
+        if self.settings.keys.get(name) == Some(&KeyStatus::Saved) {
+            self.put_key(name.to_owned(), String::new());
         }
     }
 
@@ -589,7 +682,7 @@ mod tests {
         let d = s.draft.as_mut().unwrap();
         let (app, ui_check) = (d.repos[0].id, d.repos[0].checks[1].id);
         d.field(FieldRef::CheckArtifacts(app, ui_check)).unwrap().replace_text("out/a.png,\n out/b.png ,, ");
-        d.field(FieldRef::KeyEnv(0)).unwrap().replace_text("  ");
+        d.roles[0].key_env.replace_text("  ");
         let c = d.to_config();
         assert_eq!(c.repos["app"].checks[1].artifacts.as_deref(), Some(&["out/a.png".to_owned(), "out/b.png".to_owned()][..]));
         assert_eq!(c.models.domo.as_ref().unwrap().api_key_env, None, "an empty variable means the provider's default");
@@ -641,6 +734,7 @@ mod tests {
                 err("repos.my.app.path", "an absolute path to a git checkout"),
                 err("repos.my.app.checks.0.artifacts.1", "a path inside the repo"),
                 err("models.coder", "required"),
+                err("models.domo.apiKeyEnv", "not a variable name"),
                 err("coders", "between 1 and 8"),
                 err("telegram.chatId", "unknown"),
             ],
@@ -649,6 +743,7 @@ mod tests {
         assert_eq!(fields[&format!("repo:{dotted}:path")], ["an absolute path to a git checkout"], "not repo `my`");
         assert_eq!(fields[&format!("check:{check}:artifacts")], ["a path inside the repo"]);
         assert_eq!(fields["role:1:provider"], ["required"]);
+        assert_eq!(fields["role:0:provider"], ["not a variable name"], "the key variable goes with the provider");
         assert_eq!(fields["coders"], ["between 1 and 8"]);
         assert_eq!(banner, ["telegram.chatId: unknown"], "a path no field shows goes in the banner");
     }

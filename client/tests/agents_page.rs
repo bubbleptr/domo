@@ -170,3 +170,14 @@ fn a_domod_in_setup_mode_opens_agents_and_a_whole_one_returns_to_chat() {
     rt.update(|s, _| s.load(setup_snapshot(None)));
     assert_eq!(rt.state.page, Page::Agents, "only the change out of setup moves the page");
 }
+
+#[test]
+fn first_run_points_from_agents_to_the_vault_for_keys() {
+    let (mut rt, api) = runtime_themed(|s| s.conn = domo::ui::Conn::Up, false);
+    rt.update(|s, _| s.load(setup_snapshot(Some("No config at /home/.domo/config.json"))));
+    common::settle(&mut rt);
+    api.answer(&mut rt, Ok((200, settings_fixture())));
+    click(&mut rt, "setup-keys");
+    assert_eq!(rt.state.settings_open, Some(domo::settings::Category::Vault));
+    assert_eq!(rt.state.page, Page::Agents, "the dialog opens over Agents");
+}
