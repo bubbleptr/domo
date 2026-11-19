@@ -4,7 +4,7 @@ import type { SqliteStore } from "@aoa-dev/sdk";
 import type { DomoConfig } from "../config.ts";
 import type { Origin } from "../domain/task.ts";
 import { Feed } from "../infra/feed.ts";
-import { ghCli, ghRead, type GitHubPrPort, type GitHubReadPort } from "../infra/github.ts";
+import { ghCli, ghList, ghRead, type GitHubListPort, type GitHubPrPort, type GitHubReadPort } from "../infra/github.ts";
 import { Uploads, onWire, type Stored } from "../infra/uploads.ts";
 import { Kv, TaskLedger, migrate } from "../infra/tables.ts";
 import { DesktopAdapter } from "../channels/desktop.ts";
@@ -70,6 +70,7 @@ export type DomodOptions = {
   /** GitHub PR adapter (`gh` CLI in production; injectable fake in tests). */
   github?: GitHubPrPort;
   githubRead?: GitHubReadPort;
+  githubList?: GitHubListPort;
   /** Minimum interval between `gh pr view` polls per `in_review` task. */
   prPollIntervalMs?: number;
 };
@@ -107,6 +108,7 @@ export function createDomod(o: DomodOptions) {
     uploads,
     github,
     githubRead: o.githubRead ?? ghRead,
+    githubList: o.githubList ?? ghList,
     router,
     decisions,
     memory,

@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ServerEvent, TaskView } from "../src/protocol.ts";
+import { toolLabel } from "../src/app/pulse.ts";
 import { cleanup, implement, sh, verifyScript, world, type World } from "./support.ts";
 
 afterEach(cleanup);
@@ -213,4 +214,14 @@ test("ready_to_merge tasks report baseAhead on pulse once base moves past verifi
   await w.d.sync();
 
   expect(view().pulse?.baseAhead).toBe(2);
+});
+
+test("external read tool labels identify GitHub actions without leaking URLs", () => {
+  expect(toolLabel("gh_issues", { repo: "app" })).toBe("Listing issues in app");
+  expect(toolLabel("gh_prs", { repo: "app" })).toBe("Listing PRs in app");
+  expect(toolLabel("gh_issue", { repo: "app", number: "60" })).toBe("Reading issue #60 in app");
+  expect(toolLabel("gh_pr", { repo: "app", number: "71" })).toBe("Reading PR #71 in app");
+  const webLabel = toolLabel("fetch_url", { url: "https://example.com/secret?token=abc" });
+  expect(webLabel).toBe("Reading a web page");
+  expect(webLabel).not.toContain("example.com");
 });

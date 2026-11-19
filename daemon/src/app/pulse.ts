@@ -54,6 +54,20 @@ export function toolLabel(tool: string, args: unknown): string | null {
       return a.outcome === "approve" ? "Settling a decision" : a.outcome === "deny" ? "Declining a decision" : "Replying to a decision";
     case "discard_task":
       return "Discarding a task";
+    case "gh_issues":
+      return `Listing issues in ${repo ?? "GitHub"}`;
+    case "gh_prs":
+      return `Listing PRs in ${repo ?? "GitHub"}`;
+    case "gh_issue": {
+      const n = str(a.number, 16);
+      return `Reading issue${n ? ` #${n}` : ""}${repo ? ` in ${repo}` : ""}`;
+    }
+    case "gh_pr": {
+      const n = str(a.number, 16);
+      return `Reading PR${n ? ` #${n}` : ""}${repo ? ` in ${repo}` : ""}`;
+    }
+    case "fetch_url":
+      return "Reading a web page";
     default:
       return null;
   }

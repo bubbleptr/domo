@@ -183,10 +183,10 @@ test("A4: taint crosses the kitchen: an untrusted task's report reaches domo unt
   const report = w.d.domo.read.events().find((e) => (e.payload as { type?: string }).type === "task_report")!;
   expect(report.trusted).toBe(false);
   expect(w.d.domo.read.sessions()[0]!.tainted).toBe(true);
-  // External reads expose only numbered GitHub items and public documents.
+  // External reads expose only bounded GitHub list/view tools and public documents.
   const tools = w.runtimes.domo.runs[0]!.input.tools.map((t) => t.name);
   expect(tools.filter((t) => ["bash", "write", "edit", "fetch"].includes(t))).toEqual([]);
-  expect(tools.filter(t => /^(gh_|fetch_)/.test(t)).sort()).toEqual(["fetch_url", "gh_issue", "gh_pr"]);
+  expect(tools.filter(t => /^(gh_|fetch_)/.test(t)).sort()).toEqual(["fetch_url", "gh_issue", "gh_issues", "gh_pr", "gh_prs"]);
   privateFile = join(w.config.home, "private.txt");
   writeFileSync(privateFile, "home canary");
   const readme = join(w.config.repos.app!.path, "README.md");
