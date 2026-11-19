@@ -50,13 +50,20 @@ export function liveModels(initial: Models, coders: number) {
 }
 
 /** What `config.json` may change while domod runs; any other difference waits for a restart. */
-const hot = (c: DomoConfig) => ({ ...c, repos: null, models: { ...c.models, domo: null, coder: null, verifier: null, classifier: !!c.models.classifier } });
+const hot = (c: DomoConfig) => ({ ...c, repos: null, coderRuntime: null, codex: null, models: { ...c.models, domo: null, coder: null, verifier: null, classifier: !!c.models.classifier } });
 
 /**
  * The settings endpoints of a running domod: each save is applied at once when it can be — repos and their checks,
- * models, keys — and otherwise left for a restart, all or nothing, so what runs never half-matches the file.
+ * models, keys, the coder runtime and Codex's settings — and otherwise left for a restart, all or nothing, so what runs never half-matches the file.
  */
-export function liveSettings(ctx: Ctx, files: ReturnType<typeof settings>, models: ReturnType<typeof liveModels>, rebuild?: (c: DomoConfig) => Models): SettingsPort {
+export function liveSettings(
+  ctx: Ctx,
+  files: ReturnType<typeof settings>,
+  models: ReturnType<typeof liveModels>,
+  rebuild?: (c: DomoConfig) => Models,
+  /** Called when what Codex runs with may have changed: a save, or its key. */
+  onCodex?: () => void,
+): SettingsPort {
   /** Models built for `c`, now in use; false when that needs a restart. */
   const swapTo = (c: DomoConfig) => {
     if (!rebuild) return false;
@@ -106,6 +113,9 @@ export function liveSettings(ctx: Ctx, files: ReturnType<typeof settings>, model
       }
       ctx.config.models = next.models;
       ctx.config.repos = next.repos;
+      ctx.config.coderRuntime = next.coderRuntime;
+      ctx.config.codex = next.codex;
+      onCodex?.();
       return { errors, restartRequired: false };
     },
 
@@ -113,6 +123,11 @@ export function liveSettings(ctx: Ctx, files: ReturnType<typeof settings>, model
       files.setKey(name, value);
       if (name === ctx.config.telegram?.tokenEnv) return { restartRequired: true };
       const roles = Object.values(ctx.config.models).filter((m) => m != null);
+      // Codex reads its key when it next starts an app-server.
+      if (ctx.config.codex.auth === "apiKey" && name === ctx.config.codex.apiKeyEnv) {
+        onCodex?.();
+        if (!roles.some((m) => m.apiKeyEnv === name)) return { restartRequired: false };
+      }
       // A role that names no variable reads its provider's own from the environment, which only a restart refills.
       if (roles.some((m) => !m.apiKeyEnv)) return { restartRequired: true };
       if (!roles.some((m) => m.apiKeyEnv === name)) return { restartRequired: false };

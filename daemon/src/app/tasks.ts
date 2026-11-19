@@ -1,7 +1,7 @@
 import { AwaitingApproval, type Agent } from "@aoa-dev/sdk";
 import { branchOf, isOpen, type Origin, type TaskId, type TaskRecord } from "../domain/task.ts";
 import { commitsAhead, currentBranch, isClean, mergeInto, revParse } from "../infra/git.ts";
-import { verifyThread, workerOf, type Ctx } from "./context.ts";
+import { poolOf, verifyThread, workerOf, type Ctx } from "./context.ts";
 import type { Forwarded } from "./attachments.ts";
 
 /** The task id for a dispatch, derived from the call so a re-executed call finds the task it made. */
@@ -10,10 +10,10 @@ export function dispatchId(sessionId: string, callId: string): TaskId {
   return `task:${h.slice(0, 8)}`;
 }
 
-/** The coder with the fewest open tasks. */
+/** The coder of the current runtime's pool with the fewest open tasks; the other pool's tasks count for neither. */
 function pickWorker(ctx: Ctx): string {
-  const load = new Map(ctx.coders.map((c) => [c.name, 0]));
-  for (const t of ctx.ledger.list()) load.set(t.worker, (load.get(t.worker) ?? 0) + 1);
+  const load = new Map(ctx.coders.filter((c) => poolOf(c.name) === ctx.config.coderRuntime).map((c) => [c.name, 0]));
+  for (const t of ctx.ledger.list()) if (load.has(t.worker)) load.set(t.worker, load.get(t.worker)! + 1);
   return [...load.entries()].sort((a, b) => a[1] - b[1])[0]![0];
 }
 

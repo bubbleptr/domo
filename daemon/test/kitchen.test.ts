@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { protectHome } from "../src/app/kitchen.ts";
+import { codingTools } from "@aoa-dev/sdk/tools/coding";
+import { CODEX_CODER_PROMPT, protectHome } from "../src/app/kitchen.ts";
 import { cleanup, implement, sh, verifyScript, world } from "./support.ts";
 
 afterEach(cleanup);
@@ -72,6 +73,9 @@ test("the kitchen cannot reach any of domo's home or domo's own workspace, but w
   expect(m("read", { path: "/Users/u/.domo/worktrees/app/abcd1234/a.ts" })).toBe("block");
   expect(m("read", { path: "/Users/u/.domo/workspaces/tasks/app/abcd1234/a.ts" })).toBe("block");
   expect(m("read", { path: "../../../domo/notes.md" })).toBe("block");
+  // Codex's worker home, where an API-key login keeps the key.
+  expect(m("bash", { command: "cat /Users/u/.domo-workspaces/.codex-home/auth.json" })).toBe("block");
+  expect(m("read", { path: "../../../.codex-home/auth.json" })).toBe("block");
   expect(m("read", { path: "src/a.ts" })).toBeNull();
   expect(m("bash", { command: "bun test /Users/u/.domo-workspaces/tasks/app/abcd1234/test" })).toBeNull();
   expect(m("read", { path: "/Users/u/.domo-workspaces/verify/app/abcd1234/a.ts" })).toBeNull();
@@ -317,4 +321,8 @@ test("run_repo_checks removes exactly the files the checks made, odd names inclu
   const wt = join(w.config.workspacesDir, "tasks", "app", w.d.ctx.ledger.list()[0]!.id.slice(5));
   expect(readFileSync(join(wt, "README.md"), "utf8")).toBe("coder's edit\n");
   expect(existsSync(join(wt, " README.md"))).toBe(false);
+});
+
+test("the Codex coder's instructions name none of pi's coding tools, which Codex does not have", () => {
+  for (const { name } of codingTools()) expect(CODEX_CODER_PROMPT).not.toMatch(new RegExp(`\\b${name} (tool|command)s?\\b|\\(${name}\\)|\\bbash\\b`));
 });

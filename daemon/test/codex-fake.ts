@@ -4,7 +4,7 @@ import type { Transport } from "../src/codex/rpc.ts";
 type Msg = { id?: number | string; method?: string; params?: any; result?: any; error?: { code: number; message: string } };
 type Handler = (params: any) => unknown;
 /** Plays one turn after `turn/start` answered; it may push notifications and make requests of the client. */
-export type TurnScript = (fake: FakeCodex) => Promise<void>;
+export type TurnScript = (fake: FakeCodex, start: { threadId: string; input: { text: string }[] }) => Promise<void>;
 
 /** Returned by a handler: the request is never answered, as by an app-server that hangs. */
 export const NEVER = Symbol("never");
@@ -32,10 +32,10 @@ export class FakeCodex implements Transport {
     "account/login/start": (p) => ({ type: p.type }),
     "thread/start": () => ({ thread: { id: THREAD }, activePermissionProfile: DOMO_PROFILE }),
     "thread/resume": (p) => ({ thread: { id: p.threadId }, activePermissionProfile: DOMO_PROFILE }),
-    "turn/start": () => {
+    "turn/start": (p) => {
       const turn = this.turns.shift();
       if (!turn) throw { code: -32000, message: "no turn scripted" };
-      setTimeout(() => void turn.script(this), 0);
+      setTimeout(() => void turn.script(this, p), 0);
       return { turn: { id: turn.id, items: [], status: "inProgress", error: null } };
     },
     "turn/interrupt": () => ({}),
@@ -111,6 +111,25 @@ export class FakeCodex implements Transport {
     return new Promise((resolve) => this.watchers.push({ method, resolve }));
   }
 
+  /** The working directory of the thread last started or resumed. */
+  get cwd(): string {
+    return this.sent.filter((m) => m.method === "thread/start" || m.method === "thread/resume").at(-1)!.params.cwd;
+  }
+
+  /** Resolves once the client has started `n` turns. */
+  async turnsStarted(n: number): Promise<void> {
+    while (this.calls("turn/start").length < n) await this.waitNext("turn/start");
+  }
+
+  /** Resolves when the client asks to interrupt turn `turnId` (now or later). */
+  async waitInterrupt(turnId: string): Promise<void> {
+    while (!this.calls("turn/interrupt").some((p) => p.turnId === turnId)) await this.waitNext("turn/interrupt");
+  }
+
+  private waitNext(method: string): Promise<Msg> {
+    return new Promise((resolve) => this.watchers.push({ method, resolve }));
+  }
+
   calls(method: string): any[] {
     return this.sent.filter((m) => m.method === method).map((m) => m.params);
   }
@@ -136,7 +155,7 @@ export function replay(name: string, o: { gate?: boolean; edit?: (m: Msg) => Msg
     id,
     script: async (fake) => {
       for (const m of msgs) {
-        if (m.method === "turn/completed" && o.gate) await fake.waitSent("turn/interrupt");
+        if (m.method === "turn/completed" && o.gate) await fake.waitInterrupt(id);
         if (m.id !== undefined) await fake.request(m.method!, m.params);
         else fake.notify(m.method!, m.params);
       }
@@ -148,9 +167,9 @@ export function replay(name: string, o: { gate?: boolean; edit?: (m: Msg) => Msg
 export function turn(id: string, steps: TurnScript, end: { status: string; error?: { message: string } } = { status: "completed" }): { id: string; script: TurnScript } {
   return {
     id,
-    script: async (fake) => {
+    script: async (fake, start) => {
       fake.notify("turn/started", { threadId: THREAD, turn: { id, items: [], status: "inProgress", error: null } });
-      await steps(fake);
+      await steps(fake, start);
       fake.notify("turn/completed", { threadId: THREAD, turn: { id, items: [], status: end.status, error: end.error ?? null } });
     },
   };

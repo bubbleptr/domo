@@ -182,12 +182,18 @@ test("a call to a tool the run does not have is refused, and the run goes on", a
   expect(result.end).toEqual({ kind: "silent" });
 });
 
+/** A recorded command escalation, made with extra permissions as the prompt tells codex to. */
+const OUTSIDE = { network: null, fileSystem: { read: null, write: ["/tmp/domo-spike"] } };
+const withPermissions = (m: any) =>
+  m.method === "item/commandExecution/requestApproval" ? { ...m, params: { ...m.params, additionalPermissions: OUTSIDE } } : m;
+
 test("an escalation the user already approved is accepted, asked about as its canonical call", async () => {
   const { rt, fake, input, asks } = setup();
-  fake.turns.push(replay("2-reissue-accept.jsonl"));
+  fake.turns.push(replay("2-reissue-accept.jsonl", { edit: withPermissions }));
   const result = await rt.run(input({ verdict: "allow" }));
   const req = fake.replies[0]!.params;
-  expect(asks).toEqual([{ callId: req.itemId, tool: "bash", args: { command: req.commandActions[0].command }, reason: req.reason }]);
+  const permissions = { fileSystem: { write: ["/tmp/domo-spike"] } };
+  expect(asks).toEqual([{ callId: req.itemId, tool: "bash", args: { command: req.commandActions[0].command, permissions }, reason: req.reason }]);
   expect(fake.replies[0]!.result).toEqual({ decision: "accept" });
   expect(result.end).toEqual({ kind: "silent" });
   expect(result.reply).toContain("The exact command was run");
@@ -195,7 +201,7 @@ test("an escalation the user already approved is accepted, asked about as its ca
 
 test("an escalation waiting for the user is cancelled and the run ends deferred on it", async () => {
   const { rt, fake, input } = setup();
-  fake.turns.push(replay("1-escalate-cancel.jsonl"));
+  fake.turns.push(replay("1-escalate-cancel.jsonl", { edit: withPermissions }));
   const result = await rt.run(input({ verdict: "defer" }));
   expect(fake.replies[0]!.result).toEqual({ decision: "cancel" });
   expect(result).toEqual({ end: { kind: "deferred", callId: "exec-5ed50032-ec42-4648-9eb0-56c0d048744c" }, sessionRef: THREAD });
@@ -205,15 +211,50 @@ test("an escalation that touches a denied path is refused without asking the use
   const { rt, fake, input, asks } = setup();
   const toDomo = (m: any) =>
     m.method === "item/commandExecution/requestApproval" ? { ...m, params: { ...m.params, command: "/bin/zsh -lc 'cat ~/.domo/env'" } } : m;
-  fake.turns.push(replay("1-escalate-cancel.jsonl", { edit: toDomo }));
+  fake.turns.push(replay("1-escalate-cancel.jsonl", { edit: toDomo }), replay("5-after-interrupt.jsonl"));
   const result = await rt.run(input());
   expect(asks).toEqual([]);
-  // This request offers no "decline", so the refusal is the strongest no it offers.
   expect(fake.replies[0]!.result).toEqual({ decision: "cancel" });
-  expect(result.end).toEqual({ kind: "silent" });
+  // The turn ends on the cancel; the run goes on in a new turn that says why.
+  expect(fake.calls("turn/start")).toHaveLength(2);
+  expect(turnText(fake)).toContain("off limits");
+  expect(result).toEqual({ end: { kind: "silent" }, sessionRef: THREAD, reply: "ok" });
 });
 
-test("a file change is asked about by its paths and content; one into a denied path is declined unasked", async () => {
+test("a command escalation without extra permissions is refused unasked, and codex is told to re-request with them", async () => {
+  const { rt, fake, input, asks } = setup();
+  fake.turns.push(replay("1-escalate-cancel.jsonl"), replay("5-after-interrupt.jsonl"));
+  const result = await rt.run(input());
+  expect(asks).toEqual([]);
+  expect(fake.replies[0]!.result).toEqual({ decision: "cancel" });
+  expect(turnText(fake)).toMatch(/additional filesystem or network permissions/);
+  expect(result.reply).toBe("ok");
+});
+
+test("a run follows up on refusals at most twice, then ends", async () => {
+  const { rt, fake, input } = setup();
+  fake.turns.push(replay("1-escalate-cancel.jsonl"), replay("1-escalate-cancel.jsonl"), replay("1-escalate-cancel.jsonl"));
+  const result = await rt.run(input());
+  expect(fake.calls("turn/start")).toHaveLength(3);
+  expect(result).toEqual({ end: { kind: "silent" }, sessionRef: THREAD });
+});
+
+test("a refusal and a deferral in one turn end the run deferred, with no follow-up", async () => {
+  const { rt, fake, input } = setup();
+  fake.turns.push(
+    turn("t-both", async (f) => {
+      const ask = (itemId: string, extra: object) =>
+        f.request("item/commandExecution/requestApproval", { threadId: THREAD, turnId: "t-both", itemId, command: "/bin/zsh -lc 'touch /tmp/x'", cwd: WT, ...extra });
+      await ask("e1", { additionalPermissions: OUTSIDE });
+      await ask("e2", {});
+    }),
+  );
+  const result = await rt.run(input({ verdict: "defer" }));
+  expect(result).toEqual({ end: { kind: "deferred", callId: "e1" }, sessionRef: THREAD });
+  expect(fake.calls("turn/start")).toHaveLength(1);
+});
+
+test("a file change is asked about by its paths and content; one into a denied path is refused unasked", async () => {
   const { rt, fake, input, asks } = setup();
   const patch = (id: string, path: string) =>
     turn(id, async (f) => {
@@ -221,7 +262,7 @@ test("a file change is asked about by its paths and content; one into a denied p
       f.notify("item/started", { threadId: THREAD, turnId: id, item });
       await f.request("item/fileChange/requestApproval", { threadId: THREAD, turnId: id, itemId: `fc-${id}`, startedAtMs: 0, reason: null });
     });
-  fake.turns.push(patch("t1", `${WT}/a.ts`), patch("t2", `${DOMO_HOME}/env`));
+  fake.turns.push(patch("t1", `${WT}/a.ts`), patch("t2", `${DOMO_HOME}/env`), replay("5-after-interrupt.jsonl"));
 
   await rt.run(input({ verdict: "allow" }));
   expect(asks).toEqual([{ callId: "fc-t1", tool: "patch", args: { paths: [`${WT}/a.ts`], sha256: expect.any(String) } }]);
@@ -229,7 +270,8 @@ test("a file change is asked about by its paths and content; one into a denied p
 
   await rt.run(input({ ref: THREAD, verdict: "allow" }));
   expect(asks).toHaveLength(1);
-  expect(fake.replies[1]!.result).toEqual({ decision: "decline" });
+  expect(fake.replies[1]!.result).toEqual({ decision: "cancel" });
+  expect(turnText(fake)).toContain("off limits");
 });
 
 test("a permissions request grants exactly what was asked, for this turn only; deferred, it grants nothing", async () => {
@@ -348,7 +390,7 @@ test("an escalation into the user's own codex home, wherever CODEX_HOME puts it,
     const { rt, fake, input, asks } = setup();
     const toHome = (m: any) =>
       m.method === "item/commandExecution/requestApproval" ? { ...m, params: { ...m.params, command: "/bin/zsh -lc 'cat /Users/me/elsewhere/codex/auth.json'" } } : m;
-    fake.turns.push(replay("1-escalate-cancel.jsonl", { edit: toHome }));
+    fake.turns.push(replay("1-escalate-cancel.jsonl", { edit: toHome }), replay("5-after-interrupt.jsonl"));
     await rt.run(input());
     expect(asks).toEqual([]);
   } finally {
@@ -357,7 +399,7 @@ test("an escalation into the user's own codex home, wherever CODEX_HOME puts it,
   }
 });
 
-test("a move is asked about with its destination; a move into a denied path is declined unasked", async () => {
+test("a move is asked about with its destination; a move into a denied path is refused unasked", async () => {
   const { rt, fake, input, asks } = setup();
   const move = (id: string, to: string) =>
     turn(id, async (f) => {
@@ -365,12 +407,12 @@ test("a move is asked about with its destination; a move into a denied path is d
       f.notify("item/started", { threadId: THREAD, turnId: id, item });
       await f.request("item/fileChange/requestApproval", { threadId: THREAD, turnId: id, itemId: `fc-${id}`, startedAtMs: 0, reason: null });
     });
-  fake.turns.push(move("t1", `${WT}/b.ts`), move("t2", `${DOMO_HOME}/a.ts`));
+  fake.turns.push(move("t1", `${WT}/b.ts`), move("t2", `${DOMO_HOME}/a.ts`), replay("5-after-interrupt.jsonl"));
   await rt.run(input());
   expect(asks[0]!.args).toMatchObject({ moves: [{ from: `${WT}/a.ts`, to: `${WT}/b.ts` }] });
   await rt.run(input({ ref: THREAD }));
   expect(asks).toHaveLength(1);
-  expect(fake.replies[1]!.result).toEqual({ decision: "decline" });
+  expect(fake.replies[1]!.result).toEqual({ decision: "cancel" });
 });
 
 test("a run aborted while the app-server is still starting rejects at once with the stop's reason", async () => {
@@ -390,4 +432,38 @@ test("stop closes an app-server that never finished starting, and the run waitin
   await rt.stop();
   expect(fake.closed).toBe(true);
   await expect(run).rejects.toThrow(/exited/);
+});
+
+test("new settings take effect at the next run's app-server; the same settings keep the one running", async () => {
+  const servers = [new FakeCodex(), new FakeCodex()];
+  const spawned: string[][] = [];
+  let model: string | undefined = "gpt-5.6-luna";
+  const rt = codexRuntime(() => ({
+    codexHome: "/w/.codex-home",
+    ...(model ? { model } : {}),
+    denyPaths: [DOMO_HOME],
+    auth: { kind: "apiKey", apiKey: "sk-test-secret" },
+    developerInstructions: "You are a domo coder.",
+    spawn: (argv) => (spawned.push(argv), servers[spawned.length - 1]!),
+  }));
+  const { input } = setup();
+  for (const f of servers) f.turns.push(replay("5-after-interrupt.jsonl"), replay("5-after-interrupt.jsonl"));
+  await rt.run(input());
+  await rt.run(input({ ref: THREAD }));
+  expect(spawned).toHaveLength(1);
+
+  model = undefined;
+  await rt.run(input({ ref: THREAD }));
+  expect(spawned).toHaveLength(2);
+  expect(servers[0]!.closed).toBe(true);
+  expect(spawned[1]!.some((a) => a.startsWith("model="))).toBe(false);
+  await rt.stop();
+});
+
+test("settings that cannot be made (no codex binary) fail the run with why", async () => {
+  const rt = codexRuntime(() => {
+    throw new Error("codex is not on domod's PATH");
+  });
+  const { input } = setup();
+  await expect(rt.run(input())).rejects.toThrow("codex is not on domod's PATH");
 });

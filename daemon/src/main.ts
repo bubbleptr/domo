@@ -1,15 +1,19 @@
 #!/usr/bin/env bun
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { piClassifier, piRuntime } from "@aoa-dev/sdk/pi";
+import { ANTHROPIC_AUTH_TOKEN_ENV, findEnvKeys } from "@earendil-works/pi-ai/compat";
 import { sqliteStore } from "@aoa-dev/sdk";
-import { defaultHome, loadConfig, loadEnvFile, needsSetup, type DomoConfig, type ModelConfig } from "./config.ts";
-import { createDomod } from "./app/domod.ts";
+import { DEFAULTS, codexHomeOf, defaultHome, loadConfig, loadEnvFile, needsSetup, type CodexConfig, type DomoConfig, type ModelConfig } from "./config.ts";
+import { createDomod, type CodexParts } from "./app/domod.ts";
 import type { Models } from "./app/live-config.ts";
 import { DOMO_PROMPT } from "./app/domo-tools.ts";
 import { setupDomod } from "./app/setup.ts";
 import { ensureWorkspaces, migrateWorktrees } from "./app/workspaces.ts";
-import { CODER_PROMPT, VERIFIER_PROMPT } from "./app/kitchen.ts";
+import { CODER_PROMPT, CODEX_CODER_PROMPT, VERIFIER_PROMPT } from "./app/kitchen.ts";
+import { chatgptTokenBroker, type Broker } from "./codex/broker.ts";
+import { codexRuntime, type CodexAuth } from "./codex/runtime.ts";
+import { codexStatus, findCodex } from "./codex/status.ts";
 import { TelegramAdapter, parseButton } from "./channels/telegram.ts";
 import { serve, type Served } from "./transport/server.ts";
 
@@ -37,6 +41,80 @@ function runtimeFor(config: DomoConfig, role: string, m: ModelConfig, systemProm
     cwd,
     systemPrompt,
   });
+}
+
+/**
+ * Codex for the running domod: one runtime per `codex-i` for its whole life, reading `config.codex` (which Settings
+ * changes in place) at every run, one token broker shared by all, and the status `GET /codex` serves.
+ */
+export function codexParts(config: DomoConfig, keyNow: (name: string) => string | undefined): CodexParts {
+  const codexHome = codexHomeOf(config.workspacesDir);
+  mkdirSync(codexHome, { recursive: true, mode: 0o700 });
+  chmodSync(codexHome, 0o700);
+  const broker = brokerFor();
+  const status = codexStatus({ settings: () => config.codex, keySet: (n) => keyNow(n) !== undefined, broker: broker.get });
+  const settings = () => {
+    const c = config.codex;
+    const found = findCodex(c.bin);
+    if ("problem" in found) throw new Error(`Codex can't start: ${found.problem}.`);
+    let auth: CodexAuth;
+    if (c.auth === "apiKey") {
+      const apiKey = keyNow(c.apiKeyEnv);
+      if (!apiKey) throw new Error(`Codex is set to log in with an API key, but ${c.apiKeyEnv} is not set; add it in Settings.`);
+      auth = { kind: "apiKey", apiKey };
+    } else {
+      auth = { kind: "chatgpt", broker: broker.get(found.bin) };
+    }
+    return {
+      codexBin: found.bin,
+      codexHome,
+      ...(c.model ? { model: c.model } : {}),
+      denyPaths: [config.home, join(config.workspacesDir, "domo")],
+      auth,
+      developerInstructions: CODEX_CODER_PROMPT,
+    };
+  };
+  const runtimes = Array.from({ length: config.coders }, () => codexRuntime(settings));
+  return {
+    runtime: (i) => runtimes[i - 1]!,
+    status,
+    changed() {
+      status.invalidate();
+      // Read through keyNow from the shell's environment or the env file, never left where the kitchen's commands inherit it.
+      if (config.codex.auth === "apiKey") delete process.env[config.codex.apiKeyEnv];
+    },
+    async stop() {
+      await Promise.all([...runtimes.map((r) => r.stop()), broker.stop()]);
+    },
+  };
+}
+
+/**
+ * The key a pi role runs with: its `apiKeyEnv`'s, or for a role naming none, its provider's own variable (pi-ai's
+ * name for it) as `env` gives it. Given explicitly, because domod takes key variables out of its environment, and the
+ * Codex key (OPENAI_API_KEY by default) may be the one an openai role would have read from there.
+ */
+export function roleKey(m: ModelConfig, env: Record<string, string | undefined>): string | undefined {
+  if (m.apiKeyEnv) return env[m.apiKeyEnv];
+  const set = Object.fromEntries(Object.entries(env).filter((e): e is [string, string] => e[1] !== undefined));
+  // As pi-ai's getEnvApiKey picks it: an Anthropic auth token is sent as a bearer header, never as the key.
+  const name = findEnvKeys(m.provider, set)?.find((n) => n !== ANTHROPIC_AUTH_TOKEN_ENV);
+  return name === undefined ? undefined : set[name];
+}
+
+/** The token broker for the current `codex` binary; a different binary replaces it. */
+function brokerFor() {
+  let current: { bin: string; broker: Broker } | null = null;
+  return {
+    get(bin: string): Broker {
+      if (current?.bin !== bin) {
+        void current?.broker.stop();
+        current = { bin, broker: chatgptTokenBroker({ codexBin: bin }) };
+      }
+      return current.broker;
+    },
+    stop: async () => current?.broker.stop(),
+  };
 }
 
 function token(home: string): string {
@@ -69,10 +147,24 @@ async function main() {
   const shellEnv = { ...process.env };
   loadEnvFile(join(home, "env"));
   mkdirSync(home, { recursive: true, mode: 0o700 });
+  /** Keys as a restart would read them: the shell's first, then the env file's. Never put back into process.env. */
+  const envNow = () => {
+    const file: Record<string, string | undefined> = {};
+    loadEnvFile(join(home, "env"), file);
+    return { ...file, ...Object.fromEntries(Object.entries(shellEnv).filter(([, v]) => v !== undefined)) };
+  };
+  const keyNow = (name: string | undefined) => (name ? envNow()[name] : undefined);
   const setup = needsSetup(home);
   if (setup) {
     console.error(`domod: ${setup}; serving Settings only until it is set up.`);
-    run(home, setupDomod(home, setup, new Set(Object.keys(process.env))), async () => {});
+    const fileCodex = (): CodexConfig => {
+      const file = join(home, "config.json");
+      const raw = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { codex?: Partial<CodexConfig> }) : {};
+      return { ...DEFAULTS.codex, ...raw.codex };
+    };
+    const broker = brokerFor();
+    const status = codexStatus({ settings: fileCodex, keySet: (n) => keyNow(n) !== undefined, broker: broker.get });
+    run(home, setupDomod(home, setup, new Set(Object.keys(process.env)), status), broker.stop);
     return;
   }
   const config = loadConfig(home);
@@ -85,14 +177,8 @@ async function main() {
     verifier: config.models.verifier.apiKeyEnv,
     telegram: config.telegram?.tokenEnv,
     classifier: config.models.classifier?.apiKeyEnv,
+    codex: config.codex.auth === "apiKey" ? config.codex.apiKeyEnv : undefined,
   });
-  /** A key as a restart would read it: the shell's first, then the env file's. Never put back into process.env. */
-  const keyNow = (name: string | undefined) => {
-    if (!name) return undefined;
-    const file: Record<string, string | undefined> = {};
-    loadEnvFile(join(home, "env"), file);
-    return shellEnv[name] ?? file[name];
-  };
   const models = (c: DomoConfig, key: (m: ModelConfig | undefined) => string | undefined): Models => {
     const k = c.models.classifier;
     return {
@@ -104,7 +190,7 @@ async function main() {
       },
     };
   };
-  const keyOf = (m: ModelConfig | undefined) => keyNow(m?.apiKeyEnv);
+  const keyOf = (m: ModelConfig | undefined) => (m ? roleKey(m, envNow()) : undefined);
   ensureWorkspaces(config.workspacesDir);
   const atStart = models(config, keyOf);
   const telegram = config.telegram && keys.telegram ? new TelegramAdapter(keys.telegram, config.telegram.chatId) : null;
@@ -117,6 +203,7 @@ async function main() {
     keysAtStart,
     ...(atStart.classify ? { classify: atStart.classify } : {}),
     runtimes: atStart.runtimes,
+    codex: codexParts(config, keyNow),
     rebuild: (c) => {
       // The env file filled process.env at start; a role now naming one of its keys must not leave it to the kitchen.
       for (const m of Object.values(c.models)) if (m?.apiKeyEnv) delete process.env[m.apiKeyEnv];

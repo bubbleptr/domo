@@ -16,14 +16,15 @@
 | `GET /settings` | | `SettingsView` |
 | `PUT /settings` | `EditableConfig` | `200 { ok: true, restartRequired: boolean }`；校验不过是 `400 { errors: { path, message }[] }`，文件不动 |
 | `PUT /settings/keys` | `{ name, value }` | `200 { ok: true, restartRequired: boolean }`；`value` 为空串时删除这个 key |
+| `GET /codex` | | `CodexStatus`：Codex coder 现在能不能跑、能选哪些模型。结果缓存约 10 秒，改了设置或 key 立即失效；设置模式也可用 |
 
 错误统一是 `{ error: string }`：`400` 请求不对，`404` 没有这个端点，`409` 状态不允许，`413` 文件太大。
 
 ## 设置
 
-Agents 页和设置对话框只改 `~/.domo/config.json` 里的 `repos`、`coders`、`models`、`workspacesDir`，其他字段（`rollover`、`debounceMs`、`telegram`）原样保留。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 domod 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
+Agents 页和设置对话框只改 `~/.domo/config.json` 里的 `repos`、`coders`、`models`、`workspacesDir`、`coderRuntime`、`codex`，其他字段（`rollover`、`debounceMs`、`telegram`）原样保留。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 domod 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
 
-- 立即生效（`restartRequired: false`）：仓库的增删和检查、模型、这些模型用到的 key。
+- 立即生效（`restartRequired: false`）：仓库的增删和检查、模型、这些模型用到的 key；`coderRuntime` 和 `codex.*`，以及 `codex.auth` 是 `apiKey` 时 `codex.apiKeyEnv` 指的 key。Codex 的设置在每个 Codex coder 下一次 run 开始时读，设置变了就换一个 app-server。
 - 要重启（`restartRequired: true`，内存里一项都不改，文件已写好）：`coders`、`workspacesDir`、加上或去掉 classifier、Telegram 的 token、手改过的 `rollover` / `debounceMs` / `telegram`，以及有角色没写 `apiKeyEnv` 时改模型或改 key（它读 provider 默认的变量，只有重启才会重新载入）。客户端在没有任务运行时自己重启 domod，有任务时提示用户。
 - 拒绝（`400`，`path` 是 `repos.<name>`）：删掉还有未完成任务（含已丢弃、但 run 还没结束、worktree 还没删的任务）的仓库，或改它的 `path` / `base`；有这样的任务时改 `workspacesDir`（`path` 是 `workspacesDir`）。
 
@@ -35,8 +36,23 @@ type EditableConfig = {
   coders: number;                     // 1..8
   models: { domo: ModelConfig; coder: ModelConfig; verifier: ModelConfig; classifier?: ModelConfig | null };
   workspacesDir?: string;             // 绝对路径或 ~/…，必须在 home 外（不在里面也不包含它）；视图里未设时给默认的 <home>-workspaces，保存时缺省则不动
+  coderRuntime?: "pi" | "codex";      // 新任务交给哪个 coder 池；视图里默认 "pi"，保存时缺省则不动
+  codex?: {                           // 视图里补齐 auth、apiKeyEnv 的默认值；保存时缺省则不动
+    model?: string;                   // 不设就用 Codex 自己的默认（GET /codex 的 defaultModel）
+    auth?: "chatgpt" | "apiKey";      // 默认 chatgpt：借用本机 `codex login` 的登录
+    apiKeyEnv?: string;               // 默认 OPENAI_API_KEY；auth 是 apiKey 时它出现在视图的 keys 里
+    bin?: string;                     // codex 可执行文件的绝对路径；不设就在 domod 的 PATH 上找
+  };
 };
 type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string };
+
+type CodexStatus = {
+  status: "ready" | "not_logged_in" | "not_found" | "error";
+  detail?: string;          // 不是 ready 时的原因：找不到 codex（或它要的 node）、没有登录、哪个变量没设、app-server 报的错
+  plan?: string | null;     // ChatGPT 登录时的套餐（"plus" 等）；不会返回邮箱或 token
+  models: string[];         // Codex 的 model/list，去掉隐藏的；可以填进 codex.model
+  defaultModel: string | null;
+};
 
 type SettingsView = {
   config: EditableConfig;
@@ -45,7 +61,9 @@ type SettingsView = {
 };
 ```
 
-校验错误的 `path` 指向字段，例如 `coders`、`repos.app.path`、`repos.app.base`（分支不存在）、`repos.app.checks.0.artifacts.1`、`models.coder.modelId`、`workspacesDir`。
+校验错误的 `path` 指向字段，例如 `coders`、`repos.app.path`、`repos.app.base`（分支不存在）、`repos.app.checks.0.artifacts.1`、`models.coder.modelId`、`workspacesDir`、`coderRuntime`、`codex.auth`、`codex.apiKeyEnv`（要是变量名）、`codex.bin`（要是绝对路径）。
+
+`GET /codex` 在 `chatgpt` 登录下问 token broker（一个跑在用户自己 `~/.codex` 上的 app-server）：`account/read` 给登录状态和套餐，`model/list` 给模型。`apiKey` 登录下只看 key 有没有设（Settings → Vault 或 domod 启动时的环境），模型来自一个空 `CODEX_HOME` 的临时 app-server。找不到 codex、或它是 `#!/usr/bin/env node` 的脚本而 PATH 上没有 node，是 `not_found`；端点本身不会报错。
 
 ## 数据
 
@@ -67,11 +85,16 @@ type FeedItem = {
 type Attachment = { id: string; name: string; mime: string; size: number };  // 字节在 GET /uploads/:id；domod 那边的路径不出现在协议里
 
 type ApprovalCard = {
-  callId: string; agent: string;
+  callId: string; agent: string;   // agent：coder-i（pi）、codex-i（Codex）或 verifier
   kind: "approval" | "question" | "harness" | "admit";   // question 要文字答复，其余是批准 / 拒绝
   tool: string; args: unknown;
   taskId: string | null; title: string | null; repo: string | null;
 };
+// Codex 要出沙箱时是 kind: "harness"，args 原样显示：
+//   bash        { command, cwd?, permissions? }    permissions 是要追加的权限，如 { network: { enabled: true } }、{ fileSystem: { write: ["/path"] } }
+//   patch       { paths, moves?, sha256 }          改动的文件（绝对路径）、改名的去向、内容哈希
+//   permissions { permissions }                    本轮剩下的命令都要的追加权限
+// 卡片的 body 给 bash 带上权限摘要，如 "bash curl … (+ network, + write /path)"。
 
 type ReceiptCard = { taskId: string; title: string; repo: string; branch: string; receipt: VerificationReceipt };
 
@@ -83,7 +106,7 @@ type VerificationReceipt = {
   verdict: "verified" | "rejected"; summary: string;
 };
 
-type TaskView = { id; repo; title; status; branch; receipt; worker; createdAt; updatedAt; pulse?: TaskPulse }; // worker: 负责它的 coder（coder-1..N）
+type TaskView = { id; repo; title; status; branch; receipt; worker; createdAt; updatedAt; pulse?: TaskPulse }; // worker: 负责它的 coder（pi 的 coder-1..N 或 Codex 的 codex-1..N）
 // status: active | verifying | awaiting_user | ready_to_merge | merged | closed | dead
 // pulse 只在未结束的任务上（active | verifying | awaiting_user | ready_to_merge）
 

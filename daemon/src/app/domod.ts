@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { createHost, dirMemory, systemClock, type Agent, type Clock, type Memory, type PolicyConfig } from "@aoa-dev/sdk";
+import { createHost, dirMemory, systemClock, type Agent, type Clock, type HarnessRuntime, type Memory, type PolicyConfig } from "@aoa-dev/sdk";
 import type { SqliteStore } from "@aoa-dev/sdk";
 import type { DomoConfig } from "../config.ts";
 import type { Origin } from "../domain/task.ts";
@@ -20,8 +20,35 @@ import { appendTo, finish } from "./tasks.ts";
 import type { ApprovalCard } from "../protocol.ts";
 
 import { liveModels, liveSettings, type Models, type Runtimes } from "./live-config.ts";
+import { CODEX_UNAVAILABLE } from "./setup.ts";
+import type { CodexStatus } from "../codex/status.ts";
 
 export type { Runtimes };
+
+/** What domod runs Codex coders with; it owns them, and stops them with itself. */
+export type CodexParts = {
+  /** The runtime of `codex-i` for domod's whole life; it reads the current Codex settings at every run. */
+  runtime: (i: number) => HarnessRuntime;
+  /** `GET /codex`. */
+  status: { get(): Promise<CodexStatus>; invalidate(): void };
+  /** Settings changed what Codex runs with (a save, or its key): the status is stale, and a key it now names must leave the environment. */
+  changed(): void;
+  /** Ends every app-server: the runtimes' and the token broker's. */
+  stop(): Promise<void>;
+};
+
+/** The Codex pool of a domod given no CodexParts: every run fails, saying so. */
+const NO_CODEX: CodexParts = {
+  runtime: () => ({
+    kind: "harness",
+    run: async () => {
+      throw new Error("this domod runs no Codex");
+    },
+  }),
+  status: { get: async () => CODEX_UNAVAILABLE, invalidate: () => {} },
+  changed: () => {},
+  stop: async () => {},
+};
 
 export type DomodOptions = {
   store: SqliteStore;
@@ -38,6 +65,7 @@ export type DomodOptions = {
   classify?: PolicyConfig["classify"];
   /** Builds the models for a config Settings saved, with their keys as they are now; without it a model change needs a restart. */
   rebuild?: (config: DomoConfig) => Models;
+  codex?: CodexParts;
 };
 
 /** How often the sync pass runs without a store change, for idle rollover and retried closes. */
@@ -75,7 +103,8 @@ export function createDomod(o: DomodOptions) {
     rate: { maxMsgs: 1_000_000, windowMs: 60_000, minIntervalMs: 0 },
     debounceMs: o.config.debounceMs.domo,
   });
-  ctx.coders = coderSpecs(ctx, models.runtimes.coder).map((spec) => host.agent(spec));
+  const codex = o.codex ?? NO_CODEX;
+  ctx.coders = coderSpecs(ctx, { pi: models.runtimes.coder, codex: codex.runtime }).map((spec) => host.agent(spec));
   ctx.verifier = host.agent(verifierSpec(ctx, models.runtimes.verifier));
   const sync = new Sync(ctx, canvas);
 
@@ -98,7 +127,10 @@ export function createDomod(o: DomodOptions) {
   return {
     ctx,
     host,
-    settings: liveSettings(ctx, settings(o.config.home, o.keysAtStart), models, o.rebuild),
+    settings: liveSettings(ctx, settings(o.config.home, o.keysAtStart), models, o.rebuild, codex.changed),
+
+    /** `GET /codex`. */
+    codex: () => codex.status.get(),
     canvas,
     desktop,
     get domo() {
@@ -188,6 +220,7 @@ export function createDomod(o: DomodOptions) {
       unwatch?.();
       timer?.();
       await host.stop();
+      await codex.stop();
       host.close();
     },
   };

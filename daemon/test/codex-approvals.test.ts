@@ -79,3 +79,7 @@ test("relative paths are resolved against the cwd before the check", () => {
   expect(touches("/home/u/work", "cat --file=../.domo/env")).toBe(true);
   expect(touches("/home/u/work", "/bin/sh -lc 'cat ../notes/env ./src/a.ts'")).toBe(false);
 });
+
+test("extra permissions that name nothing count as none", () => {
+  expect(commandCall({ command: "ls", additionalPermissions: { network: null, fileSystem: { read: null, write: null } } }, WT).args).toEqual({ command: "ls" });
+});

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { AgentRuntime, AgentSpec, Rule, RunResult, ToolDef } from "@aoa-dev/sdk";
 import { codingRules, codingTools, outsideWorktree } from "@aoa-dev/sdk/tools/coding";
-import { DEFAULTS, within, type CheckConfig } from "../config.ts";
+import { DEFAULTS, codexHomeOf, within, type CheckConfig, type CoderRuntime } from "../config.ts";
 import { canVerify, isOpen, type CheckItem, type RecordedCheck, type VerificationReceipt } from "../domain/task.ts";
 import { runShell } from "../infra/shell.ts";
 import { collectArtifacts } from "./artifacts.ts";
@@ -25,6 +25,7 @@ import {
 import {
   VERIFIER_INBOX,
   candidateKey,
+  codexInbox,
   coderInbox,
   mergeKey,
   sessionTainted,
@@ -42,9 +43,10 @@ const obj = (properties: Record<string, unknown>, required: string[]) => ({ type
 /**
  * Nothing in the kitchen touches domo's home (database, socket, config, keys, memory), with no exception, nor domo's
  * own workspace: from there a coder could answer its own approvals, rewrite the ledger, or leave domo files to read.
+ * Nor Codex's worker home, where an API-key login keeps the key.
  */
 export function protectHome(home: string, workspacesDir: string): Rule {
-  const closed = [resolve(home), join(resolve(workspacesDir), "domo")];
+  const closed = [resolve(home), join(resolve(workspacesDir), "domo"), codexHomeOf(workspacesDir)];
   const userHome = homedir();
   const forbidden = (p: string) => closed.some((d) => within(d, p));
   /** Paths named in free text (a shell command): every absolute or `~` path. */
@@ -92,103 +94,114 @@ function whileOpen(ctx: Ctx, agentName: string, inner: AgentRuntime): AgentRunti
     : { kind: "kernel", run: async (input) => over(input.session.id) ?? inner.run(input) };
 }
 
-/** The coder pool: each its own inbox, so tasks in different coders run side by side (spec §4.2). */
-export function coderSpecs(ctx: Ctx, runtime: (i: number) => AgentRuntime): AgentSpec[] {
-  return Array.from({ length: ctx.config.coders }, (_, i) => {
-    const name = coderInbox(i + 1);
-    const commit: ToolDef = {
-      name: "commit",
-      description: "Stage everything in the worktree and commit it on the task's branch.",
-      schema: obj({ message: { type: "string" } }, ["message"]),
-      risk: "low",
-      async execute(raw, c) {
-        if (!c.workdir) throw new Error("No worktree.");
-        await sh(["git", "add", "-A"], c.workdir);
-        const r = await sh(["git", "commit", "--quiet", "-m", (raw as { message: string }).message], c.workdir);
-        if (r.code !== 0) throw new Error(r.out.trim() || r.err.trim() || "nothing to commit");
-        return { commit: await head(c.workdir) };
+/**
+ * The coder pools, pi's (`coder-i`) then Codex's (`codex-i`): each coder its own inbox, so tasks in different coders
+ * run side by side (spec §4.2). New tasks go to the pool of `coderRuntime`; a task stays with the coder it started on.
+ */
+export function coderSpecs(ctx: Ctx, runtimes: { pi: (i: number) => AgentRuntime; codex: (i: number) => AgentRuntime }): AgentSpec[] {
+  const n = Array.from({ length: ctx.config.coders }, (_, i) => i + 1);
+  return [...n.map((i) => coderSpec(ctx, coderInbox(i), runtimes.pi(i), "pi")), ...n.map((i) => coderSpec(ctx, codexInbox(i), runtimes.codex(i), "codex"))];
+}
+
+function coderSpec(ctx: Ctx, name: string, runtime: AgentRuntime, pool: CoderRuntime): AgentSpec {
+  const commit: ToolDef = {
+    name: "commit",
+    description: "Stage everything in the worktree and commit it on the task's branch.",
+    schema: obj({ message: { type: "string" } }, ["message"]),
+    risk: "low",
+    async execute(raw, c) {
+      if (!c.workdir) throw new Error("No worktree.");
+      await sh(["git", "add", "-A"], c.workdir);
+      const r = await sh(["git", "commit", "--quiet", "-m", (raw as { message: string }).message], c.workdir);
+      if (r.code !== 0) throw new Error(r.out.trim() || r.err.trim() || "nothing to commit");
+      return { commit: await head(c.workdir) };
+    },
+  };
+  const submit: ToolDef = {
+    name: "submit_for_review",
+    description:
+      "When the change is committed and you have checked it yourself, hand the branch to the verifier. It runs the " +
+      "repo's checks on your commit and either sends it to the user or back to you with what failed.",
+    schema: obj({ summary: { type: "string", description: "What changed and how you checked it." } }, ["summary"]),
+    risk: "low",
+    async execute(raw, c) {
+      const { task, repo } = requireTask(ctx, name, c.sessionId);
+      if (!isOpen(task)) throw new Error(`Task ${task.id} is ${task.status}; nothing to submit.`);
+      if (!c.workdir) throw new Error("No worktree.");
+      if (!(await isClean(c.workdir))) throw new Error("Uncommitted changes in the worktree; commit them first.");
+      if ((await commitsAhead(c.workdir, repo.base)) === 0) throw new Error(`No commits on ${task.branch} beyond ${repo.base}.`);
+      const commit = await head(c.workdir);
+      ctx.kv.set(candidateKey(task.id), commit);
+      ctx.ledger.update(task.id, { status: "verifying", receipt: null });
+      ctx.verifier.append({
+        source: "agent_message",
+        dedupeKey: `verify:${task.id}:${commit}:${c.callId}`,
+        thread: verifyThread(task.id),
+        payload: { type: "verify", taskId: task.id, repo: task.repo, title: task.title, commit, summary: (raw as { summary: string }).summary },
+        // Taint follows the work across the hop (A4).
+        trusted: !sessionTainted(workerOf(ctx, task), c.sessionId),
+      });
+      return { commit, status: "verifying" };
+    },
+  };
+  const runRepoChecks: ToolDef = {
+    name: "run_repo_checks",
+    description:
+      "Run the repo's configured checks (the ones the verifier runs) in your worktree as it is now, committed or not, " +
+      "and get each result with its output's last lines. Files they create are removed afterwards. No approval needed.",
+    schema: obj({}, []),
+    risk: "low",
+    async execute(_raw, c) {
+      const { repo } = requireTask(ctx, name, c.sessionId);
+      if (!c.workdir) throw new Error("No worktree.");
+      if (repo.checks.length === 0) return { checks: [], note: "The repo configures no checks; run its tests with bash." };
+      const [tree, before] = [await workingTree(c.workdir), new Set(await untracked(c.workdir))];
+      const checks: CheckItem[] = [];
+      let removed: string[] = [];
+      try {
+        for (const check of repo.checks) checks.push((await execCheck(check, c.workdir, c.signal)).item);
+      } finally {
+        // A report or screenshot a check leaves would end up in the next commit, or keep submit_for_review refusing.
+        removed = (await untracked(c.workdir)).filter((f) => !before.has(f));
+        for (const f of removed) rmSync(join(c.workdir, f), { force: true });
+      }
+      // Tracked files a check rewrote (a formatter, snapshots) may also hold the coder's edits: named, not undone.
+      const changed = (await changedPaths(c.workdir, tree, await workingTree(c.workdir))).filter((f) => !removed.includes(f));
+      return { checks, removed, changed, ...(changed.length ? { note: "The checks changed these files; keep or revert them before you commit." } : {}) };
+    },
+  };
+  // Codex reads the repo's AGENTS.md itself, and works with its own tools: of domo's, only what reaches domo.
+  const codex = pool === "codex";
+  return {
+    name,
+    description: "Implements a task in its own worktree.",
+    inbox: name,
+    runtime: whileOpen(ctx, name, withRepoInstructions(ctx, withAttachments(ctx, runtime), { files: codex ? ["CLAUDE.md"] : ["AGENTS.md", "CLAUDE.md"] })),
+    debounceMs: ctx.config.debounceMs.coder,
+    tools: codex
+      ? (builtins) => [...builtins.filter((t) => t.name === "ask_user"), commit, runRepoChecks, submit]
+      : (builtins) => [...builtins, ...codingTools(), commit, runRepoChecks, submit],
+    policy: codex
+      ? { rules: [protectHome(ctx.config.home, ctx.config.workspacesDir), outsideWorktree] }
+      : { rules: [protectHome(ctx.config.home, ctx.config.workspacesDir), ...codingRules, outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },
+    session: {
+      async prepare(s) {
+        const agent = ctx.coders.find((c) => c.name === name)!;
+        const task = taskOfSession(ctx, agent, s.id);
+        if (!task) throw new Error(`Session ${s.id} of ${name} serves no task.`);
+        const repo = ctx.config.repos[task.repo]!;
+        const dir = join(ctx.config.workspacesDir, "tasks", task.repo, hexOf(task.id));
+        await addWorktree(repo.path, dir, task.branch, repo.base);
+        ctx.ledger.update(task.id, { sessionId: s.id });
+        return { workdir: dir };
       },
-    };
-    const submit: ToolDef = {
-      name: "submit_for_review",
-      description:
-        "When the change is committed and you have checked it yourself, hand the branch to the verifier. It runs the " +
-        "repo's checks on your commit and either sends it to the user or back to you with what failed.",
-      schema: obj({ summary: { type: "string", description: "What changed and how you checked it." } }, ["summary"]),
-      risk: "low",
-      async execute(raw, c) {
-        const { task, repo } = requireTask(ctx, name, c.sessionId);
-        if (!isOpen(task)) throw new Error(`Task ${task.id} is ${task.status}; nothing to submit.`);
-        if (!c.workdir) throw new Error("No worktree.");
-        if (!(await isClean(c.workdir))) throw new Error("Uncommitted changes in the worktree; commit them first.");
-        if ((await commitsAhead(c.workdir, repo.base)) === 0) throw new Error(`No commits on ${task.branch} beyond ${repo.base}.`);
-        const commit = await head(c.workdir);
-        ctx.kv.set(candidateKey(task.id), commit);
-        ctx.ledger.update(task.id, { status: "verifying", receipt: null });
-        ctx.verifier.append({
-          source: "agent_message",
-          dedupeKey: `verify:${task.id}:${commit}:${c.callId}`,
-          thread: verifyThread(task.id),
-          payload: { type: "verify", taskId: task.id, repo: task.repo, title: task.title, commit, summary: (raw as { summary: string }).summary },
-          // Taint follows the work across the hop (A4).
-          trusted: !sessionTainted(workerOf(ctx, task), c.sessionId),
-        });
-        return { commit, status: "verifying" };
+      async cleanup(s, workdir) {
+        const task = taskOfSession(ctx, ctx.coders.find((c) => c.name === name)!, s.id);
+        const repo = task ? ctx.config.repos[task.repo] : undefined;
+        if (repo) await removeWorktree(repo.path, workdir);
       },
-    };
-    const runRepoChecks: ToolDef = {
-      name: "run_repo_checks",
-      description:
-        "Run the repo's configured checks (the ones the verifier runs) in your worktree as it is now, committed or not, " +
-        "and get each result with its output's last lines. Files they create are removed afterwards. No approval needed.",
-      schema: obj({}, []),
-      risk: "low",
-      async execute(_raw, c) {
-        const { repo } = requireTask(ctx, name, c.sessionId);
-        if (!c.workdir) throw new Error("No worktree.");
-        if (repo.checks.length === 0) return { checks: [], note: "The repo configures no checks; run its tests with bash." };
-        const [tree, before] = [await workingTree(c.workdir), new Set(await untracked(c.workdir))];
-        const checks: CheckItem[] = [];
-        let removed: string[] = [];
-        try {
-          for (const check of repo.checks) checks.push((await execCheck(check, c.workdir, c.signal)).item);
-        } finally {
-          // A report or screenshot a check leaves would end up in the next commit, or keep submit_for_review refusing.
-          removed = (await untracked(c.workdir)).filter((f) => !before.has(f));
-          for (const f of removed) rmSync(join(c.workdir, f), { force: true });
-        }
-        // Tracked files a check rewrote (a formatter, snapshots) may also hold the coder's edits: named, not undone.
-        const changed = (await changedPaths(c.workdir, tree, await workingTree(c.workdir))).filter((f) => !removed.includes(f));
-        return { checks, removed, changed, ...(changed.length ? { note: "The checks changed these files; keep or revert them before you commit." } : {}) };
-      },
-    };
-    return {
-      name,
-      description: "Implements a task in its own worktree.",
-      inbox: name,
-      runtime: whileOpen(ctx, name, withRepoInstructions(ctx, withAttachments(ctx, runtime(i + 1)), { files: ["AGENTS.md", "CLAUDE.md"] })),
-      debounceMs: ctx.config.debounceMs.coder,
-      tools: (builtins) => [...builtins, ...codingTools(), commit, runRepoChecks, submit],
-      policy: { rules: [protectHome(ctx.config.home, ctx.config.workspacesDir), ...codingRules, outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },
-      session: {
-        async prepare(s) {
-          const agent = ctx.coders.find((c) => c.name === name)!;
-          const task = taskOfSession(ctx, agent, s.id);
-          if (!task) throw new Error(`Session ${s.id} of ${name} serves no task.`);
-          const repo = ctx.config.repos[task.repo]!;
-          const dir = join(ctx.config.workspacesDir, "tasks", task.repo, hexOf(task.id));
-          await addWorktree(repo.path, dir, task.branch, repo.base);
-          ctx.ledger.update(task.id, { sessionId: s.id });
-          return { workdir: dir };
-        },
-        async cleanup(s, workdir) {
-          const task = taskOfSession(ctx, ctx.coders.find((c) => c.name === name)!, s.id);
-          const repo = task ? ctx.config.repos[task.repo] : undefined;
-          if (repo) await removeWorktree(repo.path, workdir);
-        },
-      },
-    } satisfies AgentSpec;
-  });
+    },
+  } satisfies AgentSpec;
 }
 
 /** How many touched files a receipt lists; it rides in every state snapshot. */
@@ -390,6 +403,16 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
 
 export const CODER_PROMPT = `You implement one task in your own git worktree. Work in small steps, commit with the commit tool, run the repo's checks with run_repo_checks (no approval needed; bash commands may wait for the user), then submit_for_review.
 If the verifier sends the work back, fix what failed and submit again. Ask the user (ask_user) only when you cannot proceed without them.`;
+
+/**
+ * The Codex coder's developer instructions: CODER_PROMPT without pi's tools, and what Codex's sandbox changes. Codex
+ * runs its own shell and edits; domo's tools are the only way to commit, check and submit, or to ask the user.
+ */
+export const CODEX_CODER_PROMPT = `You implement one task in your own git worktree. Work in small steps, commit with the commit tool, run the repo's checks with run_repo_checks, then submit_for_review.
+If the verifier sends the work back, fix what failed and submit again.
+Never run git commit or git add yourself: the repository's .git is outside your sandbox, so they fail. The commit tool stages and commits everything in the worktree.
+Your sandbox can write only inside the worktree and has no network. When the task needs more, ask for additional permissions on the command that needs them: filesystem write access to the specific path, or network access. The user decides; a plain escalation without additional permissions is refused.
+Put any question for the user through the ask_user tool, and only when you cannot proceed without them.`;
 
 export const VERIFIER_PROMPT = `You verify one candidate commit. Call run_checks, read the change if needed, optionally add check_command proofs (e.g. the new test fails on the base), then issue_receipt.
 If run_checks returned no checks (the repo configures none), you must record at least one with check_command, e.g. the repo's tests or build.

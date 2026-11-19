@@ -4,11 +4,15 @@ import { join } from "node:path";
 import { dirMemory, type Clock, type KernelRuntime, type RunInput, type RunResult, type ToolResult } from "@aoa-dev/sdk";
 import { sqliteStore } from "@aoa-dev/sdk";
 import { DEFAULTS, type DomoConfig, type RepoConfig } from "../src/config.ts";
-import { createDomod, type Domod, type DomodOptions } from "../src/app/domod.ts";
+import { createDomod, type CodexParts, type Domod, type DomodOptions } from "../src/app/domod.ts";
 import { DesktopAdapter } from "../src/channels/desktop.ts";
 import type { Adapter } from "../src/channels/router.ts";
 import type { Origin } from "../src/domain/task.ts";
 import type { FeedItem } from "../src/protocol.ts";
+import { CODEX_CODER_PROMPT } from "../src/app/kitchen.ts";
+import { codexRuntime } from "../src/codex/runtime.ts";
+import type { CodexStatus } from "../src/codex/status.ts";
+import { FakeCodex, type TurnScript } from "./codex-fake.ts";
 
 /** Time moves only when a test says so. */
 export class FakeClock implements Clock {
@@ -130,8 +134,16 @@ export async function world(o: {
   classify?: (call: { tool: string; args: unknown }) => Promise<"allow" | "block" | "unsure">;
   /** Builds the models again after Settings changes them; without it a model change needs a restart. */
   rebuild?: DomodOptions["rebuild"];
+  /** The turns each `codex-i`'s app-server plays, in order; its runtime is the real one over a FakeCodex. */
+  codex?: { id: string; script: TurnScript }[][];
+  /** What `GET /codex` answers. */
+  codexStatus?: CodexStatus;
+  /** The real Codex coders instead of fakes (`codex` and `codexStatus` are then unused). */
+  codexParts?: (config: DomoConfig) => CodexParts;
+  /** Where the temp home goes; the system temp dir when unset. */
+  root?: string;
 }) {
-  const home = mkdtempSync(join(tmpdir(), "domo-test-"));
+  const home = mkdtempSync(join(o.root ?? tmpdir(), "domo-test-"));
   const store = sqliteStore(":memory:");
   cleanups.push(() => {
     store.close();
@@ -150,6 +162,8 @@ export async function world(o: {
     debounceMs: { domo: 0, coder: 0, verifier: 0 },
     rollover: { ...DEFAULTS.rollover },
     models: { domo: { provider: "x", modelId: "x" }, coder: { provider: "x", modelId: "x" }, verifier: { provider: "x", modelId: "x" } },
+    coderRuntime: "pi",
+    codex: { ...DEFAULTS.codex },
     ...o.config,
   };
   // The file a real domod started from, so Settings compares a save against what is running.
@@ -163,6 +177,21 @@ export async function world(o: {
   const notified: string[] = [];
   const desktop = new DesktopAdapter(async (_t, body) => void notified.push(body));
   const logs: string[] = [];
+  const fakes = Array.from({ length: config.coders }, (_, i) => {
+    const fake = new FakeCodex();
+    fake.turns.push(...(o.codex?.[i] ?? []));
+    return fake;
+  });
+  const codexRuntimes = fakes.map((fake) =>
+    codexRuntime({
+      codexHome: join(home, "codex-home"),
+      denyPaths: [config.home, join(config.workspacesDir, "domo")],
+      auth: { kind: "apiKey", apiKey: "sk-test" },
+      developerInstructions: CODEX_CODER_PROMPT,
+      spawn: () => fake,
+    }),
+  );
+  const status: CodexStatus = o.codexStatus ?? { status: "ready", models: ["gpt-6-astra"], defaultModel: "gpt-6-astra" };
   const d: Domod = createDomod({
     store,
     config,
@@ -174,6 +203,12 @@ export async function world(o: {
     ...(o.rebuild ? { rebuild: o.rebuild } : {}),
     memory: dirMemory(join(config.home, "memory")),
     runtimes: { domo, coder: (i) => coders[i - 1]!, verifier },
+    codex: o.codexParts?.(config) ?? {
+      runtime: (i) => codexRuntimes[i - 1]!,
+      status: { get: async () => status, invalidate: () => {} },
+      changed: () => {},
+      stop: async () => void (await Promise.all(codexRuntimes.map((r) => r.stop()))),
+    },
   });
 
   async function settle(): Promise<void> {
@@ -187,7 +222,7 @@ export async function world(o: {
     throw new Error("did not settle");
   }
 
-  return { d, home, config, clock, store, runtimes: { domo, coders, verifier }, settle, notified, logs };
+  return { d, home, config, clock, store, runtimes: { domo, coders, verifier, codex: fakes }, settle, notified, logs };
 }
 
 /** Writes `file` in the session's worktree, commits, and submits for review. */
