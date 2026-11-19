@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DiffFile, DiffStat } from "../domain/task.ts";
 
@@ -76,7 +76,14 @@ export async function workingTree(cwd: string): Promise<string> {
   const index = await gitPath("domo-snapshot.index");
   // From the real index, so tracked files that .gitignore matches stay in the snapshot.
   const real = await gitPath("index");
-  if (existsSync(real)) copyFileSync(real, index);
+  if (existsSync(real)) {
+    // Git re-hashes an entry whose mtime isn't older than the index's own (racy git). A fresh copy would look newer
+    // than every entry, so a same-size rewrite in the second the real index was written would pass as unchanged.
+    // Stat before copying and floor to whole seconds: the copy may look older than the real index, never newer.
+    const at = Math.floor(statSync(real).mtimeMs / 1000);
+    copyFileSync(real, index);
+    utimesSync(index, at, at);
+  }
   const run = async (args: string[]) => {
     const p = Bun.spawn(["git", ...args], { cwd, env: { ...process.env, GIT_INDEX_FILE: index }, stdout: "pipe", stderr: "pipe" });
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
