@@ -383,6 +383,7 @@ fn composer(s: &Ui, t: &Theme, scale: f32) -> El {
     let k = &t.kit;
     let c = &k.c;
     let input = text_input(&s.composer, k.ty.body).key("composer").label("Message domo").w_full().color(c.text_base)
+        .caret(c.text_base, k.selection())
         .placeholder("Message domo", c.text_faint)
         .on_edit(|s: &mut Ui| &mut s.composer)
         // ⌘Return sends whichever key is set; plain Return sends or breaks the line as set.
@@ -504,7 +505,8 @@ fn feed_item(s: &Ui, item: &FeedItem, t: &Theme, scale: f32) -> El {
         FeedKind::User => {
             let mut content = col().gap(space::SM);
             if !item.body.is_empty() {
-                content = content.child(text(item.body.clone()).font(t.kit.ty.body).color(t.user_bubble_ink).wrap());
+                content = content.child(text(item.body.clone()).font(t.kit.ty.body).color(t.user_bubble_ink).wrap()
+                    .selectable(true).selection_color(t.kit.selection()));
             }
             if !item.attachments.is_empty() {
                 content = content.child(attachments_view(s, item, t, scale));
@@ -536,6 +538,7 @@ fn markdown_text(src: &str, at: &str, color: Color, t: &Theme) -> El {
     let copy_font = t.kit.ty.small_medium;
     let sm = t.kit.radius.sm;
     Markdown::new(src)
+        .selectable(true)
         .scroll_wide(true)
         .on_link_tx(|s: &mut Ui, url, tx| s.follow_link(url, tx))
         .code_frame(move |card, c| {
