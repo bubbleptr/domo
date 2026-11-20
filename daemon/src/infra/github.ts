@@ -5,42 +5,51 @@ import { sh } from "./git.ts";
 export type PrState = "OPEN" | "MERGED" | "CLOSED";
 export type PrMergeable = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
 
-export type PrReview = {
-  id?: string;
-  author?: { login?: string } | null;
+export type PrReview = PrComment & {
   state: string;
-  body: string;
   submittedAt?: string;
 };
 
 export type PrComment = {
   id?: string;
   author?: { login?: string } | null;
+  authorAssociation?: string;
   body: string;
   createdAt?: string;
 };
+
+export type PrThread = { path: string; line: number | null; comments: PrComment[] };
 
 export type PrStatusCheck = {
   __typename?: string;
   /** Present on GitHub CheckRun items. */
   name?: string;
+  app?: { id: number | string } | null;
   status?: string;
   conclusion?: string | null;
   detailsUrl?: string;
+  title?: string;
+  summary?: string;
+  output?: string | { title?: string; summary?: string; text?: string } | null;
   /** Present on GitHub StatusContext items. */
   context?: string;
   state?: string;
   targetUrl?: string;
 };
 
+const failedConclusions = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"]);
+export const isFailedPrCheck = (check: PrStatusCheck) => failedConclusions.has((check.conclusion || check.state || "").toUpperCase());
+
 export type PrView = {
   url: string;
+  author?: { login?: string } | null;
   state: PrState;
   mergeable: PrMergeable;
   headRefOid: string;
   baseRefOid?: string;
   reviews: PrReview[];
   comments: PrComment[];
+  threads: PrThread[];
   statusCheckRollup: PrStatusCheck[];
 };
 
@@ -120,10 +129,121 @@ export function formatPrBody(task: Pick<TaskRecord, "id" | "title" | "branch">, 
   return parts.join("\n\n");
 }
 
-const PR_VIEW_FIELDS = "url,state,mergeable,headRefOid,baseRefOid,reviews,comments,statusCheckRollup";
+const PR_VIEW_FIELDS = "number,url,state,mergeable,headRefOid,baseRefOid,author,reviews,comments,statusCheckRollup";
+
+type Page<T> = { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+type ThreadNode = Omit<PrThread, "comments"> & { id: string; isResolved: boolean; isOutdated: boolean; comments: Page<PrComment> };
+type ThreadPage = { repository: { pullRequest: { url: string; reviewThreads: Page<ThreadNode> } } };
+const commentFields = "nodes { id author { login } authorAssociation body } pageInfo { hasNextPage endCursor }";
+const threadQuery = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { url reviewThreads(first: 100, after: $cursor) {
+    nodes { id path line isResolved isOutdated comments(first: 100) { ${commentFields} } }
+    pageInfo { hasNextPage endCursor }
+  } } }
+}`;
+const repliesQuery = `query($id: ID!, $cursor: String!) {
+  node(id: $id) { ... on PullRequestReviewThread { comments(first: 100, after: $cursor) { ${commentFields} } } }
+}`;
+
+async function reviewThreads(run: typeof sh, cwd: string, prUrl: string, number: number): Promise<PrThread[]> {
+  const query = async <T>(document: string, fields: string[]): Promise<T> => {
+    const r = await run(["gh", "api", "graphql", "--hostname", new URL(prUrl).hostname, "-f", `query=${document}`, ...fields], cwd);
+    if (r.code !== 0) throw new Error("Could not read PR review threads");
+    const response = JSON.parse(r.out) as { data?: T; errors?: unknown[] };
+    if (!response.data || response.errors?.length) throw new Error("Incomplete PR review threads");
+    return response.data;
+  };
+  // gh expands {owner} and {repo} from the checkout's remote. Check the PR URL in case it points to a fork.
+  const fields = ["-F", "owner={owner}", "-F", "name={repo}", "-F", `number=${number}`];
+  const threads: PrThread[] = [];
+  let cursor: string | undefined;
+  do {
+    const data = await query<ThreadPage>(threadQuery, cursor ? [...fields, "-f", `cursor=${cursor}`] : fields);
+    const pr = data.repository.pullRequest;
+    if (pr.url !== prUrl) return [];
+    const page = pr.reviewThreads;
+    for (const node of page.nodes) {
+      if (node.isResolved || node.isOutdated) continue;
+      let replies = node.comments;
+      const comments = [...replies.nodes];
+      while (replies.pageInfo.hasNextPage && replies.pageInfo.endCursor) {
+        const more = await query<{ node: { comments: Page<PrComment> } }>(
+          repliesQuery, ["-f", `id=${node.id}`, "-f", `cursor=${replies.pageInfo.endCursor}`],
+        );
+        replies = more.node.comments;
+        comments.push(...replies.nodes);
+      }
+      threads.push({ path: node.path, line: node.line, comments });
+    }
+    cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor ?? undefined : undefined;
+  } while (cursor);
+  return threads;
+}
+
+type RestCheckRun = {
+  name: string;
+  head_sha: string;
+  conclusion: string | null;
+  details_url: string | null;
+  app: { id: number; node_id?: string } | null;
+  output: { title: string | null; summary: string | null; text: string | null } | null;
+};
+
+function matchingRun(check: PrStatusCheck, runs: RestCheckRun[]): RestCheckRun | undefined {
+  const matches = runs.filter(r =>
+    r.name === check.name && r.conclusion?.toUpperCase() === check.conclusion?.toUpperCase() &&
+    (check.app == null || String(r.app?.id) === String(check.app.id) || r.app?.node_id === check.app.id),
+  );
+  if (matches.length === 1) return matches[0];
+  const linked = matches.filter(r => check.detailsUrl && r.details_url === check.detailsUrl);
+  return linked.length === 1 ? linked[0] : undefined;
+}
+
+/** gh pr view omits CheckRun.output. Read it once for the failing runs on this head. */
+async function withCheckRunOutput(run: typeof sh, log: (line: string) => void, cwd: string, head: string, checks: PrStatusCheck[]): Promise<PrStatusCheck[]> {
+  const failed = new Set(checks.filter(c => c.__typename === "CheckRun" && isFailedPrCheck(c)));
+  if (!failed.size) return checks;
+  try {
+    if (!/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(head)) throw new Error("invalid head SHA");
+    const origin = await run(["git", "remote", "get-url", "origin"], cwd);
+    if (origin.code !== 0) throw new Error("origin unavailable");
+    const remote = origin.out.trim();
+    // Convert the scp-style SSH form (git@host:owner/repo.git) into a URL with the same host and path.
+    const url = new URL(remote.includes("://") ? remote : remote.replace(/^([^/:]+):\/?/, "ssh://$1/"));
+    const slug = url.pathname.replace(/^\/|\/$/g, "").replace(/\.git$/i, "");
+    if (!url.hostname || !/^[\w-]+\/[\w.-]+$/.test(slug) || /\/\.{1,2}$/.test(slug)) throw new Error("invalid GitHub remote");
+    const host = url.hostname === "ssh.github.com" ? "github.com" : url.hostname;
+    const result = await run([
+      "gh", "api", "--method", "GET", "--hostname", host, "--paginate", "--slurp",
+      `repos/${slug}/commits/${head}/check-runs?per_page=100`,
+    ], cwd);
+    if (result.code !== 0) throw new Error("check-runs request failed");
+    const pages = JSON.parse(result.out) as { check_runs: RestCheckRun[] }[];
+    const runs = pages.flatMap(p => p.check_runs).filter(r => r.head_sha === head);
+    let missing = 0;
+    const enriched = checks.map(check => {
+      if (!failed.has(check)) return check;
+      const output = matchingRun(check, runs)?.output;
+      if (!output || !(output.title || output.summary || output.text)) {
+        missing++;
+        return check;
+      }
+      // Streaming decode omits a partial UTF-8 character at the 4 KiB boundary.
+      const text = output.text && new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+        Buffer.from(output.text.slice(0, 4096)).subarray(0, 4096), { stream: true },
+      );
+      return { ...check, output: { title: output.title ?? undefined, summary: output.summary ?? undefined, text: text ?? undefined } };
+    });
+    if (missing) log(`check-runs: no matching output for ${missing} failed check(s) on ${head}`);
+    return enriched;
+  } catch {
+    log(`check-runs: could not read failed check details for the PR head in ${cwd}`);
+    return checks;
+  }
+}
 
 /** Real `gh` CLI adapter for GitHub pull requests. */
-export function ghCli(run = sh): GitHubPrPort {
+export function ghCli(run = sh, log: (line: string) => void = console.warn): GitHubPrPort {
   return {
     async createPr(input) {
       const r = await run(
@@ -144,16 +264,25 @@ export function ghCli(run = sh): GitHubPrPort {
     async viewPr(repoPath, prUrl) {
       const r = await run(["gh", "pr", "view", prUrl, "--json", PR_VIEW_FIELDS], repoPath);
       if (r.code !== 0) throw new Error(`gh pr view failed: ${r.err.trim() || r.out.trim() || `exit ${r.code}`}`);
-      const raw = JSON.parse(r.out) as Partial<PrView>;
+      const raw = JSON.parse(r.out) as Partial<PrView> & { number: number };
+      const url = raw.url ?? prUrl;
+      const checks = Array.isArray(raw.statusCheckRollup) ? raw.statusCheckRollup : [];
+      const head = raw.headRefOid ?? "";
+      const [threads, statusCheckRollup] = raw.state === "OPEN" ? await Promise.all([
+        reviewThreads(run, repoPath, url, raw.number).catch(() => []),
+        withCheckRunOutput(run, log, repoPath, head, checks),
+      ]) : [[], checks];
       return {
-        url: raw.url ?? prUrl,
+        url,
+        author: raw.author,
         state: (raw.state ?? "OPEN") as PrState,
         mergeable: (raw.mergeable ?? "UNKNOWN") as PrMergeable,
-        headRefOid: raw.headRefOid ?? "",
+        headRefOid: head,
         ...(raw.baseRefOid ? { baseRefOid: raw.baseRefOid } : {}),
         reviews: Array.isArray(raw.reviews) ? raw.reviews : [],
         comments: Array.isArray(raw.comments) ? raw.comments : [],
-        statusCheckRollup: Array.isArray(raw.statusCheckRollup) ? raw.statusCheckRollup : [],
+        threads,
+        statusCheckRollup,
       };
     },
 

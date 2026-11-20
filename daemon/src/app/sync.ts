@@ -5,7 +5,7 @@ import type { Origin } from "../domain/task.ts";
 import type { Canvas } from "./canvas.ts";
 import { errorText, taskOfSession, type Ctx } from "./context.ts";
 import { closeTaskSessions, scheduleQueued } from "./tasks.ts";
-import { DEFAULT_PR_POLL_MS, PrWatch } from "./pr-watch.ts";
+import { asPrAdmission, DEFAULT_PR_POLL_MS, PrWatch } from "./pr-watch.ts";
 import { Pulse, toolLabel } from "./pulse.ts";
 import { flushDuePendingReceipts } from "./pending-receipts.ts";
 
@@ -137,7 +137,7 @@ export class Sync {
     this.passes++;
     const pendingIds = new Set<string>();
     for (const agent of this.kitchen()) {
-      for (const p of agent.read.pending()) {
+      for (const p of agent.read.pending().map(asPrAdmission)) {
         pendingIds.add(p.callId);
         const id = callDecisionId(p.callId);
         if (ctx.decisions.get(id)) continue;

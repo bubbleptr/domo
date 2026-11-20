@@ -16,6 +16,9 @@ export type RepoDelivery = "local" | "pr";
 export const MERGE_METHODS = ["merge", "squash", "rebase"] as const;
 export type MergeMethod = (typeof MERGE_METHODS)[number];
 
+export const validTrustedReviewers = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every(login => typeof login === "string" && login.trim().length > 0);
+
 export type RepoConfig = {
   /** Absolute path of the main checkout. */
   path: string;
@@ -27,6 +30,8 @@ export type RepoConfig = {
   autoOpenPr?: boolean;
   /** Omit to select from the methods enabled on GitHub. */
   mergeMethod?: MergeMethod;
+  /** GitHub logins whose review feedback may go directly to the coder. */
+  trustedReviewers?: string[];
   /** What the verifier runs on every candidate commit, in the commit's worktree (shell commands). */
   checks: CheckConfig[];
 };
@@ -41,6 +46,7 @@ export function withRepoDefaults(r: RepoConfig): RepoConfig {
     delivery: r.delivery ?? "local",
     ...(r.mergeMethod !== undefined ? { mergeMethod: r.mergeMethod } : {}),
     ...(r.delivery === "pr" ? { autoOpenPr: r.autoOpenPr ?? true } : {}),
+    trustedReviewers: r.trustedReviewers ?? [],
     checks: r.checks ?? [],
   };
 }
@@ -257,6 +263,9 @@ export function loadConfig(home = defaultHome()): DomoConfig {
     }
     if (r.mergeMethod !== undefined && !MERGE_METHODS.includes(r.mergeMethod)) {
       throw new Error(`${file}: repos.${name}.mergeMethod must be one of ${MERGE_METHODS.join(", ")}.`);
+    }
+    if (r.trustedReviewers !== undefined && !validTrustedReviewers(r.trustedReviewers)) {
+      throw new Error(`${file}: repos.${name}.trustedReviewers must be an array of non-empty logins.`);
     }
     repos[name] = withRepoDefaults({ ...r, path: resolve(r.path) });
   }

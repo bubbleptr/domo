@@ -81,8 +81,9 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 ## 和规范不同的地方
 
 - 后厨是一组有名字的 teammate（1–8 位，由 `teammates` 配置），各自拥有一个独立 inbox，同一时间最多只跑一个 run，互不阻塞，也各自独立接在 `pi` 或 `codex` harness 底座上。前厅 `dispatch_task` 可带可选 `worker` 指定某位 teammate（工具 schema 会动态列出各 teammate 与其 `description`），或留空由调度器在空闲 teammate 中分配；全忙时未指定任务停在应用层的 `queued` 队列（`worker = null`）等待任一空闲 teammate，指定了 `worker` 的任务则等待该 teammate 空闲而不阻塞其他 teammate 接单。若某位 teammate 停在工具权限审批上，它会保留 2 分钟粘性窗口，避免排队中的新任务趁审批瞬间抢跑，用户批准后能立刻续上原任务（`ask_user` 提问不占保留窗口）。任务全程记着自己的 `worker`，Agents 页按通用 inbox 状态展示各 teammate 与 `verifier`（`running` / `queued` / `idle`）。
-- verifier 不能自己宣布通过：`issue_receipt` 只有在 `run_checks`（配置的命令 + 合并预检）和 `check_command` 记下的检查全部通过时才接受 `verified`。任务已有 PR 时，重新验证通过的修复会自动推到该 PR。推送成功后，前厅收到报告并提醒你去 PR 上 review / 合并，不会再弹一张回执卡。
+- verifier 不能自己宣布通过：`issue_receipt` 只有在 `run_checks`（配置的命令 + 合并预检）和 `check_command` 记下的检查全部通过时才接受 `verified`。任务已有 PR 时，可信修复重新验证通过后会自动推送，前厅收到报告并提醒你去 PR 上 review / 合并。来自不可信输入的修复会显示 `Push PR` 回执卡，等你批准推送。
 - `delivery: "pr"` 的仓库默认开启 `autoOpenPr`。任务还没有 PR 时，可信修复验证通过后会自动开 PR，前厅会发来链接，等你在 GitHub 上 review / 合并。修复不可信、仓库设了 `autoOpenPr: false` 或自动开 PR 失败时，仍会显示 `Open PR` 回执卡，等你批准。
+- PR 轮询会读取尚未解决且仍适用的行内评论，把文件、行号和意见一起交给 coder。仓库 owner、PR 作者及 `repos.<name>.trustedReviewers` 里的账号属于可信来源，合并冲突和失败的 CI 也可直接触发返工。名单默认为 `[]`，账号匹配忽略大小写及末尾的 `[bot]`。当批次含有其他人的意见时，先由你在卡片上批准 coder 读取。拒绝读取，或本次返工结束时提交和工作区都没有变化，任务会回到 `in_review` 并恢复轮询。
 - 你在聊天里明确说「合入」时，前厅可以用 `gh pr merge` 合入任务在 GitHub 上已打开的 PR。任务须处于 `in_review`，本地分支和 PR 的最新提交都须与已验证回执一致。模型自主发起或批次里含有不可信事件时会被拒绝。GitHub 确认合入后立即关闭任务并回收 worktree；仍有 run 占用时，等它结束再回收。合并方式取 `repos.<name>.mergeMethod`，未配置时按仓库允许的 merge → squash → rebase 依次选择。
 - verifier 用只读的 `git_diff`（候选相对 base 的改动，可限定路径）和 `git_show`（某文件在 base 或候选提交的内容）看改动，不弹审批卡、不记进回执；输出超过 6 万字符截断。`check_command` 只用来记回执上的验证证明。
 - 换代时，domod 把结论、本 epoch 动过的任务和逐条精简的对话写进 `memory/notes/canvas-<k>.md`。`memory/index.md` 只索引最近 5 个 epoch，更早的交接文件保留在磁盘上，可沿 `Previous:` 逐代回查。新 epoch 的第一个事件带上最近 `rollover.carry` 条对话原文。

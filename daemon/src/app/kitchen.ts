@@ -34,6 +34,7 @@ import {
   candidateKey,
   errorText,
   mergeKey,
+  prWatchKey,
   sessionTainted,
   taskOfSession,
   verifyThread,
@@ -44,6 +45,7 @@ import { Canvas } from "./canvas.ts";
 import { withAttachments } from "./attachments.ts";
 import { withRepoInstructions } from "./repo-instructions.ts";
 import { clearPendingReceipt, stagePendingReceipt } from "./pending-receipts.ts";
+import { prAdmissionTool, withPrAdmission } from "./pr-watch.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false });
 
@@ -164,6 +166,10 @@ function coderSpec(ctx: Ctx, name: string, runtime: AgentRuntime, pool: CoderRun
       const baseRef = await repoBaseRef(repo);
       if ((await commitsAhead(c.workdir, baseRef)) === 0) throw new Error(`No commits on ${task.branch} beyond ${baseRef}.`);
       const commit = await head(c.workdir);
+      if (task.prUrl && task.receipt?.verdict === "verified" && task.receipt.commit === commit &&
+          ctx.kv.get<{ pending?: unknown }>(prWatchKey(task.id))?.pending) {
+        return { commit, unchanged: true };
+      }
       ctx.kv.set(candidateKey(task.id), commit);
       ctx.ledger.update(task.id, { status: "verifying", receipt: null });
       ctx.verifier.append({
@@ -205,18 +211,28 @@ function coderSpec(ctx: Ctx, name: string, runtime: AgentRuntime, pool: CoderRun
   };
   // Codex reads the repo's AGENTS.md itself, and works with its own tools: of domo's, only what reaches domo.
   const codex = pool === "codex";
+  const admission = prAdmissionTool(ctx);
+  const prepared = withRepoInstructions(ctx, withAttachments(ctx, runtime), { files: codex ? ["CLAUDE.md"] : ["AGENTS.md", "CLAUDE.md"] });
   return {
     name,
     description: description?.trim() || "Implements a task in its own worktree.",
     inbox: name,
-    runtime: whileOpen(ctx, name, withRepoInstructions(ctx, withAttachments(ctx, runtime), { files: codex ? ["CLAUDE.md"] : ["AGENTS.md", "CLAUDE.md"] })),
+    runtime: whileOpen(ctx, name, withPrAdmission(ctx, prepared)),
+    approvals: { by: "answer" },
     debounceMs: ctx.config.debounceMs.coder,
     tools: codex
       ? (builtins) => [...builtins.filter((t) => t.name === "ask_user"), commit, runRepoChecks, submit]
-      : (builtins) => [...builtins, ...codingTools(), commit, runRepoChecks, submit],
+      : (builtins) => [...builtins, ...codingTools(), commit, runRepoChecks, submit, admission],
     policy: codex
       ? { rules: [protectHome(ctx.config.home, ctx.config.workspacesDir), outsideWorktree] }
-      : { rules: [protectHome(ctx.config.home, ctx.config.workspacesDir), ...codingRules, outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },
+      : {
+          rules: [
+            // The preview is text for the user to admit, including when it mentions a protected path.
+            { name: "pr-admission", match: call => call.tool === admission.name ? "defer" : null },
+            protectHome(ctx.config.home, ctx.config.workspacesDir), ...codingRules, outsideWorktree,
+          ],
+          ...(ctx.classify ? { classify: ctx.classify } : {}),
+        },
     session: {
       async prepare(s) {
         const agent = ctx.coders.find((c) => c.name === name)!;
@@ -478,8 +494,8 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
         let retry: string | undefined;
         let prUrl = task.prUrl;
         const existingPr = prUrl !== null;
-        const autoOpen = repo.delivery === "pr" && repo.autoOpenPr !== false && trusted;
-        if (existingPr || autoOpen) {
+        const autoOpen = repo.delivery === "pr" && repo.autoOpenPr !== false;
+        if (trusted && (existingPr || autoOpen)) {
           const checkTip = async () => {
             if ((await revParse(repo.path, task.branch)) !== commit) {
               throw new Error(`Branch ${task.branch} moved past the verified commit ${commit.slice(0, 8)}; submit_for_review again.`);

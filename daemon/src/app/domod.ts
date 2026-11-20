@@ -107,7 +107,7 @@ export function createDomod(o: DomodOptions) {
     { runtimes: o.runtimes, ...(o.classify ? { classify: o.classify } : {}) },
     piNames,
   );
-  const github = o.github ?? ghCli();
+  const github = o.github ?? ghCli(undefined, log);
   const ctx = {
     host,
     store: o.store,
