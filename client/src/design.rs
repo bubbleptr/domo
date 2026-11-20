@@ -925,7 +925,8 @@ pub fn board_column(key: &str, title: &str, count: usize, t: &Theme, cards: Vec<
         .self_start()
         .gap(space::SM)
         .padding(space::SM)
-        .radius(k.radius.lg)
+        // Cards inside are `surface_card`s (`radius.lg`), inset by the padding.
+        .radius(k.radius.lg + space::SM)
         .fill(c.bg_deep)
         .border(0.5, c.border_muted)
         .child(head)

@@ -71,6 +71,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 ### 5.1 空间与版心（`design::space` · `design::layout`）
 - **4pt 间距阶梯**：`XXS (2)` · `XS (4)` · `SM (8)` · `MD (12)` · `LG (16)` · `XL (20)` · `XXL (24)`。
 - **统一版心**：Chat、Inbox、Agents 页面与 Tasks 列表视图内容列统一 `layout::PAGE_MAX_W = 720.0`；Tasks 看板最宽 `layout::BOARD_MAX_W = 1280.0`（见 `board_column`）；Settings 对话框 `760 × 600`。
+- **嵌套圆角同心**：内层贴着外层边角、间距 `gap` 小于外层圆角时，内外圆角应满足 `outer = inner + gap`，让两条圆弧同一圆心（如 `board_column` 为 `radius.lg + SM`，卡片保持 `radius.lg`）。胶囊（半径 = 高度/2）不受此限；`gap ≥ outer` 时规则不再约束。
 - **Chat 双侧对话泳道**：
   - 用户气泡居右、Domo 气泡居左（上限 `BUBBLE_MAX_W = 540.0`）。
   - Chat 中的凭据卡（`Approval` / `Question` / `Verified` / `Rejected`）及已消解留痕行统一通过 `design::left_lane` 落在左侧 Domo 对话泳道中，卡片按内容自适应宽度（`CARD_MIN_W = 300.0` .. `CARD_MAX_W = 480.0`），短命令保持紧凑、长路径与多文件回执在 `480pt` 处折行，不再横跨切入右侧用户泳道（Agents / Settings 页与 Tasks 列表视图则继续使用铺满 `720pt` 版心的 `surface_card`）。
