@@ -69,7 +69,8 @@ type SettingsView = {
 ## 数据
 
 ```ts
-type StateSnapshot = { feed: FeedItem[]; tasks: TaskView[]; typing: string; activity?: string; setupRequired?: string };
+type StateSnapshot = { feed: FeedItem[]; openDecisions?: FeedItem[]; tasks: TaskView[]; typing: string; activity?: string; setupRequired?: string };
+// openDecisions：所有尚未处理的决策卡（无论是否落出 feed 最近 200 条窗口），供 Inbox 页直接展示；旧版 domod 可省略
 // activity：domo 正在做的一步（同 activity 事件），没有就不出现；setupRequired 只在设置模式出现
 
 type FeedItem = {
@@ -132,9 +133,9 @@ type VerificationReceipt = {
   verdict: "verified" | "rejected"; summary: string;
 };
 
-type TaskView = { id; repo; title; status; branch; prUrl?: string; receipt; worker; createdAt; updatedAt; pulse?: TaskPulse }; // worker: 负责它的 coder（pi 的 coder-1..N 或 Codex 的 codex-1..N）
-// status: active | verifying | awaiting_user | ready_to_merge | in_review | merged | closed | dead
-// pulse 只在未结束的任务上（active | verifying | awaiting_user | ready_to_merge | in_review）
+type TaskView = { id; repo; title; status; branch; prUrl?: string; receipt; worker: string | null; createdAt; updatedAt; pulse?: TaskPulse }; // worker: 负责它的 coder（pi 的 coder-1..N 或 Codex 的 codex-1..N；queued 时为 null）
+// status: queued | active | verifying | awaiting_user | ready_to_merge | in_review | merged | closed | dead
+// pulse 只在未结束的任务上（queued | active | verifying | awaiting_user | ready_to_merge | in_review）
 
 type TaskPulse = {
   runs: number;                 // coder 和 verifier 跑过的 run 数，含在途的

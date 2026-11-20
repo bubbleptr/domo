@@ -36,6 +36,7 @@ const WAIT_FOR_UPLOADS: &str = "Wait for the files to finish uploading.";
 pub enum Page {
     #[default]
     Chat,
+    Inbox,
     Tasks,
     Agents,
 }
@@ -354,15 +355,23 @@ impl Ui {
 
     fn sync_pending_decision(&mut self) {
         let Some(pending) = &self.pending else { return };
-        let Ok(i) = self.model.feed.binary_search_by_key(&pending.seq, |item| item.seq) else { return };
+        let in_feed = self.model.feed.binary_search_by_key(&pending.seq, |item| item.seq).ok();
         // A reconnect can miss the resolved event for a card older than /state's feed.
         // The synchronous POST confirms that domod already settled it.
-        if pending.confirmed && self.model.feed.len() - i > crate::model::SNAPSHOT_FEED {
+        if pending.confirmed
+            && let Some(i) = in_feed
+            && self.model.feed.len() - i > crate::model::SNAPSHOT_FEED
+        {
             self.model.feed[i].resolved = true;
         }
-        if self.model.feed[i].resolved {
-            self.replies.remove(&pending.id);
-            if self.reply_open.as_ref() == Some(&pending.id) {
+        let resolved = match in_feed {
+            Some(i) => self.model.feed[i].resolved,
+            None => !self.model.open_decisions().iter().any(|item| item.seq == pending.seq),
+        };
+        if resolved {
+            let id = pending.id.clone();
+            self.replies.remove(&id);
+            if self.reply_open.as_deref() == Some(id.as_str()) {
                 self.reply_open = None;
             }
             self.pending = None;
@@ -650,7 +659,10 @@ fn size_label(bytes: u64) -> String {
 fn feed_item(s: &Ui, item: &FeedItem, t: &Theme, scale: f32) -> El {
     let key = format!("item:{}", item.seq);
     if let Some(card) = item.decision() {
-        return decision(s, item, &card, t, scale).key(key);
+        if item.resolved {
+            return resolved_line("Decided", &item.body, t).key(key);
+        }
+        return decision_card(s, item, &card, t, scale, CardPlacement::Chat).key(key);
     }
     match item.kind {
         FeedKind::User => {
@@ -992,10 +1004,23 @@ fn reply_input(s: &Ui, k: &rune_kit::Kit, seq: u64, id: &str, optional: bool, pl
         .key(format!("reply-input:{id}"))
 }
 
-fn decision(s: &Ui, item: &FeedItem, d: &DecisionCard, t: &Theme, scale: f32) -> El {
-    if item.resolved {
-        return resolved_line("Decided", &item.body, t);
-    }
+pub(crate) enum CardPlacement {
+    Chat,
+    Inbox { extra_sub: Option<String>, show_in_chat: Option<u64> },
+}
+
+pub(crate) fn decision_card(
+    s: &Ui,
+    item: &FeedItem,
+    d: &DecisionCard,
+    t: &Theme,
+    scale: f32,
+    placement: CardPlacement,
+) -> El {
+    let (wide, extra_sub, show_in_chat) = match placement {
+        CardPlacement::Chat => (false, None, None),
+        CardPlacement::Inbox { extra_sub, show_in_chat } => (true, extra_sub, show_in_chat),
+    };
     let k = &t.kit;
     let tone = match d.tone {
         DecisionTone::Pass => Tone::Pass,
@@ -1004,7 +1029,7 @@ fn decision(s: &Ui, item: &FeedItem, d: &DecisionCard, t: &Theme, scale: f32) ->
         DecisionTone::Danger => Tone::Danger,
         DecisionTone::Muted | DecisionTone::Other => Tone::Muted,
     };
-    let sub = d.subtitle.clone().unwrap_or_else(|| {
+    let mut sub = d.subtitle.clone().unwrap_or_else(|| {
         [d.repo.as_deref(), Some(d.agent.as_str())]
             .into_iter()
             .flatten()
@@ -1012,6 +1037,9 @@ fn decision(s: &Ui, item: &FeedItem, d: &DecisionCard, t: &Theme, scale: f32) ->
             .collect::<Vec<_>>()
             .join(" · ")
     });
+    if let Some(extra) = extra_sub.filter(|e| !e.is_empty()) {
+        sub = if sub.is_empty() { extra } else { format!("{sub} · {extra}") };
+    }
     let scope_id = d.task_id.as_deref().unwrap_or(&d.id);
 
     let mut children: Vec<El> = match &d.evidence {
@@ -1055,20 +1083,35 @@ fn decision(s: &Ui, item: &FeedItem, d: &DecisionCard, t: &Theme, scale: f32) ->
     let placeholder = reply_placeholder(d.chat_settles);
     let offers = &d.offers;
     let reply_only = offers.reply.is_some() && offers.approve.is_none() && offers.deny.is_none();
+    let chat_btn = show_in_chat.map(|seq| {
+        let cid = id.clone();
+        Button::new("View in Chat")
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
+                s.page = Page::Chat;
+                s.reveal(seq);
+                tx.scroll_into_view(format!("item:{seq}"));
+            })
+            .build(k)
+            .key(format!("inbox-chat:{cid}"))
+    });
 
     let footer = if reply_only {
         let reply_offer = offers.reply.as_ref().expect("checked above");
         let send_id = id.clone();
         let optional = reply_offer.optional;
-        row().w_full().gap(space::SM).center_y()
-            .child(reply_input(s, k, seq, &id, optional, placeholder).grow(1.0).min_w(0.0))
-            .child(
-                s.decision_button(&id, DecisionOutcome::Reply, &reply_offer.label)
-                    .variant(ButtonVariant::Contrast)
-                    .on_press(move |s: &mut Ui| s.submit_reply(seq, &send_id, optional))
-                    .build(k)
-                    .key(format!("reply:{id}")),
-            )
+        let mut bar = row().w_full().gap(space::SM).center_y();
+        if let Some(btn) = chat_btn {
+            bar = bar.child(btn);
+        }
+        bar.child(reply_input(s, k, seq, &id, optional, placeholder).grow(1.0).min_w(0.0)).child(
+            s.decision_button(&id, DecisionOutcome::Reply, &reply_offer.label)
+                .variant(ButtonVariant::Contrast)
+                .on_press(move |s: &mut Ui| s.submit_reply(seq, &send_id, optional))
+                .build(k)
+                .key(format!("reply:{id}")),
+        )
     } else if s.reply_open.as_deref() == Some(id.as_str())
         && let Some(reply_offer) = &offers.reply
     {
@@ -1076,38 +1119,55 @@ fn decision(s: &Ui, item: &FeedItem, d: &DecisionCard, t: &Theme, scale: f32) ->
         let submit_label = reply_offer.submit_label.as_deref().unwrap_or(&reply_offer.label);
         let send_id = id.clone();
         children.push(reply_input(s, k, seq, &id, optional, placeholder));
-        row().w_full().gap(space::SM).justify_end()
-            .child(
-                Button::new("Cancel")
-                    .disabled(s.pending.is_some())
-                    .variant(ButtonVariant::Neutral)
-                    .on_press(move |s: &mut Ui| s.reply_open = None)
-                    .build(k)
-                    .key(format!("cancel-reply:{id}")),
-            )
-            .child(
-                s.decision_button(&id, DecisionOutcome::Reply, submit_label)
-                    .variant(ButtonVariant::Contrast)
-                    .on_press(move |s: &mut Ui| s.submit_reply(seq, &send_id, optional))
-                    .build(k)
-                    .key(format!("send-reply:{id}")),
-            )
+        let mut bar = row().w_full().gap(space::SM);
+        if let Some(btn) = chat_btn {
+            bar = bar.center_y().child(btn).child(el().grow(1.0));
+        } else {
+            bar = bar.justify_end();
+        }
+        bar.child(
+            Button::new("Cancel")
+                .disabled(s.pending.is_some())
+                .variant(ButtonVariant::Neutral)
+                .on_press(move |s: &mut Ui| s.reply_open = None)
+                .build(k)
+                .key(format!("cancel-reply:{id}")),
+        )
+        .child(
+            s.decision_button(&id, DecisionOutcome::Reply, submit_label)
+                .variant(ButtonVariant::Contrast)
+                .on_press(move |s: &mut Ui| s.submit_reply(seq, &send_id, optional))
+                .build(k)
+                .key(format!("send-reply:{id}")),
+        )
     } else {
         let three_way = offers.approve.is_some() && offers.deny.is_some() && offers.reply.is_some();
+        let has_chat = chat_btn.is_some();
         let mut bar = row().w_full().gap(space::SM);
-        bar = if three_way { bar.center_y() } else { bar.justify_end() };
-        if let Some(deny) = &offers.deny {
+        bar = if three_way || has_chat { bar.center_y() } else { bar.justify_end() };
+        let deny_btn = offers.deny.as_ref().map(|deny| {
             let did = id.clone();
             let variant = if three_way { ButtonVariant::GhostMuted } else { ButtonVariant::Neutral };
-            bar = bar.child(
-                s.decision_button(&id, DecisionOutcome::Deny, &deny.label)
-                    .variant(variant)
-                    .on_press(move |s: &mut Ui| s.decide(seq, &did, DecisionOutcome::Deny, None))
-                    .build(k)
-                    .key(format!("deny:{id}")),
-            );
-            if three_way {
-                bar = bar.child(el().grow(1.0));
+            s.decision_button(&id, DecisionOutcome::Deny, &deny.label)
+                .variant(variant)
+                .on_press(move |s: &mut Ui| s.decide(seq, &did, DecisionOutcome::Deny, None))
+                .build(k)
+                .key(format!("deny:{id}"))
+        });
+        if three_way {
+            if let Some(btn) = deny_btn {
+                bar = bar.child(btn);
+            }
+            if let Some(btn) = chat_btn {
+                bar = bar.child(btn);
+            }
+            bar = bar.child(el().grow(1.0));
+        } else {
+            if let Some(btn) = chat_btn {
+                bar = bar.child(btn).child(el().grow(1.0));
+            }
+            if let Some(btn) = deny_btn {
+                bar = bar.child(btn);
             }
         }
         if let Some(reply_offer) = &offers.reply {
@@ -1137,5 +1197,9 @@ fn decision(s: &Ui, item: &FeedItem, d: &DecisionCard, t: &Theme, scale: f32) ->
     };
 
     let tag = if d.tag.is_empty() { "Decision" } else { d.tag.as_str() };
-    design::left_lane(design::ticket_card(tone, tag, &d.subject, &sub, t, children, footer).key(format!("card:{}", item.seq)))
+    if wide {
+        design::wide_ticket_card(tone, tag, &d.subject, &sub, t, children, footer).key(format!("inbox-decision:{id}"))
+    } else {
+        design::left_lane(design::ticket_card(tone, tag, &d.subject, &sub, t, children, footer).key(format!("card:{}", item.seq)))
+    }
 }

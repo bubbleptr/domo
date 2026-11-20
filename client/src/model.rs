@@ -20,6 +20,8 @@ pub const SNAPSHOT_FEED: usize = 200;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Model {
     pub feed: Vec<FeedItem>,
+    /// Unresolved decision cards across all history, kept sorted by `seq`.
+    pub open_decisions: Vec<FeedItem>,
     pub tasks: Vec<TaskView>,
     pub typing: String,
     /// What domo is doing before it answers: a transient line, gone once it speaks.
@@ -34,7 +36,7 @@ impl Model {
         m
     }
 
-    /// Merges a `/state` snapshot: items by `seq`, tasks and typing replaced.
+    /// Merges a `/state` snapshot: items by `seq`, open decisions synced, tasks and typing replaced.
     pub fn load(&mut self, s: StateSnapshot) {
         // domod in setup mode sends an empty feed whatever its database holds.
         if s.setup_required.is_none() && s.feed.len() < SNAPSHOT_FEED {
@@ -43,6 +45,21 @@ impl Model {
         for item in s.feed {
             self.upsert(item);
         }
+        let mut open: Vec<FeedItem> = if let Some(items) = s.open_decisions {
+            items
+                .into_iter()
+                .filter(|item| {
+                    !item.resolved
+                        && item.decision().is_some()
+                        && self.feed.binary_search_by_key(&item.seq, |f| f.seq).ok().is_none_or(|i| !self.feed[i].resolved)
+                })
+                .collect()
+        } else {
+            self.feed.iter().filter(|f| !f.resolved && f.decision().is_some()).cloned().collect()
+        };
+        open.sort_by_key(|f| f.seq);
+        open.dedup_by_key(|f| f.seq);
+        self.open_decisions = open;
         self.tasks = s.tasks;
         self.typing = s.typing;
         self.activity = s.activity;
@@ -55,12 +72,23 @@ impl Model {
                     self.typing.clear();
                     self.activity = None;
                 }
-                self.upsert(item);
+                let seq = item.seq;
+                self.upsert(item.clone());
+                let resolved = self.feed.binary_search_by_key(&seq, |f| f.seq).is_ok_and(|i| self.feed[i].resolved);
+                if !resolved && item.decision().is_some() {
+                    match self.open_decisions.binary_search_by_key(&seq, |f| f.seq) {
+                        Ok(i) => self.open_decisions[i] = item,
+                        Err(i) => self.open_decisions.insert(i, item),
+                    }
+                } else {
+                    self.open_decisions.retain(|f| f.seq != seq);
+                }
             }
             ServerEvent::Resolved { seq } => {
                 if let Ok(i) = self.feed.binary_search_by_key(&seq, |f| f.seq) {
                     self.feed[i].resolved = true;
                 }
+                self.open_decisions.retain(|f| f.seq != seq);
             }
             ServerEvent::Typing { delta } => {
                 self.activity = None;
@@ -72,6 +100,14 @@ impl Model {
             // Posted by the events thread (`link`); nothing in the window changes.
             ServerEvent::Notify { .. } | ServerEvent::Other => {}
         }
+    }
+
+    /// Open decision cards that have not been marked resolved locally or remotely.
+    pub fn open_decisions(&self) -> Vec<&FeedItem> {
+        self.open_decisions
+            .iter()
+            .filter(|item| self.feed.binary_search_by_key(&item.seq, |f| f.seq).ok().is_none_or(|i| !self.feed[i].resolved))
+            .collect()
     }
 
     /// The seq to fetch older history before, when there may be some and no fetch is out.
@@ -137,7 +173,7 @@ mod tests {
         assert_eq!(seqs(&m), [1, 2, 3]);
 
         // A reconnect re-fetches the snapshot, which overlaps what the stream already delivered.
-        m.load(StateSnapshot { feed: vec![item(2, "user"), item(4, "notice")], tasks: vec![], typing: String::new(), activity: None, setup_required: None });
+        m.load(StateSnapshot { feed: vec![item(2, "user"), item(4, "notice")], open_decisions: None, tasks: vec![], typing: String::new(), activity: None, setup_required: None });
         assert_eq!(seqs(&m), [1, 2, 3, 4]);
     }
 
@@ -147,8 +183,9 @@ mod tests {
         m.apply(ServerEvent::Feed { item: item(5, "decision") });
         m.apply(ServerEvent::Resolved { seq: 5 });
         assert!(m.feed[0].resolved);
-        m.load(StateSnapshot { feed: vec![item(5, "decision")], tasks: vec![], typing: String::new(), activity: None, setup_required: None });
+        m.load(StateSnapshot { feed: vec![item(5, "decision")], open_decisions: None, tasks: vec![], typing: String::new(), activity: None, setup_required: None });
         assert!(m.feed[0].resolved);
+        assert!(m.open_decisions().is_empty());
         // Resolving an item the window never saw changes nothing.
         m.apply(ServerEvent::Resolved { seq: 99 });
         assert_eq!(seqs(&m), [5]);
@@ -157,7 +194,7 @@ mod tests {
     #[test]
     fn a_short_snapshot_is_the_whole_history_but_a_setup_placeholder_is_not() {
         let snapshot = |feed: Vec<FeedItem>, setup: Option<&str>| StateSnapshot {
-            feed, tasks: vec![], typing: String::new(), activity: None, setup_required: setup.map(str::to_owned),
+            feed, open_decisions: None, tasks: vec![], typing: String::new(), activity: None, setup_required: setup.map(str::to_owned),
         };
         let mut m = Model::default();
         // domod in setup mode sends an empty feed whatever its database holds; the snapshot after the restart is full.
@@ -207,5 +244,35 @@ mod tests {
         assert!(m.tasks_running());
         m.apply(ServerEvent::Tasks { tasks: vec![task("d", "ready_to_merge")] });
         assert!(!m.tasks_running());
+    }
+
+    #[test]
+    fn open_decisions_track_items_beyond_the_feed_window_and_drop_on_resolve() {
+        let dec = |seq: u64, resolved: bool| -> FeedItem {
+            serde_json::from_value(serde_json::json!({
+                "seq": seq, "at": 100, "kind": "decision", "body": "Allow?", "resolved": resolved,
+                "data": { "id": format!("call:{seq}"), "kind": "call", "tag": "Approval", "tone": "attention", "subject": "S", "agent": "coder-1", "offers": {}, "chatSettles": false, "evidence": { "kind": "generic" } }
+            })).unwrap()
+        };
+
+        let mut m = Model::from_snapshot(StateSnapshot {
+            feed: vec![item(50, "notice")],
+            open_decisions: Some(vec![dec(3, false)]),
+            tasks: vec![],
+            typing: String::new(),
+            activity: None,
+            setup_required: None,
+        });
+        assert_eq!(m.open_decisions().iter().map(|d| d.seq).collect::<Vec<_>>(), [3]);
+
+        m.apply(ServerEvent::Feed { item: dec(51, false) });
+        assert_eq!(m.open_decisions().iter().map(|d| d.seq).collect::<Vec<_>>(), [3, 51]);
+
+        m.apply(ServerEvent::Resolved { seq: 3 });
+        assert_eq!(m.open_decisions().iter().map(|d| d.seq).collect::<Vec<_>>(), [51]);
+
+        // Stale snapshot claiming 51 is resolved still doesn't resurrect 3, and locally resolved feed items are hidden.
+        m.feed.iter_mut().find(|f| f.seq == 51).unwrap().resolved = true;
+        assert!(m.open_decisions().is_empty());
     }
 }

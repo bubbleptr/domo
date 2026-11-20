@@ -12,8 +12,8 @@ use rune_kit::{
 use crate::design::{self, Theme, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
 use crate::protocol::{
-    CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, KeyStatus, RepoDelivery,
-    TaskPulse, TaskStatus, TaskView,
+    CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus,
+    RepoDelivery, TaskPulse, TaskStatus, TaskView,
 };
 use crate::settings::{Category, CodexCheck, FieldRef, Load, ROLES, Surface};
 use crate::ui::{self, Conn, Page, TasksView, Ui};
@@ -28,8 +28,14 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     } else {
         match s.page {
             Page::Chat => ("Chat", ui::chat(s, &t, scale, cx), None),
+            Page::Inbox => {
+                let page = col().w_full().h_full()
+                    .child(inbox(s, &t, scale).shrink().min_h(0.0))
+                    .children(ui::error_line(s, &t));
+                ("Inbox", page, None)
+            }
             Page::Tasks => {
-                // Three columns until the page is too narrow for them; the first frame, unmeasured, assumes they fit.
+                // Four columns until the page is too narrow for them; the first frame, unmeasured, assumes they fit.
                 let fits = cx.layout_with("tasks-scroll", |r| r[2] >= board_min_w()).unwrap_or(true);
                 let board = fits && s.tasks_view == TasksView::Board;
                 let page = col().w_full().h_full()
@@ -78,12 +84,17 @@ fn domod_down(s: &Ui, t: &Theme) -> El {
     col().key("toast-region").role("region").label("Notifications").pin(None, Some(64.0), Some(space::XXL), None).child(toast.build(k))
 }
 
+fn dead_alerts(s: &Ui) -> Vec<&TaskView> {
+    s.model.tasks.iter().filter(|t| t.status == TaskStatus::Dead && !s.dismissed.contains(&t.id)).collect()
+}
+
 fn sidebar(s: &Ui, k: &Kit) -> El {
-    let page_row = |label: &str, glyph: &'static rune::Icon, page: Page, key: &str, open: fn(&mut Ui)| {
+    let inbox_count = s.model.open_decisions().len() + dead_alerts(s).len();
+    let open_tasks = s.model.tasks.iter().filter(|t| is_open(t.status)).count();
+    let page_row = |label: &str, glyph: &'static rune::Icon, page: Page, key: &str, detail: Option<String>, open: fn(&mut Ui)| {
         let mut r = SidebarRow::new(label).icon(glyph).height(32.0).selected(!s.gallery && s.page == page);
-        let open_tasks = s.model.tasks.iter().filter(|t| is_open(t.status)).count();
-        if page == Page::Tasks && open_tasks > 0 {
-            r = r.detail(open_tasks.to_string());
+        if let Some(d) = detail {
+            r = r.detail(d);
         }
         r.on_select(move |s: &mut Ui, _: &mut Tx| {
             s.gallery = false;
@@ -97,9 +108,10 @@ fn sidebar(s: &Ui, k: &Kit) -> El {
         .inset(0.0)
         .header_padding(0.0, space::SM)
         .row_gap(space::XXS)
-        .child(page_row("Chat", &icons::CHAT, Page::Chat, "page-chat", |s| s.page = Page::Chat))
-        .child(page_row("Tasks", &icons::TASKS, Page::Tasks, "page-tasks", |s| s.page = Page::Tasks))
-        .child(page_row("Agents", &icons::AGENTS, Page::Agents, "page-agents", Ui::open_agents))
+        .child(page_row("Chat", &icons::CHAT, Page::Chat, "page-chat", None, |s| s.page = Page::Chat))
+        .child(page_row("Inbox", &icons::INBOX, Page::Inbox, "page-inbox", (inbox_count > 0).then(|| inbox_count.to_string()), |s| s.page = Page::Inbox))
+        .child(page_row("Tasks", &icons::TASKS, Page::Tasks, "page-tasks", (open_tasks > 0).then(|| open_tasks.to_string()), |s| s.page = Page::Tasks))
+        .child(page_row("Agents", &icons::AGENTS, Page::Agents, "page-agents", None, Ui::open_agents))
         .footer(
             SidebarRow::new("Settings")
                 .icon(&icons::SLIDERS)
@@ -113,16 +125,138 @@ fn sidebar(s: &Ui, k: &Kit) -> El {
 }
 
 fn is_open(status: TaskStatus) -> bool {
-    matches!(status, TaskStatus::Active | TaskStatus::Verifying | TaskStatus::AwaitingUser | TaskStatus::ReadyToMerge | TaskStatus::InReview)
+    matches!(
+        status,
+        TaskStatus::Queued | TaskStatus::Active | TaskStatus::Verifying | TaskStatus::AwaitingUser | TaskStatus::ReadyToMerge | TaskStatus::InReview
+    )
+}
+
+// Inbox
+
+enum InboxEntry<'a> {
+    Decision(&'a FeedItem, Box<DecisionCard>),
+    Dead(&'a TaskView),
+}
+
+fn inbox(s: &Ui, t: &Theme, scale: f32) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let now = now_ms();
+    let mut entries: Vec<InboxEntry> = s
+        .model
+        .open_decisions()
+        .into_iter()
+        .filter_map(|item| item.decision().map(|d| InboxEntry::Decision(item, Box::new(d))))
+        .chain(dead_alerts(s).into_iter().map(InboxEntry::Dead))
+        .collect();
+    fn sort_key<'a>(e: &InboxEntry<'a>) -> (f64, u8, u64, &'a str) {
+        match e {
+            InboxEntry::Decision(item, _) => (item.at, 1, item.seq, ""),
+            InboxEntry::Dead(tv) => (tv.updated_at, 0, 0, tv.id.as_str()),
+        }
+    }
+    entries.sort_by(|a, b| {
+        let (ka, kb) = (sort_key(a), sort_key(b));
+        kb.0.total_cmp(&ka.0).then(kb.1.cmp(&ka.1)).then(kb.2.cmp(&ka.2)).then(kb.3.cmp(ka.3))
+    });
+
+    let mut list = col().key("inbox").w_full().max_w(layout::PAGE_MAX_W).gap(space::MD);
+    if entries.is_empty() {
+        list = list.child(if t.is_editorial() {
+            col()
+                .key("inbox-empty-editorial")
+                .w_full()
+                .pt(56.0)
+                .pb(space::XL)
+                .items_center()
+                .gap(space::MD)
+                .child(icon(&design::illustrations::ARCHIVAL_LEDGER, 116.0).color(c.text_base))
+                .child(text("All caught up").font(t.editorial_display()).color(c.text_base))
+                .child(
+                    text("Approvals, questions, receipts, and alerts will land here.")
+                        .key("inbox-empty")
+                        .font(t.editorial_italic())
+                        .color(c.text_muted),
+                )
+        } else {
+            text("All caught up. Approvals, questions, receipts, and alerts will land here.")
+                .key("inbox-empty")
+                .font(k.ty.body)
+                .color(c.text_muted)
+        });
+    } else {
+        for entry in entries {
+            let card = match entry {
+                InboxEntry::Decision(item, card) => {
+                    let extra_sub = (item.at > 0.0).then(|| ago(now, item.at));
+                    let show_in_chat = s.model.feed.binary_search_by_key(&item.seq, |f| f.seq).is_ok().then_some(item.seq);
+                    ui::decision_card(s, item, &card, t, scale, ui::CardPlacement::Inbox { extra_sub, show_in_chat })
+                }
+                InboxEntry::Dead(tv) => dead_alert_card(tv, t, now),
+            };
+            list = list.child(card);
+        }
+    }
+
+    col()
+        .key("inbox-scroll")
+        .w_full()
+        .h_full()
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(col().w_full().px(space::XXL).py(space::XL).items_center().child(list))
+}
+
+fn dead_alert_card(tv: &TaskView, t: &Theme, now: f64) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let mut sub_parts = vec![tv.repo.clone()];
+    if let Some(b) = &tv.branch {
+        sub_parts.push(b.clone());
+    }
+    if tv.updated_at > 0.0 {
+        sub_parts.push(ago(now, tv.updated_at));
+    }
+    let branch_note = tv.branch.as_deref().map_or_else(|| "Its branch is kept.".into(), |b| format!("Its branch {b} is kept."));
+    let mut body = vec![text(format!("Failed three times in a row and stopped. {branch_note}")).font(k.ty.body).color(c.text_base).wrap()];
+    if let Some(err) = tv.pulse.as_ref().and_then(|p| p.last_error.as_ref()) {
+        body.push(text(format!("Last run failed: {err}")).font(k.ty.small).color(t.tone(Tone::Danger).fg).wrap());
+    }
+    let id_show = tv.id.clone();
+    let id_dismiss = tv.id.clone();
+    let footer = row()
+        .w_full()
+        .gap(space::SM)
+        .center_y()
+        .child(
+            Button::new("Show in Tasks")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut Ui| {
+                    s.page = Page::Tasks;
+                    s.unfolded.insert(format!("expand:{id_show}"));
+                })
+                .build(k)
+                .key(format!("inbox-task:{}", tv.id)),
+        )
+        .child(el().grow(1.0))
+        .child(
+            Button::new("Dismiss")
+                .variant(ButtonVariant::Neutral)
+                .on_press(move |s: &mut Ui| s.dismiss_task(&id_dismiss))
+                .build(k)
+                .key(format!("inbox-dismiss:{}", tv.id)),
+        );
+    design::wide_ticket_card(Tone::Danger, "Failed", &tv.title, &sub_parts.join(" · "), t, body, footer).key(format!("inbox-dead:{}", tv.id))
 }
 
 // Tasks
 
 fn status_badge(status: TaskStatus, t: &Theme) -> El {
     let (label, tone, dot) = match status {
+        TaskStatus::Queued => ("queued", Tone::Muted, true),
         TaskStatus::Active => ("running", Tone::Active, true),
         TaskStatus::Verifying => ("verifying", Tone::Active, true),
-        TaskStatus::AwaitingUser => ("waiting on you", Tone::Attention, true),
+        TaskStatus::AwaitingUser => ("needs approval", Tone::Attention, true),
         TaskStatus::ReadyToMerge => ("ready to merge", Tone::Pass, true),
         TaskStatus::InReview => ("in review", Tone::Active, true),
         TaskStatus::Merged => ("merged", Tone::Muted, false),
@@ -202,7 +336,7 @@ fn tasks(s: &Ui, t: &Theme, board: bool) -> El {
             .w_full()
             .h_full()
             .scroll(ScrollSpec { stick_bottom: false })
-            .child(col().w_full().px(space::XXL).py(space::XL).items_center().child(tasks_board(s, t, now).max_w(layout::BOARD_MAX_W)));
+            .child(col().w_full().px(space::XL).py(space::XL).items_center().child(tasks_board(s, t, now).max_w(layout::BOARD_MAX_W)));
     }
     // Open tasks first, newest first within each group.
     let mut order: Vec<&TaskView> = s.model.tasks.iter().collect();
@@ -247,10 +381,7 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
         card = card.child(ui::receipt_body(s, &tv.id, &r, stale, t));
         // The receipt decision card in the stream, while it still waits on a decision; once decided it is a single
         // line there and this card already holds the receipt.
-        let seq = s.model.feed.iter().rev().find(|f| {
-            !f.resolved && f.decision().is_some_and(|d| matches!(d.evidence, DecisionEvidence::Receipt { .. }) && d.task_id.as_deref() == Some(tv.id.as_str()))
-        }).map(|f| f.seq);
-        if let Some(seq) = seq {
+        if let Some(seq) = open_receipt_in_feed(s, &tv.id) {
             actions.push(
                 Button::new("Show receipt")
                     .variant(ButtonVariant::Ghost)
@@ -296,33 +427,30 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
 
 // Tasks: the board
 
-/// Who moves a task next: you, its agents, or no one.
+/// The lifecycle stage of a task.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Lane {
-    NeedsYou,
-    Running,
+    Queued,
+    InProgress,
+    Review,
     Done,
 }
 
-fn lane(s: &Ui, tv: &TaskView) -> Lane {
-    // domod keeps a verifier's task `verifying` while its card waits on you.
-    if is_open(tv.status) && open_decision(s, &tv.id).is_some() {
-        return Lane::NeedsYou;
-    }
+fn lane(tv: &TaskView) -> Lane {
     match tv.status {
-        TaskStatus::AwaitingUser | TaskStatus::ReadyToMerge => Lane::NeedsYou,
-        TaskStatus::Active | TaskStatus::Verifying | TaskStatus::InReview => Lane::Running,
-        TaskStatus::Dead if !s.dismissed.contains(&tv.id) => Lane::NeedsYou,
-        TaskStatus::Dead | TaskStatus::Merged | TaskStatus::Closed | TaskStatus::Other => Lane::Done,
+        TaskStatus::Queued => Lane::Queued,
+        TaskStatus::Active | TaskStatus::Verifying | TaskStatus::AwaitingUser => Lane::InProgress,
+        TaskStatus::ReadyToMerge | TaskStatus::InReview => Lane::Review,
+        TaskStatus::Merged | TaskStatus::Closed | TaskStatus::Dead | TaskStatus::Other => Lane::Done,
     }
 }
 
 /// Done shows this many of its newest until asked for all.
 const DONE_SHOWN: usize = 10;
 
-/// Three columns of the page's padding apart, each at least [`layout::COLUMN_MIN_W`].
+/// Four columns of the page's padding apart, each at least [`layout::COLUMN_MIN_W`].
 fn board_min_w() -> f32 {
-    3.0 * layout::COLUMN_MIN_W + 2.0 * space::MD + 2.0 * space::XXL
+    4.0 * layout::COLUMN_MIN_W + 3.0 * space::MD + 2.0 * space::XL
 }
 
 fn tasks_view_picker(s: &Ui, k: &Kit) -> El {
@@ -337,10 +465,13 @@ fn tasks_view_picker(s: &Ui, k: &Kit) -> El {
 fn tasks_board(s: &Ui, t: &Theme, now: f64) -> El {
     let k = &t.kit;
     let mut columns = row().key("tasks-board").w_full().gap(space::MD);
-    for (which, key, title) in
-        [(Lane::NeedsYou, "needs-you", "Needs you"), (Lane::Running, "running", "Running"), (Lane::Done, "done", "Done")]
-    {
-        let mut mine: Vec<&TaskView> = s.model.tasks.iter().filter(|tv| lane(s, tv) == which).collect();
+    for (which, key, title) in [
+        (Lane::Queued, "queued", "Queued"),
+        (Lane::InProgress, "in-progress", "In progress"),
+        (Lane::Review, "review", "Review"),
+        (Lane::Done, "done", "Done"),
+    ] {
+        let mut mine: Vec<&TaskView> = s.model.tasks.iter().filter(|tv| lane(tv) == which).collect();
         mine.sort_by(|a, b| b.updated_at.total_cmp(&a.updated_at));
         let count = mine.len();
         let shown = if which == Lane::Done && !s.done_all { DONE_SHOWN } else { count };
@@ -360,12 +491,22 @@ fn tasks_board(s: &Ui, t: &Theme, now: f64) -> El {
     columns
 }
 
-/// The task's decision still waiting in the stream, with its seq.
+/// The task's decision still waiting, with its seq.
 fn open_decision(s: &Ui, task_id: &str) -> Option<(u64, DecisionCard)> {
-    s.model.feed.iter().rev().filter(|f| !f.resolved).find_map(|f| {
+    s.model.open_decisions().into_iter().rev().find_map(|f| {
         let d = f.decision()?;
         (d.task_id.as_deref() == Some(task_id)).then_some((f.seq, d))
     })
+}
+
+fn open_receipt_in_feed(s: &Ui, task_id: &str) -> Option<u64> {
+    s.model
+        .open_decisions()
+        .into_iter()
+        .rev()
+        .find(|f| f.decision().is_some_and(|d| matches!(d.evidence, DecisionEvidence::Receipt { .. }) && d.task_id.as_deref() == Some(task_id)))
+        .map(|f| f.seq)
+        .filter(|seq| s.model.feed.binary_search_by_key(seq, |f| f.seq).is_ok())
 }
 
 /// "under a minute", "2 min", "3 h": nothing redraws the page by the second.
@@ -386,7 +527,7 @@ fn board_summary(s: &Ui, tv: &TaskView) -> Option<String> {
     }
     if let Some((_, d)) = open_decision(s, &tv.id)
         && !matches!(d.evidence, DecisionEvidence::Receipt { .. })
-        && let Some(body) = s.model.feed.iter().rev().find(|f| f.decision().is_some_and(|x| x.id == d.id)).map(|f| f.body.clone())
+        && let Some(body) = s.model.open_decisions().into_iter().rev().find(|f| f.decision().is_some_and(|x| x.id == d.id)).map(|f| f.body.clone())
     {
         return body.lines().find(|l| !l.trim().is_empty()).map(str::to_owned);
     }
@@ -397,21 +538,34 @@ fn board_summary(s: &Ui, tv: &TaskView) -> Option<String> {
 }
 
 /// The card's foot: how it stands, and since when, then its runs and commits.
-fn board_status(tv: &TaskView, waiting: bool, t: &Theme, now: f64) -> El {
+fn board_status(tv: &TaskView, open_dec: Option<&DecisionCard>, t: &Theme, now: f64) -> El {
     let k = &t.kit;
     let c = &k.c;
     let started = tv.pulse.as_ref().and_then(|p| p.run_started_at);
+    let blocking = open_dec.filter(|d| !matches!(d.evidence, DecisionEvidence::Receipt { .. }));
+    let waiting = blocking.is_some();
     let (label, tone) = match tv.status {
-        _ if waiting => ("Waiting on you".into(), Tone::Attention),
-        TaskStatus::Active | TaskStatus::Verifying if started.is_some() => {
-            let what = if tv.status == TaskStatus::Verifying { "Verifying" } else { "Running" };
-            (format!("{what} · {}", elapsed(now, started.unwrap_or(now))), Tone::Active)
+        TaskStatus::Queued => ("Queued".into(), Tone::Muted),
+        TaskStatus::Active | TaskStatus::Verifying | TaskStatus::AwaitingUser => {
+            if let Some(d) = blocking {
+                if matches!(d.evidence, DecisionEvidence::Call { .. }) {
+                    ("Needs approval".into(), Tone::Attention)
+                } else {
+                    ("Waiting on reply".into(), Tone::Active)
+                }
+            } else if tv.status == TaskStatus::AwaitingUser {
+                ("Needs approval".into(), Tone::Attention)
+            } else if started.is_some() {
+                let what = if tv.status == TaskStatus::Verifying { "Verifying" } else { "Running" };
+                (format!("{what} · {}", elapsed(now, started.unwrap_or(now))), Tone::Active)
+            } else if tv.status == TaskStatus::Verifying {
+                ("Verifying".into(), Tone::Active)
+            } else {
+                ("Between runs".into(), Tone::Active)
+            }
         }
-        TaskStatus::Active => ("Between runs".into(), Tone::Active),
-        TaskStatus::Verifying => ("Verifying".into(), Tone::Active),
-        TaskStatus::InReview => ("In review".into(), Tone::Active),
-        TaskStatus::AwaitingUser => ("Waiting on you".into(), Tone::Attention),
         TaskStatus::ReadyToMerge => ("Ready to merge".into(), Tone::Pass),
+        TaskStatus::InReview => ("In review".into(), Tone::Active),
         TaskStatus::Merged => ("Merged".into(), Tone::Pass),
         TaskStatus::Closed => ("Closed".into(), Tone::Muted),
         TaskStatus::Dead => ("Failed".into(), Tone::Danger),
@@ -447,7 +601,7 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
     let key = format!("expand:{}", tv.id);
     let open = s.unfolded.contains(&key);
     let decision = open_decision(s, &tv.id);
-    let waiting = decision.is_some() && is_open(tv.status);
+    let open_dec = is_open(tv.status).then_some(decision.as_ref().map(|(_, d)| d)).flatten();
     let head = row()
         .w_full()
         .gap(space::SM)
@@ -463,7 +617,7 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
         card = card.child(if open { line.wrap() } else { line.max_lines(2) });
     }
     if !open {
-        return card.child(board_status(tv, waiting, t, now)).key(format!("task:{}", tv.id));
+        return card.child(board_status(tv, open_dec, t, now)).key(format!("task:{}", tv.id));
     }
 
     let mut sub = vec![tv.repo.clone()];
@@ -485,16 +639,11 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
     if let Some((_, DecisionCard { evidence: DecisionEvidence::Call { tool, args, .. }, .. })) = &decision {
         card = card.child(ui::call_evidence(tool, args, t));
     }
-    card = card.child(board_status(tv, waiting, t, now));
+    card = card.child(board_status(tv, open_dec, t, now));
 
     let mut actions: Vec<El> = Vec::new();
     // Its screenshots and artifacts are on the card in Chat, while that card still waits on a decision.
-    let receipt_card = s.model.feed.iter().rev().find(|f| {
-        !f.resolved
-            && f.decision()
-                .is_some_and(|d| matches!(d.evidence, DecisionEvidence::Receipt { .. }) && d.task_id.as_deref() == Some(tv.id.as_str()))
-    });
-    if let Some(seq) = receipt_card.map(|f| f.seq) {
+    if let Some(seq) = open_receipt_in_feed(s, &tv.id) {
         actions.push(
             Button::new("Show receipt")
                 .variant(ButtonVariant::Ghost)
@@ -533,17 +682,6 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
                 .on_press(move |s: &mut Ui| s.discard_task(&id))
                 .build(k)
                 .key(format!("stop:{}", tv.id)),
-        );
-    }
-    if tv.status == TaskStatus::Dead && !s.dismissed.contains(&tv.id) {
-        let id = tv.id.clone();
-        actions.push(
-            Button::new("Dismiss")
-                .variant(ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut Ui| s.dismiss_task(&id))
-                .build(k)
-                .key(format!("dismiss:{}", tv.id)),
         );
     }
     if !actions.is_empty() {
@@ -1123,6 +1261,33 @@ fn pool(s: &Ui, t: &Theme) -> El {
                 .fill(c.layer_02)
                 .child(text(name).font(t.mono_small()).color(c.text_muted).w(64.0))
                 .child(on),
+        );
+    }
+    let queued: Vec<&TaskView> = open.iter().copied().filter(|tv| tv.status == TaskStatus::Queued && tv.worker.is_none()).collect();
+    if !queued.is_empty() {
+        let mut qcol = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
+        for tv in queued {
+            qcol = qcol.child(
+                row()
+                    .w_full()
+                    .gap(space::SM)
+                    .center_y()
+                    .child(text(tv.title.clone()).font(k.ty.small_medium).color(c.text_base).truncate().grow(1.0).shrink())
+                    .child(status_badge(tv.status, t)),
+            );
+        }
+        block = block.child(
+            row()
+                .key("pool-queued")
+                .w_full()
+                .gap(space::MD)
+                .items_start()
+                .px(space::MD)
+                .py(space::SM)
+                .radius(k.radius.md)
+                .fill(c.layer_02)
+                .child(text("queued").font(t.mono_small()).color(c.text_muted).w(64.0))
+                .child(qcol),
         );
     }
     block

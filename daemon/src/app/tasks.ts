@@ -2,9 +2,11 @@ import { AwaitingApproval, type Agent } from "@aoa-dev/sdk";
 import { branchOf, isOpen, type Origin, type TaskId, type TaskRecord } from "../domain/task.ts";
 import { commitsAhead, fetchBase, landMerge, MergeConflict, mergesCleanly, pushBranch, repoBaseRef, revParse } from "../infra/git.ts";
 import { formatPrBody } from "../infra/github.ts";
-import { poolOf, verifyThread, workerOf, type Ctx } from "./context.ts";
+import { poolOf, queuedEventsKey, taskOfSession, verifyThread, workerOf, type Ctx } from "./context.ts";
 import type { Forwarded } from "./attachments.ts";
 import { clearPendingReceipt } from "./pending-receipts.ts";
+
+type QueuedEvent = { dedupeKey: string; payload: Record<string, unknown>; trusted: boolean };
 
 /** The task id for a dispatch, derived from the call so a re-executed call finds the task it made. */
 export function dispatchId(sessionId: string, callId: string): TaskId {
@@ -12,11 +14,71 @@ export function dispatchId(sessionId: string, callId: string): TaskId {
   return `task:${h.slice(0, 8)}`;
 }
 
-/** The coder of the current runtime's pool with the fewest open tasks; the other pool's tasks count for neither. */
-function pickWorker(ctx: Ctx): string {
-  const load = new Map(ctx.coders.filter((c) => poolOf(c.name) === ctx.config.coderRuntime).map((c) => [c.name, 0]));
-  for (const t of ctx.ledger.list()) if (load.has(t.worker)) load.set(t.worker, load.get(t.worker)! + 1);
-  return [...load.entries()].sort((a, b) => a[1] - b[1])[0]![0];
+function enqueueTaskEvent(ctx: Ctx, taskId: string, ev: QueuedEvent): void {
+  const key = queuedEventsKey(taskId);
+  const list = ctx.kv.get<QueuedEvent[]>(key) ?? [];
+  if (list.some((x) => x.dedupeKey === ev.dedupeKey)) return;
+  ctx.kv.set(key, [...list, ev]);
+}
+
+/**
+ * Assigns oldest `queued` tasks to free coders in the active runtime pool. A coder with a run in flight, pending
+ * inbox events, or a non-question approval still inside its sticky hold window stays reserved so quick approvals
+ * resume on the same task without another task jumping ahead on that coder. Returns when the earliest approval
+ * hold expires if queued tasks are still waiting.
+ */
+export function scheduleQueued(ctx: Ctx): number | null {
+  const queued = ctx.ledger.list().filter((t) => t.status === "queued");
+  if (queued.length === 0) return null;
+
+  const pool = ctx.coders.filter((c) => poolOf(c.name) === ctx.config.coderRuntime);
+  if (pool.length === 0) return null;
+
+  const now = ctx.clock.now();
+  let earliestHoldDue: number | null = null;
+  const openLoad = new Map(pool.map((c) => [c.name, 0]));
+  for (const t of ctx.ledger.list()) {
+    if (t.worker !== null && openLoad.has(t.worker)) openLoad.set(t.worker, openLoad.get(t.worker)! + 1);
+  }
+
+  const free = pool
+    .map((coder, index) => ({ coder, index }))
+    .filter(({ coder }) => {
+      if (coder.read.events({ status: "in_run" }).length > 0) return false;
+      if (coder.read.events({ status: "pending" }).length > 0) return false;
+      for (const p of coder.read.pending()) {
+        if (p.kind === "question") continue;
+        const t = taskOfSession(ctx, coder, p.sessionId);
+        if (!t || !isOpen(t)) continue;
+        const due = p.requestedAt + ctx.approvalHoldMs;
+        if (now < due) {
+          earliestHoldDue = earliestHoldDue === null ? due : Math.min(earliestHoldDue, due);
+          return false;
+        }
+      }
+      return true;
+    })
+    .sort((a, b) => openLoad.get(a.coder.name)! - openLoad.get(b.coder.name)! || a.index - b.index);
+
+  while (queued.length > 0 && free.length > 0) {
+    const task = queued.shift()!;
+    const { coder } = free.shift()!;
+    const key = queuedEventsKey(task.id);
+    const events = ctx.kv.get<QueuedEvent[]>(key) ?? [];
+    ctx.ledger.update(task.id, { status: "active", worker: coder.name });
+    for (const ev of events) {
+      coder.append({
+        source: "agent_message",
+        dedupeKey: ev.dedupeKey,
+        thread: task.id,
+        payload: ev.payload,
+        trusted: ev.trusted,
+      });
+    }
+    ctx.kv.delete(key);
+  }
+
+  return queued.length > 0 ? earliestHoldDue : null;
 }
 
 export function requireOpen(ctx: Ctx, taskId: string): TaskRecord {
@@ -31,17 +93,30 @@ export function dispatch(
   a: { id: TaskId; repo: string; title: string; instruction: string; attachments?: Forwarded[]; origin: Origin; trusted: boolean },
 ): { taskId: TaskId; branch: string } {
   if (!ctx.config.repos[a.repo]) throw new Error(`No repo ${a.repo}; known: ${Object.keys(ctx.config.repos).join(", ") || "none"}.`);
-  const existing = ctx.ledger.get(a.id);
-  const task =
-    existing ??
-    ctx.ledger.insert({ id: a.id, repo: a.repo, title: a.title, origin: a.origin, worker: pickWorker(ctx), trusted: a.trusted, branch: branchOf(a.id), status: "active" });
-  workerOf(ctx, task).append({
-    source: "agent_message",
+  const initialEvent: QueuedEvent = {
     dedupeKey: `dispatch:${a.id}`,
-    thread: a.id,
     payload: { type: "task", taskId: a.id, repo: a.repo, title: a.title, instruction: a.instruction, ...(a.attachments?.length ? { attachments: a.attachments } : {}) },
     trusted: a.trusted,
-  });
+  };
+  const existing = ctx.ledger.get(a.id);
+  if (existing) {
+    if (existing.status === "queued") {
+      enqueueTaskEvent(ctx, a.id, initialEvent);
+      scheduleQueued(ctx);
+    } else if (existing.worker !== null) {
+      workerOf(ctx, existing).append({
+        source: "agent_message",
+        dedupeKey: initialEvent.dedupeKey,
+        thread: a.id,
+        payload: initialEvent.payload,
+        trusted: a.trusted,
+      });
+    }
+    return { taskId: existing.id, branch: existing.branch };
+  }
+  const task = ctx.ledger.insert({ id: a.id, repo: a.repo, title: a.title, origin: a.origin, worker: null, trusted: a.trusted, branch: branchOf(a.id), status: "queued" });
+  enqueueTaskEvent(ctx, a.id, initialEvent);
+  scheduleQueued(ctx);
   return { taskId: task.id, branch: task.branch };
 }
 
@@ -55,6 +130,12 @@ export function appendTo(
   a: { taskId: string; instruction: string; interrupt?: boolean; attachments?: Forwarded[]; trusted: boolean; key: string; kind?: "instruction" | "rework" },
 ): { queued: true; interrupted: boolean } {
   const task = requireOpen(ctx, a.taskId);
+  const payload = { type: a.kind ?? "instruction", text: a.instruction, ...(a.attachments?.length ? { attachments: a.attachments } : {}) };
+  if (task.status === "queued" || task.worker === null) {
+    enqueueTaskEvent(ctx, task.id, { dedupeKey: a.key, payload, trusted: a.trusted });
+    if (!a.trusted && task.trusted) ctx.ledger.update(task.id, { trusted: false });
+    return { queued: true, interrupted: false };
+  }
   const coder = workerOf(ctx, task);
   try {
     coder.append(
@@ -62,7 +143,7 @@ export function appendTo(
         source: "agent_message",
         dedupeKey: a.key,
         thread: task.id,
-        payload: { type: a.kind ?? "instruction", text: a.instruction, ...(a.attachments?.length ? { attachments: a.attachments } : {}) },
+        payload,
         trusted: a.trusted,
       },
       { refuseWhileAwaitingApproval: true },
@@ -91,14 +172,14 @@ export async function inspect(ctx: Ctx, o: { taskId?: string; includeClosed?: bo
   const tasks = o.taskId ? [ctx.ledger.get(o.taskId)].filter((t) => t !== null) : ctx.ledger.list({ includeClosed: o.includeClosed ?? false });
   return Promise.all(
     tasks.map(async (t) => {
-      const coder = ctx.coders.find((c) => c.name === t.worker);
+      const coder = t.worker === null ? undefined : ctx.coders.find((c) => c.name === t.worker);
       const sessionId = coder?.read.sessionFor(t.id) ?? null;
       const pending = coder?.read.pending().find((p) => p.sessionId === sessionId) ?? null;
       const runs = sessionId && coder ? coder.read.runs().filter((r) => r.sessionId === sessionId) : [];
       const last = runs.at(-1) ?? null;
       const repo = ctx.config.repos[t.repo];
       let commits: number | null = null;
-      if (repo) commits = await commitsAhead(repo.path, await repoBaseRef(repo), t.branch).catch(() => null);
+      if (repo && t.status !== "queued") commits = await commitsAhead(repo.path, await repoBaseRef(repo), t.branch).catch(() => null);
       return {
         taskId: t.id,
         repo: t.repo,
@@ -250,6 +331,7 @@ export async function finish(
     return { status: "merged", merged, busy: !done };
   }
   ctx.ledger.update(task.id, { status: "closed" });
+  ctx.kv.delete(queuedEventsKey(task.id));
   clearPendingReceipt(ctx, task.id);
   ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
   // A run in flight stops now. Its events go back to the inbox, and the run they get finds the task closed (`whileOpen`).

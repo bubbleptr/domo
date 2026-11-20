@@ -27,6 +27,8 @@ export type Ctx = {
   decisions: Decisions;
   memory: Memory;
   log: (line: string) => void;
+  /** How long a pending tool approval keeps a coder reserved before queued tasks may claim it. */
+  approvalHoldMs: number;
   classify?: PolicyConfig["classify"];
   domo: Agent;
   /** Both coder pools: `coder-1..N` (pi), then `codex-1..N`. */
@@ -34,6 +36,7 @@ export type Ctx = {
   verifier: Agent;
 };
 
+export const DEFAULT_APPROVAL_HOLD_MS = 2 * 60_000;
 export const DOMO_INBOX = "domo";
 export const VERIFIER_INBOX = "verifier";
 export const coderInbox = (i: number) => `coder-${i}`;
@@ -45,6 +48,7 @@ export const verifyThread = (taskId: string) => `verify:${taskId}`;
 export const candidateKey = (taskId: string) => `candidate:${taskId}`;
 export const mergeKey = (taskId: string, commit: string) => `clean_merge:${taskId}:${commit}`;
 export const prWatchKey = (taskId: string) => `pr_watch:${taskId}`;
+export const queuedEventsKey = (taskId: string) => `queued_events:${taskId}`;
 
 /** The events of the run in flight on `sessionId`: what triggered the call being executed. */
 export function batchOf(agent: Agent, sessionId: string): Event[] {
@@ -65,6 +69,7 @@ export function originOf(batch: Event[]): Origin | null {
 export const sessionTainted = (agent: Agent, sessionId: string) => agent.read.sessions().find((s) => s.id === sessionId)?.tainted ?? false;
 
 export function workerOf(ctx: Ctx, task: TaskRecord): Agent {
+  if (task.worker === null) throw new Error(`Task ${task.id} has no assigned coder yet (status: ${task.status}).`);
   const a = ctx.coders.find((c) => c.name === task.worker);
   if (!a) throw new Error(`Task ${task.id} names coder ${task.worker}, which is not running.`);
   return a;

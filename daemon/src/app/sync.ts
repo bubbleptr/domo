@@ -4,7 +4,7 @@ import { callDecisionId, type DecisionCard } from "../domain/decision.ts";
 import type { Origin } from "../domain/task.ts";
 import type { Canvas } from "./canvas.ts";
 import { errorText, taskOfSession, type Ctx } from "./context.ts";
-import { closeTaskSessions } from "./tasks.ts";
+import { closeTaskSessions, scheduleQueued } from "./tasks.ts";
 import { DEFAULT_PR_POLL_MS, PrWatch } from "./pr-watch.ts";
 import { Pulse, toolLabel } from "./pulse.ts";
 import { flushDuePendingReceipts } from "./pending-receipts.ts";
@@ -49,6 +49,7 @@ export class Sync {
   private readonly pulse: Pulse;
   private readonly prWatch: PrWatch;
   private receiptTimer: (() => void) | null = null;
+  private holdTimer: (() => void) | null = null;
   /** domo's step in flight, as the status line shows it. */
   activity: string | null = null;
   /** How many passes have run; a pass that wakes itself would show here. */
@@ -75,6 +76,8 @@ export class Sync {
   stop(): void {
     this.receiptTimer?.();
     this.receiptTimer = null;
+    this.holdTimer?.();
+    this.holdTimer = null;
   }
 
   /** domo's activity: a tool call names what it does until domo speaks or starts something else. */
@@ -184,7 +187,7 @@ export class Sync {
       ctx.decisions.resolve(item.data.id);
     }
     for (const task of ctx.ledger.list()) {
-      const coder = ctx.coders.find((c) => c.name === task.worker);
+      const coder = task.worker === null ? undefined : ctx.coders.find((c) => c.name === task.worker);
       if (!coder) continue;
       const sessionId = coder.read.sessionFor(task.id);
       const waiting = sessionId !== null && coder.read.pending().some((p) => p.sessionId === sessionId);
@@ -196,6 +199,12 @@ export class Sync {
     }
     for (const task of ctx.ledger.list({ includeClosed: true }).filter((t) => t.closePending)) await closeTaskSessions(ctx, task);
     await this.prWatch.poll();
+    const nextHoldDue = scheduleQueued(ctx);
+    this.holdTimer?.();
+    this.holdTimer =
+      nextHoldDue === null
+        ? null
+        : ctx.clock.setTimer(Math.max(0, nextHoldDue - ctx.clock.now()), () => void this.pass());
     const nextReceiptDue = await flushDuePendingReceipts(ctx);
     this.receiptTimer?.();
     this.receiptTimer =

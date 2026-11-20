@@ -324,6 +324,7 @@ pub struct Artifact {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
+    Queued,
     Active,
     Verifying,
     AwaitingUser,
@@ -382,6 +383,9 @@ impl TaskView {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct StateSnapshot {
     pub feed: Vec<FeedItem>,
+    /// Unresolved decisions regardless of feed window age, for the Inbox view.
+    #[serde(default, rename = "openDecisions")]
+    pub open_decisions: Option<Vec<FeedItem>>,
     pub tasks: Vec<TaskView>,
     #[serde(default)]
     pub typing: String,
@@ -809,5 +813,30 @@ mod tests {
         assert_eq!(pr_repo.delivery, RepoDelivery::Pr);
         let default_repo: RepoConfig = serde_json::from_str(r#"{"path":"/a","base":"main"}"#).unwrap();
         assert_eq!(default_repo.delivery, RepoDelivery::Local);
+    }
+
+    #[test]
+    fn queued_task_and_open_decisions_decode_cleanly() {
+        let t: TaskView = serde_json::from_str(
+            r#"{"id":"task:q1","repo":"app","title":"Queued work","status":"queued","worker":null,"updatedAt":5}"#,
+        )
+        .unwrap();
+        assert_eq!(t.status, TaskStatus::Queued);
+        assert_eq!(t.worker, None);
+
+        let with_open: StateSnapshot = serde_json::from_value(serde_json::json!({
+            "feed": [],
+            "openDecisions": [{
+                "seq": 2, "at": 100, "kind": "decision", "body": "Allow?", "resolved": false,
+                "data": { "id": "call:1", "kind": "call", "tag": "Approval", "tone": "attention", "subject": "S", "agent": "coder-1", "offers": {}, "chatSettles": false, "evidence": { "kind": "generic" } }
+            }],
+            "tasks": [],
+            "typing": ""
+        }))
+        .unwrap();
+        assert_eq!(with_open.open_decisions.as_ref().map(Vec::len), Some(1));
+
+        let legacy: StateSnapshot = serde_json::from_str(r#"{"feed":[],"tasks":[],"typing":""}"#).unwrap();
+        assert_eq!(legacy.open_decisions, None);
     }
 }

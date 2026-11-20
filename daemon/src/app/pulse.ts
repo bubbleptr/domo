@@ -104,7 +104,7 @@ export class Pulse {
   }
 
   private sessions(t: TaskRecord): string[] {
-    const coder = this.ctx.coders.find((c) => c.name === t.worker);
+    const coder = t.worker === null ? undefined : this.ctx.coders.find((c) => c.name === t.worker);
     return [coder?.read.sessionFor(t.id), this.ctx.verifier.read.sessionFor(verifyThread(t.id))].filter((s): s is string => typeof s === "string");
   }
 
@@ -141,7 +141,7 @@ export class Pulse {
       const sessions = this.sessions(t);
       const at = this.countKey(sessions, runs.filter((r) => sessions.includes(r.sessionId)));
       if (this.counted.get(t.id)?.at === at) continue;
-      const n = repo ? await commitsAhead(repo.path, await repoBaseRef(repo), t.branch).catch(() => null) : null;
+      const n = repo && t.status !== "queued" ? await commitsAhead(repo.path, await repoBaseRef(repo), t.branch).catch(() => null) : null;
       this.counted.set(t.id, { at, n });
     }
     // A stopped run never ends its tool call.

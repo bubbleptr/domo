@@ -102,13 +102,14 @@ VerificationReceipt ≜ {
 
 -- 3. 后厨任务账本（应用层表 domo_tasks，与 HostStore 同库同连接）
 TaskId     ≜ "task:" ⊕ Hex8                         -- 同时作为后厨 inbox 的 thread 键
-TaskStatus ≜ active | verifying | awaiting_user | ready_to_merge | in_review | merged | closed | dead
+TaskStatus ≜ queued | active | verifying | awaiting_user | ready_to_merge | in_review | merged | closed | dead
 
 TaskRecord ≜ {
   id        : TaskId,
   repo      : RepoName,                             -- 映射到本机绝对路径、base 分支与交付模式（local | pr）
   title     : str,
   origin    : Origin,                               -- 发起该任务时的用户渠道，供异步回传定位
+  worker    : str?,                                 -- 负责它的 coder；queued 时为 null
   sessionId : SessionId?,                           -- coder.read.sessionFor(id)
   branch    : str,                                  -- 如 "domo/8f3a1c2b"
   prUrl     : str?,                                 -- PR 模式下已创建的 GitHub PR 链接
@@ -151,7 +152,7 @@ TaskRecord ≜ {
 
 | 工具名 | 参数 | 行为 |
 | :--- | :--- | :--- |
-| `dispatch_task` | `{ repo, title, instruction }` | 校验 `repo` 存在 → 生成 `taskId` 写入 `TaskLedger` → 调用 `coder.append`（`thread: taskId`）→ 返回 `{ taskId, branch }`。 |
+| `dispatch_task` | `{ repo, title, instruction }` | 校验 `repo` 存在 → 生成 `taskId` 写入 `TaskLedger`（全忙时暂存 `queued`，有空闲 coder 时即分配 `worker` 并调用 `coder.append`）→ 返回 `{ taskId, branch }`。 |
 | `append_task` | `{ taskId, instruction, interrupt? }` | 校验任务未归档 → 若 `interrupt: true` 先中断 `coder` 在该 Session 上的在途 Run → 调用 `coder.append`（`thread: taskId`，启用 `refuseWhileAwaitingApproval: true` 防误触审批）。 |
 | `inspect_tasks` | `{ taskId?, includeClosed? }` | 聚合 `TaskLedger` 与 `coder.read.sessions()`、`pending()`、`openDecisions`、最近一次 `runs()` 及分支提交数，供 `domo` 回答「现在做到哪了」。 |
 | `list_decisions` | `{}` | 列出当前挂起的未决决策卡（`id`、`kind`、`tag`、`subject`、`offers`、`chatSettles`），供 `domo` 识别用户在对话里指代的是哪张卡片。 |
@@ -175,7 +176,8 @@ TaskRecord ≜ {
 1. **前厅不阻塞**：挂起的是 `coder` 自己的 `SessionId`；`domo` 的 `canvas:k` 会话保持 `open` 空闲。用户在审批等待期间发任何新指令，都会正常进入 `domo`，**绝不会被误判为对挂起调用的 `/approve` 或拒绝理由**。
 2. **决策卡由宿主直透（绕过模型转述）**：
    - 宿主直接将 `DecisionCard` 插入消息流，卡片自身声明可用选项及按钮文案（`offers`：`Allow / Deny`、`Send`、`Deliver / Send back… / Discard` 等）、证据渲染视图（`generic`、`call`、`receipt`）和是否允许聊天结算（`chatSettles`）。
-   - **卡片按钮直达处理器**：用户点击任意决策卡上的按钮或内联答复框，请求直接走 `POST /decisions/:id`，不经过前厅模型；对高危调用（`chatSettles: false`），直接调用等待中 `agent.answer(...)`。
+   - **卡片按钮直达处理器**：用户点击任意决策卡上的按钮或内联答复框（无论是在 Chat 流还是在独立的 **Inbox** 待处理收件箱页面），请求直接走 `POST /decisions/:id`，不经过前厅模型；对高危调用（`chatSettles: false`），直接调用等待中 `agent.answer(...)`。
+- **Tasks 看板与 Inbox 解耦**：`Tasks` 看板按工作生命周期分为四列（`Queued · In progress · Review · Done`），执行中途的审批或提问让任务保持在 `In progress` 并显示阻塞状态，不再把任务拉进「Needs you」列；所有需要人响应的待办（权限审批、提问、验证回执、独立于任务的决策与失败提醒）统一归入独立的 **Inbox** 视图，处理即清零（Inbox Zero）。
    - **`chatSettles` 权限策略（落地 `I-PRM-2`）**：只有卡片显式声明 `chatSettles: true` 的决策（如 `ask_user` 提问、已验证回执 `receipt`）才允许前厅模型响应**可信用户当次亲口指令**调用 `settle_decision` 代办。对 `chatSettles: false` 的决策（高危工具审批），即便用户输入包含批准字样，模型也无可用通道、`settle_decision` 内部也会硬性报错拒绝。
 
 ### 4.4 后厨 worktree 的跨仓生命周期与 PR 交付闭环

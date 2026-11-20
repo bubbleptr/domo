@@ -21,7 +21,7 @@ const THEME: &str = "theme";
 const TASKS_VIEW: &str = "tasksView";
 const DISMISSED: &str = "dismissedTasks";
 
-/// How the Tasks page lays its tasks out: three columns by who moves next, or one list.
+/// How the Tasks page lays its tasks out: four lifecycle columns, or one list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TasksView {
@@ -34,7 +34,7 @@ pub fn tasks_view(prefs: &Prefs) -> TasksView {
     prefs.get(TASKS_VIEW).unwrap_or_default()
 }
 
-/// Failed tasks moved from Needs you to Done.
+/// Failed task alerts dismissed from Inbox.
 pub fn dismissed(prefs: &Prefs) -> std::collections::HashSet<String> {
     prefs.get(DISMISSED).unwrap_or_default()
 }
@@ -124,7 +124,7 @@ impl crate::ui::Ui {
         }
     }
 
-    /// Moves a failed task from Needs you to Done, for good.
+    /// Dismisses a failed task alert from Inbox, for good.
     pub fn dismiss_task(&mut self, id: &str) {
         self.dismissed.insert(id.to_owned());
         if let Err(e) = self.prefs.set(DISMISSED, &self.dismissed) {
