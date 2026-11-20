@@ -6,7 +6,7 @@ import type { Attachment, DecideBody, SendBody, ServerEvent } from "../protocol.
 import type { EditableConfig } from "../app/settings.ts";
 
 /** What the endpoints use of a domod; a first-run domod in setup mode (`setupDomod`) offers the same. */
-export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "discardTask" | "settings" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
+export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "discardTask" | "continueTask" | "settings" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
 
 export type ServeOptions = { unix: string } | { port: number; hostname?: string; token: string };
 
@@ -142,6 +142,28 @@ export function serve(d: Served, o: ServeOptions) {
       const discard = /^\/tasks\/(task:[0-9a-f]{8})\/discard$/.exec(url.pathname);
       if (req.method === "POST" && discard) {
         return json(await d.discardTask(discard[1]!));
+      }
+      const cont = /^\/tasks\/(task:[0-9a-f]{8})\/continue$/.exec(url.pathname);
+      if (req.method === "POST" && cont) {
+        const raw = (await req.text()).trim();
+        let instruction: string | undefined;
+        if (raw !== "") {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(raw);
+          } catch {
+            throw new HttpError(400, "body must be JSON");
+          }
+          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            throw new HttpError(400, "body must be an object");
+          }
+          const b = parsed as Record<string, unknown>;
+          if (b.instruction !== undefined && typeof b.instruction !== "string") {
+            throw new HttpError(400, "instruction must be a string");
+          }
+          instruction = b.instruction;
+        }
+        return json(await d.continueTask(cont[1]!, instruction));
       }
       return bad("not found", 404);
     } catch (err) {

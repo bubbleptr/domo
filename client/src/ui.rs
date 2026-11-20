@@ -426,6 +426,10 @@ impl Ui {
     pub(crate) fn discard_task(&mut self, task_id: &str) {
         self.post(Request::DiscardTask { task_id: task_id.to_owned() });
     }
+
+    pub(crate) fn continue_task(&mut self, task_id: &str) {
+        self.post(Request::ContinueTask { task_id: task_id.to_owned() });
+    }
 }
 
 /// The chat page: the stream of bubbles and cards above the composer.

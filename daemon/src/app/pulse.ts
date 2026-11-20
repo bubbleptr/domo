@@ -3,6 +3,7 @@ import { isOpen, type TaskRecord } from "../domain/task.ts";
 import { commitsAhead, repoBaseRef } from "../infra/git.ts";
 import { taskView, type TaskPulse, type TaskView } from "../protocol.ts";
 import { VERIFIER_INBOX, verifyThread, type Ctx } from "./context.ts";
+import { stoppedError, taskIdleState } from "./stall.ts";
 
 const clip = (s: string, max: number) => (s.length > max ? `…${s.slice(-(max - 1))}` : s);
 const str = (v: unknown, max = 60) => (typeof v === "string" && v.trim() !== "" ? clip(v.trim(), max) : null);
@@ -72,9 +73,6 @@ export function toolLabel(tool: string, args: unknown): string | null {
       return null;
   }
 }
-
-/** A run that was stopped on purpose (an interrupt, domod stopping) ends with one of these; it didn't fail. */
-const stopped = (error: string) => /^(interrupted|stopped):/.test(error);
 
 /**
  * The live side of the task list: the step each kitchen run is on (activity is not stored), and each open task's
@@ -212,15 +210,18 @@ export class Pulse {
               : readyPending.get(VERIFIER_INBOX)?.has(verifyThread(t.id))
                 ? VERIFIER_INBOX
                 : null;
+        const idle = taskIdleState(this.ctx, t);
         const pulse: TaskPulse = {
           runs: mine.length,
           commits: this.counted.get(t.id)?.n ?? null,
           ...(ahead > 0 ? { baseAhead: ahead } : {}),
           runStartedAt: live?.run.startedAt ?? null,
           doing: live ? (this.doing.get(live.run.id)?.label ?? null) : null,
-          lastError: last?.error && !stopped(last.error) ? (last.error.length > 200 ? `${last.error.slice(0, 199)}…` : last.error) : null,
+          lastError: last?.error && !stoppedError(last.error) ? (last.error.length > 200 ? `${last.error.slice(0, 199)}…` : last.error) : null,
           ...(runningOn ? { runningOn } : {}),
           ...(queuedOn ? { queuedOn } : {}),
+          ...(idle.kind === "retrying" ? { retrying: true } : {}),
+          ...(idle.kind === "stalled" ? { stalled: true } : {}),
         };
         return { ...view, pulse };
       });

@@ -12,6 +12,7 @@
 | `POST /send` | `{ text, attachments? }` | `202 { ok: true }`；`attachments` 是 `/uploads` 返回的 `id`，不认识的 id 是 `400`；带了附件时 `text` 可以为空 |
 | `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }` | `200` 和结果；`id` 是 `DecisionCard.id`（需做 URL 编码，或直接拼 path）。对正在结算或已解决的卡片、未被 `offers` 提供的 outcome、缺少必填 `text` 的 `reply`，或无法满足的前提（如回执分支已移动、主仓未提交改动冲突、`base` 在其他 worktree 检出）返回 `409 { error }`；结构非法返回 `400`。若回执合入遇到 `base`（或 PR 模式下 `origin/<base>`）往前走导致冲突，任务自动退回 coder rebase 并返回 `{ status: "active", note }`；仓库设了 `delivery: "pr"` 时，首次批准推送分支、调用 `gh pr create` 记录 `prUrl` 并进入 `in_review` |
 | `POST /tasks/:id/discard` | `{}` | `200 { status: "closed", busy }`；直接在 Tasks 页停止并丢弃任何未结束任务：中断在途 coder / verifier run、resolve 关联回执决策并安排清理 worktree，保留分支、丢掉 worktree 内未提交改动 |
+| `POST /tasks/:id/continue` | `{ instruction? }` | `200 { status: "active" \| "verifying", queued: true }`；在 Tasks 页继续一个暂停滞留（`stalled`：无在途 run、无排队事件、无待批决策）的 `active` 或 `verifying` 任务（可不传请求体或传 `{}`，可选附 `instruction` 补充说明）；任务已结束、非上述两态或仍有在途/排队/审批中工作时返回 `409 { error }` |
 
 | `GET /settings` | | `SettingsView` |
 | `PUT /settings` | `EditableConfig` | `200 { ok: true, restartRequired: boolean }`；校验不过是 `400 { errors: { path, message }[] }`，文件不动 |
@@ -158,6 +159,8 @@ type TaskPulse = {
   lastError: string | null;     // 上一个 run 失败的原因；被中断不算失败
   runningOn?: string | null;    // 当前正在跑该任务 run 的 agent inbox（某个 teammate 名或 "verifier"）；无在途 run 时省略
   queuedOn?: string | null;     // 非在途时在某 agent inbox 排队等待执行的任务指向（指定到忙碌 teammate、"verifier" 或非阻塞 pending 批次）；无时省略
+  retrying?: boolean;           // 上次失败后正在等待退避重试；未重试时省略
+  stalled?: boolean;            // active / verifying 下无在途 run、无待执行事件且无阻塞决策卡；未停滞时省略
 };
 
 type FeedPage = { feed: FeedItem[]; more: boolean };   // more：这页之前还有更早的
@@ -187,4 +190,4 @@ type ServerEvent =
 - 全部交互卡片统一走 `kind: "decision"`（`POST /decisions/:id`）。按钮文案直接渲染 `offers.{approve,deny,reply}` 声明的 `label`（例如工具调用的 `Allow / Deny`、验证回执的 `Deliver / Send back… / Discard`、提问卡的内联输入与 `Send`）。回复输入框在 `chatSettles: true` 时显示 `"What should change? Or just tell domo."`，否则显示 `"What should change?"`。
 - `evidence.artifacts[].path` 与 `receipt.artifacts[].path` 均为 `domod` 所在机器上的本地文件（`~/.domo/artifacts/…`），由仓库配置检查的 `artifacts`、verifier 的 `check_command` 或域内决策提供方产出，图片（png/jpg/gif/webp）在卡片上内联显示、点开看原图；其他文件列出标签。
 - `receipt.diff` 是候选提交相对 `base` 的 diffstat（`git diff --numstat base...commit`）：`changed`、`added`、`removed` 计全部文件，`files` 按路径排序、最多 50 个；二进制文件的行数是 `null`。之前签发的回执没有这个字段。`checks[].summary` 是命令输出的最后 12 行（超时时以 `timed out after …` 开头），卡片上点检查行展开。
-- Tasks 页对未完成任务点击 Stop / Discard 直接调用 `POST /tasks/:id/discard`。客户端同时保留对旧版 `kind: "approval"` / `"receipt"` 数据的宽容解码映射，确保旧数据仍可渲染。
+- Tasks 页对未完成任务点击 Stop / Discard 直接调用 `POST /tasks/:id/discard`，对处于 `Needs follow-up`（`stalled`）的任务点击 `Continue` 直接调用 `POST /tasks/:id/continue`。客户端同时保留对旧版 `kind: "approval"` / `"receipt"` 数据的宽容解码映射，确保旧数据仍可渲染。

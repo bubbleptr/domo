@@ -29,6 +29,8 @@ export type Ctx = {
   log: (line: string) => void;
   /** How long a pending tool approval keeps a coder reserved before queued tasks may claim it. */
   approvalHoldMs: number;
+  /** How long a silent idle turn waits before receiving one bounded auto-nudge. */
+  stallNudgeMs: number;
   classify?: PolicyConfig["classify"];
   domo: Agent;
   /** Configured kitchen teammates (`config.teammates`). */
@@ -37,6 +39,7 @@ export type Ctx = {
 };
 
 export const DEFAULT_APPROVAL_HOLD_MS = 2 * 60_000;
+export const DEFAULT_STALL_NUDGE_MS = 15_000;
 export const DOMO_INBOX = "domo";
 export const VERIFIER_INBOX = "verifier";
 
@@ -44,6 +47,7 @@ export const verifyThread = (taskId: string) => `verify:${taskId}`;
 export const candidateKey = (taskId: string) => `candidate:${taskId}`;
 export const mergeKey = (taskId: string, commit: string) => `clean_merge:${taskId}:${commit}`;
 export const prWatchKey = (taskId: string) => `pr_watch:${taskId}`;
+export const stallKey = (taskId: string) => `stall:${taskId}`;
 export const queuedEventsKey = (taskId: string) => `queued_events:${taskId}`;
 
 /** The events of the run in flight on `sessionId`: what triggered the call being executed. */

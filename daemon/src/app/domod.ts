@@ -15,11 +15,11 @@ import { Canvas } from "./canvas.ts";
 import { Decisions } from "./decisions.ts";
 import { replyFallback } from "./reply.ts";
 import { settings } from "./settings.ts";
-import { DOMO_INBOX, DEFAULT_APPROVAL_HOLD_MS, type Ctx } from "./context.ts";
+import { DOMO_INBOX, DEFAULT_APPROVAL_HOLD_MS, DEFAULT_STALL_NUDGE_MS, type Ctx } from "./context.ts";
 import { domoTools } from "./domo-tools.ts";
 import { coderSpecs, legacyDrainWorkers, verifierSpec } from "./kitchen.ts";
 import { Sync } from "./sync.ts";
-import { appendTo, finish } from "./tasks.ts";
+import { appendTo, continueTask, finish } from "./tasks.ts";
 
 import { liveModels, liveSettings, type Models, type Runtimes } from "./live-config.ts";
 import { flushReceiptsForMessage } from "./pending-receipts.ts";
@@ -76,6 +76,8 @@ export type DomodOptions = {
   prPollIntervalMs?: number;
   /** How long a pending tool approval keeps a coder reserved before queued tasks may claim it. */
   approvalHoldMs?: number;
+  /** How long a silent idle turn waits before receiving one bounded auto-nudge. */
+  stallNudgeMs?: number;
 };
 
 /** How often the sync pass runs without a store change, for idle rollover and retried closes. */
@@ -125,6 +127,7 @@ export function createDomod(o: DomodOptions) {
     memory,
     log,
     approvalHoldMs: o.approvalHoldMs ?? DEFAULT_APPROVAL_HOLD_MS,
+    stallNudgeMs: o.stallNudgeMs ?? DEFAULT_STALL_NUDGE_MS,
     ...(models.classify ? { classify: models.classify } : {}),
   } as Ctx;
   const canvas = new Canvas(ctx);
@@ -232,6 +235,13 @@ export function createDomod(o: DomodOptions) {
     /** Discards an open task directly (`POST /tasks/:id/discard`). */
     async discardTask(taskId: string): Promise<unknown> {
       const r = await finish(ctx, taskId, "discard");
+      await sync.pass();
+      return r;
+    },
+
+    /** Resumes a paused active or verifying task (`POST /tasks/:id/continue`). */
+    async continueTask(taskId: string, instruction?: string): Promise<unknown> {
+      const r = await continueTask(ctx, taskId, instruction);
       await sync.pass();
       return r;
     },
