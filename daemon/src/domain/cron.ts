@@ -1,4 +1,4 @@
-import type { ScheduleSpec } from "./schedule.ts";
+import { MAX_SCHEDULE_AT_MS, type ScheduleSpec } from "./schedule.ts";
 
 const MONTH_NAMES: Record<string, number> = {
   JAN: 1,
@@ -212,13 +212,29 @@ export function parseCron(expr: string): ParsedCron {
   };
 }
 
-/** Halves any fast-forward jump that crosses a DST offset change so spring-forward and fall-back transitions are stepped cleanly. */
-function safeAdvance(candidate: number, proposedJump: number, currentOffsetMin: number, tz: string): number {
-  let jump = Math.max(60_000, proposedJump);
-  while (jump > 60_000 && partsInTz(candidate + jump, tz).offsetMin !== currentOffsetMin) {
-    jump = Math.max(60_000, Math.floor(jump / 120_000) * 60_000);
+const MAX_DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+
+function hasImpossibleDate(spec: ParsedCron): boolean {
+  // Vixie OR (`dom || dow`) always matches via `dow` every week.
+  if (!spec.domWildcard && !spec.dowWildcard) return false;
+  for (const m of spec.months) {
+    const maxDay = MAX_DAYS_IN_MONTH[m - 1]!;
+    for (const d of spec.dom) {
+      if (d <= maxDay) return false;
+    }
   }
-  return candidate + jump;
+  return true;
+}
+
+/** Halves any fast-forward jump that crosses a DST offset change so spring-forward and fall-back transitions are stepped cleanly. */
+function safeAdvance(candidate: number, proposedJump: number, currentOffsetMin: number, tz: string): { ms: number; parts: LocalParts } {
+  let jump = Math.max(60_000, proposedJump);
+  let next = partsInTz(candidate + jump, tz);
+  while (jump > 60_000 && next.offsetMin !== currentOffsetMin) {
+    jump = Math.max(60_000, Math.floor(jump / 120_000) * 60_000);
+    next = partsInTz(candidate + jump, tz);
+  }
+  return { ms: candidate + jump, parts: next };
 }
 
 /**
@@ -228,13 +244,15 @@ function safeAdvance(candidate: number, proposedJump: number, currentOffsetMin: 
 export function nextCronRun(expr: string, tz: string, afterMs: number): number | null {
   if (!isValidTimeZone(tz)) throw new Error(`Invalid timezone: ${tz}`);
   const spec = parseCron(expr);
+  if (hasImpossibleDate(spec)) return null;
 
   let candidate = Math.floor(afterMs / 60_000) * 60_000 + 60_000;
-  // Cover 4 years + 2 days so quadrennial Feb 29 schedules resolve while impossible dates (Feb 31) terminate.
-  const limit = candidate + (4 * 366 + 2) * 86_400_000;
+  // 40y + 2d covers the full Gregorian leap-year + weekday cycle even across non-leap century years (e.g. 2100).
+  const limit = Math.min(candidate + (40 * 366 + 2) * 86_400_000, MAX_SCHEDULE_AT_MS);
+  if (candidate > limit) return null;
 
+  let p = partsInTz(candidate, tz);
   while (candidate <= limit) {
-    const p = partsInTz(candidate, tz);
     const monthOk = spec.months.has(p.month);
     const dayOk =
       spec.domWildcard || spec.dowWildcard
@@ -242,22 +260,27 @@ export function nextCronRun(expr: string, tz: string, afterMs: number): number |
         : spec.dom.has(p.day) || spec.dow.has(p.dow);
 
     if (!monthOk || !dayOk) {
-      const jump =
-        p.hour < 22
-          ? Math.max(60_000, (22 - p.hour) * 3_600_000 - p.minute * 60_000)
-          : Math.max(60_000, (60 - p.minute) * 60_000);
-      candidate = safeAdvance(candidate, jump, p.offsetMin, tz);
+      if (candidate >= limit) return null;
+      const jump = Math.min(Math.max(60_000, (24 - p.hour) * 3_600_000 - p.minute * 60_000), limit - candidate);
+      const next = safeAdvance(candidate, jump, p.offsetMin, tz);
+      candidate = next.ms;
+      p = next.parts;
       continue;
     }
 
     if (!spec.hours.has(p.hour)) {
-      const jump = Math.max(60_000, (60 - p.minute) * 60_000);
-      candidate = safeAdvance(candidate, jump, p.offsetMin, tz);
+      if (candidate >= limit) return null;
+      const jump = Math.min(Math.max(60_000, (60 - p.minute) * 60_000), limit - candidate);
+      const next = safeAdvance(candidate, jump, p.offsetMin, tz);
+      candidate = next.ms;
+      p = next.parts;
       continue;
     }
 
     if (!spec.minutes.has(p.minute)) {
       candidate += 60_000;
+      if (candidate > limit) return null;
+      p = partsInTz(candidate, tz);
       continue;
     }
 

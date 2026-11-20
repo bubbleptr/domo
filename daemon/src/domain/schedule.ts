@@ -27,3 +27,5 @@ export type ScheduleRecord = {
 export const MAX_ARMED_SCHEDULES = 50;
 export const MIN_INTERVAL_MS = 60_000;
 export const MIN_ONCE_DELAY_MS = 1_000;
+/** Upper bound ensuring 4-digit ISO-8601 years format safely in any IANA timezone (-12:00..+14:00). */
+export const MAX_SCHEDULE_AT_MS = Date.UTC(9999, 11, 30, 0, 0, 0);

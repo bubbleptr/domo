@@ -339,12 +339,14 @@ test("A4 & tool safety: untrusted batches cannot create/cancel, timer runs canno
   expect(w.d.state().openDecisions).toHaveLength(1);
 });
 
-test("guardrails reject intervals below 60s, past/offsetless timestamps, unconfigured channels, and > 50 active schedules", async () => {
+test("guardrails reject intervals below 60s, past/offsetless/out-of-range timestamps, unconfigured channels, and > 50 active schedules", async () => {
   const w = await world({
     domo: [
       { calls: [{ tool: "create_schedule", callId: "bad1", args: { title: "Fast", prompt: "Fast", everyMs: 5_000 } }] },
       { calls: [{ tool: "create_schedule", callId: "bad2", args: { title: "Past", prompt: "Past", at: "2020-01-01T00:00:00Z" } }] },
       { calls: [{ tool: "create_schedule", callId: "badNoTz", args: { title: "NoTz", prompt: "NoTz", at: "2026-11-19T09:00:00" } }] },
+      { calls: [{ tool: "create_schedule", callId: "badMaxIn", args: { title: "TooFarIn", prompt: "Far", inMs: Number.MAX_SAFE_INTEGER } }] },
+      { calls: [{ tool: "create_schedule", callId: "badMaxEvery", args: { title: "TooFarEvery", prompt: "Far", everyMs: Number.MAX_SAFE_INTEGER } }] },
       { calls: [{ tool: "create_schedule", callId: "bad3", args: { title: "Tg", prompt: "Tg", inMs: 10_000, channel: "telegram" } }] },
       { calls: [{ tool: "create_schedule", callId: "over50", args: { title: "Overflow", prompt: "Too many", inMs: 10_000 } }] },
     ],
@@ -364,9 +366,18 @@ test("guardrails reject intervals below 60s, past/offsetless timestamps, unconfi
   await w.settle();
   expect(w.runtimes.domo.runs[2]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("timezone offset") });
 
+  w.d.send("max inMs");
+  await w.settle();
+  expect(w.runtimes.domo.runs[3]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("supported range") });
+
+  w.d.send("max everyMs");
+  await w.settle();
+  expect(w.runtimes.domo.runs[4]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("supported range") });
+  expect(w.d.state().schedules).toEqual([]);
+
   w.d.send("tg");
   await w.settle();
-  expect(w.runtimes.domo.runs[3]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("Telegram") });
+  expect(w.runtimes.domo.runs[5]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("Telegram") });
 
   for (let i = 0; i < 50; i++) {
     w.d.ctx.schedules.insert({
@@ -384,7 +395,7 @@ test("guardrails reject intervals below 60s, past/offsetless timestamps, unconfi
 
   w.d.send("51st schedule");
   await w.settle();
-  expect(w.runtimes.domo.runs[4]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("50") });
+  expect(w.runtimes.domo.runs[6]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("50") });
 });
 
 test("simultaneous due schedules run in isolated batches so channels do not overwrite each other", async () => {

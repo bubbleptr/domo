@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { formatCadence, formatLocalIso, isValidTimeZone, nextCronRun, nextIntervalRun, parseCron } from "../domain/cron.ts";
 import {
   MAX_ARMED_SCHEDULES,
+  MAX_SCHEDULE_AT_MS,
   MIN_INTERVAL_MS,
   MIN_ONCE_DELAY_MS,
   type ScheduleId,
@@ -143,6 +144,10 @@ export function createSchedule(ctx: Ctx, input: CreateScheduleInput) {
     nextRunAt = first;
   }
 
+  if (!Number.isSafeInteger(nextRunAt) || nextRunAt <= now || nextRunAt > MAX_SCHEDULE_AT_MS) {
+    throw new Error("Scheduled time is out of supported range.");
+  }
+
   const origin = resolveOrigin(ctx, input.channel, input.batchOrigin);
   const record = ctx.schedules.insert({
     id: input.id,
@@ -181,6 +186,9 @@ export class ScheduleRunner {
           nextRunAt = nextIntervalRun(s.spec.everyMs, s.spec.anchor, now);
         } else if (s.spec.kind === "cron") {
           nextRunAt = nextCronRun(s.spec.expr, s.spec.tz, now);
+        }
+        if (nextRunAt !== null && (!Number.isSafeInteger(nextRunAt) || nextRunAt > MAX_SCHEDULE_AT_MS)) {
+          nextRunAt = null;
         }
         const tz = s.spec.kind === "cron" ? s.spec.tz : this.ctx.timeZone;
 

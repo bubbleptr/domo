@@ -42,9 +42,12 @@ test("nextCronRun obeys Vixie dom/dow OR semantics, leap years, and impossible d
   expect(stepList.dowWildcard).toBe(false);
   expect(nextCronRun("0 9 */2,2 * MON", "UTC", Date.UTC(2026, 10, 16, 10, 0))).toBe(Date.UTC(2026, 10, 23, 9, 0));
 
-  // Leap year Feb 29 resolves across 2026 -> 2028; Feb 31 never resolves.
+  // Leap year Feb 29 resolves across 2026 -> 2028; sparse weekday+Feb 29 cycles resolve beyond 4y; Feb 31 / Apr 31 never resolve.
   expect(nextCronRun("0 9 29 2 *", "UTC", Date.UTC(2026, 0, 1, 0, 0))).toBe(Date.UTC(2028, 1, 29, 9, 0));
+  expect(nextCronRun("0 9 29 2 */7", "UTC", Date.UTC(2026, 0, 1, 0, 0))).toBe(Date.UTC(2032, 1, 29, 9, 0));
+  expect(nextCronRun("0 9 29 2 */7", "UTC", Date.UTC(2096, 2, 1, 0, 0))).toBe(Date.UTC(2128, 1, 29, 9, 0));
   expect(nextCronRun("0 9 31 2 *", "UTC", Date.UTC(2026, 0, 1, 0, 0))).toBeNull();
+  expect(nextCronRun("0 9 31 4,6,9,11 *", "UTC", Date.UTC(2026, 0, 1, 0, 0))).toBeNull();
 });
 
 test("nextCronRun and formatLocalIso handle timezones, half-hour offsets, and DST transitions", () => {
