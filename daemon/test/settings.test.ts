@@ -27,6 +27,7 @@ test("validate checks models, workspacesDir, teammate names/workspaces/runtimes,
       {
         teammates: [
           { name: "alice.1_b-2", description: "Backend", runtime: "pi", model: dsFlash },
+          { name: "alice..1", workspace: "alice..1", runtime: "pi", model: dsFlash },
           { name: "前端助手", runtime: "pi", model: dsFlash },
           { name: "iOS 工程师", workspace: "ios-a1b2c3d4", runtime: "codex", codex: { model: "gpt-5", effort: "xhigh" } },
         ],
@@ -220,6 +221,25 @@ test("teammate workspace allocation: slug-hash generation, server ownership, leg
   const recreatedWs = port.view().config.teammates![1]!.workspace!;
   expect(recreatedWs).toMatch(/^agent-[0-9a-f]{8}$/);
   expect(recreatedWs).not.toBe(zhWs);
+
+  // Legacy teammate names containing `..` (e.g., "alice..1") stay editable & reloadable across view/save/loadConfig.
+  writeFileSync(
+    join(home, "config.json"),
+    JSON.stringify({
+      workspacesDir: wsDir,
+      teammates: [{ name: "alice..1", runtime: "pi", model: dsFlash }],
+      models: { domo: dsFlash, coder: dsFlash },
+    }),
+  );
+  expect(port.view().config.teammates).toEqual([{ name: "alice..1", workspace: "alice..1", runtime: "pi", model: dsFlash }]);
+  expect(
+    port.save({
+      workspacesDir: wsDir,
+      teammates: [{ name: "alice..1", workspace: "alice..1", description: "Updated", runtime: "pi", model: dsFlash }],
+      models: { domo: dsFlash },
+    }),
+  ).toEqual([]);
+  expect(loadConfig(home).teammates[0]).toMatchObject({ name: "alice..1", workspace: "alice..1", description: "Updated" });
 });
 
 test("loadEnvFile rejects permissive file modes and preserves pre-set env vars", () => {

@@ -843,17 +843,21 @@ impl Ui {
             (had_codex, b.codex.auth, &b.codex.api_key_env, &b.codex.bin)
                 != (has_codex, sent.codex.auth, &sent.codex.api_key_env, &sent.codex.bin)
         });
-        // Errors name fields by the names sent; resolve them against these, not against later edits.
+        // Errors and locked-name confirmations apply only to the snapshot actually submitted.
         let paths = draft.wire_paths();
+        let saved_teammates: HashMap<u64, String> = draft.teammates.iter().map(|t| (t.id, trimmed(&t.name))).collect();
+        let configured = sent.models.domo.is_some();
         s.saving = true;
         let body = serde_json::to_value(&sent).expect("config serialises");
         self.api.call("PUT", "/settings", Some(body), Box::new(move |ui: &mut Ui, answer: Answer, _: &mut Tx| {
             ui.settings.saving = false;
             if let Ok((200, body)) = &answer {
                 ui.settings.baseline = Some(sent);
-                if let Some(d) = ui.settings.draft.as_mut() {
+                if configured && let Some(d) = ui.settings.draft.as_mut() {
                     for tm in &mut d.teammates {
-                        tm.locked = true;
+                        if saved_teammates.get(&tm.id).is_some_and(|name| *name == trimmed(&tm.name)) {
+                            tm.locked = true;
+                        }
                     }
                 }
                 ui.written("Saved", body, true);

@@ -27,7 +27,7 @@ export function isValidTeammateName(name: string): boolean {
 /** Single-segment ASCII directory name under `<workspacesDir>/agents/`. */
 export function isValidTeammateWorkspace(workspace: string): boolean {
   const t = workspace.trim();
-  return t.length > 0 && t.length <= 64 && TEAMMATE_WORKSPACE.test(t) && !t.includes("..") && t.toLowerCase() !== "domo";
+  return t.length > 0 && t.length <= 64 && TEAMMATE_WORKSPACE.test(t) && t.toLowerCase() !== "domo";
 }
 
 /** Lowercase ASCII slug for a teammate's `<slug>-<hash>` workspace folder, falling back to `"agent"`. */

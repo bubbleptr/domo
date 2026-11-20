@@ -241,6 +241,41 @@ fn adding_removing_and_editing_teammates_with_descriptions_saves_from_header() {
 }
 
 #[test]
+fn teammate_added_while_save_is_in_flight_stays_unlocked_after_200_ok() {
+    let (mut rt, api) = opened();
+    let id1 = tm_id(&rt, 0);
+    rt.update(move |s, _| {
+        s.settings.field(FieldRef::TeammateDescription(id1)).replace_text("Updated desc");
+    });
+    common::settle(&mut rt);
+
+    // Start PUT /settings, then add and edit a brand-new teammate before the response arrives.
+    click(&mut rt, "agents-save");
+    click(&mut rt, "add-teammate");
+    let new_id = tm_id(&rt, 2);
+    rt.update(move |s, _| {
+        s.settings.field(FieldRef::TeammateName(new_id)).replace_text("新加队友");
+    });
+    common::settle(&mut rt);
+
+    // PUT succeeds (200 OK), then follow-up GET /settings arrives while the draft still has the unsaved teammate.
+    api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": false }))));
+    let mut after_save = settings_fixture();
+    after_save["config"]["teammates"][0]["description"] = json!("Updated desc");
+    api.answer(&mut rt, Ok((200, after_save)));
+
+    let draft = rt.state.settings.draft.as_ref().unwrap();
+    assert!(draft.teammates[0].locked);
+    assert!(draft.teammates[1].locked);
+    assert!(!draft.teammates[2].locked, "teammate added mid-save was never saved and must stay editable");
+    assert_eq!(draft.teammates[2].name.text, "新加队友");
+    assert!(
+        rt.elements().into_iter().any(|e| e.role == "textbox" && e.path.contains(&format!("teammate:{new_id}:name"))),
+        "name input stays editable for unsubmitted teammate"
+    );
+}
+
+#[test]
 fn picking_a_provider_through_its_select_moves_the_model_and_key_variable_with_it() {
     let (mut rt, _) = opened();
     // Domo's provider select.
