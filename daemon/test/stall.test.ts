@@ -132,6 +132,32 @@ test("verifier failing three times in a row marks the task dead and notifies onc
   expect(w.notified.filter((n) => n.includes("failed verification three times"))).toHaveLength(1);
 });
 
+test("verifier failing three times after approval answer resumes also marks the task dead", async () => {
+  const askCheck = { calls: [{ tool: "check_command", callId: "chk1", args: { name: "extra", cmd: "true" } }] };
+  const failAfterApprove = { calls: [{ tool: "check_command", callId: "chk1", args: { name: "extra", cmd: "true" } }, { tool: "no_such_tool", callId: "bad" }] };
+  const w = await world({
+    domo: [dispatch()],
+    coders: [[implement()]],
+    verifier: [askCheck, failAfterApprove, failAfterApprove, failAfterApprove],
+  });
+  w.d.send("go");
+  await w.settle();
+
+  const [task] = w.d.ctx.ledger.list();
+  expect(task!.status).toBe("verifying");
+  const [approval] = w.d.ctx.decisions.open({ kind: "call", taskId: task!.id });
+  await w.d.decide(approval!.data.id, { outcome: "approve" });
+  await w.settle();
+  expect(w.d.state().tasks.find((t) => t.id === task!.id)!.pulse?.retrying).toBe(true);
+
+  w.clock.advance(30_000);
+  await w.settle();
+  w.clock.advance(120_000);
+  await w.settle();
+  expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("dead");
+  expect(w.notified.filter((n) => n.includes("failed verification three times"))).toHaveLength(1);
+});
+
 test.each(["pi", "codex"] as const)("auto-nudge preserves taint without spurious %s admit cards", async (runtime) => {
   const codexDirty = turn("dirty", async (fake) => {
     writeFileSync(join(fake.cwd, "feature.txt"), "done\n");

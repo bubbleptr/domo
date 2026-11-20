@@ -8,7 +8,7 @@ import { closeTaskSessions, scheduleQueued } from "./tasks.ts";
 import { asPrAdmission, DEFAULT_PR_POLL_MS, PrWatch } from "./pr-watch.ts";
 import { Pulse, toolLabel } from "./pulse.ts";
 import { flushDuePendingReceipts } from "./pending-receipts.ts";
-import { reconcileStalled } from "./stall.ts";
+import { hasDeadEvent, reconcileStalled } from "./stall.ts";
 
 function cardBody(p: PendingCall, title: string | null): string {
   const args = (p.args ?? {}) as Record<string, unknown>;
@@ -196,7 +196,10 @@ export class Sync {
       ctx.decisions.resolve(item.data.id);
     }
     for (const task of ctx.ledger.list()) {
-      if (task.status === "verifying" && ctx.verifier.read.events({ thread: verifyThread(task.id) }).at(-1)?.status === "dead") {
+      if (
+        task.status === "verifying" &&
+        hasDeadEvent(ctx.verifier, verifyThread(task.id), ctx.verifier.read.sessionFor(verifyThread(task.id)))
+      ) {
         ctx.ledger.update(task.id, { status: "dead" });
         ctx.router.notice(
           `dead:${task.id}`,
@@ -210,7 +213,7 @@ export class Sync {
       const sessionId = coder.read.sessionFor(task.id);
       const waiting = sessionId !== null && coder.read.pending().some((p) => p.sessionId === sessionId);
       if (task.status === "awaiting_user" && !waiting) ctx.ledger.update(task.id, { status: "active" });
-      if (coder.read.events({ status: "dead" }).some((e) => e.thread === task.id)) {
+      if (hasDeadEvent(coder, task.id, sessionId)) {
         ctx.ledger.update(task.id, { status: "dead" });
         ctx.router.notice(`dead:${task.id}`, "Domo · task stopped", `${task.title} failed three times in a row and stopped. Its branch ${task.branch} is kept.`);
       }

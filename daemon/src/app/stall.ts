@@ -24,6 +24,14 @@ export type IdleState =
 
 type StallState = { turnKey: string; nudgedRunId?: string; escalated?: boolean };
 
+/** True when any event on `sessionId` or `thread` reached `dead` (including `thread: null` approval answers). */
+export function hasDeadEvent(agent: Agent, thread: string, sessionId: string | null): boolean {
+  return (
+    (sessionId !== null && agent.read.events({ sessionId, status: "dead" }).length > 0) ||
+    agent.read.events({ thread, status: "dead" }).length > 0
+  );
+}
+
 /**
  * Classifies an open `active` or `verifying` task when it is not running or waiting on a user decision:
  * either waiting out an SDK failure retry delay (`retrying`), or stranded with no live/pending work (`stalled`).
@@ -69,7 +77,7 @@ export function taskIdleState(ctx: Ctx, task: TaskRecord): IdleState {
     return retrying ? { kind: "retrying", agent, thread } : { kind: "none" };
   }
 
-  if (events.at(-1)?.status === "dead" || agent.read.events({ status: "dead" }).some((e) => e.thread === thread)) {
+  if (hasDeadEvent(agent, thread, sessionId)) {
     return { kind: "none" };
   }
 
