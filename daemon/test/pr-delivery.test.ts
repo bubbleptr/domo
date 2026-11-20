@@ -1,10 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, mock, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { settings } from "../src/app/settings.ts";
 import { loadConfig } from "../src/config.ts";
 import { AlreadyDecided } from "../src/domain/decision.ts";
-import type { CreatePrInput, GitHubPrPort, PrView } from "../src/infra/github.ts";
+import { ghCli, type CreatePrInput, type GitHubPrPort, type PrView } from "../src/infra/github.ts";
 import { cleanup, implement, sh, verifyScript, world, type Script, type World } from "./support.ts";
 
 afterEach(cleanup);
@@ -64,6 +64,7 @@ function fakeGitHub(initial?: Partial<PrView>) {
       viewed.push(prUrl);
       return structuredClone(prState);
     },
+    mergePr: mock(async () => { prState.state = "MERGED"; }),
   };
   return {
     port,

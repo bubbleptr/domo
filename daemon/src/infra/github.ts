@@ -54,6 +54,7 @@ export type CreatePrInput = {
 export type GitHubPrPort = {
   createPr(input: CreatePrInput): Promise<string>;
   viewPr(repoPath: string, prUrl: string): Promise<PrView>;
+  mergePr(input: { repoPath: string; prUrl: string; method?: "merge" | "squash" | "rebase"; matchHeadCommit?: string }): Promise<void>;
 };
 
 const readFields = {
@@ -119,11 +120,11 @@ export function formatPrBody(task: Pick<TaskRecord, "id" | "title" | "branch">, 
 
 const PR_VIEW_FIELDS = "url,state,mergeable,headRefOid,baseRefOid,reviews,comments,statusCheckRollup";
 
-/** Real `gh` CLI adapter for creating and inspecting GitHub pull requests. */
-export function ghCli(): GitHubPrPort {
+/** Real `gh` CLI adapter for GitHub pull requests. */
+export function ghCli(run = sh): GitHubPrPort {
   return {
     async createPr(input) {
-      const r = await sh(
+      const r = await run(
         ["gh", "pr", "create", "--base", input.base, "--head", input.head, "--title", input.title, "--body", input.body],
         input.repoPath,
       );
@@ -139,7 +140,7 @@ export function ghCli(): GitHubPrPort {
     },
 
     async viewPr(repoPath, prUrl) {
-      const r = await sh(["gh", "pr", "view", prUrl, "--json", PR_VIEW_FIELDS], repoPath);
+      const r = await run(["gh", "pr", "view", prUrl, "--json", PR_VIEW_FIELDS], repoPath);
       if (r.code !== 0) throw new Error(`gh pr view failed: ${r.err.trim() || r.out.trim() || `exit ${r.code}`}`);
       const raw = JSON.parse(r.out) as Partial<PrView>;
       return {
@@ -152,6 +153,17 @@ export function ghCli(): GitHubPrPort {
         comments: Array.isArray(raw.comments) ? raw.comments : [],
         statusCheckRollup: Array.isArray(raw.statusCheckRollup) ? raw.statusCheckRollup : [],
       };
+    },
+
+    async mergePr({ repoPath, prUrl, method = "merge", matchHeadCommit }) {
+      const args = ["gh", "pr", "merge", prUrl, `--${method}`];
+      if (matchHeadCommit !== undefined) args.push("--match-head-commit", matchHeadCommit);
+      const r = await run(args, repoPath);
+      if (r.code !== 0) throw new Error(`gh pr merge failed: ${r.err.trim() || r.out.trim() || `exit ${r.code}`}`);
+      // A merge queue can accept the request while the PR is still open.
+      const state = await run(["gh", "pr", "view", prUrl, "--json", "state", "--jq", ".state"], repoPath);
+      if (state.code !== 0) throw new Error(`gh pr view failed: ${state.err.trim() || state.out.trim() || `exit ${state.code}`}`);
+      if (state.out.trim() !== "MERGED") throw new Error(`GitHub accepted the merge request for ${prUrl} but reports ${state.out.trim()}.`);
     },
   };
 }

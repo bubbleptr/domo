@@ -244,6 +244,31 @@ export async function closePrTask(ctx: Ctx, task: TaskRecord, status: "merged" |
   return done;
 }
 
+/** Lands the open PR at the commit covered by the task's verified receipt. */
+export async function mergePr(ctx: Ctx, taskId: string) {
+  const task = requireOpen(ctx, taskId);
+  const { prUrl, receipt } = task;
+  if (task.status !== "in_review") throw new Error(`Task ${taskId} is ${task.status}; only in_review tasks can merge a PR.`);
+  if (!prUrl) throw new Error(`Task ${taskId} has no PR URL.`);
+  if (!/^https?:\/\/[^/]+\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(prUrl)) throw new Error(`Invalid PR URL for task ${taskId}.`);
+  if (receipt?.verdict !== "verified") throw new Error(`Task ${taskId} has no verified receipt to merge.`);
+  const repo = ctx.config.repos[task.repo]!;
+  await fetchBase(repo.path, repo.base);
+  const [tip, pr] = await Promise.all([revParse(repo.path, task.branch), ctx.github.viewPr(repo.path, prUrl)]);
+  if (pr.state !== "OPEN") throw new Error(`PR ${prUrl} is ${pr.state}.`);
+  if (tip !== receipt.commit || pr.headRefOid !== receipt.commit) {
+    throw new Error(`Branch ${task.branch} or PR head differs from verified commit ${receipt.commit.slice(0, 8)}; verify again first.`);
+  }
+  // PR feedback can send the task back to the coder while the fetch and view are in flight.
+  const current = ctx.ledger.get(taskId);
+  if (current?.status !== "in_review" || current.prUrl !== prUrl || current.receipt?.verdict !== "verified" || current.receipt.commit !== receipt.commit) {
+    throw new Error(`Task ${taskId} changed while checking the PR; inspect the task again.`);
+  }
+  await ctx.github.mergePr({ repoPath: repo.path, prUrl, matchHeadCommit: receipt.commit });
+  const done = await closePrTask(ctx, task, "merged", `pr-merged:${task.id}`, `PR merged for ${task.title}.`);
+  return { status: "merged", prUrl, ...(done ? {} : { closePending: true }) };
+}
+
 /**
  * Delivers a verified commit (merged locally via `landMerge` or pushed and opened as a GitHub PR), or discards the task.
  * Local merges and discards remove worktrees while keeping the branch; opening a PR leaves coder & worktree open until merge/close.
