@@ -1,7 +1,33 @@
 //! Where a link in a message leads. Messages are written by models, so a link only opens a web page (the system's
 //! browser, through `Tx::open_url`) or reveals an existing local file in Finder; it never runs anything.
 
+use std::ops::Range;
 use std::path::PathBuf;
+
+/// Byte ranges for Rune's inline links. The original notice, including punctuation and newlines,
+/// stays in one text element so a selection can cross any number of links.
+pub(crate) fn split_links(body: &str) -> Vec<Range<usize>> {
+    let mut links = Vec::new();
+    let mut cursor = 0;
+    while let Some(offset) = body[cursor..].find("http") {
+        let start = cursor + offset;
+        cursor = start + "http".len();
+        let Some(tail) = body[cursor..].strip_prefix("://").or_else(|| body[cursor..].strip_prefix("s://")) else {
+            continue;
+        };
+        if body[..start].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let end = tail.find(|c: char| c.is_whitespace() || "，。；：！？、（）【】《》“”‘’".contains(c)).unwrap_or(tail.len());
+        let address = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
+        let address_start = body.len() - tail.len();
+        if !address.is_empty() {
+            links.push(start..address_start + address.len());
+        }
+        cursor = address_start + end;
+    }
+    links
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkTarget {
@@ -69,6 +95,20 @@ mod tests {
 
     fn file(p: &str) -> LinkTarget {
         LinkTarget::File(PathBuf::from(p))
+    }
+
+    #[test]
+    fn notices_link_only_explicit_web_urls_and_leave_punctuation_in_the_text() {
+        fn urls(body: &str) -> Vec<&str> {
+            split_links(body).into_iter().map(|r| &body[r]).collect()
+        }
+        assert!(urls("plain text, www.example.com javascript:alert(1) file:///tmp/log").is_empty());
+        assert_eq!(urls("https://a.test starts here"), ["https://a.test"]);
+        assert_eq!(urls("ends at http://b.test"), ["http://b.test"]);
+        assert_eq!(urls("详情：https://a.test/路径，见下文。\n(http://b.test?q=1). 完成"), ["https://a.test/路径", "http://b.test?q=1"]);
+        assert_eq!(urls("https://a.test.,;:!?)]}"), ["https://a.test"]);
+        let long = format!("https://a.test/{}", "x".repeat(100_000));
+        assert_eq!(split_links(&long), [0..long.len()]);
     }
 
     #[test]

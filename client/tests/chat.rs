@@ -148,6 +148,46 @@ fn a_drag_across_either_bubble_selects_its_text_to_copy() {
     assert_eq!(drag_copy(&mut rt, "the build passed on main").as_deref(), Some("the build passed on main"));
 }
 
+const NOTICE: &str = "Review **PR** at https://example.com/pull/65).";
+const PR_URL: &str = "https://example.com/pull/65";
+
+fn notice_chat(s: &mut Ui) {
+    let feed = serde_json::json!([{ "seq": 1, "kind": "notice", "body": NOTICE }]);
+    s.load(serde_json::from_value(serde_json::json!({ "feed": feed, "tasks": [], "typing": "" })).unwrap());
+    s.sidebar = s.sidebar.collapsed();
+    s.conn = domo::ui::Conn::Up;
+}
+
+#[test]
+fn a_notice_url_opens_in_the_browser() {
+    let (mut rt, _) = runtime_with(notice_chat);
+    let link = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(PR_URL)).expect("the notice URL");
+    assert_eq!(link.role, "link");
+    assert_eq!(link.label.as_deref(), Some(PR_URL));
+    click(&mut rt, PR_URL);
+    assert_eq!(rt.take_url_requests(), [PR_URL]);
+}
+
+#[test]
+fn dragging_across_a_notice_copies_the_literal_text_including_its_link() {
+    let (mut rt, _) = runtime_with(notice_chat);
+    assert_eq!(drag_copy(&mut rt, NOTICE).as_deref(), Some(NOTICE));
+    assert!(rt.take_url_requests().is_empty());
+}
+
+#[test]
+fn a_long_notice_url_wraps_within_a_narrow_feed() {
+    let (mut rt, _) = runtime_with(notice_chat);
+    let body = format!("Review https://example.com/{} now", "a".repeat(200));
+    rt.update(|s, _| s.model.feed[0].body = body.clone());
+    rt.set_viewport((360.0, domo::SIZE.1), SCALE);
+    settle(&mut rt);
+    let [left, _, width, _] = rt.presented("item:1").expect("notice row").0;
+    let [x, _, w, h] = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(&body)).expect("notice text").target;
+    assert!(x >= left - 1.0 && x + w <= (left + width).min(360.0) + 1.0, "text {x} + {w} inside row {left} + {width}");
+    assert!(h > 40.0, "the URL wraps onto several lines: {h}");
+}
+
 /// The composer's selection highlight was white at 20 %, so selecting on the light theme looked like nothing happened.
 #[test]
 fn select_all_in_the_composer_shows_on_the_light_theme() {
