@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { AlreadyDecided } from "../src/domain/decision.ts";
 import type { CreatePrInput, GitHubPrPort, PrView } from "../src/infra/github.ts";
 import { cleanup, implement, sh, verifyScript, world, type Script, type World } from "./support.ts";
 
@@ -115,7 +116,9 @@ test("PR mode: verifier fetches origin/<base>, records baseCommit, and Open PR p
   const card = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id })[0]!;
   expect(card.data.offers.approve?.label).toBe("Open PR");
 
-  const res = await w.d.decide(card.data.id, { outcome: "approve" });
+  const opening = w.d.decide(card.data.id, { outcome: "approve" });
+  await expect(w.d.decide(card.data.id, { outcome: "approve" })).rejects.toBeInstanceOf(AlreadyDecided);
+  const res = await opening;
   expect(res).toMatchObject({ status: "in_review", prUrl: "https://github.com/org/app/pull/42", busy: false });
 
   expect(gh.created).toHaveLength(1);
