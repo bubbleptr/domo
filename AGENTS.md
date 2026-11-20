@@ -56,3 +56,9 @@ Domo 是一个常驻的编码与事务参谋：`daemon/`（`domod`，Bun `>= 1.3
 - 尽量补齐针对性回归测试（daemon 用脚本模型 + 临时仓库，client 用 Rune 无头测试）。
 - 若改动涉及对外行为或与 `docs/spec.md` 存在刻意差异，同步更新 `README.md`（「和规范不同的地方」）或对应 `docs/*.md`。
 - 提交信息遵循仓库现有的 `<type>(<scope>): <summary>` 风格（如 `feat(daemon): ...`、`fix(client): ...`）。
+
+## Agent skills
+
+### Issue tracker
+
+本仓库使用 GitHub Issues（`bubbleptr/domo`）通过 `gh` 管理计划、spec 与待办，详见 [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md)。
