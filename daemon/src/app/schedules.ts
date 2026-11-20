@@ -86,6 +86,45 @@ function resolveOrigin(ctx: Ctx, channel: CreateScheduleInput["channel"], batchO
   throw new Error(`Unsupported channel ${JSON.stringify(channel)}.`);
 }
 
+const ISO_AT_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?:([zZ])|([+-])(\d{2}):(\d{2}))$/;
+
+function parseIsoTimestamp(raw: string): number {
+  const m = ISO_AT_RE.exec(raw);
+  if (!m) {
+    throw new Error(`at must include an explicit timezone offset (e.g. 2026-11-21T09:00:00+08:00 or Z), got ${JSON.stringify(raw)}.`);
+  }
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = m[6] ? Number(m[6]) : 0;
+  const ms = m[7] ? Number(m[7].slice(0, 3).padEnd(3, "0")) : 0;
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    throw new Error(`Invalid calendar timestamp at=${JSON.stringify(raw)}.`);
+  }
+  const utc = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+  const check = new Date(utc);
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) {
+    throw new Error(`Invalid calendar date at=${JSON.stringify(raw)}.`);
+  }
+  let offsetMs = 0;
+  if (!m[8]) {
+    const sign = m[9] === "+" ? 1 : -1;
+    const oh = Number(m[10]);
+    const om = Number(m[11]);
+    if (oh > 23 || om > 59) {
+      throw new Error(`Invalid timezone offset in at=${JSON.stringify(raw)}.`);
+    }
+    offsetMs = sign * (oh * 60 + om) * 60_000;
+  }
+  const parsed = utc - offsetMs;
+  if (!Number.isSafeInteger(parsed)) {
+    throw new Error(`Cannot parse timestamp at=${JSON.stringify(raw)}.`);
+  }
+  return parsed;
+}
+
 export function createSchedule(ctx: Ctx, input: CreateScheduleInput) {
   const existing = ctx.schedules.get(input.id);
   if (existing) return scheduleSummary(existing, ctx.timeZone);
@@ -114,11 +153,7 @@ export function createSchedule(ctx: Ctx, input: CreateScheduleInput) {
   if (input.at !== undefined) {
     const atRaw = typeof input.at === "string" ? input.at.trim() : "";
     if (!atRaw) throw new Error("at must be an ISO-8601 timestamp string.");
-    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[zZ]|[+-]\d{2}:\d{2})$/.test(atRaw)) {
-      throw new Error(`at must include an explicit timezone offset (e.g. 2026-11-21T09:00:00+08:00 or Z), got ${JSON.stringify(input.at)}.`);
-    }
-    const parsed = Date.parse(atRaw);
-    if (!Number.isFinite(parsed)) throw new Error(`Cannot parse timestamp at=${JSON.stringify(input.at)}.`);
+    const parsed = parseIsoTimestamp(atRaw);
     if (parsed <= now) throw new Error(`Scheduled time ${input.at} is not in the future.`);
     spec = { kind: "once", at: parsed };
     nextRunAt = parsed;
