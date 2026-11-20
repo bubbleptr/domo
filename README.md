@@ -116,4 +116,4 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 
 ## 致谢
 
-客户端界面图标来自 [Remix Icon](https://remixicon.com)，遵循 Remix Icon License v1.0。
+客户端界面图标来自 [Lucide](https://lucide.dev)（ISC，部分图标源自 Feather，MIT），许可声明见 `client/LICENSES/lucide.txt`。
