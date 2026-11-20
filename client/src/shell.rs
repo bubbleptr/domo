@@ -366,7 +366,7 @@ fn pulse(t: &TaskView, p: &TaskPulse, theme: &Theme, now: f64) -> El {
     block
 }
 
-fn now_ms() -> f64 {
+pub(crate) fn now_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
 }
 
@@ -872,16 +872,20 @@ fn schedule_card(s: &Ui, sc: &ScheduleView, t: &Theme, now: f64) -> El {
     let k = &t.kit;
     let c = &k.c;
     let cancelling = s.cancelling_schedules.contains(&sc.id);
-    let pill = match sc.kind {
-        ScheduleKind::Once => design::status_pill("Reminder", Tone::Muted, false, t),
-        _ => design::status_pill(sc.cadence.as_deref().unwrap_or("Recurring"), Tone::Active, true, t),
+    let (pill, extra_cadence) = match sc.kind {
+        ScheduleKind::Once => (design::status_pill("Reminder", Tone::Muted, false, t), None),
+        _ => match sc.cadence.as_deref() {
+            // Keep the header pill compact so long raw cron strings never push Cancel off-screen at MIN_SIZE.
+            Some(cad) if cad.chars().count() <= 20 => (design::status_pill(cad, Tone::Active, true, t), None),
+            cad => (design::status_pill("Recurring", Tone::Active, true, t), cad),
+        },
     };
     let cancel_id = sc.id.clone();
     let head = row()
         .w_full()
         .gap(space::SM)
         .center_y()
-        .child(text(sc.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink())
+        .child(text(sc.title.clone()).font(k.ty.ui_medium).color(c.text_base).min_w(0.0).truncate().grow(1.0).shrink())
         .child(pill)
         .child(
             Button::new(if cancelling { "Cancelling…" } else { "Cancel" })
@@ -892,7 +896,11 @@ fn schedule_card(s: &Ui, sc: &ScheduleView, t: &Theme, now: f64) -> El {
                 .build(k)
                 .key(format!("cancel-schedule:{}", sc.id)),
         );
-    let mut meta = vec![format!("Next: {}", until(now, sc.next_run_at))];
+    let mut meta = Vec::new();
+    if let Some(cad) = extra_cadence {
+        meta.push(cad.to_owned());
+    }
+    meta.push(format!("Next: {}", until(now, sc.next_run_at)));
     if let Some(tz) = &sc.tz {
         meta.push(tz.clone());
     }
@@ -903,7 +911,7 @@ fn schedule_card(s: &Ui, sc: &ScheduleView, t: &Theme, now: f64) -> El {
     if !sc.prompt.trim().is_empty() {
         card = card.child(text(sc.prompt.clone()).font(k.ty.small).color(c.text_muted).wrap());
     }
-    card.child(text(meta.join(" · ")).font(t.mono_small()).color(c.text_faint).truncate())
+    card.child(text(meta.join(" · ")).font(t.mono_small()).color(c.text_faint).wrap())
         .key(format!("schedule:{}", sc.id))
 }
 

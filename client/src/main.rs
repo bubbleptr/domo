@@ -76,12 +76,12 @@ fn main() {
 }
 
 /// Has AppKit save the window frame and restore it next launch, once the window exists, and keeps the sidebar.
-fn poll(s: &mut Ui, _: f64, _: &mut Tx) -> bool {
+fn poll(s: &mut Ui, _: f64, tx: &mut Tx) -> bool {
     if !s.frame_remembered {
         s.frame_remembered = rune_mac::remember_frame(FRAME);
     }
     s.remember_sidebar();
-    false
+    s.poll_schedules(tx)
 }
 
 fn open_log(s: &mut Ui, _: &mut Tx) {

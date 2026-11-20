@@ -114,6 +114,8 @@ pub struct Ui {
     pub done_all: bool,
     /// Schedules whose cancel POST is currently in flight.
     pub cancelling_schedules: HashSet<String>,
+    /// Last 15s bucket drawn while Schedules sits idle so relative `Next: in ...` labels stay fresh.
+    last_schedule_tick: Option<i64>,
 }
 
 pub struct Daemon {
@@ -169,6 +171,7 @@ impl Ui {
             dismissed,
             done_all: false,
             cancelling_schedules: HashSet::new(),
+            last_schedule_tick: None,
         }
     }
 
@@ -454,6 +457,26 @@ impl Ui {
                 Err(e) => s.error = Some(e),
             }
         }));
+    }
+
+    /// Keeps relative `Next: in ...` / `Last ran ...` labels fresh while the Schedules page sits idle.
+    pub fn poll_schedules(&mut self, tx: &mut Tx) -> bool {
+        self.poll_schedules_at(crate::shell::now_ms(), tx)
+    }
+
+    pub fn poll_schedules_at(&mut self, now_ms: f64, tx: &mut Tx) -> bool {
+        const STEP_MS: f64 = 15_000.0;
+        if self.page != Page::Schedules || self.model.schedules.is_empty() {
+            self.last_schedule_tick = None;
+            return false;
+        }
+        let bucket = (now_ms / STEP_MS).floor() as i64;
+        let rem_ms = (STEP_MS - now_ms.rem_euclid(STEP_MS)).ceil().clamp(1.0, STEP_MS) as u64 + 50;
+        tx.wake_after(std::time::Duration::from_millis(rem_ms));
+        match self.last_schedule_tick.replace(bucket) {
+            Some(prev) => prev != bucket,
+            None => false,
+        }
     }
 }
 
