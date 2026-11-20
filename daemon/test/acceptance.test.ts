@@ -515,6 +515,22 @@ test("Codex: a dispatch from untrusted input waits on an admit card before codex
   expect(w.runtimes.codex[0]!.calls("turn/start")).toEqual([]);
 });
 
+test("an admit card names the external source and bounds the preview in its body", async () => {
+  const w = await world({ config: codexConfig });
+  const coder = w.d.coders[0]!;
+  const first = "Review comment: " + "x".repeat(183);
+  for (const [i, text] of [first, "Follow-up comment"].entries()) {
+    coder.append({ source: "webhook", dedupeKey: `comment-${i}`, thread: "pr-60", payload: { text }, trusted: false });
+  }
+  await w.settle();
+
+  const [card] = w.d.ctx.decisions.open({ kind: "call" });
+  expect(card!.data.evidence).toMatchObject({ callKind: "admit", args: { from: "webhook on pr-60", preview: `${first} (and 1 more)` } });
+  expect(card!.body).toContain("webhook on pr-60");
+  expect(card!.body).toContain(`${first}…`);
+  expect(card!.body).not.toContain("(and 1 more)");
+});
+
 test("Codex A7: two repos get separate worktrees; finishing a task mid-run leaves its directory until the run ends", async () => {
   let release = () => {};
   const held = new Promise<void>((r) => (release = r));

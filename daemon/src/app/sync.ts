@@ -13,7 +13,12 @@ function cardBody(p: PendingCall, title: string | null): string {
   const args = (p.args ?? {}) as Record<string, unknown>;
   const where = title ? `${title}: ` : "";
   if (p.kind === "question") return `${where}${String(args.question ?? args.text ?? JSON.stringify(args))}`;
-  if (p.kind === "admit") return `${where}let the coder read input from outside?`;
+  if (p.kind === "admit") {
+    const source = typeof args.from === "string" && args.from ? ` from ${args.from}` : "";
+    const chars = Array.from(typeof args.preview === "string" ? args.preview : "");
+    const preview = chars.length > 200 ? `${chars.slice(0, 199).join("")}…` : chars.join("");
+    return `${where}Allow the coder to read external input${source}?${preview ? `\n${preview}` : ""}`;
+  }
   const detail = typeof args.command === "string" ? args.command : JSON.stringify(args);
   const extra = grants(args.permissions);
   return `${where}${p.tool} ${detail.length > 300 ? `${detail.slice(0, 297)}...` : detail}${extra.length ? ` (${extra.join(", ")})` : ""}`;
