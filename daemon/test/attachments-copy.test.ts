@@ -12,7 +12,7 @@ afterEach(() => {
   for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true });
 });
 
-/** domo's home with its key file and one upload named `env`, and a coder's worktree beside it. */
+/** domo's home with its key file and one upload named `env`, and a teammate workspace beside it. */
 function setup() {
   const root = mkdtempSync(join(tmpdir(), "domo-copy-"));
   roots.push(root);
@@ -21,7 +21,7 @@ function setup() {
   writeFileSync(join(home, "env"), "ANTHROPIC_API_KEY=sk-secret\n");
   const uploads = new Uploads(join(home, "uploads"));
   const upload = uploads.save("env", new TextEncoder().encode("the user's own file named env\n"));
-  const workdir = join(root, "worktree");
+  const workdir = join(root, "agent-workspace");
   mkdirSync(workdir);
   const notices: string[] = [];
   const ctx = { uploads, log: () => {}, feed: { add: (_k: string, _kind: string, body: string) => void notices.push(body) } } as unknown as Ctx;
@@ -37,7 +37,7 @@ function setup() {
 
 const keys = (home: string) => readFileSync(join(home, "env"), "utf8");
 
-test("attachments are copied into the worktree under a .gitignore of *", async () => {
+test("attachments are copied into the workspace under a .gitignore of *", async () => {
   const s = setup();
   await s.run();
   expect(readFileSync(join(s.workdir, IN_WORKTREE, s.upload.id, "env"), "utf8")).toBe("the user's own file named env\n");

@@ -47,7 +47,7 @@ export function handoffNote(
   });
   const touched = tasks.filter((t) => startAt <= t.updatedAt && t.updatedAt <= now)
     .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 20)
-    .map((t) => singleLine(`- ${t.id} · ${t.repo} · ${t.title} — ${t.status} · ${t.branch}`));
+    .map((t) => singleLine(`- ${t.id} · ${t.title} — ${t.status}${t.worker ? ` · ${t.worker}` : ""}`));
   const conversation = talk.map((i) => {
     const body = excerpt(i.body, i.kind === "user" ? HANDOFF_USER_CHARS : HANDOFF_DOMO_CHARS);
     const files = (i.attachments ?? []).map((a) => ` [${singleLine(a.name)}, attachment ${a.id}]`).join("");
@@ -151,8 +151,8 @@ async function linkBeforePruning(memory: Memory, index: ReturnType<typeof parseE
 }
 
 /**
- * The endless single stream over rolling sessions (spec §3.1): everything for domo goes to `canvas:k`; when an epoch
- * grows too long or goes quiet, its context is written to memory, its session closed, and `canvas:(k+1)` begins with
+ * The endless single stream over rolling sessions: everything for domo goes to `canvas:k`; when an epoch grows
+ * too long or goes quiet, its context is written to memory, its session closed, and `canvas:(k+1)` begins with
  * the last few messages carried over.
  */
 export class Canvas {

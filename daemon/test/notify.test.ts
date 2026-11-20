@@ -1,66 +1,69 @@
+import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import type { ServerEvent } from "../src/protocol.ts";
-import { cleanup, world } from "./support.ts";
+import { DesktopAdapter } from "../src/channels/desktop.ts";
+import { msgArtifactsKey, msgOriginKey, RouterChannel } from "../src/channels/router.ts";
+import { Feed } from "../src/infra/feed.ts";
+import { Kv, migrate } from "../src/infra/tables.ts";
 
-afterEach(cleanup);
-
-const dispatch = { calls: [{ tool: "dispatch_task", callId: "d1", args: { repo: "app", title: "feature", instruction: "add feature.txt" } }] };
-const broken = { calls: [{ tool: "no_such_tool", callId: "x" }] };
-
-test("a window that isn't focused gets a notify event for domo's message; a focused one stops it", async () => {
-  const w = await world({
-    domo: [
-      { calls: [{ tool: "notify", callId: "n1", args: { body: "first" } }] },
-      { calls: [{ tool: "notify", callId: "n2", args: { body: "second" } }] },
-    ],
-  });
-  const events: ServerEvent[] = [];
-  w.d.subscribe((e) => events.push(e));
-
-  w.d.send("one");
-  await w.settle();
-  const notes = events.filter((e) => e.type === "notify");
-  expect(notes).toEqual([{ type: "notify", id: expect.any(String), title: "Domo", body: "first" }]);
-
-  const detach = w.d.desktop.attach(true);
-  w.d.send("two");
-  await w.settle();
-  detach();
-  expect(w.notified).toEqual(["first"]);
+let dbs: Database[] = [];
+afterEach(() => {
+  for (const db of dbs.splice(0)) db.close();
 });
 
-test("each notification has its own id, the same for every window that gets it", async () => {
-  const w = await world({
-    domo: [
-      { calls: [{ tool: "notify", callId: "n1", args: { body: "same" } }] },
-      { calls: [{ tool: "notify", callId: "n2", args: { body: "same" } }] },
-    ],
-  });
-  const a: ServerEvent[] = [];
-  const b: ServerEvent[] = [];
-  w.d.subscribe((e) => a.push(e));
-  w.d.subscribe((e) => b.push(e));
-  w.d.send("one");
-  await w.settle();
-  w.d.send("two");
-  await w.settle();
-  const ids = (es: ServerEvent[]) => es.flatMap((e) => (e.type === "notify" ? [e.id] : []));
-  expect(ids(a)).toHaveLength(2);
-  expect(new Set(ids(a)).size).toBe(2);
-  expect(ids(b)).toEqual(ids(a));
+test("DesktopAdapter suppresses notifications while a focused window is connected and emits otherwise", async () => {
+  const notices: { title: string; body: string }[] = [];
+  const desktop = new DesktopAdapter((title, body) => notices.push({ title, body }));
+  const detachUnfocused = desktop.attach(false);
+  expect(desktop.hasFocusedClient).toBe(false);
+
+  desktop.notice("Domo", "Task completed");
+  expect(notices).toEqual([{ title: "Domo", body: "Task completed" }]);
+
+  const detachFocused = desktop.attach(true);
+  expect(desktop.hasFocusedClient).toBe(true);
+  desktop.notice("Domo", "Suppressed");
+  await desktop.card({ seq: 1, at: 1, kind: "decision", body: "Need answer", data: null, origin: { channel: "desktop" }, resolved: false }, { channel: "desktop" });
+  expect(notices).toHaveLength(1);
+
+  detachFocused();
+  detachFocused(); // idempotent
+  detachUnfocused();
+  expect(desktop.hasFocusedClient).toBe(false);
+  await desktop.message("Back in background", { channel: "desktop" });
+  expect(notices).toHaveLength(2);
 });
 
-test("a task that stops after failing three times notifies once", async () => {
-  const w = await world({ domo: [dispatch], coders: [[broken, broken, broken]] });
-  w.d.send("go");
-  for (let i = 0; i < 6; i++) {
-    await w.settle();
-    w.clock.advance(10 * 60_000);
-  }
-  const [task] = w.d.ctx.ledger.list({ includeClosed: true });
-  expect(task!.status).toBe("dead");
-  const note = `${task!.title} failed three times in a row and stopped. Its branch ${task!.branch} is kept.`;
-  expect(w.notified.filter((n) => n === note)).toHaveLength(1);
-  await w.d.sync();
-  expect(w.notified.filter((n) => n === note)).toHaveLength(1);
+test("RouterChannel attaches artifacts from KV on deliver and dedupes notices by key", async () => {
+  const db = new Database(":memory:");
+  dbs.push(db);
+  migrate(db);
+  const feed = new Feed(db, () => 1_000);
+  const kv = new Kv(db);
+  const notices: string[] = [];
+  const desktop = new DesktopAdapter((title, body) => notices.push(`${title}: ${body}`));
+  const router = new RouterChannel(feed, kv, [desktop]);
+
+  kv.set(msgOriginKey("msg:1"), { channel: "desktop" });
+  kv.set(msgArtifactsKey("msg:1"), [{ label: "shot.png", path: "/tmp/shot.png" }]);
+  await router.deliver({
+    id: "1",
+    inboxId: "inbox:domo",
+    sessionId: "s:1",
+    thread: "canvas:1",
+    kind: "message",
+    callId: null,
+    dedupeKey: "msg:1",
+    body: "Here is the screenshot.",
+    status: "pending",
+    attempts: 1,
+    createdAt: 1,
+  });
+
+  const delivered = feed.byKey("out:1")!;
+  expect(delivered.body).toBe("Here is the screenshot.");
+  expect(delivered.artifacts).toEqual([{ label: "shot.png", path: "/tmp/shot.png" }]);
+
+  router.notice("n:1", "Domo", "Task A finished");
+  router.notice("n:1", "Domo", "Task A finished");
+  expect(notices).toEqual(["Domo: Here is the screenshot.", "Domo: Task A finished"]);
 });

@@ -5,16 +5,16 @@ import { createReadTool } from "@earendil-works/pi-coding-agent";
 import { errorText, type Ctx } from "./context.ts";
 
 /**
- * Where a coder finds the files the user attached, inside its own worktree. The kitchen may not read domo's home
- * (`protectHome`), and a path outside the worktree waits for an approval, so the files are copied in before a run.
- * A `.gitignore` of `*` keeps the directory out of every commit and out of `git status`.
+ * Where a teammate finds the files the user attached, inside its persistent workspace. Teammates may not read
+ * domo's home (`protectHome`), so forwarded files are copied in before a run. A `.gitignore` of `*` keeps the
+ * directory untracked if the workspace holds a git repository.
  */
 export const IN_WORKTREE = ".domo-attachments";
 
-/** An attachment as a coder's event names it: relative to its worktree. */
+/** An attachment as a teammate's event names it: relative to its workspace. */
 export type Forwarded = { id: string; name: string; path: string };
 
-/** The uploads `ids` name, as a coder will find them; throws on an id that isn't an upload. */
+/** The uploads `ids` name, as a teammate will find them; throws on an id that isn't an upload. */
 export function forwarded(ctx: Ctx, ids: readonly string[] | undefined): Forwarded[] {
   return (ids ?? []).map((id) => {
     const a = ctx.uploads.get(id);
@@ -24,9 +24,8 @@ export function forwarded(ctx: Ctx, ids: readonly string[] | undefined): Forward
 }
 
 /**
- * Copies the run's forwarded attachments into its worktree. The worktree is the coder's (and the repo's) to shape, so
- * nothing on the way is trusted: every directory must be a real one where it should be, and every file is created
- * new, never written through a link. A layout that isn't right is reported and left alone; the run goes ahead.
+ * Copies the run's forwarded attachments into its workspace. Every directory must be a real one where it should be,
+ * and every file is created new, never written through a symlink.
  */
 function copyIn(ctx: Ctx, input: RunInput): void {
   const workdir = input.session.workdir;
@@ -78,7 +77,7 @@ function create(path: string, data: string | Uint8Array): void {
   }
 }
 
-/** A coder runtime that first copies into the worktree the attachments its events forward. */
+/** A teammate runtime that first copies forwarded attachments into its workspace. */
 export function withAttachments(ctx: Ctx, inner: AgentRuntime): AgentRuntime {
   return inner.kind === "harness"
     ? { kind: "harness", run: async (input) => (copyIn(ctx, input), inner.run(input)) }

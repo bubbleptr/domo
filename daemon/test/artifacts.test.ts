@@ -1,71 +1,122 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanup, implement, verifyScript, world } from "./support.ts";
+import { MAX_ARTIFACT_BYTES } from "../src/app/artifacts.ts";
+import { codexHomeOf } from "../src/config.ts";
+import { cleanup, world } from "./support.ts";
 
 afterEach(cleanup);
 
-const dispatch = { calls: [{ tool: "dispatch_task", callId: "d1", args: { repo: "app", title: "feature", instruction: "add feature.txt" } }] };
-/** A tiny PNG's signature and header, enough to tell the copy from anything else. */
-const PNG = "\\x89PNG\\r\\n\\x1a\\n0000IHDR";
-const shoot = { name: "screenshot", cmd: `printf '${PNG}' > shot.png`, artifacts: ["shot.png"] };
+const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
-test("a check's screenshot lands on the receipt and outlives the worktree", async () => {
-  const w = await world({ repos: { app: { checks: [{ name: "has feature", cmd: "test -f feature.txt" }, shoot] } }, domo: [dispatch], coders: [[implement()]], verifier: [verifyScript()] });
-  w.d.send("go");
-  await w.settle();
-  const [task] = w.d.ctx.ledger.list();
-  const [art] = task!.receipt!.artifacts;
-  expect(task!.receipt!.verdict).toBe("verified");
-  expect(art!.label).toBe("screenshot: shot.png");
-  expect(art!.path.startsWith(join(w.config.home, "artifacts"))).toBe(true);
-  expect(readFileSync(art!.path).subarray(1, 4).toString()).toBe("PNG");
-  // Clients get the receipt checks as before, without the artifacts inside them.
-  expect(Object.keys(task!.receipt!.checks[1]!).sort()).toEqual(["durationMs", "name", "passed", "summary"]);
-
-  await w.d.discardTask(task!.id);
-  expect(existsSync(join(w.config.workspacesDir, "tasks", "app", task!.id.slice(5)))).toBe(false);
-  expect(existsSync(art!.path)).toBe(true);
-});
-
-test("a declared screenshot that never appears fails its check, and the commit cannot be verified", async () => {
+test("complete_task snapshots artifacts into home/artifacts and preserves historical snapshots across workspace overwrites", async () => {
   const w = await world({
-    repos: { app: { checks: [{ name: "screenshot", cmd: "true", artifacts: ["shot.png"] }] } },
-    domo: [dispatch],
-    coders: [[implement()]],
-    verifier: [verifyScript()],
-  });
-  w.d.send("go");
-  await w.settle();
-  const [task] = w.d.ctx.ledger.list();
-  const checks = w.d.ctx.ledger.checks(task!.id, w.d.ctx.kv.get<string>(`candidate:${task!.id}`)!);
-  expect(checks[0]).toMatchObject({ name: "screenshot", passed: false });
-  expect(checks[0]!.summary).toContain("shot.png");
-  expect(task!.status).toBe("verifying");
-});
-
-test("artifacts only come from inside the worktree, never from the model", async () => {
-  const w = await world({
-    repos: { app: { checks: [{ name: "leak", cmd: "true", artifacts: ["../../../../src/app/README.md"] }, { name: "has feature", cmd: "test -f feature.txt" }] } },
-    domo: [dispatch],
-    coders: [[implement()]],
-    verifier: [
-      {
-        calls: [
-          { tool: "run_checks", callId: "r" },
-          { tool: "check_command", callId: "x", args: { name: "abs", cmd: "true", artifacts: ["/etc/hosts"] } },
-          { tool: "issue_receipt", callId: "i", args: { verdict: "rejected", summary: "no", artifacts: [{ label: "key", path: "/etc/hosts" }] } },
-        ],
-      },
+    config: { coders: 1 },
+    domo: [
+      { calls: [{ tool: "dispatch_task", callId: "d1", args: { title: "render v1", instruction: "make shot" } }] },
+      { calls: [{ tool: "notify", callId: "n1", args: { body: "Here is v1." } }] },
+      { calls: [{ tool: "dispatch_task", callId: "d2", args: { title: "render v2", instruction: "overwrite shot" } }] },
+      { calls: [{ tool: "notify", callId: "n2", args: { body: "Here is v2." } }] },
     ],
-    classify: async () => "allow",
+    coders: [
+      [
+        {
+          calls: [
+            {
+              tool: "bash",
+              callId: "mk1",
+              args: { command: `node -e "require('fs').writeFileSync('shot.png', Buffer.from([137,80,78,71,1]))"` },
+            },
+            { tool: "complete_task", callId: "c1", args: { summary: "Rendered v1", artifacts: [{ path: "shot.png", label: "V1 shot" }, { path: "shot.png" }] } },
+          ],
+        },
+        {
+          calls: [
+            {
+              tool: "bash",
+              callId: "mk2",
+              args: { command: `node -e "require('fs').writeFileSync('shot.png', Buffer.from([137,80,78,71,2]))"` },
+            },
+            { tool: "complete_task", callId: "c2", args: { summary: "Rendered v2", artifacts: [{ path: "shot.png" }] } },
+          ],
+        },
+      ],
+    ],
   });
+
+  w.d.send("render v1");
+  await w.settle();
+  const [t1] = w.d.ctx.ledger.list({ includeClosed: true });
+  expect(t1!.status).toBe("completed");
+  expect(t1!.summary).toBe("Rendered v1");
+  expect(t1!.artifacts).toHaveLength(2);
+  expect(t1!.artifacts[0]!.label).toBe("V1 shot");
+  expect(t1!.artifacts[1]!.label).toBe("shot.png");
+  expect(t1!.artifacts[0]!.path.startsWith(join(w.config.home, "artifacts", t1!.id.slice(5)))).toBe(true);
+  expect([...readFileSync(t1!.artifacts[0]!.path)]).toEqual([137, 80, 78, 71, 1]);
+
+  w.clock.advance(1000);
+  w.d.send("render v2");
+  await w.settle();
+  const tasks = w.d.ctx.ledger.list({ includeClosed: true });
+  const t2 = tasks.find((t) => t.id !== t1!.id)!;
+  expect([...readFileSync(t1!.artifacts[0]!.path)]).toEqual([137, 80, 78, 71, 1]);
+  expect([...readFileSync(t2.artifacts[0]!.path)]).toEqual([137, 80, 78, 71, 2]);
+});
+
+test("complete_task rejects missing, directory, oversized, and protected-directory artifacts (including symlinks)", async () => {
+  const w = await world({
+    config: { coders: 1 },
+    domo: [{ calls: [{ tool: "dispatch_task", callId: "d1", args: { title: "bad artifacts", instruction: "try bad" } }] }],
+    coders: [
+      [
+        {
+          calls: [
+            { tool: "write", callId: "w-good", args: { path: "good.png", content: "ok" } },
+            { tool: "complete_task", callId: "bad-missing", args: { summary: "s", artifacts: [{ path: "missing.png" }] } },
+            { tool: "complete_task", callId: "bad-dir", args: { summary: "s", artifacts: [{ path: "." }] } },
+            { tool: "complete_task", callId: "bad-big", args: { summary: "s", artifacts: [{ path: "good.png" }, { path: "big.bin" }] } },
+            { tool: "complete_task", callId: "bad-home", args: { summary: "s", artifacts: [{ path: "leak-home.txt" }] } },
+            { tool: "complete_task", callId: "bad-domo-ws", args: { summary: "s", artifacts: [{ path: "leak-domo.txt" }] } },
+            { tool: "complete_task", callId: "bad-codex", args: { summary: "s", artifacts: [{ path: "leak-codex.txt" }] } },
+          ],
+        },
+      ],
+    ],
+  });
+
+  const ws = join(w.config.workspacesDir, "agents", "coder-1");
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(join(ws, "big.bin"), Buffer.alloc(MAX_ARTIFACT_BYTES + 1));
+
+  const homeSecret = join(w.config.home, "secret.txt");
+  writeFileSync(homeSecret, "secret");
+  symlinkSync(homeSecret, join(ws, "leak-home.txt"));
+
+  const domoWsFile = join(w.config.workspacesDir, "domo", "note.txt");
+  mkdirSync(join(w.config.workspacesDir, "domo"), { recursive: true });
+  writeFileSync(domoWsFile, "domo");
+  symlinkSync(domoWsFile, join(ws, "leak-domo.txt"));
+
+  const codexDir = codexHomeOf(w.config.workspacesDir);
+  mkdirSync(codexDir, { recursive: true });
+  const codexAuth = join(codexDir, "auth.json");
+  writeFileSync(codexAuth, "{}");
+  symlinkSync(codexAuth, join(ws, "leak-codex.txt"));
+
   w.d.send("go");
   await w.settle();
-  const [task] = w.d.ctx.ledger.list({ includeClosed: true });
-  const r = task!.receipt!;
-  expect(r.artifacts).toEqual([]);
-  expect(r.checks.find((c) => c.name === "leak")!.passed).toBe(false);
-  expect(r.checks.find((c) => c.name === "leak")!.summary).toContain("outside the worktree");
-  expect(r.checks.find((c) => c.name === "abs")!.passed).toBe(false);
+
+  const results = w.runtimes.coders[0]!.runs[0]!.results.slice(1);
+  for (const r of results) expect(r.status).toBe("error");
+  expect((results[0] as { error: string }).error).toContain("not found");
+  expect((results[1] as { error: string }).error).toContain("not a regular file");
+  expect((results[2] as { error: string }).error).toContain("20 MB");
+  expect((results[3] as { error: string }).error).toContain("protected directory");
+  expect((results[4] as { error: string }).error).toContain("protected directory");
+  expect((results[5] as { error: string }).error).toContain("protected directory");
+
+  const [task] = w.d.ctx.ledger.list();
+  expect(task!.status).toBe("active");
+  expect(existsSync(join(w.config.home, "artifacts", task!.id.slice(5)))).toBe(false);
 });

@@ -126,7 +126,7 @@ export function serve(d: Served, o: ServeOptions) {
       if (req.method === "GET" && url.pathname === "/settings") return json(d.settings.view());
       if (req.method === "GET" && url.pathname === "/codex") return json(await d.codex());
       if (req.method === "PUT" && url.pathname === "/settings") {
-        const b = await body<EditableConfig>(req, (b) => (typeof b.repos === "object" && typeof b.models === "object" ? null : "repos and models are required"));
+        const b = await body<EditableConfig>(req, (b) => (typeof b.models === "object" && b.models !== null ? null : "models is required"));
         const r = d.settings.save(b);
         return r.errors.length ? json({ errors: r.errors }, 400) : json({ ok: true, restartRequired: r.restartRequired });
       }

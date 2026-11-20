@@ -1,41 +1,64 @@
-import { copyFileSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
-import { basename, isAbsolute, join, relative, sep } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, isAbsolute, join, resolve } from "node:path";
+import { codexHomeOf } from "../config.ts";
 import type { Artifact } from "../domain/task.ts";
+import { isProtectedPath, protectedRoots } from "./protect.ts";
 
-/** Larger files stay out of receipts: a receipt is for a glance, and the worktree has the rest. */
+/** Maximum size for an artifact snapshot returned by `complete_task`. */
 export const MAX_ARTIFACT_BYTES = 20 * 1024 * 1024;
 
-const slug = (s: string) => s.replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || "check";
+export type ArtifactInput = { path: string; label?: string };
+
+const safeBase = (p: string) => basename(p).replace(/[\u0000-\u001f\u007f]/g, "") || "artifact";
 
 /**
- * Copies the files a check declared out of the worktree into `<home>/artifacts/<task>/<commit>/`, so the receipt
- * keeps them after the worktree is gone. Each path must be relative, resolve (through symlinks) inside the worktree,
- * and name a regular file under the size limit. Returns the copies, or why the check must fail.
+ * Validates and snapshots output files into `<home>/artifacts/<taskHex>/<timestamp>-<index>-<basename>` so future
+ * runs in a persistent agent workspace cannot overwrite historical chat snapshots.
  */
 export function collectArtifacts(
-  o: { home: string; taskId: string; commit: string; check: string; workdir: string },
-  paths: string[],
-): { artifacts: Artifact[]; problem: string | null } {
-  const root = realpathSync(o.workdir);
-  const out: Artifact[] = [];
-  const dir = join(o.home, "artifacts", o.taskId.slice("task:".length), o.commit.slice(0, 12));
-  for (const p of paths) {
-    if (isAbsolute(p) || p.startsWith("~")) return { artifacts: [], problem: `artifact ${p} must be relative to the worktree` };
+  o: { home: string; workspacesDir: string; taskId: string; workdir: string | null; now: number },
+  inputs: readonly ArtifactInput[],
+): Artifact[] {
+  const forbidden = protectedRoots([resolve(o.home), join(resolve(o.workspacesDir), "domo"), codexHomeOf(o.workspacesDir)]);
+  const staged: { real: string; base: string; label: string }[] = [];
+
+  for (const item of inputs) {
+    const raw = typeof item?.path === "string" ? item.path.trim() : "";
+    if (!raw) throw new Error("Artifact path must be a non-empty string.");
+    const expanded = raw.replace(/^~(?=\/|$)/, homedir());
+    if (!isAbsolute(expanded) && !o.workdir) {
+      throw new Error(`Artifact ${raw} is relative and this session has no working directory.`);
+    }
+    const target = isAbsolute(expanded) ? resolve(expanded) : resolve(o.workdir!, expanded);
     let real: string;
     try {
-      real = realpathSync(join(root, p));
+      real = realpathSync(target);
     } catch {
-      return { artifacts: [], problem: `did not produce ${p}` };
+      throw new Error(`Artifact not found: ${raw}`);
     }
-    const rel = relative(root, real);
-    if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return { artifacts: [], problem: `artifact ${p} is outside the worktree` };
-    const st = lstatSync(real);
-    if (!st.isFile()) return { artifacts: [], problem: `artifact ${p} is not a file` };
-    if (st.size > MAX_ARTIFACT_BYTES) return { artifacts: [], problem: `artifact ${p} is over ${MAX_ARTIFACT_BYTES / 1024 / 1024} MB` };
-    mkdirSync(dir, { recursive: true });
-    const dest = join(dir, `${slug(o.check)}-${basename(real)}`);
-    copyFileSync(real, dest);
-    out.push({ label: `${o.check}: ${basename(p)}`, path: dest });
+    if (isProtectedPath(forbidden, target) || isProtectedPath(forbidden, real)) {
+      throw new Error(`Artifact ${raw} is in a protected directory.`);
+    }
+    const st = statSync(real);
+    if (!st.isFile()) throw new Error(`Artifact ${raw} is not a regular file.`);
+    if (st.size > MAX_ARTIFACT_BYTES) {
+      throw new Error(`Artifact ${raw} exceeds ${MAX_ARTIFACT_BYTES / 1024 / 1024} MB.`);
+    }
+    const base = safeBase(target);
+    const label = typeof item.label === "string" && item.label.trim() !== "" ? item.label.trim() : base;
+    staged.push({ real, base, label });
   }
-  return { artifacts: out, problem: null };
+
+  if (staged.length === 0) return [];
+  const taskHex = o.taskId.startsWith("task:") ? o.taskId.slice("task:".length) : o.taskId;
+  const dir = join(o.home, "artifacts", taskHex);
+  mkdirSync(dir, { recursive: true });
+  let stamp = o.now;
+  return staged.map((s, index) => {
+    let dest = join(dir, `${stamp}-${index}-${s.base}`);
+    while (existsSync(dest)) dest = join(dir, `${++stamp}-${index}-${s.base}`);
+    copyFileSync(s.real, dest);
+    return { label: s.label, path: dest };
+  });
 }

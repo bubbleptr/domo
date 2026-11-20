@@ -7,7 +7,7 @@ export type Notifier = (title: string, body: string) => void;
 
 /**
  * The desktop window. Every item reaches it through the feed's event stream already; this adapter only decides
- * whether the window should raise a system notification: not while a focused window is connected (spec §3.2).
+ * whether the window should raise a system notification: not while a focused window is connected.
  * Domo.app posts it; with no window running there is nobody to notify, and the feed keeps everything.
  */
 export class DesktopAdapter implements Adapter {
@@ -37,8 +37,7 @@ export class DesktopAdapter implements Adapter {
 
   async card(item: FeedItem, _origin: Origin): Promise<void> {
     if (!this.hasFocusedClient) {
-      const title = item.data?.evidence.kind === "receipt" ? "Domo · ready to deliver" : "Domo · needs you";
-      this.notify(title, item.body);
+      this.notify("Domo · needs you", item.body);
     }
   }
 

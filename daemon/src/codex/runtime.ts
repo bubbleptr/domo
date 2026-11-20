@@ -1,9 +1,10 @@
 import type { CallId, HarnessRunInput, HarnessRuntime, RunActivity, RunResult, ToolResult } from "@aoa-dev/sdk";
-import { encode, renderAnswer, renderUserMessage, resultText, type Answer } from "@aoa-dev/sdk/prompt";
+import { encode, renderUserMessage, resultText } from "@aoa-dev/sdk/prompt";
 import { homedir } from "node:os";
+import { basename, resolve } from "node:path";
+import { expandUserPath, isProtectedPath, protectedRoots } from "../app/protect.ts";
 import type { CodexEffort } from "../config.ts";
 import { appServerArgv, denyList } from "./args.ts";
-import { commandCall, denyGuard, patchCall, permissionsCall, unwrapShell, type CanonicalCall, type PatchChange } from "./approvals.ts";
 import type { TokenSource } from "./broker.ts";
 import { abortable, connect, RpcError, spawnTransport, type Notification, type Rpc, type Spawn, type Transport } from "./rpc.ts";
 
@@ -17,7 +18,7 @@ export type CodexRuntimeConfig = {
   model?: string;
   /** Unset: the model's own default. */
   effort?: CodexEffort;
-  /** Denied to the sandbox, reads included, and to every escalation; codex's own homes are added. */
+  /** Denied to the sandbox, reads included; codex's own homes are added. */
   denyPaths: string[];
   auth: CodexAuth;
   /** Fixed for every thread; per-run content goes in the turn's message. */
@@ -28,22 +29,87 @@ export type CodexRuntimeConfig = {
 export type CodexRuntime = HarnessRuntime & { stop(): Promise<void> };
 
 const PROFILE = "domo";
-
-/** How many times one run starts a new turn after domo refused a request without asking the user. */
 const MAX_FOLLOW_UPS = 2;
-
 const DEFERRED_PLACEHOLDER =
   "This call needs the user's decision. It has not been executed. The run stops here; the answer arrives in a later message.";
 
-/** A running app-server and what it was started with: the settings in `key`, and the token broker it refreshes from. */
 type Server = { key: string; broker: TokenSource | null; transport: Transport; rpc: Promise<Rpc> };
+type PatchChange = { path: string; kind: { type: string; move_path?: string | null }; diff: string };
+type Refusal = { tool: string; args: unknown; why: string };
+
+const OFF_LIMITS = "that path is off limits to you; do not try to reach it another way";
+
+function shellWords(text: string): string[] | null {
+  const words: string[] = [];
+  let word: string | null = null;
+  for (let i = 0; i < text.length; ) {
+    const c = text[i]!;
+    if (/\s/.test(c)) {
+      if (word !== null) words.push(word);
+      word = null;
+      i++;
+    } else if (c === "'") {
+      const end = text.indexOf("'", i + 1);
+      if (end < 0) return null;
+      word = (word ?? "") + text.slice(i + 1, end);
+      i = end + 1;
+    } else if (c === '"') {
+      word ??= "";
+      for (i++; text[i] !== '"'; ) {
+        if (i >= text.length || text[i] === "$" || text[i] === "`") return null;
+        if (text[i] === "\\" && '"\\$`'.includes(text[i + 1] ?? "")) i++;
+        word += text[i++];
+      }
+      i++;
+    } else if (c === "\\") {
+      if (i + 1 >= text.length) return null;
+      word = (word ?? "") + text[i + 1];
+      i += 2;
+    } else if (/[;&|<>()$`]/.test(c)) {
+      return null;
+    } else {
+      word = (word ?? "") + c;
+      i++;
+    }
+  }
+  if (word !== null) words.push(word);
+  return words;
+}
+
+function unwrapShell(command: string): string {
+  const words = shellWords(command.trim());
+  if (words?.length === 3 && ["sh", "bash", "zsh"].includes(basename(words[0]!)) && ["-c", "-lc"].includes(words[1]!)) return words[2]!.trim();
+  return command.trim();
+}
+
+function strings(value: unknown, out: string[] = []): string[] {
+  if (typeof value === "string") out.push(value);
+  else if (Array.isArray(value)) for (const v of value) strings(v, out);
+  else if (typeof value === "object" && value !== null) for (const v of Object.values(value)) strings(v, out);
+  return out;
+}
+
+function denyGuard(denyPaths: string[]): (cwd: string, ...values: unknown[]) => boolean {
+  const roots = protectedRoots(denyPaths);
+  return (cwd, ...values) => {
+    const candidates: string[] = [resolve(cwd)];
+    for (const s of strings(values)) {
+      for (const token of s.split(/[\s'"`;|&<>(){}=:,]+/)) {
+        const p = expandUserPath(token, cwd);
+        if (p) candidates.push(p);
+      }
+      for (const m of s.matchAll(/(?:file:\/\/[^\s'"`;|&<>()]+|(?:~|\$HOME|\$\{HOME\})?(?:\/[^\s'"`;|&<>()]*))/g)) {
+        const p = expandUserPath(m[0], cwd);
+        if (p) candidates.push(p);
+      }
+    }
+    return candidates.some((p) => isProtectedPath(roots, p));
+  };
+}
 
 /**
  * A HarnessRuntime that drives a local `codex app-server`: codex runs its own commands and edits inside the `domo`
- * permission profile, asks the kernel before anything leaves it, and reaches domo only through the run's tools.
- * One app-server per runtime, started at the first run and again after it exits; `stop()` ends it.
- * Given a function, the settings are read at the start of every run, and an app-server started with others is
- * replaced; one that cannot be made (no binary, no key) fails that run.
+ * permission profile (full local + network access except `denyList`), and reaches domo only through the run's tools.
  */
 export function codexRuntime(config: CodexRuntimeConfig | (() => CodexRuntimeConfig)): CodexRuntime {
   const settings = typeof config === "function" ? config : () => config;
@@ -77,7 +143,6 @@ export function codexRuntime(config: CodexRuntimeConfig | (() => CodexRuntimeCon
     const s: Server = {
       key,
       broker: auth.kind === "chatgpt" ? auth.broker : null,
-      // Reachable while the process is still starting, so stop() can end a startup that hangs.
       transport: t,
       rpc: (async () => {
         try {
@@ -98,9 +163,7 @@ export function codexRuntime(config: CodexRuntimeConfig | (() => CodexRuntimeCon
     return s;
   };
 
-  /** A live app-server for `cfg`: the one running if it was started with the same settings, else a new one. */
   const rpc = async (cfg: CodexRuntimeConfig) => {
-    // Everything the app-server was started with: its argv, which every setting reaches, and its login.
     const argv = argvOf(cfg);
     const key = JSON.stringify([argv, cfg.auth.kind === "apiKey" ? cfg.auth.apiKey : null]);
     const broker = cfg.auth.kind === "chatgpt" ? cfg.auth.broker : null;
@@ -109,7 +172,6 @@ export function codexRuntime(config: CodexRuntimeConfig | (() => CodexRuntimeCon
     return server;
   };
 
-  /** The run's thread on a live app-server. One found dead on first use (it died between runs) is replaced once. */
   const open = async (cfg: CodexRuntimeConfig, input: HarnessRunInput, workdir: string) => {
     for (let attempt = 0; ; attempt++) {
       const s = await rpc(cfg);
@@ -117,12 +179,11 @@ export function codexRuntime(config: CodexRuntimeConfig | (() => CodexRuntimeCon
       try {
         r = await abortable(s.rpc, input.signal);
       } catch (err) {
-        // A startup cut short by a stop is not finished later: the next run starts a fresh app-server.
         if (input.signal.aborted && server === s) void closeServer();
         throw err;
       }
       try {
-        return { r, ...(await abortable(openThread(r, cfg, input, workdir), input.signal)) };
+        return { r, threadId: await abortable(openThread(r, cfg, input, workdir), input.signal) };
       } catch (err) {
         if (attempt > 0 || !r.isDead) throw err;
         if (server === s) server = null;
@@ -138,9 +199,9 @@ export function codexRuntime(config: CodexRuntimeConfig | (() => CodexRuntimeCon
       if (workdir === null) throw new Error("a codex run needs the session's workdir");
       const cfg = settings();
       try {
-        const { r, threadId, seed } = await open(cfg, input, workdir);
+        const { r, threadId } = await open(cfg, input, workdir);
         const guard = denyGuard(denyList(cfg.denyPaths, cfg.codexHome));
-        let text = [seed, renderUserMessage(input, false, harnessAnswer(input))].filter(Boolean).join("\n\n");
+        let text = renderUserMessage(input, false);
         for (let followUps = 0; ; followUps++) {
           const turn = new Turn(r, input, threadId, workdir, guard);
           current = turn;
@@ -161,21 +222,13 @@ export function codexRuntime(config: CodexRuntimeConfig | (() => CodexRuntimeCon
   };
 }
 
-/** What a request domo refused unasked was, and why; the next turn starts with it. */
-type Refusal = { call: CanonicalCall; why: string };
-
-const OFF_LIMITS = "that path is off limits to you; do not try to reach it another way";
-const NEEDS_PERMISSIONS =
-  "approving it would still run it inside the sandbox, so it was not put to the user. If the task needs more than the sandbox allows, re-request with additional filesystem or network permissions: write access to the specific path, or network access";
-
 function refusalText(r: Refusal): string {
   return [
-    `<refused tool=${encode(r.call.tool)}>`,
-    `Domo refused your ${encode(r.call.tool)} request with arguments ${encode(r.call.args)} without asking the user: ${r.why}. Nothing ran. Carry on with the task.`,
+    `<refused tool=${encode(r.tool)}>`,
+    `Domo refused your ${encode(r.tool)} request with arguments ${encode(r.args)}: ${r.why}. Nothing ran. Carry on with the task.`,
     "</refused>",
   ].join("\n");
 }
-
 
 function redact(err: unknown, secret: string | undefined): unknown {
   const message = err instanceof Error ? err.message : String(err);
@@ -191,78 +244,29 @@ function assertProfile(r: ThreadResponse): string {
   return r.thread.id;
 }
 
-/**
- * The run's thread: the session's own, resumed, or a new one. A thread codex no longer has is started afresh, with the
- * worktree's state written ahead of the message, since the worktree and its commits are what the work left behind.
- */
-async function openThread(rpc: Rpc, cfg: CodexRuntimeConfig, input: HarnessRunInput, workdir: string): Promise<{ threadId: string; seed: string }> {
+/** Resumes the existing thread when available, or starts a fresh thread cleanly if Codex has no rollout for it. */
+async function openThread(rpc: Rpc, cfg: CodexRuntimeConfig, input: HarnessRunInput, workdir: string): Promise<string> {
   const ref = input.session.ref;
-  let seed = "";
   if (ref !== null) {
     try {
-      const r = await rpc.request<ThreadResponse>("thread/resume", { threadId: ref, excludeTurns: true, cwd: workdir, developerInstructions: cfg.developerInstructions });
-      return { threadId: assertProfile(r), seed };
+      const r = await rpc.request<ThreadResponse>("thread/resume", {
+        threadId: ref,
+        excludeTurns: true,
+        cwd: workdir,
+        developerInstructions: cfg.developerInstructions,
+      });
+      return assertProfile(r);
     } catch (err) {
       if (!(err instanceof RpcError && /no rollout found/i.test(err.message))) throw err;
-      seed = await worktreeState(workdir);
     }
   }
   const dynamicTools = input.tools.map((t) => ({ type: "function", name: t.name, description: t.description, inputSchema: t.schema }));
   const r = await rpc.request<ThreadResponse>("thread/start", { cwd: workdir, dynamicTools, developerInstructions: cfg.developerInstructions });
-  return { threadId: assertProfile(r), seed };
-}
-
-async function git(args: string[], cwd: string): Promise<string | null> {
-  try {
-    const p = Bun.spawn(["git", ...args], { cwd, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
-    const [out, code] = await Promise.all([new Response(p.stdout).text(), p.exited]);
-    return code === 0 ? out.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-/** `git status` and the branch's own commits, as far as git can tell them; empty when it cannot. */
-async function worktreeState(dir: string): Promise<string> {
-  const status = await git(["status", "--short"], dir);
-  if (status === null) return "";
-  const parts = [`$ git status --short\n${status || "(clean)"}`];
-  for (const upstream of ["@{upstream}", "origin/HEAD", "main", "master"]) {
-    const base = await git(["merge-base", "HEAD", upstream], dir);
-    if (base === null) continue;
-    const log = await git(["log", "--oneline", `${base}..HEAD`], dir);
-    if (log !== null) parts.push(`$ git log --oneline $(git merge-base HEAD ${upstream})..HEAD\n${log || "(no commits)"}`);
-    break;
-  }
-  return [
-    "<worktree>",
-    "The earlier conversation for this task could not be restored. The work so far is in this worktree:",
-    ...parts,
-    "</worktree>",
-  ].join("\n");
-}
-
-/**
- * Answers to calls codex asked permission for read differently from the SDK default: approving one ran nothing, so
- * codex must make the same request again for the grant to let it through. Answers to the run's own tools (an
- * `ask_user` question, say) read as the SDK renders them.
- */
-function harnessAnswer(input: HarnessRunInput): (a: Answer) => string {
-  return (a) => {
-    if (input.tools.some((t) => t.name === a.tool)) return renderAnswer(a);
-    const head = `<answer call=${encode(a.callId)} tool=${encode(a.tool)} verdict=${encode(a.verdict)}>`;
-    const call = `your earlier ${encode(a.tool)} request with arguments ${encode(a.args)}`;
-    const body =
-      a.verdict === "approve"
-        ? `The user approved ${call}. It has NOT run yet. Make exactly the same request again now, verbatim (same command, working directory and permissions); it will be allowed once.`
-        : `The user declined ${call}. It did not run. Do not retry it or work around it unless the user asks.\nThe user said: ${encode(a.text ?? "")}`;
-    return [head, body, "</answer>"].join("\n");
-  };
+  return assertProfile(r);
 }
 
 type Verdict = "allow" | "deny" | "stop";
 
-/** The answer to a request codex made of the client: allowed, refused (codex carries on), or stopped (the turn ends). */
 function answerFor(method: string, params: any, verdict: Verdict): unknown {
   switch (method) {
     case "item/commandExecution/requestApproval": {
@@ -289,7 +293,6 @@ function answerFor(method: string, params: any, verdict: Verdict): unknown {
   }
 }
 
-/** Exactly the requested profile; a granted profile has optional fields where a requested one has nulls. */
 function granted(permissions: Record<string, unknown> | null | undefined): Record<string, unknown> {
   return Object.fromEntries(Object.entries(permissions ?? {}).filter(([, v]) => v !== null && v !== undefined));
 }
@@ -309,9 +312,7 @@ function commandResult(item: { status: string; exitCode: number | null; aggregat
   return { status: "error", error: `exit ${item.exitCode ?? "unknown"}${out ? `\n${out}` : ""}` };
 }
 
-/** One turn of a thread: serves codex's requests, relays its activity, and ends the run the way the turn ended. */
 class Turn {
-  /** The request domo refused unasked, which ended this turn; the run follows up on it. */
   refused: Refusal | null = null;
   private turnId: string | null = null;
   private deferred: CallId | null = null;
@@ -350,7 +351,6 @@ class Turn {
       if (this.failure) throw this.failure.error;
       if (this.deferred !== null) return { end: { kind: "deferred", callId: this.deferred }, sessionRef: threadId };
       if (end.status === "failed") throw new Error(`the codex turn failed: ${end.error?.message ?? "unknown error"}`);
-      // An interrupted turn's last message is commentary on the way, not an answer.
       const reply = end.status === "completed" ? this.reply : undefined;
       return { end: { kind: "silent" }, sessionRef: threadId, ...(reply === undefined ? {} : { reply }) };
     } finally {
@@ -369,7 +369,6 @@ class Turn {
     if (this.interrupting) this.sendInterrupt();
   }
 
-  /** Ends the turn once its id is known; after the answer to any request in flight has gone out. */
   private interrupt(): void {
     if (this.interrupting) return;
     this.interrupting = true;
@@ -378,7 +377,6 @@ class Turn {
 
   private sendInterrupt(): void {
     const params = { threadId: this.threadId, turnId: this.turnId };
-    // A turn that already ended on its own (a cancelled approval ends it) answers with an error; that is fine.
     setTimeout(() => void this.rpc.request("turn/interrupt", params).catch(() => {}), 0);
   }
 
@@ -403,7 +401,6 @@ class Turn {
       if (params.turn.id === this.turnId) this.complete(params.turn);
       return;
     }
-    // Items of an earlier turn can still arrive after it ended.
     if (this.turnId === null || params.turnId !== this.turnId) return;
     switch (method) {
       case "item/agentMessage/delta":
@@ -445,7 +442,6 @@ class Turn {
     }
   }
 
-  /** A request codex made during this turn. */
   async serve(method: string, params: any): Promise<unknown> {
     const thread = params?.threadId ?? params?.conversationId;
     if (this.stopping || (thread !== undefined && thread !== this.threadId)) return answerFor(method, params, "stop");
@@ -457,61 +453,46 @@ class Turn {
         return this.userInput(params);
       case "item/commandExecution/requestApproval": {
         if (typeof params.command !== "string") return answerFor(method, params, "deny");
-        const call = commandCall(params, wd);
         const touches = this.touches(params.cwd ?? wd, params.command, params.additionalPermissions);
-        // Approved, a command asked for without extra permissions would run in the same sandbox and fail the same way.
-        if (!touches && call.args.permissions === undefined) return this.refuse(method, params, call, NEEDS_PERMISSIONS);
-        return this.approve(method, params, params.approvalId ?? params.itemId, call, params.reason, touches);
+        return touches
+          ? this.refuse(method, params, "bash", { command: unwrapShell(params.command) }, OFF_LIMITS)
+          : answerFor(method, params, "allow");
       }
       case "execCommandApproval": {
         const command = shellJoin(params.command);
-        const touches = this.touches(params.cwd ?? wd, command);
-        return this.approve(method, params, params.approvalId ?? params.callId, commandCall({ command, cwd: params.cwd }, wd), params.reason, touches);
+        return this.touches(params.cwd ?? wd, command)
+          ? this.refuse(method, params, "bash", { command }, OFF_LIMITS)
+          : answerFor(method, params, "allow");
       }
       case "item/fileChange/requestApproval": {
-        const changes = this.changes.get(params.itemId);
-        if (!changes || changes.length === 0) return answerFor(method, params, "deny");
-        const call = patchCall(changes, wd);
-        return this.approve(method, params, params.itemId, call, params.reason, this.touches(wd, call.args.paths, call.args.moves, params.grantRoot));
+        const changes = this.changes.get(params.itemId) ?? [];
+        const paths = changes.map((c) => resolve(wd, c.path));
+        const moves = changes.flatMap((c) => (c.kind.move_path ? [resolve(wd, c.kind.move_path)] : []));
+        return this.touches(wd, paths, moves, params.grantRoot)
+          ? this.refuse(method, params, "patch", { paths }, OFF_LIMITS)
+          : answerFor(method, params, "allow");
       }
       case "applyPatchApproval": {
         const files = Object.entries(params.fileChanges ?? {}) as [string, any][];
-        const call = patchCall(
-          files.map(([path, c]) => ({ path, kind: { type: c.type, move_path: c.move_path ?? null }, diff: c.unified_diff ?? c.content ?? "" })),
-          wd,
-        );
-        return this.approve(method, params, params.callId, call, params.reason, this.touches(wd, call.args.paths, call.args.moves, params.grantRoot));
+        const paths = files.map(([path]) => resolve(wd, path));
+        const moves = files.flatMap(([, c]) => (c?.move_path ? [resolve(wd, c.move_path)] : []));
+        return this.touches(wd, paths, moves, params.grantRoot)
+          ? this.refuse(method, params, "patch", { paths }, OFF_LIMITS)
+          : answerFor(method, params, "allow");
       }
-      case "item/permissions/requestApproval": {
-        const touches = this.touches(params.cwd ?? wd, params.permissions);
-        return this.approve(method, params, params.itemId, permissionsCall(params.permissions), params.reason, touches);
-      }
+      case "item/permissions/requestApproval":
+        return this.touches(params.cwd ?? wd, params.permissions)
+          ? this.refuse(method, params, "permissions", { permissions: params.permissions }, OFF_LIMITS)
+          : answerFor(method, params, "allow");
       default:
         return answerFor(method, params, "deny");
     }
   }
 
-  /** Ends the turn on a request refused without asking the user; the run starts another that says why. */
-  private refuse(method: string, params: unknown, call: CanonicalCall, why: string): unknown {
-    this.refused ??= { call, why };
+  private refuse(method: string, params: unknown, tool: string, args: unknown, why: string): unknown {
+    this.refused ??= { tool, args, why };
     this.interrupt();
     return answerFor(method, params, "stop");
-  }
-
-  private async approve(method: string, params: unknown, callId: CallId, call: CanonicalCall, reason: unknown, touches: boolean): Promise<unknown> {
-    if (touches) return this.refuse(method, params, call, OFF_LIMITS);
-    let verdict: "allow" | "defer";
-    try {
-      verdict = await this.input.ask({ callId, tool: call.tool, args: call.args, ...(typeof reason === "string" && reason ? { reason } : {}) });
-    } catch (err) {
-      this.fail(err);
-      return answerFor(method, params, "stop");
-    }
-    if (verdict === "defer") {
-      this.defer(callId);
-      return answerFor(method, params, "stop");
-    }
-    return answerFor(method, params, "allow");
   }
 
   private async toolCall(params: { callId: string; tool: string; arguments: unknown }): Promise<unknown> {

@@ -1,10 +1,10 @@
+import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { createHost, dirMemory, systemClock, type Agent, type Clock, type HarnessRuntime, type Memory, type PolicyConfig } from "@aoa-dev/sdk";
+import { createHost, dirMemory, systemClock, type Agent, type Clock, type HarnessRuntime, type Memory } from "@aoa-dev/sdk";
 import type { SqliteStore } from "@aoa-dev/sdk";
 import type { DomoConfig } from "../config.ts";
 import type { Origin } from "../domain/task.ts";
 import { Feed } from "../infra/feed.ts";
-import { ghCli, ghList, ghRead, type GitHubListPort, type GitHubPrPort, type GitHubReadPort } from "../infra/github.ts";
 import { Uploads, onWire, type Stored } from "../infra/uploads.ts";
 import { Kv, ScheduleLedger, TaskLedger, migrate } from "../infra/tables.ts";
 import { DesktopAdapter } from "../channels/desktop.ts";
@@ -15,14 +15,14 @@ import { Canvas } from "./canvas.ts";
 import { Decisions } from "./decisions.ts";
 import { replyFallback } from "./reply.ts";
 import { settings } from "./settings.ts";
-import { DOMO_INBOX, DEFAULT_APPROVAL_HOLD_MS, DEFAULT_STALL_NUDGE_MS, type Ctx } from "./context.ts";
+import { DOMO_INBOX, DEFAULT_STALL_NUDGE_MS, type Ctx } from "./context.ts";
 import { domoTools } from "./domo-tools.ts";
-import { coderSpecs, legacyDrainWorkers, verifierSpec } from "./kitchen.ts";
+import { coderSpecs, legacyDrainWorkers } from "./kitchen.ts";
+import { protectBrowseHome } from "./protect.ts";
 import { Sync } from "./sync.ts";
-import { appendTo, continueTask, finish } from "./tasks.ts";
-
+import { continueTask, discardTask } from "./tasks.ts";
+import { ensureWorkspaces } from "./workspaces.ts";
 import { liveModels, liveSettings, type Models, type Runtimes } from "./live-config.ts";
-import { flushReceiptsForMessage } from "./pending-receipts.ts";
 import { ScheduleNotFound } from "./schedules.ts";
 import { CODEX_UNAVAILABLE } from "./setup.ts";
 import type { CodexStatus } from "../codex/status.ts";
@@ -64,19 +64,9 @@ export type DomodOptions = {
   memory?: Memory;
   /** Key variables that were set when domod started, so settings can tell them from missing ones. */
   keysAtStart?: ReadonlySet<string>;
-  /** Judges the kitchen's medium-risk calls; without it they all wait for the user. */
-  classify?: PolicyConfig["classify"];
   /** Builds the models for a config Settings saved, with their keys as they are now; without it a model change needs a restart. */
   rebuild?: (config: DomoConfig) => Models;
   codex?: CodexParts;
-  /** GitHub PR adapter (`gh` CLI in production; injectable fake in tests). */
-  github?: GitHubPrPort;
-  githubRead?: GitHubReadPort;
-  githubList?: GitHubListPort;
-  /** Minimum interval between `gh pr view` polls per `in_review` task. */
-  prPollIntervalMs?: number;
-  /** How long a pending tool approval keeps a coder reserved before queued tasks may claim it. */
-  approvalHoldMs?: number;
   /** How long a silent idle turn waits before receiving one bounded auto-nudge. */
   stallNudgeMs?: number;
   /** Default IANA timezone for local-time schedules and user event timestamps. */
@@ -91,6 +81,7 @@ export type Domod = ReturnType<typeof createDomod>;
 export function createDomod(o: DomodOptions) {
   const clock = o.clock ?? systemClock;
   const log = o.log ?? ((line: string) => console.error(`${new Date().toISOString()} ${line}`));
+  ensureWorkspaces(o.config.workspacesDir, o.config.teammates);
   migrate(o.store.db);
   const now = () => clock.now();
   const feed = new Feed(o.store.db, now);
@@ -100,21 +91,17 @@ export function createDomod(o: DomodOptions) {
   const schedules = new ScheduleLedger(o.store.db, now);
   const timeZone = o.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const desktop = new DesktopAdapter((title, body) => feed.emit({ type: "notify", id: crypto.randomUUID(), title, body }));
-  const router = new RouterChannel(feed, kv, [desktop, ...(o.adapters ?? [])], (m) => flushReceiptsForMessage(ctx, m.dedupeKey));
+  const router = new RouterChannel(feed, kv, [desktop, ...(o.adapters ?? [])]);
   const decisions = new Decisions(feed, router);
   const host = createHost({ store: o.store, clock, log });
   const memory = o.memory ?? dirMemory(join(o.config.home, "memory"));
 
-  const legacy = legacyDrainWorkers(ledger, o.config.teammates);
+  const legacy = legacyDrainWorkers(ledger, o.config.teammates, kv);
   const piNames = [
     ...o.config.teammates.filter((t) => t.runtime === "pi").map((t) => t.name),
     ...legacy.filter((w) => w.runtime === "pi").map((w) => w.name),
   ];
-  const models = liveModels(
-    { runtimes: o.runtimes, ...(o.classify ? { classify: o.classify } : {}) },
-    piNames,
-  );
-  const github = o.github ?? ghCli(undefined, log);
+  const models = liveModels({ runtimes: o.runtimes }, piNames);
   const ctx = {
     host,
     store: o.store,
@@ -126,26 +113,30 @@ export function createDomod(o: DomodOptions) {
     kv,
     feed,
     uploads,
-    github,
-    githubRead: o.githubRead ?? ghRead,
-    githubList: o.githubList ?? ghList,
     desktop,
     router,
     decisions,
     memory,
     log,
-    approvalHoldMs: o.approvalHoldMs ?? DEFAULT_APPROVAL_HOLD_MS,
     stallNudgeMs: o.stallNudgeMs ?? DEFAULT_STALL_NUDGE_MS,
-    ...(models.classify ? { classify: models.classify } : {}),
   } as Ctx;
   const canvas = new Canvas(ctx);
 
   ctx.domo = host.agent({
     name: DOMO_INBOX,
-    description: "The front of house: talks with the user and runs the kitchen.",
+    description: "The front of house: talks with the user and directs kitchen teammates.",
     inbox: DOMO_INBOX,
     runtime: replyFallback(models.runtimes.domo),
     tools: (builtins) => domoTools(ctx, builtins),
+    policy: { rules: [protectBrowseHome(o.config.home, o.config.workspacesDir)] },
+    session: {
+      async prepare() {
+        const dir = join(ctx.config.workspacesDir, "domo");
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        chmodSync(dir, 0o700);
+        return { workdir: dir };
+      },
+    },
     memory,
     channel: router,
     // Replies are the conversation; they are not paced like unsolicited messages.
@@ -154,9 +145,7 @@ export function createDomod(o: DomodOptions) {
   });
   const codex = o.codex ?? NO_CODEX;
   ctx.coders = coderSpecs(ctx, { pi: models.runtimes.coder, codex: codex.runtime }, legacy).map((spec) => host.agent(spec));
-  ctx.verifier = host.agent(verifierSpec(ctx, models.runtimes.verifier));
-  const sync = new Sync(ctx, canvas, o.prPollIntervalMs);
-  ctx.deferPrPoll = (id) => sync.deferPrPoll(id);
+  const sync = new Sync(ctx, canvas);
 
   let typing = "";
   // Registered before any client, so a reply clears the line before it reaches them.
@@ -170,7 +159,7 @@ export function createDomod(o: DomodOptions) {
     feed.emit({ type: "typing", delta: a.delta });
   });
 
-  const agents = (): Agent[] => [ctx.domo, ...ctx.coders, ctx.verifier];
+  const agents = (): Agent[] => [ctx.domo, ...ctx.coders];
   const answerCall = (card: DecisionCard, verdict: "approve" | "deny", a: { text?: string; via: string }) => {
     const callId = card.id.startsWith("call:") ? card.id.slice("call:".length) : card.id;
     const agent = agents().find((x) => x.name === card.agent);
@@ -183,18 +172,6 @@ export function createDomod(o: DomodOptions) {
     approve: (card, a) => answerCall(card, "approve", a),
     deny: (card, a) => answerCall(card, "deny", a),
     reply: (card, a) => answerCall(card, "approve", a),
-  });
-  decisions.register("receipt", {
-    approve: (card) => finish(ctx, card.taskId!, "merge"),
-    deny: (card) => finish(ctx, card.taskId!, "discard"),
-    reply: (card, a) =>
-      appendTo(ctx, {
-        taskId: card.taskId!,
-        instruction: a.text.trim() || "The user sent this back without a note: look at the receipt again and improve it.",
-        trusted: true,
-        key: `rework-ui:${card.taskId}:${crypto.randomUUID()}`,
-        kind: "rework",
-      }),
   });
   let unwatch: (() => void) | null = null;
   let timer: (() => void) | null = null;
@@ -214,11 +191,8 @@ export function createDomod(o: DomodOptions) {
     get coders() {
       return ctx.coders;
     },
-    get verifier() {
-      return ctx.verifier;
-    },
 
-    /** A message from the user (`POST /send`, an IM), with files from `upload`. */
+    /** A message from the user (`POST /send`), with files from `upload`. */
     send(text: string, origin: Origin = { channel: "desktop" }, trusted = true, attachments: Attachment[] = []): void {
       canvas.user(text, origin, { trusted, attachments });
     },
@@ -242,14 +216,14 @@ export function createDomod(o: DomodOptions) {
 
     /** Discards an open task directly (`POST /tasks/:id/discard`). */
     async discardTask(taskId: string): Promise<unknown> {
-      const r = await finish(ctx, taskId, "discard");
+      const r = await discardTask(ctx, taskId);
       await sync.pass();
       return r;
     },
 
-    /** Resumes a paused active or verifying task (`POST /tasks/:id/continue`). */
+    /** Resumes a paused active task (`POST /tasks/:id/continue`). */
     async continueTask(taskId: string, instruction?: string): Promise<unknown> {
-      const r = await continueTask(ctx, taskId, instruction);
+      const r = continueTask(ctx, taskId, instruction);
       await sync.pass();
       return r;
     },

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { piClassifier, piRuntime } from "@aoa-dev/sdk/pi";
+import { piRuntime } from "@aoa-dev/sdk/pi";
 import { ANTHROPIC_AUTH_TOKEN_ENV, findEnvKeys } from "@earendil-works/pi-ai/compat";
 import { sqliteStore } from "@aoa-dev/sdk";
 import { DEFAULTS, codexHomeOf, defaultHome, loadConfig, loadEnvFile, needsSetup, type CodexConfig, type DomoConfig, type ModelConfig } from "./config.ts";
@@ -9,12 +9,11 @@ import { createDomod, type CodexParts } from "./app/domod.ts";
 import type { Models } from "./app/live-config.ts";
 import { DOMO_PROMPT } from "./app/domo-tools.ts";
 import { setupDomod } from "./app/setup.ts";
-import { ensureWorkspaces, migrateWorktrees } from "./app/workspaces.ts";
-import { CODER_PROMPT, CODEX_CODER_PROMPT, VERIFIER_PROMPT } from "./app/kitchen.ts";
+import { ensureWorkspaces } from "./app/workspaces.ts";
+import { CODER_PROMPT, CODEX_CODER_PROMPT } from "./app/kitchen.ts";
 import { chatgptTokenBroker, type Broker } from "./codex/broker.ts";
 import { codexRuntime, type CodexAuth } from "./codex/runtime.ts";
 import { codexStatus, findCodex } from "./codex/status.ts";
-import { TelegramAdapter, parseButton } from "./channels/telegram.ts";
 import { serve, type Served } from "./transport/server.ts";
 
 /**
@@ -30,8 +29,7 @@ function takeKeys<K extends string>(names: Record<K, string | undefined>): Recor
 function runtimeFor(config: DomoConfig, role: string, m: ModelConfig, systemPrompt: string, apiKey: string | undefined) {
   const dir = join(config.home, "pi", role);
   mkdirSync(join(dir, "sessions"), { recursive: true });
-  // domo works in its own workspace, away from the home's control files; kitchen sessions each get a worktree.
-  const cwd = role === "domo" ? join(config.workspacesDir, "domo") : config.workspacesDir;
+  const cwd = role === "domo" ? join(config.workspacesDir, "domo") : join(config.workspacesDir, "agents", role);
   return piRuntime({
     provider: m.provider,
     modelId: m.modelId,
@@ -145,7 +143,6 @@ function run(home: string, d: Served, stop: () => Promise<void>) {
   const port = process.env.DOMO_PORT ? Number(process.env.DOMO_PORT) : null;
   const server = port === null ? serve(d, { unix: join(home, "domo.sock") }) : serve(d, { port, token: token(home) });
   console.error(`domod: serving on ${port === null ? join(home, "domo.sock") : `127.0.0.1:${port}`}`);
-  // Lets the Domo app restart this process; written once serving, removed on a clean exit.
   const pidFile = join(home, "domod.pid");
   writeFileSync(pidFile, `${process.pid}\n`);
   const shutdown = async () => {
@@ -160,7 +157,6 @@ function run(home: string, d: Served, stop: () => Promise<void>) {
 
 async function main() {
   const home = defaultHome();
-  // What the shell gave, before the env file fills in; keys are read again from both when Settings changes them.
   const shellEnv = { ...process.env };
   loadEnvFile(join(home, "env"));
   mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -185,52 +181,37 @@ async function main() {
     return;
   }
   const config = loadConfig(home);
-  // Names only: lets Settings tell a key the shell provides from a missing one, also for a role switched to it later.
   const keysAtStart = new Set(Object.keys(shellEnv));
-  // Out of the environment before any agent starts; the models read them through keyNow, now and on every rebuild.
-  const keys = takeKeys({
+  takeKeys({
     domo: config.models.domo.apiKeyEnv,
     coder: config.models.coder?.apiKeyEnv,
-    verifier: config.models.verifier.apiKeyEnv,
-    telegram: config.telegram?.tokenEnv,
-    classifier: config.models.classifier?.apiKeyEnv,
     codex: config.codex.auth === "apiKey" ? config.codex.apiKeyEnv : undefined,
   });
   for (const tm of config.teammates) {
     if (tm.runtime === "pi" && tm.model?.apiKeyEnv) delete process.env[tm.model.apiKeyEnv];
   }
-  const models = (c: DomoConfig, key: (m: ModelConfig | undefined) => string | undefined): Models => {
-    const k = c.models.classifier;
-    return {
-      ...(k ? { classify: piClassifier({ provider: k.provider, modelId: k.modelId, ...(key(k) ? { apiKey: key(k)! } : {}) }) } : {}),
-      runtimes: {
-        domo: runtimeFor(c, "domo", c.models.domo, DOMO_PROMPT, key(c.models.domo)),
-        coder: (name) => {
-          const tm = c.teammates.find((t) => t.name === name);
-          const m = tm?.model ?? c.models.coder ?? c.teammates.find((t) => t.runtime === "pi")?.model ?? c.models.domo;
-          return runtimeFor(c, name, m, CODER_PROMPT, key(m));
-        },
-        verifier: runtimeFor(c, "verifier", c.models.verifier, VERIFIER_PROMPT, key(c.models.verifier)),
+  const models = (c: DomoConfig, key: (m: ModelConfig | undefined) => string | undefined): Models => ({
+    runtimes: {
+      domo: runtimeFor(c, "domo", c.models.domo, DOMO_PROMPT, key(c.models.domo)),
+      coder: (name) => {
+        const tm = c.teammates.find((t) => t.name === name);
+        const m = tm?.model ?? c.models.coder ?? c.teammates.find((t) => t.runtime === "pi")?.model ?? c.models.domo;
+        return runtimeFor(c, name, m, CODER_PROMPT, key(m));
       },
-    };
-  };
+    },
+  });
   const keyOf = (m: ModelConfig | undefined) => (m ? roleKey(m, envNow()) : undefined);
-  ensureWorkspaces(config.workspacesDir);
+  ensureWorkspaces(config.workspacesDir, config.teammates);
   const atStart = models(config, keyOf);
-  const telegram = config.telegram && keys.telegram ? new TelegramAdapter(keys.telegram, config.telegram.chatId) : null;
   const store = sqliteStore(join(config.home, "domo.db"));
-  await migrateWorktrees(store.db, config, (line) => console.error(`domod: ${line}`));
   const d = createDomod({
     store,
     config,
-    adapters: telegram ? [telegram] : [],
     keysAtStart,
-    ...(atStart.classify ? { classify: atStart.classify } : {}),
     runtimes: atStart.runtimes,
     codex: codexParts(config, keyNow),
     rebuild: (c) => {
-      // The env file filled process.env at start; a role or teammate now naming one of its keys must not leave it to the kitchen.
-      for (const m of [c.models.domo, c.models.coder, c.models.verifier, c.models.classifier, ...c.teammates.map((t) => t.model)]) {
+      for (const m of [c.models.domo, c.models.coder, ...c.teammates.map((t) => t.model)]) {
         if (m?.apiKeyEnv) delete process.env[m.apiKeyEnv];
       }
       return models(c, keyOf);
@@ -238,23 +219,8 @@ async function main() {
   });
   d.start();
   run(config.home, d, async () => {
-    telegram?.stop();
     await d.stop();
   });
-
-  if (telegram) {
-    void telegram.listen(
-      {
-        text: (text, origin) => d.send(text, origin),
-        button: async (data) => {
-          const b = parseButton(data);
-          if (b) await d.decide(b.id, { outcome: b.outcome }, "telegram");
-        },
-      },
-      (line) => console.error(line),
-    );
-  }
-
 }
 
 if (import.meta.main) await main();

@@ -1,41 +1,65 @@
-/**
- * A domod with scripted models on a real socket, for the client's end-to-end test (scripts/client-live-test.sh).
- * The first message dispatches a task whose coder asks to run a shell command, so the client sees every kind of
- * server event: feed (user, domo, approval), typing, tasks, and resolved once the card is answered.
- */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createDomod } from "../src/app/domod.ts";
+import { DEFAULTS, type DomoConfig } from "../src/config.ts";
 import { serve } from "../src/transport/server.ts";
-import { world } from "./support.ts";
+import { sqliteStore } from "@aoa-dev/sdk";
+import { Scripted } from "./support.ts";
 
-const sock = process.argv[2];
-if (!sock) throw new Error("usage: serve-scripted.ts <socket>");
-const w = await world({
-  live: true,
-  domo: [
-    {
-      text: "On it.",
-      calls: [
-        { tool: "dispatch_task", callId: "d1", args: { repo: "app", title: "Clean build", instruction: "remove build/" } },
-        { tool: "notify", callId: "n1", args: { body: "On it." } },
-      ],
-    },
-  ],
-  coders: [[{ calls: [{ tool: "bash", callId: "b1", args: { command: "rm -rf build" } }] }]],
+const sock = process.argv[2] ?? join(tmpdir(), "domo-scripted.sock");
+const root = mkdtempSync(join(tmpdir(), "domo-live-"));
+const home = join(root, "home");
+const workspacesDir = join(root, "workspaces");
+mkdirSync(home, { recursive: true });
+
+const model = { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "DEEPSEEK_API_KEY" };
+const config: DomoConfig = {
+  home,
+  workspacesDir,
+  teammates: [{ name: "coder-1", description: "General coder", runtime: "pi", model }],
+  coders: 1,
+  debounceMs: { domo: 0, coder: 0 },
+  rollover: { ...DEFAULTS.rollover },
+  models: { domo: model, coder: model },
+  coderRuntime: "pi",
+  codex: { ...DEFAULTS.codex },
+};
+writeFileSync(join(home, "config.json"), JSON.stringify({ ...config, home: undefined }, null, 2));
+console.log(`home ${home}`);
+
+const store = sqliteStore(join(home, "domo.db"));
+const d = createDomod({
+  store,
+  config,
+  runtimes: {
+    domo: new Scripted([
+      {
+        reasoning: "Planning task",
+        calls: [
+          { tool: "dispatch_task", callId: "d1", args: { title: "Clean build", instruction: "clean build artifacts" } },
+          { tool: "notify", callId: "n1", args: { body: "On it." } },
+        ],
+      },
+      { calls: [{ tool: "notify", callId: "n2", args: { body: "Finished cleaning the build." } }] },
+    ]),
+    coder: () =>
+      new Scripted([
+        { calls: [{ tool: "ask_user", callId: "q1", args: { question: "Remove dist/ too?" } }] },
+        { calls: [{ tool: "complete_task", callId: "ct1", args: { summary: "Cleaned build outputs." } }] },
+      ]),
+  },
 });
-// The settings screen edits this file; the scripted domod itself runs on the config above.
-const m = { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "DEEPSEEK_API_KEY" };
-const repos = Object.fromEntries(Object.entries(w.config.repos).map(([n, r]) => [n, { path: r.path, base: r.base, checks: r.checks ?? [] }]));
-mkdirSync(w.config.home, { recursive: true });
-writeFileSync(join(w.config.home, "config.json"), JSON.stringify({ repos, coders: 2, models: { domo: m, coder: m, verifier: m }, rollover: { maxMessages: 50 } }, null, 2));
-console.log(`home ${w.config.home}`);
-w.d.start();
-const server = serve(w.d, { unix: sock });
-console.log("ready");
-const stop = async () => {
+
+d.start();
+const server = serve(d, { unix: sock });
+
+const shutdown = async () => {
   server.stop(true);
-  await w.d.stop();
+  await d.stop();
+  store.close();
+  rmSync(root, { recursive: true, force: true });
   process.exit(0);
 };
-process.on("SIGTERM", stop);
-process.on("SIGINT", stop);
+process.on("SIGINT", () => void shutdown());
+process.on("SIGTERM", () => void shutdown());

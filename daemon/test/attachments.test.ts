@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RunInput } from "@aoa-dev/sdk";
-import { cleanup, implement, sh, world } from "./support.ts";
+import { cleanup, implement, world } from "./support.ts";
 
 afterEach(cleanup);
 
@@ -12,7 +12,7 @@ type Sent = { id: string; name: string; mime: string; size: number };
 const attached = (i: RunInput): Sent[] => (i.events[0]!.payload as { attachments: Sent[] }).attachments;
 const forwarded = (i: RunInput): { path: string }[] => (i.events[0]!.payload as { attachments: { path: string }[] }).attachments;
 
-test("a screenshot sent with a message reaches domo as an image and its coder as a file in the worktree", async () => {
+test("a screenshot sent with a message reaches domo as an image and its teammate as a file in its workspace", async () => {
   const w = await world({
     domo: [
       {
@@ -24,7 +24,7 @@ test("a screenshot sent with a message reaches domo as an image and its coder as
           {
             tool: "dispatch_task",
             callId: "d",
-            args: (i) => ({ repo: "app", title: "Fix the layout", instruction: "Match the screenshot.", attachments: [attached(i)[0]!.id] }),
+            args: (i) => ({ title: "Fix the layout", instruction: "Match the screenshot.", attachments: [attached(i)[0]!.id] }),
           },
         ],
       },
@@ -46,22 +46,20 @@ test("a screenshot sent with a message reaches domo as an image and its coder as
   expect(refused!.status).toBe("error");
   expect(dispatched!.status).toBe("ok");
 
-  // The coder reads its own copy, inside the worktree; the copy is never committed and leaves the tree clean to submit.
   const kitchen = w.runtimes.coders.flatMap((c) => c.runs)[0]!;
   expect(forwarded(kitchen.input)[0]!.path).toBe(`.domo-attachments/${shot.id}/shot.png`);
-  expect(kitchen.results.map((r) => r.status)).toEqual(["ok", "ok", "ok", "ok"]);
-  const task = w.d.ctx.ledger.list()[0]!;
-  expect(task.status).not.toBe("active");
-  const files = await sh(["git", "show", "--name-only", "--format=", task.branch], w.config.repos.app!.path);
-  expect(files).toBe("feature.txt");
+  expect(kitchen.results.map((r) => r.status)).toEqual(["ok", "ok", "ok"]);
+  const task = w.d.ctx.ledger.list({ includeClosed: true })[0]!;
+  expect(task.status).toBe("completed");
+  expect(readFileSync(join(w.config.workspacesDir, "agents", task.worker!, ".domo-attachments", ".gitignore"), "utf8")).toBe("*\n");
 });
 
 test("dispatching or appending with an id that isn't an upload fails the call", async () => {
-  const dispatchWith = (callId: string, id: string) => ({ tool: "dispatch_task", callId, args: { repo: "app", title: "t", instruction: "i", attachments: [id] } });
+  const dispatchWith = (callId: string, id: string) => ({ tool: "dispatch_task", callId, args: { title: "t", instruction: "i", attachments: [id] } });
   const w = await world({
     domo: [
       { calls: [dispatchWith("a", "0123456789abcdef"), dispatchWith("b", "../env"), dispatchWith("c", "../../domo/env")] },
-      { calls: [{ tool: "dispatch_task", callId: "ok", args: { repo: "app", title: "t", instruction: "i" } }] },
+      { calls: [{ tool: "dispatch_task", callId: "ok", args: { title: "t", instruction: "i" } }] },
       {
         calls: ["../env", "../../domo/env"].map((id, i) => ({
           tool: "append_task",

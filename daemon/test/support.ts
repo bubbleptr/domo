@@ -3,11 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dirMemory, type Clock, type KernelRuntime, type RunInput, type RunResult, type ToolResult } from "@aoa-dev/sdk";
 import { sqliteStore } from "@aoa-dev/sdk";
-import { DEFAULTS, deriveTeammates, type DomoConfig, type RepoConfig } from "../src/config.ts";
+import { DEFAULTS, deriveTeammates, type DomoConfig } from "../src/config.ts";
 import { createDomod, type CodexParts, type Domod, type DomodOptions } from "../src/app/domod.ts";
 import type { Adapter } from "../src/channels/router.ts";
 import type { Origin } from "../src/domain/task.ts";
-import type { GitHubListPort, GitHubPrPort, GitHubReadPort } from "../src/infra/github.ts";
 import type { FeedItem } from "../src/protocol.ts";
 import { CODEX_CODER_PROMPT } from "../src/app/kitchen.ts";
 import { codexRuntime } from "../src/codex/runtime.ts";
@@ -88,18 +87,6 @@ export async function sh(cmd: string[], cwd: string): Promise<string> {
   return p.stdout.toString().trim();
 }
 
-/** A repo with one commit on main. */
-export async function gitRepo(dir: string): Promise<string> {
-  mkdirSync(dir, { recursive: true });
-  await sh(["git", "init", "--quiet", "-b", "main"], dir);
-  await sh(["git", "config", "user.email", "test@example.com"], dir);
-  await sh(["git", "config", "user.name", "Test"], dir);
-  writeFileSync(join(dir, "README.md"), "# repo\n");
-  await sh(["git", "add", "-A"], dir);
-  await sh(["git", "commit", "--quiet", "-m", "init"], dir);
-  return dir;
-}
-
 export class RecordingAdapter implements Adapter {
   readonly sent: { text: string; origin: Origin }[] = [];
   readonly cards: FeedItem[] = [];
@@ -120,18 +107,15 @@ export function cleanup() {
 export type World = Awaited<ReturnType<typeof world>>;
 
 /**
- * A domod over a temp home and real git repos, with scripted models. `settle()` steps every loop until nothing runs.
+ * A domod over a temp home, with scripted models. `settle()` steps every loop until nothing runs.
  */
 export async function world(o: {
   domo?: Script[];
   coders?: Script[][];
-  verifier?: Script[];
-  repos?: Record<string, Partial<RepoConfig>>;
   config?: Partial<DomoConfig>;
   adapters?: Adapter[];
   /** Real time and real loops (`start()`), instead of the fake clock and `settle()`. */
   live?: boolean;
-  classify?: (call: { tool: string; args: unknown }) => Promise<"allow" | "block" | "unsure">;
   /** Builds the models again after Settings changes them; without it a model change needs a restart. */
   rebuild?: DomodOptions["rebuild"];
   /** The turns each `codex-i`'s app-server plays, in order; its runtime is the real one over a FakeCodex. */
@@ -140,14 +124,6 @@ export async function world(o: {
   codexStatus?: CodexStatus;
   /** The real Codex coders instead of fakes (`codex` and `codexStatus` are then unused). */
   codexParts?: (config: DomoConfig) => CodexParts;
-  /** GitHub PR port override for PR delivery tests. */
-  github?: GitHubPrPort;
-  githubRead?: GitHubReadPort;
-  githubList?: GitHubListPort;
-  /** Override for PR polling interval in tests. */
-  prPollIntervalMs?: number;
-  /** Override for approval sticky hold duration in tests. */
-  approvalHoldMs?: number;
   /** Override for silent stall auto-nudge delay in tests. */
   stallNudgeMs?: number;
   /** Default IANA timezone for local-time schedules and user event timestamps. */
@@ -161,12 +137,7 @@ export async function world(o: {
     store.close();
     rmSync(home, { recursive: true, force: true });
   });
-  const repos: Record<string, RepoConfig> = {};
-  for (const [name, r] of Object.entries(o.repos ?? { app: {} })) {
-    const path = await gitRepo(join(home, "src", name));
-    repos[name] = { path, base: "main", checks: [{ name: "has feature", cmd: "test -f feature.txt" }], ...r };
-  }
-  const baseModels = { domo: { provider: "x", modelId: "x" }, coder: { provider: "x", modelId: "x" }, verifier: { provider: "x", modelId: "x" }, ...o.config?.models };
+  const baseModels = { domo: { provider: "x", modelId: "x" }, coder: { provider: "x", modelId: "x" }, ...o.config?.models };
   const baseCodex = { ...DEFAULTS.codex, ...o.config?.codex };
   const teammates =
     o.config?.teammates ??
@@ -179,8 +150,7 @@ export async function world(o: {
   const config: DomoConfig = {
     home: join(home, "domo"),
     workspacesDir: join(home, "domo-workspaces"),
-    repos,
-    debounceMs: { domo: 0, coder: 0, verifier: 0 },
+    debounceMs: { domo: 0, coder: 0 },
     rollover: { ...DEFAULTS.rollover },
     ...o.config,
     teammates,
@@ -189,7 +159,6 @@ export async function world(o: {
     coderRuntime: teammates[0]?.runtime ?? "pi",
     codex: baseCodex,
   };
-  // The file a real domod started from, so Settings compares a save against what is running.
   mkdirSync(config.home, { recursive: true });
   const { home: _, ...file } = config;
   writeFileSync(join(config.home, "config.json"), JSON.stringify(file));
@@ -199,7 +168,6 @@ export async function world(o: {
   const codexTeammates = teammates.filter((t) => t.runtime === "codex");
   const coders = piTeammates.map((_, i) => new Scripted(o.coders?.[i] ?? []));
   const coderByName = new Map(piTeammates.map((t, i) => [t.name, coders[i]!]));
-  const verifier = new Scripted(o.verifier);
   const notified: string[] = [];
   const logs: string[] = [];
   const fakes = codexTeammates.map((_, i) => {
@@ -224,17 +192,11 @@ export async function world(o: {
     ...(o.live ? {} : { clock }),
     log: (l) => logs.push(l),
     adapters: o.adapters ?? [],
-    ...(o.classify ? { classify: o.classify } : {}),
     ...(o.rebuild ? { rebuild: o.rebuild } : {}),
-    ...(o.githubRead ? { githubRead: o.githubRead } : {}),
-    ...(o.githubList ? { githubList: o.githubList } : {}),
-    ...(o.github ? { github: o.github } : {}),
-    ...(o.prPollIntervalMs !== undefined ? { prPollIntervalMs: o.prPollIntervalMs } : {}),
-    ...(o.approvalHoldMs !== undefined ? { approvalHoldMs: o.approvalHoldMs } : {}),
     ...(o.stallNudgeMs !== undefined ? { stallNudgeMs: o.stallNudgeMs } : {}),
     ...(o.timeZone !== undefined ? { timeZone: o.timeZone } : {}),
     memory: dirMemory(join(config.home, "memory")),
-    runtimes: { domo, coder: (name) => coderByName.get(name)!, verifier },
+    runtimes: { domo, coder: (name) => coderByName.get(name)! },
     codex: o.codexParts?.(config) ?? {
       runtime: (name) => codexByName.get(name)!,
       status: { get: async () => status, invalidate: () => {} },
@@ -243,16 +205,15 @@ export async function world(o: {
     },
   });
 
-  // What a window that isn't focused would show as system notifications.
   d.subscribe((e) => {
     if (e.type === "notify") notified.push(e.body);
   });
 
   async function settle(): Promise<void> {
-    const pendingCount = () => [d.domo, ...d.coders, d.verifier].reduce((n, a) => n + a.read.events({ status: "pending" }).length, 0);
+    const pendingCount = () => [d.domo, ...d.coders].reduce((n, a) => n + a.read.events({ status: "pending" }).length, 0);
     for (let i = 0; i < 40; i++) {
       let runs = 0;
-      for (const a of [d.domo, ...d.coders, d.verifier]) runs += (await a.step.worker()).runs;
+      for (const a of [d.domo, ...d.coders]) runs += (await a.step.worker()).runs;
       const delivered = (await d.domo.step.dispatcher()).delivered;
       const queuedBefore = d.ctx.ledger.list().filter((t) => t.status === "queued").length;
       const pendingBefore = pendingCount();
@@ -264,21 +225,24 @@ export async function world(o: {
     throw new Error("did not settle");
   }
 
-  return { d, home, config, clock, store, runtimes: { domo, coders, verifier, codex: fakes }, settle, notified, logs };
+  return { d, home, config, clock, store, runtimes: { domo, coders, codex: fakes }, settle, notified, logs };
 }
 
-/** Writes `file` in the session's worktree, commits, and submits for review. */
-export const implement = (file = "feature.txt", id = "c"): Script => ({
+/** Writes `file` in the teammate's persistent workspace and finishes with `complete_task`. */
+export const implement = (
+  file = "feature.txt",
+  id = "c",
+  o: { summary?: string; artifacts?: { path: string; label?: string }[] } = {},
+): Script => ({
   calls: [
     { tool: "write", callId: `${id}-w`, args: { path: file, content: "done\n" } },
-    { tool: "commit", callId: `${id}-c`, args: { message: `add ${file}` } },
-    { tool: "submit_for_review", callId: `${id}-s`, args: { summary: `added ${file}` } },
-  ],
-});
-
-export const verifyScript = (verdict: "verified" | "rejected" = "verified", id = "v"): Script => ({
-  calls: [
-    { tool: "run_checks", callId: `${id}-r` },
-    { tool: "issue_receipt", callId: `${id}-i`, args: { verdict, summary: verdict === "verified" ? "feature.txt exists" : "missing" } },
+    {
+      tool: "complete_task",
+      callId: `${id}-done`,
+      args: {
+        summary: o.summary ?? `Added ${file}.`,
+        ...(o.artifacts ? { artifacts: o.artifacts } : {}),
+      },
+    },
   ],
 });
