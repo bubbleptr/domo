@@ -9,6 +9,7 @@ import {
   RESERVED_TEAMMATE_NAMES,
   TEAMMATE_NAME,
   deriveTeammates,
+  validTrustedReviewers,
   withRepoDefaults,
   workspacesDirOf,
   workspacesProblem,
@@ -184,6 +185,9 @@ export function validate(sent: EditableConfig, home: string): SettingsError[] {
     if (r.delivery !== undefined && r.delivery !== "local" && r.delivery !== "pr") err(`${at}.delivery`, "local or pr");
     if (r.autoOpenPr !== undefined && typeof r.autoOpenPr !== "boolean") err(`${at}.autoOpenPr`, "a boolean");
     if (r.mergeMethod !== undefined && !MERGE_METHODS.includes(r.mergeMethod)) err(`${at}.mergeMethod`, MERGE_METHODS.join(", "));
+    if (r.trustedReviewers !== undefined && !validTrustedReviewers(r.trustedReviewers)) {
+      err(`${at}.trustedReviewers`, "an array of non-empty logins");
+    }
     const seen = new Set<string>();
     (r.checks ?? []).forEach((k, i) => {
       const ck = `${at}.checks.${i}`;
@@ -272,7 +276,8 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
           const delivery = x.delivery ?? prevRepos[n]?.delivery;
           const autoOpenPr = x.autoOpenPr ?? prevRepos[n]?.autoOpenPr;
           const mergeMethod = x.mergeMethod ?? prevRepos[n]?.mergeMethod;
-          return [n, { ...x, delivery, autoOpenPr, mergeMethod }];
+          const trustedReviewers = x.trustedReviewers ?? prevRepos[n]?.trustedReviewers;
+          return [n, { ...x, delivery, autoOpenPr, mergeMethod, trustedReviewers }];
         }),
       );
       const kept = {

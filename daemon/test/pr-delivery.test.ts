@@ -2,10 +2,12 @@ import { afterEach, expect, mock, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mergePr, pickMergeMethod } from "../src/app/tasks.ts";
+import { prWatchKey } from "../src/app/context.ts";
 import { settings } from "../src/app/settings.ts";
 import { loadConfig, type MergeMethod } from "../src/config.ts";
 import { AlreadyDecided } from "../src/domain/decision.ts";
 import { ghCli, type CreatePrInput, type GitHubPrPort, type PrView } from "../src/infra/github.ts";
+import { turn } from "./codex-fake.ts";
 import { cleanup, implement, sh, verifyScript, world, type Script, type World } from "./support.ts";
 
 afterEach(cleanup);
@@ -52,6 +54,7 @@ function fakeGitHub(initial?: Partial<PrView>) {
     baseRefOid: "",
     reviews: [],
     comments: [],
+    threads: [],
     statusCheckRollup: [],
     ...initial,
   };
@@ -78,12 +81,12 @@ function fakeGitHub(initial?: Partial<PrView>) {
   };
 }
 
-async function reviewablePr(mergeMethod?: MergeMethod) {
+async function reviewablePr(mergeMethod?: MergeMethod, rework: Script = {}) {
   const gh = fakeGitHub();
   const domo: Script[] = [dispatch(), {}];
   const w = await world({
     repos: { app: { delivery: "pr", mergeMethod } }, github: gh.port,
-    domo, coders: [[implement()]], verifier: [verifyScript()],
+    domo, coders: [[implement(), rework]], verifier: [verifyScript()],
   });
   await attachRemote(w);
   w.d.send("add feature.txt");
@@ -355,7 +358,7 @@ test("PR mode: clean base drift still opens PR without re-verifying", async () =
   expect(gh.created).toHaveLength(1);
 });
 
-test("PR watcher polls in_review tasks, dedupes feedback with A4 taint, auto-pushes fixes, and closes on MERGED", async () => {
+test("PR watcher polls in_review tasks, dedupes feedback from trusted reviewers, auto-pushes fixes, and closes on MERGED", async () => {
   const gh = fakeGitHub();
   const reminder = "Please review or merge the fix at https://github.com/org/app/pull/42.";
   const fixScript: Script = {
@@ -366,7 +369,7 @@ test("PR watcher polls in_review tasks, dedupes feedback with A4 taint, auto-pus
     ],
   };
   const w = await world({
-    repos: { app: { delivery: "pr" } },
+    repos: { app: { delivery: "pr", trustedReviewers: ["DUREVIEW-BOT[bot]"] } },
     domo: [dispatch(), {}, say("pushed", reminder)],
     coders: [[implement(), fixScript]],
     verifier: [verifyScript(), verifyScript("verified", "v2")],
@@ -389,16 +392,21 @@ test("PR watcher polls in_review tasks, dedupes feedback with A4 taint, auto-pus
   gh.setState({
     headRefOid: initialCommit,
     mergeable: "UNKNOWN",
-    reviews: [{ id: "rev-ok", author: { login: "alice" }, state: "APPROVED", body: "LGTM" }],
+    reviews: [
+      { id: "rev-ok", author: { login: "alice" }, state: "APPROVED", body: "LGTM" },
+      { id: "empty", state: "COMMENTED", body: "  " },
+      { id: "clean", state: "COMMENTED", body: "No findings. <!-- dureview:clean head=abc -->" },
+    ],
   });
   w.clock.advance(60_000);
   await w.d.sync();
   expect(gh.viewed).toHaveLength(1);
   expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("in_review");
 
-  // Conflict + failing CI + review comment + issue comment arrive together -> 1 rework with trusted: false (A4).
+  // Each author in this batch is trusted through a different rule.
   gh.setState({
     headRefOid: initialCommit,
+    author: { login: "CAROL" },
     baseRefOid: "base1",
     mergeable: "CONFLICTING",
     statusCheckRollup: [
@@ -407,8 +415,9 @@ test("PR watcher polls in_review tasks, dedupes feedback with A4 taint, auto-pus
     ],
     reviews: [
       { id: "rev-ok", author: { login: "alice" }, state: "APPROVED", body: "LGTM" },
-      { id: "rev-1", author: { login: "bob" }, state: "CHANGES_REQUESTED", body: "Handle empty input" },
+      { id: "rev-1", author: { login: "bob" }, authorAssociation: "OWNER", state: "CHANGES_REQUESTED", body: "Handle empty input" },
     ],
+    threads: [{ path: "feature.txt", line: 7, comments: [{ id: "inline-1", author: { login: "dureview-bot" }, body: "Check the boundary" }] }],
     comments: [{ id: "com-1", author: { login: "carol" }, body: "Also update copy" }],
   });
   w.clock.advance(60_000);
@@ -418,11 +427,13 @@ test("PR watcher polls in_review tasks, dedupes feedback with A4 taint, auto-pus
   const coder = w.d.coders.find((c) => c.name === task!.worker)!;
   const reworks = coder.read.events().filter((e) => (e.payload as { type?: string }).type === "rework");
   expect(reworks).toHaveLength(1);
-  expect(reworks[0]!.trusted).toBe(false);
+  expect(reworks[0]!.trusted).toBe(true);
   const text = (reworks[0]!.payload as { text: string }).text;
   expect(text).toContain("merge conflicts");
   expect(text).toContain("ci/tests: FAILURE");
   expect(text).toContain("deploy/preview: ERROR");
+  expect(text).toContain("feature.txt:7");
+  expect(text).toContain("Check the boundary");
   expect(text).toContain("Handle empty input");
   expect(text).toContain("Also update copy");
 
@@ -440,7 +451,7 @@ test("PR watcher polls in_review tasks, dedupes feedback with A4 taint, auto-pus
     summary: expect.stringContaining(`已把修复推送到 ${afterFix.prUrl}`), origin: task!.origin,
   });
   expect(report.payload).not.toHaveProperty("decisionId");
-  expect(report.trusted).toBe(false);
+  expect(report.trusted).toBe(true);
   expect(w.notified).toContain(reminder);
 
   // Subsequent poll with the old rev-1/com-1 still present (now green and MERGEABLE) does not re-queue rework.
@@ -470,7 +481,7 @@ test("PR watcher polls in_review tasks, dedupes feedback with A4 taint, auto-pus
   expect(existsSync(join(w.config.workspacesDir, "verify", "app", task!.id.slice(5)))).toBe(false);
 });
 
-test("an untrusted task needs approval to open its PR and later reports pushed fixes as untrusted", async () => {
+test("an untrusted task needs approval both to open its PR and to push a verified fix", async () => {
   const gh = fakeGitHub();
   const w = await world({
     repos: { app: { delivery: "pr" } },
@@ -496,9 +507,21 @@ test("an untrusted task needs approval to open its PR and later reports pushed f
   w.clock.advance(60_000);
   await w.d.sync();
   await w.settle();
+  const [admit] = w.d.ctx.decisions.open({ kind: "call", taskId: task!.id });
+  expect(admit!.data.chatSettles).toBe(false);
+  await w.d.decide(admit!.data.id, { outcome: "approve" });
+  await w.settle();
 
   const report = w.runtimes.domo.runs.at(-1)!.input.events[0]!;
-  expect(report.payload).toMatchObject({ type: "task_report", taskId: task!.id, pushed: true });
+  expect(report.payload).toMatchObject({ type: "task_report", taskId: task!.id, decisionId: expect.any(String) });
+  expect(report.payload).not.toHaveProperty("pushed");
+  expect(await sh(["git", "rev-parse", task!.branch], remote.bare)).toBe(task!.receipt!.commit);
+  const [push] = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id });
+  expect(push!.data.offers.approve?.label).toBe("Push PR");
+  await w.d.decide(push!.data.id, { outcome: "approve" });
+  const fixed = w.d.ctx.ledger.get(task!.id)!;
+  expect(fixed.status).toBe("in_review");
+  expect(await sh(["git", "rev-parse", task!.branch], remote.bare)).toBe(fixed.receipt!.commit);
   expect(report.trusted).toBe(false);
 });
 
@@ -548,7 +571,12 @@ test("PR watcher: CLOSED on GitHub closes task and worktree while keeping branch
   w.d.ctx.ledger.update(task!.id, { status: "in_review" });
   w.clock.advance(60_000);
   await w.d.sync();
-  expect(coder.read.events().some((e) => (e.payload as { type?: string; text?: string }).type === "rework" && (e.payload as { text: string }).text.includes("Please adjust"))).toBe(true);
+  await w.settle();
+  const [admit] = w.d.ctx.decisions.open({ kind: "call", taskId: task!.id });
+  expect(admit!.data.chatSettles).toBe(false);
+  await w.d.decide(admit!.data.id, { outcome: "approve" });
+  await w.settle();
+  expect(coder.read.events().some((e) => !e.trusted && (e.payload as { text?: string }).text?.includes("Please adjust"))).toBe(true);
 
   // Now close the PR on GitHub while back in review.
   w.d.ctx.ledger.update(task!.id, { status: "in_review" });
@@ -629,4 +657,149 @@ test("settings round-trips the optional merge method and rejects invalid values"
   expect(file.save(config)).toEqual([{ path: "repos.app.mergeMethod", message: "merge, squash, rebase" }]);
   writeFileSync(join(w.config.home, "config.json"), JSON.stringify(config));
   expect(() => loadConfig(w.config.home)).toThrow("repos.app.mergeMethod");
+});
+
+test("reviewer settings default to empty and survive a save from an older client", async () => {
+  const model = { provider: "deepseek", modelId: "deepseek-flash" };
+  const w = await world({ config: { models: { domo: model, coder: model, verifier: model } } });
+  const file = settings(w.config.home);
+  const config = file.view().config;
+  const repo = config.repos.app!;
+  expect(repo.trustedReviewers).toEqual([]);
+  repo.trustedReviewers = ["Dureview-bot[bot]"];
+  expect(file.save(config)).toEqual([]);
+  delete repo.trustedReviewers;
+  expect(file.save(config)).toEqual([]);
+  expect(loadConfig(w.config.home).repos.app!.trustedReviewers).toEqual(["Dureview-bot[bot]"]);
+  expect(file.view().config.repos.app!.trustedReviewers).toEqual(["Dureview-bot[bot]"]);
+  repo.trustedReviewers = [];
+  expect(file.save(config)).toEqual([]);
+  expect(loadConfig(w.config.home).repos.app!.trustedReviewers).toEqual([]);
+  // @ts-expect-error Invalid JSON from a client.
+  repo.trustedReviewers = [null];
+  expect(file.save(config)).toMatchObject([{ path: "repos.app.trustedReviewers" }]);
+  writeFileSync(join(w.config.home, "config.json"), JSON.stringify(config));
+  expect(() => loadConfig(w.config.home)).toThrow("repos.app.trustedReviewers");
+});
+
+test("failed check details reach the coder and a clean no-op resumes polling", async () => {
+  const { w, gh, task } = await reviewablePr();
+  gh.setState({ statusCheckRollup: [{
+    name: "dureview", conclusion: "FAILURE", detailsUrl: "https://ci/42",
+    output: { title: "Validation", summary: "Unexpected empty input" },
+  }] });
+  for (let round = 1; round <= 2; round++) {
+    w.clock.advance(60_000);
+    await w.d.sync();
+    const coder = w.d.coders.find(c => c.name === task.worker)!;
+    const events = coder.read.events().filter(e => e.dedupeKey.startsWith("pr-watch:"));
+    expect(events).toHaveLength(round);
+    const event = events.at(-1)!;
+    expect(event.trusted).toBe(true);
+    for (const part of ["dureview", "FAILURE", "https://ci/42", "Validation", "Unexpected empty input"]) {
+      expect((event.payload as { text: string }).text).toContain(part);
+    }
+    await w.settle();
+    expect(w.d.ctx.ledger.get(task.id)!.status).toBe("in_review");
+  }
+});
+
+test("the GitHub adapter pages active threads and their replies, and tolerates missing GraphQL access", async () => {
+  const url = "https://github.com/org/app/pull/42";
+  const comment = { id: "inline", author: { login: "bob" }, authorAssociation: "OWNER", body: "Handle null" };
+  const end = { hasNextPage: false, endCursor: null };
+  const next = { hasNextPage: true, endCursor: "next" };
+  const thread = { id: "thread", path: "a.ts", line: 4, isResolved: false, isOutdated: false,
+    comments: { nodes: [comment], pageInfo: next } };
+  const view = { state: "OPEN", url, number: 42, author: { login: "alice" }, reviews: [{ id: "review" }] };
+  const page = (nodes: object[], pageInfo: object) => ({ data: { repository: { pullRequest: { url, reviewThreads: { nodes, pageInfo } } } } });
+  const replies = [
+    view, page([{ ...thread, isResolved: true }, { ...thread, isOutdated: true }], next),
+    page([thread], end), { data: { node: { comments: { nodes: [{ ...comment, id: "reply" }], pageInfo: end } } } }, view,
+  ];
+  const run = mock(async (_args: string[], _cwd: string) => {
+    const result = replies.shift();
+    return result ? { code: 0, out: JSON.stringify(result), err: "" } : { code: 1, out: "", err: "offline" };
+  });
+  const gh = ghCli(run);
+  const pr = await gh.viewPr("/repo", url);
+  expect(pr.author).toEqual(view.author);
+  expect(pr.threads).toEqual([{ path: "a.ts", line: 4, comments: [comment, { ...comment, id: "reply" }] }]);
+  const [args, cwd] = run.mock.calls[1]!;
+  expect(cwd).toBe("/repo");
+  expect(args.slice(0, 3)).toEqual(["gh", "api", "graphql"]);
+  for (const param of ["owner={owner}", "name={repo}", "number=42"]) expect(args).toContain(param);
+  expect(run.mock.calls[2]![0]).toContain("cursor=next");
+  expect(run.mock.calls[3]![0]).toContain("id=thread");
+  expect(await gh.viewPr("/repo", url)).toMatchObject({ author: view.author, reviews: view.reviews, threads: [] });
+});
+
+test.each(["pi", "codex"] as const)("external inline feedback needs admission and explicit push on %s", async (runtime) => {
+  const gh = fakeGitHub();
+  const implementTurn = (id: string, file: string) => turn(id, async (fake, { threadId }) => {
+    writeFileSync(join(fake.cwd, file), "done\n");
+    for (const [tool, args] of [["commit", { message: file }], ["submit_for_review", { summary: file }]] as const) {
+      await fake.request("item/tool/call", { threadId, turnId: id, callId: id + tool, namespace: null, tool, arguments: args });
+    }
+  });
+  const w = await world({
+    config: { coderRuntime: runtime }, repos: { app: { delivery: "pr" } }, github: gh.port,
+    domo: [dispatch()], verifier: [verifyScript(), verifyScript("verified", "v2")],
+    coders: [[implement(), implement("fix.txt", "fix")]],
+    codex: [[implementTurn("first", "feature.txt"), implementTurn("second", "fix.txt")]],
+  });
+  const remote = await attachRemote(w);
+  w.d.send("go");
+  await w.settle();
+  const [task] = w.d.ctx.ledger.list();
+  const initial = task!.receipt!.commit;
+  const coder = w.d.coders.find(c => c.name === task!.worker)!;
+  const runs = () => runtime === "pi" ? w.runtimes.coders[0]!.runs.length : w.runtimes.codex[0]!.calls("turn/start").length;
+  gh.setState({
+    threads: [{ path: "feature.txt", line: 1, comments: [{ id: "outside", author: { login: "external" }, body: "Fix the boundary" }] }],
+    statusCheckRollup: [{ name: "ci", conclusion: "FAILURE" }],
+  });
+  for (const outcome of ["deny", "approve"] as const) {
+    w.clock.advance(60_000);
+    await w.d.sync();
+    await w.settle();
+    const [card] = w.d.ctx.decisions.open({ kind: "call", taskId: task!.id });
+    expect(card!.data.chatSettles).toBe(false);
+    if (runtime === "codex") expect(card!.data.evidence).toMatchObject({ kind: "call", callKind: "admit" });
+    expect(runs()).toBe(1);
+    await w.d.decide(card!.data.id, { outcome });
+    await w.settle();
+    if (outcome === "deny") {
+      expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("in_review");
+      expect(runs()).toBe(1);
+    }
+  }
+  expect(runs()).toBe(2);
+  expect(coder.read.events().some(e => !e.trusted && (e.payload as { text?: string }).text?.includes("feature.txt:1"))).toBe(true);
+  const report = w.runtimes.domo.runs.at(-1)!.input.events[0]!;
+  expect(report.trusted).toBe(false);
+  expect(report.payload).not.toHaveProperty("pushed");
+  expect(await sh(["git", "rev-parse", task!.branch], remote.bare)).toBe(initial);
+  const [push] = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id });
+  expect(push!.data.offers.approve?.label).toBe("Push PR");
+  await w.d.decide(push!.data.id, { outcome: "approve" });
+  const result = w.d.ctx.ledger.get(task!.id)!;
+  expect(result.status).toBe("in_review");
+  expect(result.receipt!.commit).not.toBe(initial);
+  expect(await sh(["git", "rev-parse", task!.branch], remote.bare)).toBe(result.receipt!.commit);
+});
+
+test.each(["silent", "legacy", "resubmit", "dirty", "committed"] as const)("PR rework resumes polling only for a clean unchanged branch (%s)", async (mode) => {
+  const rework: Script = { calls: [] };
+  if (mode === "resubmit") rework.calls!.push({ tool: "submit_for_review", callId: "again", args: { summary: "Already fixed" } });
+  if (mode === "dirty" || mode === "committed") rework.calls!.push({ tool: "write", callId: "edit", args: { path: "wip", content: "WIP" } });
+  if (mode === "committed") rework.calls!.push({ tool: "commit", callId: "commit", args: { message: "WIP" } });
+  const { w, gh, task } = await reviewablePr(undefined, rework);
+  gh.setState({ mergeable: "CONFLICTING" });
+  w.clock.advance(60_000);
+  await w.d.sync();
+  if (mode === "legacy") w.d.ctx.kv.set(prWatchKey(task.id), { conflictKey: "old", reviewIds: [], commentIds: [] });
+  await w.settle();
+  expect(w.d.ctx.ledger.get(task.id)?.status).toBe(mode === "dirty" || mode === "committed" ? "active" : "in_review");
+  expect(w.runtimes.verifier.runs).toHaveLength(1);
 });

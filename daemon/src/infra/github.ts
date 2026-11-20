@@ -5,20 +5,20 @@ import { sh } from "./git.ts";
 export type PrState = "OPEN" | "MERGED" | "CLOSED";
 export type PrMergeable = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
 
-export type PrReview = {
-  id?: string;
-  author?: { login?: string } | null;
+export type PrReview = PrComment & {
   state: string;
-  body: string;
   submittedAt?: string;
 };
 
 export type PrComment = {
   id?: string;
   author?: { login?: string } | null;
+  authorAssociation?: string;
   body: string;
   createdAt?: string;
 };
+
+export type PrThread = { path: string; line: number | null; comments: PrComment[] };
 
 export type PrStatusCheck = {
   __typename?: string;
@@ -27,6 +27,9 @@ export type PrStatusCheck = {
   status?: string;
   conclusion?: string | null;
   detailsUrl?: string;
+  title?: string;
+  summary?: string;
+  output?: string | { title?: string; summary?: string; text?: string } | null;
   /** Present on GitHub StatusContext items. */
   context?: string;
   state?: string;
@@ -35,12 +38,14 @@ export type PrStatusCheck = {
 
 export type PrView = {
   url: string;
+  author?: { login?: string } | null;
   state: PrState;
   mergeable: PrMergeable;
   headRefOid: string;
   baseRefOid?: string;
   reviews: PrReview[];
   comments: PrComment[];
+  threads: PrThread[];
   statusCheckRollup: PrStatusCheck[];
 };
 
@@ -120,7 +125,56 @@ export function formatPrBody(task: Pick<TaskRecord, "id" | "title" | "branch">, 
   return parts.join("\n\n");
 }
 
-const PR_VIEW_FIELDS = "url,state,mergeable,headRefOid,baseRefOid,reviews,comments,statusCheckRollup";
+const PR_VIEW_FIELDS = "number,url,state,mergeable,headRefOid,baseRefOid,author,reviews,comments,statusCheckRollup";
+
+type Page<T> = { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } };
+type ThreadNode = Omit<PrThread, "comments"> & { id: string; isResolved: boolean; isOutdated: boolean; comments: Page<PrComment> };
+type ThreadPage = { repository: { pullRequest: { url: string; reviewThreads: Page<ThreadNode> } } };
+const commentFields = "nodes { id author { login } authorAssociation body } pageInfo { hasNextPage endCursor }";
+const threadQuery = `query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { url reviewThreads(first: 100, after: $cursor) {
+    nodes { id path line isResolved isOutdated comments(first: 100) { ${commentFields} } }
+    pageInfo { hasNextPage endCursor }
+  } } }
+}`;
+const repliesQuery = `query($id: ID!, $cursor: String!) {
+  node(id: $id) { ... on PullRequestReviewThread { comments(first: 100, after: $cursor) { ${commentFields} } } }
+}`;
+
+async function reviewThreads(run: typeof sh, cwd: string, prUrl: string, number: number): Promise<PrThread[]> {
+  const query = async <T>(document: string, fields: string[]): Promise<T> => {
+    const r = await run(["gh", "api", "graphql", "--hostname", new URL(prUrl).hostname, "-f", `query=${document}`, ...fields], cwd);
+    if (r.code !== 0) throw new Error("Could not read PR review threads");
+    const response = JSON.parse(r.out) as { data?: T; errors?: unknown[] };
+    if (!response.data || response.errors?.length) throw new Error("Incomplete PR review threads");
+    return response.data;
+  };
+  // gh expands {owner} and {repo} from the checkout's remote. Check the PR URL in case it points to a fork.
+  const fields = ["-F", "owner={owner}", "-F", "name={repo}", "-F", `number=${number}`];
+  const threads: PrThread[] = [];
+  let cursor: string | undefined;
+  do {
+    const data = await query<ThreadPage>(threadQuery, cursor ? [...fields, "-f", `cursor=${cursor}`] : fields);
+    const pr = data.repository.pullRequest;
+    if (pr.url !== prUrl) return [];
+    const page = pr.reviewThreads;
+    for (const node of page.nodes) {
+      if (node.isResolved || node.isOutdated) continue;
+      let replies = node.comments;
+      const comments = [...replies.nodes];
+      while (replies.pageInfo.hasNextPage && replies.pageInfo.endCursor) {
+        const more = await query<{ node: { comments: Page<PrComment> } }>(
+          repliesQuery, ["-f", `id=${node.id}`, "-f", `cursor=${replies.pageInfo.endCursor}`],
+        );
+        replies = more.node.comments;
+        comments.push(...replies.nodes);
+      }
+      threads.push({ path: node.path, line: node.line, comments });
+    }
+    cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor ?? undefined : undefined;
+  } while (cursor);
+  return threads;
+}
 
 /** Real `gh` CLI adapter for GitHub pull requests. */
 export function ghCli(run = sh): GitHubPrPort {
@@ -144,15 +198,18 @@ export function ghCli(run = sh): GitHubPrPort {
     async viewPr(repoPath, prUrl) {
       const r = await run(["gh", "pr", "view", prUrl, "--json", PR_VIEW_FIELDS], repoPath);
       if (r.code !== 0) throw new Error(`gh pr view failed: ${r.err.trim() || r.out.trim() || `exit ${r.code}`}`);
-      const raw = JSON.parse(r.out) as Partial<PrView>;
+      const raw = JSON.parse(r.out) as Partial<PrView> & { number: number };
+      const url = raw.url ?? prUrl;
       return {
-        url: raw.url ?? prUrl,
+        url,
+        author: raw.author,
         state: (raw.state ?? "OPEN") as PrState,
         mergeable: (raw.mergeable ?? "UNKNOWN") as PrMergeable,
         headRefOid: raw.headRefOid ?? "",
         ...(raw.baseRefOid ? { baseRefOid: raw.baseRefOid } : {}),
         reviews: Array.isArray(raw.reviews) ? raw.reviews : [],
         comments: Array.isArray(raw.comments) ? raw.comments : [],
+        threads: raw.state === "OPEN" ? await reviewThreads(run, repoPath, url, raw.number).catch(() => []) : [],
         statusCheckRollup: Array.isArray(raw.statusCheckRollup) ? raw.statusCheckRollup : [],
       };
     },
