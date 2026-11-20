@@ -11,6 +11,33 @@ export async function sh(cmd: string[], cwd: string, signal?: AbortSignal): Prom
   return { code, out, err };
 }
 
+/**
+ * Like `sh`, but keeps at most `limit` characters of stdout: once past it the command is killed and the rest is never
+ * read, so a huge blob or an endless writer costs no more than the limit.
+ */
+export async function shHead(cmd: string[], cwd: string, limit: number): Promise<Run & { truncated: boolean }> {
+  const p = Bun.spawn(cmd, { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const err = new Response(p.stderr).text();
+  const reader = p.stdout.getReader();
+  const decoder = new TextDecoder();
+  let out = "";
+  let truncated = false;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    out += decoder.decode(value, { stream: true });
+    if (out.length > limit) {
+      truncated = true;
+      p.kill("SIGKILL");
+      await reader.cancel().catch(() => {});
+      break;
+    }
+  }
+  if (!truncated) out += decoder.decode();
+  const code = await p.exited;
+  return { code: truncated ? 0 : code, out: truncated ? out.slice(0, limit) : out, err: await err, truncated };
+}
+
 /** NUL-separated git output, read as it is: trimming would change a path that starts or ends with a space. */
 async function gitPaths(args: string[], cwd: string): Promise<string[]> {
   const r = await sh(["git", ...args], cwd);
