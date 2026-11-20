@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
-import { CODEX_EFFORTS, DEFAULTS, withRepoDefaults, workspacesDirOf, workspacesProblem, type CodexConfig, type CoderRuntime, type ModelConfig, type RepoConfig } from "../config.ts";
+import { CODEX_EFFORTS, DEFAULTS, MERGE_METHODS, withRepoDefaults, workspacesDirOf, workspacesProblem, type CodexConfig, type CoderRuntime, type ModelConfig, type RepoConfig } from "../config.ts";
 
 /** What the settings screen edits; everything else in config.json is kept as it is. */
 export type EditableConfig = {
@@ -91,6 +91,7 @@ export function validate(sent: EditableConfig, home: string): SettingsError[] {
     else if (Bun.spawnSync(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${r.base}`], { cwd: r.path }).exitCode !== 0) err(`${at}.base`, `no branch ${r.base} in this repo`);
     if (r.delivery !== undefined && r.delivery !== "local" && r.delivery !== "pr") err(`${at}.delivery`, "local or pr");
     if (r.autoOpenPr !== undefined && typeof r.autoOpenPr !== "boolean") err(`${at}.autoOpenPr`, "a boolean");
+    if (r.mergeMethod !== undefined && !MERGE_METHODS.includes(r.mergeMethod)) err(`${at}.mergeMethod`, MERGE_METHODS.join(", "));
     const seen = new Set<string>();
     (r.checks ?? []).forEach((k, i) => {
       const ck = `${at}.checks.${i}`;
@@ -169,7 +170,8 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
         Object.entries(c.repos ?? {}).map(([n, x]) => {
           const delivery = x.delivery ?? prevRepos[n]?.delivery;
           const autoOpenPr = x.autoOpenPr ?? prevRepos[n]?.autoOpenPr;
-          return [n, { ...x, delivery, autoOpenPr }];
+          const mergeMethod = x.mergeMethod ?? prevRepos[n]?.mergeMethod;
+          return [n, { ...x, delivery, autoOpenPr, mergeMethod }];
         }),
       );
       const kept = {

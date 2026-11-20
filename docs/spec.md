@@ -185,7 +185,8 @@ TaskRecord ≜ {
 `coder` 的 `AgentSpec.session` 接线方式：
 - **`prepare(session)`**：通过 `coder.read.threads(session.id)[0]` 取出 `taskId`，查 `TaskLedger` 得到目标 `repo` 路径与 `base` 分支，在 `<workspacesDir>/tasks/<repo>/<taskId>`（默认 `~/.domo-workspaces/tasks/…`，在 `~/.domo` 外）下切出分支 `domo/<taskId>`（`delivery: "pr"` 时先尝试 fetch 并从 `origin/<base>` 开出），返回 `{ workdir }`（幂等：目录已存在则直接返回）。
 - **`cleanup(session, workdir)`**：任务经 `settle_decision`（本地合入 / 丢弃回执）或 `discard_task` / `POST /tasks/:id/discard` 关闭，或在 `delivery: "pr"` 下远端 PR 被用户合入 / 关闭且由 `PrWatch` 轮询收敛后，由 SDK 保证当前无活跃 Run 占用后移除该 worktree 目录（保留本地 git 分支防误丢代码）。若关闭瞬间正好有 Run 在跑，`coder.closeSession` 返回 `"busy"`，记入待回收标记，待下次空闲时自动收尾。
-- **`delivery: "pr"` 模式**：在仓库启用 PR 交付后，批准首次回执（`Open PR`）仅推送分支并用摘要与检查表（不含本地截图路径）创建 PR，随后任务保持 **`in_review`** 且 **worktree 与 coder session 持续保留**；`PrWatch` 只轮询 `in_review` 任务的 `gh pr view`（发现冲突、CI 失败或新审阅意见时去重退回同一 coder，修正重新验完后自动 force-with-lease 推送到现有 PR 而无需二次拍板；发现 GitHub 上已合入/关闭才收尾清理）。`domo` 自身从不合入 PR。
+- **`delivery: "pr"` 模式**：在仓库启用 PR 交付后，批准首次回执（`Open PR`）仅推送分支并用摘要与检查表（不含本地截图路径）创建 PR，随后任务保持 **`in_review`** 且 **worktree 与 coder session 持续保留**；`PrWatch` 只轮询 `in_review` 任务的 `gh pr view`（发现冲突、CI 失败或新审阅意见时去重退回同一 coder，修正重新验完后自动 force-with-lease 推送到现有 PR 而无需二次拍板；发现 GitHub 上已合入/关闭才收尾清理）。
+- **聊天合入 PR**：只有用户在当前可信批次里明确要求合入时，`domo` 才能对 `in_review` 任务调用 `merge_pr`。模型自主调用、含不可信事件的批次、缺少已验证回执，或本地分支、远端 PR head 与回执提交不符时均拒绝。前厅以账本中的 PR URL 和已验证提交调用 `gh pr merge`。GitHub 确认合入后立即标记 `merged`，结清回执卡并按上述规则关闭 session、回收 worktree。合并方式取 `repos.<name>.mergeMethod`，未配置时按仓库允许的 merge → squash → rebase 依次选择。
 
 ---
 
