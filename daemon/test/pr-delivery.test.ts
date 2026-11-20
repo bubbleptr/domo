@@ -9,6 +9,7 @@ import { AlreadyDecided } from "../src/domain/decision.ts";
 import { ghCli, type CreatePrInput, type GitHubPrPort, type PrView } from "../src/infra/github.ts";
 import { turn } from "./codex-fake.ts";
 import { cleanup, implement, sh, verifyScript, world, type Script, type World } from "./support.ts";
+import { DEFAULT_STALL_NUDGE_MS } from "../src/app/context.ts";
 
 afterEach(cleanup);
 
@@ -682,26 +683,48 @@ test("reviewer settings default to empty and survive a save from an older client
   expect(() => loadConfig(w.config.home)).toThrow("repos.app.trustedReviewers");
 });
 
-test("failed check details reach the coder and a clean no-op resumes polling", async () => {
+test("failed check details reach the coder and a clean no-op resumes polling without repeating identical alerts", async () => {
   const { w, gh, task } = await reviewablePr();
-  gh.setState({ statusCheckRollup: [{
+  const dureview = {
     name: "dureview", conclusion: "FAILURE", detailsUrl: "https://ci/42",
     output: { title: "Validation", summary: "Unexpected empty input" },
-  }] });
-  for (let round = 1; round <= 2; round++) {
-    w.clock.advance(60_000);
-    await w.d.sync();
-    const coder = w.d.coders.find(c => c.name === task.worker)!;
-    const events = coder.read.events().filter(e => e.dedupeKey.startsWith("pr-watch:"));
-    expect(events).toHaveLength(round);
-    const event = events.at(-1)!;
-    expect(event.trusted).toBe(true);
-    for (const part of ["dureview", "FAILURE", "https://ci/42", "Validation", "Unexpected empty input"]) {
-      expect((event.payload as { text: string }).text).toContain(part);
-    }
-    await w.settle();
-    expect(w.d.ctx.ledger.get(task.id)!.status).toBe("in_review");
+  };
+  gh.setState({ statusCheckRollup: [dureview] });
+  const coder = w.d.coders.find(c => c.name === task.worker)!;
+  const prEvents = () => coder.read.events().filter(e => e.dedupeKey.startsWith("pr-watch:"));
+
+  w.clock.advance(60_000);
+  await w.d.sync();
+  expect(prEvents()).toHaveLength(1);
+  for (const part of ["dureview", "FAILURE", "https://ci/42", "Validation", "Unexpected empty input"]) {
+    expect((prEvents().at(-1)!.payload as { text: string }).text).toContain(part);
   }
+  expect(prEvents().at(-1)!.trusted).toBe(true);
+  await w.settle();
+  expect(w.d.ctx.ledger.get(task.id)!.status).toBe("in_review");
+
+  // Unchanged failure stays fingerprinted and does not re-trigger on subsequent polls.
+  w.clock.advance(60_000);
+  await w.d.sync();
+  await w.settle();
+  expect(prEvents()).toHaveLength(1);
+  expect(w.d.ctx.ledger.get(task.id)!.status).toBe("in_review");
+
+  // A new failing check on the same PR resumes polling and triggers round 2.
+  gh.setState({
+    statusCheckRollup: [
+      dureview,
+      { name: "lint", conclusion: "FAILURE", detailsUrl: "https://ci/43", output: { title: "Lint", summary: "Unused import" } },
+    ],
+  });
+  w.clock.advance(60_000);
+  await w.d.sync();
+  expect(prEvents()).toHaveLength(2);
+  for (const part of ["lint", "FAILURE", "https://ci/43", "Lint", "Unused import"]) {
+    expect((prEvents().at(-1)!.payload as { text: string }).text).toContain(part);
+  }
+  await w.settle();
+  expect(w.d.ctx.ledger.get(task.id)!.status).toBe("in_review");
 });
 
 test("the GitHub adapter pages active threads and their replies, and tolerates missing GraphQL access", async () => {
@@ -830,21 +853,43 @@ test.each(["pi", "codex"] as const)("external inline feedback needs admission an
     threads: [{ path: "feature.txt", line: 1, comments: [{ id: "outside", author: { login: "external" }, body: "Fix the boundary" }] }],
     statusCheckRollup: [{ name: "ci", conclusion: "FAILURE" }],
   });
-  for (const outcome of ["deny", "approve"] as const) {
-    w.clock.advance(60_000);
-    await w.d.sync();
-    await w.settle();
-    const [card] = w.d.ctx.decisions.open({ kind: "call", taskId: task!.id });
-    expect(card!.data.chatSettles).toBe(false);
-    expect(card!.data.evidence).toMatchObject({ kind: "call", callKind: "admit" });
-    expect(runs()).toBe(1);
-    await w.d.decide(card!.data.id, { outcome });
-    await w.settle();
-    if (outcome === "deny") {
-      expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("in_review");
-      expect(runs()).toBe(1);
-    }
-  }
+  w.clock.advance(60_000);
+  await w.d.sync();
+  await w.settle();
+  const [deniedCard] = w.d.ctx.decisions.open({ kind: "call", taskId: task!.id });
+  expect(deniedCard!.data.chatSettles).toBe(false);
+  expect(deniedCard!.data.evidence).toMatchObject({ kind: "call", callKind: "admit" });
+  expect(runs()).toBe(1);
+  await w.d.decide(deniedCard!.data.id, { outcome: "deny" });
+  await w.settle();
+  expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("in_review");
+  expect(runs()).toBe(1);
+
+  // Polling again with the same denied external comment does not re-open an admit card.
+  w.clock.advance(60_000);
+  await w.d.sync();
+  await w.settle();
+  expect(w.d.ctx.decisions.open({ kind: "call", taskId: task!.id })).toHaveLength(0);
+  expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("in_review");
+  expect(runs()).toBe(1);
+
+  // A new external inline comment opens a fresh admit card and, once approved, runs the fix.
+  gh.setState({
+    threads: [{ path: "feature.txt", line: 1, comments: [
+      { id: "outside", author: { login: "external" }, body: "Fix the boundary" },
+      { id: "outside-2", author: { login: "external" }, body: "Handle empty input" },
+    ] }],
+    statusCheckRollup: [{ name: "ci", conclusion: "FAILURE" }],
+  });
+  w.clock.advance(60_000);
+  await w.d.sync();
+  await w.settle();
+  const [card] = w.d.ctx.decisions.open({ kind: "call", taskId: task!.id });
+  expect(card!.data.chatSettles).toBe(false);
+  expect(card!.data.evidence).toMatchObject({ kind: "call", callKind: "admit" });
+  expect(runs()).toBe(1);
+  await w.d.decide(card!.data.id, { outcome: "approve" });
+  await w.settle();
   expect(runs()).toBe(2);
   expect(coder.read.events().some(e => !e.trusted && (e.payload as { text?: string }).text?.includes("feature.txt:1"))).toBe(true);
   const report = w.runtimes.domo.runs.at(-1)!.input.events[0]!;
@@ -873,4 +918,34 @@ test.each(["silent", "legacy", "resubmit", "dirty", "committed"] as const)("PR r
   await w.settle();
   expect(w.d.ctx.ledger.get(task.id)?.status).toBe(mode === "dirty" || mode === "committed" ? "active" : "in_review");
   expect(w.runtimes.verifier.runs).toHaveLength(1);
+});
+
+test("stranded dirty PR rework auto-nudges back to verification and auto-pushes", async () => {
+  const dirtyRework: Script = { calls: [{ tool: "write", callId: "edit", args: { path: "feature.txt", content: "updated\n" } }] };
+  const gh = fakeGitHub();
+  const w = await world({
+    repos: { app: { delivery: "pr" } }, github: gh.port,
+    domo: [dispatch()],
+    coders: [[
+      implement(),
+      dirtyRework,
+      { calls: [{ tool: "commit", callId: "c2", args: { message: "fix" } }, { tool: "submit_for_review", callId: "s2", args: { summary: "fixed" } }] },
+    ]],
+    verifier: [verifyScript(), verifyScript("verified", "v2")],
+  });
+  await attachRemote(w);
+  w.d.send("go");
+  await w.settle();
+  const [task] = w.d.ctx.ledger.list();
+  gh.setState({ comments: [{ id: "c1", author: { login: "alice" }, authorAssociation: "OWNER", body: "Update feature" }] });
+  w.clock.advance(60_000);
+  await w.d.sync();
+  await w.settle();
+  expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("active");
+  expect(w.d.state().tasks.find((t) => t.id === task!.id)!.pulse?.stalled).toBe(true);
+
+  w.clock.advance(DEFAULT_STALL_NUDGE_MS);
+  await w.settle();
+  expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("in_review");
+  expect(w.d.ctx.ledger.get(task!.id)!.receipt!.commit).not.toBe(task!.receipt!.commit);
 });

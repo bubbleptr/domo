@@ -349,3 +349,96 @@ fn an_active_task_with_a_queued_inbox_turn_shows_queued_on_the_board() {
     let texts = common::texts(&rt);
     assert!(texts.iter().any(|t| t == "Queued"), "{texts:?}");
 }
+
+#[test]
+fn a_stalled_task_shows_needs_follow_up_and_continues_on_click() {
+    use domo::design::ThemePreset;
+    use domo::protocol::ServerEvent;
+
+    for (preset, dark) in [(ThemePreset::Monochrome, true), (ThemePreset::WarmPaper, false)] {
+        let (mut rt, api) = common::runtime_themed(|s| {
+            s.load_fixture();
+            s.page = Page::Tasks;
+            let stalled: domo::protocol::TaskView = serde_json::from_value(serde_json::json!({
+                "id": "task:stall01",
+                "repo": "app",
+                "title": "Silent exit task",
+                "status": "active",
+                "branch": "domo/stall01",
+                "worker": "alice",
+                "createdAt": 1.0,
+                "updatedAt": 1.0,
+                "pulse": { "runs": 2, "commits": 1, "runStartedAt": null, "doing": null, "lastError": null, "stalled": true }
+            }))
+            .unwrap();
+            s.apply(ServerEvent::Tasks { tasks: vec![stalled] });
+        }, dark);
+        rt.update(move |s, _| s.theme = preset);
+        common::settle(&mut rt);
+
+        assert_eq!(column_of(&rt, "task:stall01"), "in-progress");
+        let texts = common::texts(&rt);
+        assert!(texts.iter().any(|t| t == "Needs follow-up"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Paused without submitting for review"), "{texts:?}");
+        assert!(rt.find("continue:task:stall01").is_none(), "folded card hides actions");
+
+        click(&mut rt, "expand:task:stall01");
+        assert!(rt.find("continue:task:stall01").is_some());
+        let label = |rt: &Runtime<Ui>, key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.label.clone());
+        assert_eq!(label(&rt, "stop:task:stall01").as_deref(), Some("Discard"));
+        assert_eq!(label(&rt, "continue:task:stall01").as_deref(), Some("Continue"));
+
+        click(&mut rt, "continue:task:stall01");
+        assert_eq!(api.wire(), [("/tasks/task:stall01/continue".to_owned(), serde_json::json!({}))]);
+    }
+}
+
+#[test]
+fn stalled_verifying_and_retrying_tasks_show_distinct_statuses_and_list_actions() {
+    use domo::protocol::ServerEvent;
+
+    let (mut rt, api) = runtime_with(|s| {
+        s.load_fixture();
+        s.page = Page::Tasks;
+        let verifying_stall: domo::protocol::TaskView = serde_json::from_value(serde_json::json!({
+            "id": "task:vst0001",
+            "repo": "app",
+            "title": "Verifier silent",
+            "status": "verifying",
+            "branch": "domo/vst0001",
+            "worker": "alice",
+            "createdAt": 2.0,
+            "updatedAt": 2.0,
+            "pulse": { "runs": 2, "commits": 1, "runStartedAt": null, "doing": null, "lastError": null, "stalled": true }
+        }))
+        .unwrap();
+        let retrying: domo::protocol::TaskView = serde_json::from_value(serde_json::json!({
+            "id": "task:ret0001",
+            "repo": "app",
+            "title": "Rate limited task",
+            "status": "active",
+            "branch": "domo/ret0001",
+            "worker": "alice",
+            "createdAt": 1.0,
+            "updatedAt": 1.0,
+            "pulse": { "runs": 1, "commits": 0, "runStartedAt": null, "doing": null, "lastError": "429", "retrying": true }
+        }))
+        .unwrap();
+        s.apply(ServerEvent::Tasks { tasks: vec![verifying_stall, retrying] });
+    });
+
+    let texts = common::texts(&rt);
+    assert!(texts.iter().any(|t| t == "Needs follow-up"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Verification paused without a receipt"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Retrying"), "{texts:?}");
+
+    click(&mut rt, "tasks-view/segment1");
+    let list_texts = common::texts(&rt);
+    assert!(list_texts.iter().any(|t| t == "needs follow-up"), "{list_texts:?}");
+    assert!(list_texts.iter().any(|t| t == "retrying"), "{list_texts:?}");
+    assert!(rt.find("continue:task:vst0001").is_some());
+    assert!(rt.find("continue:task:ret0001").is_none(), "retrying tasks must not show Continue");
+
+    click(&mut rt, "continue:task:vst0001");
+    assert_eq!(api.wire(), [("/tasks/task:vst0001/continue".to_owned(), serde_json::json!({}))]);
+}

@@ -283,7 +283,21 @@ fn queued_on(tv: &TaskView) -> Option<&str> {
     None
 }
 
+fn is_stalled(tv: &TaskView) -> bool {
+    matches!(tv.status, TaskStatus::Active | TaskStatus::Verifying) && tv.pulse.as_ref().is_some_and(|p| p.stalled)
+}
+
+fn is_retrying(tv: &TaskView) -> bool {
+    matches!(tv.status, TaskStatus::Active | TaskStatus::Verifying) && tv.pulse.as_ref().is_some_and(|p| p.retrying)
+}
+
 fn status_badge_for(tv: &TaskView, t: &Theme) -> El {
+    if is_stalled(tv) {
+        return design::status_pill("needs follow-up", Tone::Attention, true, t);
+    }
+    if is_retrying(tv) {
+        return design::status_pill("retrying", Tone::Attention, true, t);
+    }
     if tv.status == TaskStatus::Active && running_on(tv).is_none() && queued_on(tv).is_some() {
         return status_badge(TaskStatus::Queued, t);
     }
@@ -388,6 +402,34 @@ fn tasks(s: &Ui, t: &Theme, board: bool) -> El {
     )
 }
 
+fn task_control_actions(tv: &TaskView, allow_continue: bool, k: &Kit) -> Vec<El> {
+    let stalled = is_stalled(tv);
+    // Discard stops a run in flight too; the branch stays, uncommitted work in the worktree goes.
+    let running = tv.pulse.as_ref().is_some_and(|p| p.run_started_at.is_some())
+        || (matches!(tv.status, TaskStatus::Active | TaskStatus::Verifying) && !stalled);
+    let stop_id = tv.id.clone();
+    let mut actions = vec![
+        Button::new(if running { "Stop" } else { "Discard" })
+            .variant(ButtonVariant::Danger)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut Ui| s.discard_task(&stop_id))
+            .build(k)
+            .key(format!("stop:{}", tv.id)),
+    ];
+    if stalled && allow_continue {
+        let cont_id = tv.id.clone();
+        actions.push(
+            Button::new("Continue")
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut Ui| s.continue_task(&cont_id))
+                .build(k)
+                .key(format!("continue:{}", tv.id)),
+        );
+    }
+    actions
+}
+
 fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
     let k = &t.kit;
     let c = &k.c;
@@ -466,17 +508,7 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
         );
     }
     if is_open(tv.status) {
-        // Discard stops a run in flight too; the branch stays, uncommitted work in the worktree goes.
-        let running = tv.pulse.as_ref().is_some_and(|p| p.run_started_at.is_some()) || matches!(tv.status, TaskStatus::Active | TaskStatus::Verifying);
-        let id = tv.id.clone();
-        actions.push(
-            Button::new(if running { "Stop" } else { "Discard" })
-                .variant(ButtonVariant::Danger)
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut Ui| s.discard_task(&id))
-                .build(k)
-                .key(format!("stop:{}", tv.id)),
-        );
+        actions.extend(task_control_actions(tv, open_decision(s, &tv.id).is_none(), k));
     }
     if !actions.is_empty() {
         card = card.child(row().w_full().gap(space::SM).justify_end().children(actions));
@@ -593,7 +625,17 @@ fn board_summary(s: &Ui, tv: &TaskView) -> Option<String> {
     if let Some(r) = tv.receipt() {
         return Some(ui::checks_line(&r));
     }
-    p.and_then(|p| p.last_error.as_ref()).map(|e| format!("Last run failed: {e}"))
+    if let Some(err) = p.and_then(|p| p.last_error.as_ref()) {
+        return Some(format!("Last run failed: {err}"));
+    }
+    if is_stalled(tv) {
+        return Some(if tv.status == TaskStatus::Verifying {
+            "Verification paused without a receipt".into()
+        } else {
+            "Paused without submitting for review".into()
+        });
+    }
+    None
 }
 
 const REVIEW_EXTERNAL_INPUT: &str = "Review external input";
@@ -616,11 +658,15 @@ fn board_status(tv: &TaskView, open_dec: Option<&DecisionCard>, t: &Theme, now: 
                 }
             } else if tv.status == TaskStatus::AwaitingUser {
                 ("Needs approval".into(), Tone::Attention)
-            } else if tv.status == TaskStatus::Active && running_on(tv).is_none() && queued_on(tv).is_some() {
-                ("Queued".into(), Tone::Muted)
             } else if started.is_some() {
                 let what = if tv.status == TaskStatus::Verifying { "Verifying" } else { "Running" };
                 (format!("{what} · {}", elapsed(now, started.unwrap_or(now))), Tone::Active)
+            } else if is_retrying(tv) {
+                ("Retrying".into(), Tone::Attention)
+            } else if is_stalled(tv) {
+                ("Needs follow-up".into(), Tone::Attention)
+            } else if tv.status == TaskStatus::Active && running_on(tv).is_none() && queued_on(tv).is_some() {
+                ("Queued".into(), Tone::Muted)
             } else if tv.status == TaskStatus::Verifying {
                 ("Verifying".into(), Tone::Active)
             } else {
@@ -734,19 +780,9 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
                 .key(format!("pr:{}", tv.id)),
         );
     }
-    // A decision on the card is the way forward; Stop and Discard are for the rest.
+    // A decision on the card is the way forward; Stop, Discard, and Continue are for the rest.
     if is_open(tv.status) && decision.is_none() {
-        let running = tv.pulse.as_ref().is_some_and(|p| p.run_started_at.is_some())
-            || matches!(tv.status, TaskStatus::Active | TaskStatus::Verifying);
-        let id = tv.id.clone();
-        actions.push(
-            Button::new(if running { "Stop" } else { "Discard" })
-                .variant(ButtonVariant::Danger)
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut Ui| s.discard_task(&id))
-                .build(k)
-                .key(format!("stop:{}", tv.id)),
-        );
+        actions.extend(task_control_actions(tv, true, k));
     }
     if !actions.is_empty() {
         card = card.child(row().w_full().flex_wrap().gap(space::SM).justify_end().children(actions));

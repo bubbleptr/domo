@@ -176,8 +176,10 @@ export class PrWatch {
     if (this.ctx.ledger.get(task.id)?.status !== "active") return;
     if (coder.read.events({ sessionId }).at(-1)?.id !== events.at(-1)?.id) return;
     if (unchanged) {
+      delete seen.pending;
+      seen.inlineIds ??= [];
       this.ctx.store.db.transaction(() => {
-        this.ctx.kv.delete(key);
+        this.ctx.kv.set(key, seen);
         this.ctx.ledger.update(task.id, { status: "in_review" });
       })();
       this.defer(task.id);
@@ -201,7 +203,12 @@ export class PrWatch {
     }
 
     const seen = readSeen(this.ctx, t.id);
-    const nextSeen = { ...seen };
+    const nextSeen: PrSeen = {
+      ...seen,
+      reviewIds: [...seen.reviewIds],
+      commentIds: [...seen.commentIds],
+      inlineIds: [...seen.inlineIds],
+    };
     const head = pr.headRefOid || t.receipt?.commit || "";
     const parts: string[] = [];
     const reasons: string[] = [];

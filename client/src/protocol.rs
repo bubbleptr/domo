@@ -374,6 +374,8 @@ pub struct TaskPulse {
     pub last_error: Option<String>,
     pub running_on: Option<String>,
     pub queued_on: Option<String>,
+    pub retrying: bool,
+    pub stalled: bool,
 }
 
 impl TaskView {
@@ -442,6 +444,7 @@ pub enum Request {
     Send { text: String, attachments: Vec<String> },
     Decide { id: String, outcome: DecisionOutcome, text: Option<String> },
     DiscardTask { task_id: String },
+    ContinueTask { task_id: String },
 }
 
 impl Request {
@@ -450,6 +453,7 @@ impl Request {
             Request::Send { .. } => "/send".into(),
             Request::Decide { id, .. } => format!("/decisions/{id}"),
             Request::DiscardTask { task_id } => format!("/tasks/{task_id}/discard"),
+            Request::ContinueTask { task_id } => format!("/tasks/{task_id}/continue"),
         }
     }
 
@@ -462,7 +466,7 @@ impl Request {
                 if let Some(text) = text { b["text"] = text.as_str().into(); }
                 b
             }
-            Request::DiscardTask { .. } => serde_json::json!({}),
+            Request::DiscardTask { .. } | Request::ContinueTask { .. } => serde_json::json!({}),
         };
         if let Value::Object(map) = &mut body { map.retain(|_, v| !v.is_null()); }
         body

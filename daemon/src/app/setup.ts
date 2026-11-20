@@ -29,6 +29,7 @@ export function setupDomod(
     attachment: () => null,
     decide: async () => refuse(),
     discardTask: async () => refuse(),
+    continueTask: async () => refuse(),
     settings: {
       view: files.view,
       save: (c) => {

@@ -148,6 +148,8 @@ export async function world(o: {
   prPollIntervalMs?: number;
   /** Override for approval sticky hold duration in tests. */
   approvalHoldMs?: number;
+  /** Override for silent stall auto-nudge delay in tests. */
+  stallNudgeMs?: number;
   /** Where the temp home goes; the system temp dir when unset. */
   root?: string;
 }) {
@@ -227,6 +229,7 @@ export async function world(o: {
     ...(o.github ? { github: o.github } : {}),
     ...(o.prPollIntervalMs !== undefined ? { prPollIntervalMs: o.prPollIntervalMs } : {}),
     ...(o.approvalHoldMs !== undefined ? { approvalHoldMs: o.approvalHoldMs } : {}),
+    ...(o.stallNudgeMs !== undefined ? { stallNudgeMs: o.stallNudgeMs } : {}),
     memory: dirMemory(join(config.home, "memory")),
     runtimes: { domo, coder: (name) => coderByName.get(name)!, verifier },
     codex: o.codexParts?.(config) ?? {
@@ -243,14 +246,17 @@ export async function world(o: {
   });
 
   async function settle(): Promise<void> {
+    const pendingCount = () => [d.domo, ...d.coders, d.verifier].reduce((n, a) => n + a.read.events({ status: "pending" }).length, 0);
     for (let i = 0; i < 40; i++) {
       let runs = 0;
       for (const a of [d.domo, ...d.coders, d.verifier]) runs += (await a.step.worker()).runs;
       const delivered = (await d.domo.step.dispatcher()).delivered;
       const queuedBefore = d.ctx.ledger.list().filter((t) => t.status === "queued").length;
+      const pendingBefore = pendingCount();
       await d.sync();
       const queuedAfter = d.ctx.ledger.list().filter((t) => t.status === "queued").length;
-      if (runs === 0 && delivered === 0 && queuedBefore === queuedAfter) return;
+      const pendingAfter = pendingCount();
+      if (runs === 0 && delivered === 0 && queuedBefore === queuedAfter && pendingBefore === pendingAfter) return;
     }
     throw new Error("did not settle");
   }

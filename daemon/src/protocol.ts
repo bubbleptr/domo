@@ -64,6 +64,10 @@ export type TaskPulse = {
   runningOn?: string | null;
   /** Which kitchen agent's inbox currently holds a ready queued turn for this task, if not running. */
   queuedOn?: string | null;
+  /** True when a failed run's events are waiting on retry backoff. */
+  retrying?: boolean;
+  /** True when an active or verifying task has no live run, no pending events, and no open approval/question. */
+  stalled?: boolean;
 };
 
 export type TaskView = Pick<TaskRecord, "id" | "repo" | "title" | "status" | "branch" | "receipt" | "worker" | "createdAt" | "updatedAt"> & {
@@ -104,6 +108,7 @@ export type ServerEvent =
 /** `attachments`: ids from `POST /uploads`. `text` may be empty when there are some. */
 export type SendBody = { text: string; attachments?: string[] };
 export type DecideBody = DecisionAnswer;
+export type ContinueBody = { instruction?: string };
 
 export const taskView = (t: TaskRecord): TaskView => ({
   id: t.id,

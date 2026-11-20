@@ -59,7 +59,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 | `Tone` | 语义 | Chat 凭据卡 | Tasks 状态胶囊 | 系统 / Vault 状态 |
 | :--- | :--- | :--- | :--- | :--- |
 | `Tone::Pass` | 客观通过 / 已就绪 | `Verified` 回执、`✓` 检查项 | `ready to merge`（带绿点） | `Running`、`Saved`、Codex `Ready` |
-| `Tone::Attention` | 阻塞等待人类确认 | `Approval` 高危命令卡 | `needs approval`（带琥珀点） | `Setup`、`Missing`、`restart_pending`、Codex `Not logged in` / `Not found` |
+| `Tone::Attention` | 阻塞等待人类确认 / 重试退避 / 停滞续跑 | `Approval` 高危命令卡 | `needs approval`、`retrying`、`needs follow-up`（带琥珀点） | `Setup`、`Missing`、`restart_pending`、Codex `Not logged in` / `Not found` |
 | `Tone::Active` | 后台运行 / 交互追问 | `Question` 提问卡 | `running` / `verifying` / `in review`（带蓝点） | — |
 | `Tone::Danger` | 失败 / 拒绝 / 异常 | `Rejected` 回执、`✗` 检查项 | `failed` | `Not running`、`domod` 断连提示、表单报错、Codex `Error` |
 | `Tone::Muted` | 已归档 / 空闲 / 只读 / 排队 | 已消解的单行留痕 | `queued`、`merged`、`closed`、`unknown` | `Connecting`、`From environment`、`Idle` |

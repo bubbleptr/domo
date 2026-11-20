@@ -3,9 +3,21 @@ import { MERGE_METHODS, type MergeMethod } from "../config.ts";
 import { branchOf, isOpen, type Origin, type TaskId, type TaskRecord } from "../domain/task.ts";
 import { commitsAhead, fetchBase, landMerge, MergeConflict, mergesCleanly, pushBranch, repoBaseRef, revParse } from "../infra/git.ts";
 import { formatPrBody } from "../infra/github.ts";
-import { errorText, queuedEventsKey, taskOfSession, verifyThread, workerOf, type Ctx } from "./context.ts";
+import {
+  candidateKey,
+  errorText,
+  prWatchKey,
+  queuedEventsKey,
+  sessionTainted,
+  stallKey,
+  taskOfSession,
+  verifyThread,
+  workerOf,
+  type Ctx,
+} from "./context.ts";
 import type { Forwarded } from "./attachments.ts";
 import { clearPendingReceipt } from "./pending-receipts.ts";
+import { buildContinuePrompt, taskIdleState } from "./stall.ts";
 
 type QueuedEvent = { dedupeKey: string; payload: Record<string, unknown>; trusted: boolean };
 
@@ -215,6 +227,7 @@ export async function inspect(ctx: Ctx, o: { taskId?: string; includeClosed?: bo
           offers: Object.keys(d.data.offers),
           chatSettles: d.data.chatSettles,
         })),
+        stalled: taskIdleState(ctx, t).kind === "stalled",
         lastRun: last ? { startedAt: last.startedAt, end: last.end, error: last.error } : null,
         receipt: t.receipt ? { verdict: t.receipt.verdict, summary: t.receipt.summary, commit: t.receipt.commit } : null,
       };
@@ -301,6 +314,61 @@ export async function mergePr(ctx: Ctx, taskId: string) {
   }
   const done = await closePrTask(ctx, task, "merged", `pr-merged:${task.id}`, `PR merged for ${task.title}.`);
   return { status: "merged", prUrl, ...(done ? {} : { closePending: true }) };
+}
+
+/**
+ * Resumes a task stranded in `active` or `verifying` with no live run, pending batch, or open approval/question.
+ */
+export async function continueTask(
+  ctx: Ctx,
+  taskId: string,
+  instruction?: string,
+): Promise<{ status: "active" | "verifying"; queued: true }> {
+  const task = requireOpen(ctx, taskId);
+  if (task.status !== "active" && task.status !== "verifying") {
+    throw new Error(`Task ${taskId} is ${task.status}; only paused active or verifying tasks can be continued.`);
+  }
+  const idle = taskIdleState(ctx, task);
+  if (idle.kind !== "stalled") {
+    throw new Error(`Task ${taskId} already has work running, queued, or waiting on a decision.`);
+  }
+  const custom = instruction?.trim();
+  const text = custom || (await buildContinuePrompt(ctx, task, idle.stage, idle.sessionId));
+  const fresh = ctx.ledger.get(taskId);
+  if (!fresh || fresh.status !== idle.stage || taskIdleState(ctx, fresh).kind !== "stalled") {
+    throw new Error(`Task ${taskId} changed state before continuing.`);
+  }
+  ctx.kv.delete(stallKey(task.id));
+  if (idle.stage === "active") {
+    const seen = ctx.kv.get<Record<string, unknown>>(prWatchKey(task.id));
+    if (seen && "pending" in seen) {
+      delete seen.pending;
+      ctx.kv.set(prWatchKey(task.id), seen);
+    }
+    appendTo(ctx, {
+      taskId: task.id,
+      instruction: text,
+      trusted: true,
+      key: `continue:${task.id}:${crypto.randomUUID()}`,
+      kind: "instruction",
+    });
+    return { status: "active", queued: true };
+  }
+  const commit = ctx.kv.get<string>(candidateKey(task.id));
+  if (!commit) throw new Error(`Task ${taskId} has no candidate commit to verify.`);
+  const coderSid = fresh.worker !== null ? workerOf(ctx, fresh).read.sessionFor(fresh.id) : null;
+  const trusted =
+    !(idle.sessionId && sessionTainted(ctx.verifier, idle.sessionId)) &&
+    !(coderSid && sessionTainted(workerOf(ctx, fresh), coderSid)) &&
+    fresh.trusted;
+  ctx.verifier.append({
+    source: "agent_message",
+    dedupeKey: `continue-verify:${task.id}:${crypto.randomUUID()}`,
+    thread: verifyThread(task.id),
+    payload: { type: "verify", taskId: task.id, repo: task.repo, title: task.title, commit, summary: text },
+    trusted,
+  });
+  return { status: "verifying", queued: true };
 }
 
 /**
