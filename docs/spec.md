@@ -176,6 +176,7 @@ TaskRecord ≜ {
 1. **前厅不阻塞**：挂起的是 `coder` 自己的 `SessionId`；`domo` 的 `canvas:k` 会话保持 `open` 空闲。用户在审批等待期间发任何新指令，都会正常进入 `domo`，**绝不会被误判为对挂起调用的 `/approve` 或拒绝理由**。
 2. **决策卡由宿主直透（绕过模型转述）**：
    - 宿主直接将 `DecisionCard` 插入消息流，卡片自身声明可用选项及按钮文案（`offers`：`Allow / Deny`、`Send`、`Deliver / Send back… / Discard` 等）、证据渲染视图（`generic`、`call`、`receipt`）和是否允许聊天结算（`chatSettles`）。
+   - 外部输入等待放行（`admit`）时，卡片显示来源和可选中的原文预览。Tasks 用 `Review external input` 标出等待这项决定的任务。
    - **卡片按钮直达处理器**：用户点击任意决策卡上的按钮或内联答复框（无论是在 Chat 流还是在独立的 **Inbox** 待处理收件箱页面），请求直接走 `POST /decisions/:id`，不经过前厅模型；对高危调用（`chatSettles: false`），直接调用等待中 `agent.answer(...)`。
 - **Tasks 看板与 Inbox 解耦**：`Tasks` 看板按工作生命周期分为四列（`Queued · In progress · Review · Done`），执行中途的审批或提问让任务保持在 `In progress` 并显示阻塞状态，不再把任务拉进「Needs you」列；所有需要人响应的待办（权限审批、提问、验证回执、独立于任务的决策与失败提醒）统一归入独立的 **Inbox** 视图，处理即清零（Inbox Zero）。
    - **`chatSettles` 权限策略（落地 `I-PRM-2`）**：只有卡片显式声明 `chatSettles: true` 的决策（如 `ask_user` 提问、已验证回执 `receipt`）才允许前厅模型响应**可信用户当次亲口指令**调用 `settle_decision` 代办。对 `chatSettles: false` 的决策（高危工具审批），即便用户输入包含批准字样，模型也无可用通道、`settle_decision` 内部也会硬性报错拒绝。
