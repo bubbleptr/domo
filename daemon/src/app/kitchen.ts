@@ -483,6 +483,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
               return { stale: true, prUrl };
             }
             ctx.ledger.update(task.id, { status: "in_review", receipt, prUrl });
+            clearPendingReceipt(ctx, task.id);
             ctx.decisions.resolveWhere((d) => d.kind === "receipt" && d.taskId === task.id);
             ctx.deferPrPoll?.(task.id);
             ctx.feed.add(`pr-push:${task.id}:${commit}`, "notice", notice);
@@ -510,7 +511,9 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
         const summary = retry ? `${a.summary}\n\n${retry}` : a.summary;
         const decisionId = receiptDecisionId(task.id, commit);
         const approveLabel = existingPr ? "Push PR" : repo.delivery === "pr" ? "Open PR" : "Deliver";
+        const reportKey = `report:${task.id}:${commit}:${c.callId}`;
         ctx.ledger.update(task.id, { status: "ready_to_merge", receipt, prUrl });
+        clearPendingReceipt(ctx, task.id);
         ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
         stagePendingReceipt(ctx, {
           taskId: task.id,

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { settings } from "../src/app/settings.ts";
 import { loadConfig } from "../src/config.ts";
+import { AlreadyDecided } from "../src/domain/decision.ts";
 import type { CreatePrInput, GitHubPrPort, PrView } from "../src/infra/github.ts";
 import { cleanup, implement, sh, verifyScript, world, type Script, type World } from "./support.ts";
 
@@ -206,8 +207,9 @@ test("PR mode: clean base drift still opens PR without re-verifying", async () =
   await remote.pushUpstream("other.md", "clean upstream\n", "clean drift");
 
   const card = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id })[0]!;
-  const r = await w.d.decide(card.data.id, { outcome: "approve" });
-  expect(r).toMatchObject({ status: "in_review", prUrl: "https://github.com/org/app/pull/42" });
+  const opening = w.d.decide(card.data.id, { outcome: "approve" });
+  await expect(w.d.decide(card.data.id, { outcome: "approve" })).rejects.toBeInstanceOf(AlreadyDecided);
+  expect(await opening).toMatchObject({ status: "in_review", prUrl: "https://github.com/org/app/pull/42", busy: false });
   expect(gh.created).toHaveLength(1);
 });
 
