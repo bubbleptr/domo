@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sqliteStore, type RunInput } from "@aoa-dev/sdk";
@@ -509,4 +509,175 @@ test("pinned task waits for its named teammate without blocking unpinned tasks o
   await w.settle();
   expect(w.d.ctx.ledger.get(a1Id)!.status).toBe("ready_to_merge");
   expect(w.d.ctx.ledger.get(a2Id)).toMatchObject({ status: "ready_to_merge", worker: "alice" });
+});
+
+test("upgrading into a new roster retains legacy workers with active/closing tasks as drain-only without taking new work", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "domo-upgrade-drain-"));
+  try {
+    const repoPath = await gitRepo(join(dir, "repo"));
+    const home = join(dir, "domo");
+    const workspacesDir = join(dir, "workspaces");
+    const storePath = join(dir, "domo.db");
+    const m = { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "DEEPSEEK_API_KEY" };
+    const piConfig: DomoConfig = {
+      home,
+      workspacesDir,
+      repos: { app: { path: repoPath, base: "main", delivery: "local", checks: [{ name: "has feature", cmd: "test -f feature.txt" }] } },
+      teammates: [{ name: "coder-1", runtime: "pi", model: m }],
+      coders: 1,
+      debounceMs: { domo: 0, coder: 0, verifier: 0 },
+      rollover: { ...DEFAULTS.rollover },
+      models: { domo: m, coder: m, verifier: m },
+      coderRuntime: "pi",
+      codex: { ...DEFAULTS.codex },
+    };
+    const codexConfig: DomoConfig = {
+      ...piConfig,
+      home: join(dir, "domo-codex"),
+      teammates: [{ name: "codex-1", runtime: "codex", codex: { effort: "high" } }],
+      coderRuntime: "codex",
+      models: { domo: m, verifier: m },
+    };
+
+    // Direction 1: old Pi task (`coder-1`) awaiting approval survives upgrade into Codex-only roster (`codex-1`).
+    mkdirSync(piConfig.home, { recursive: true });
+    writeFileSync(join(piConfig.home, "config.json"), JSON.stringify({ ...piConfig, home: undefined }));
+    const s1 = sqliteStore(storePath);
+    const d1 = createDomod({
+      store: s1,
+      config: piConfig,
+      clock: new FakeClock(),
+      runtimes: {
+        domo: new Scripted([dispatch("d1", "Legacy Pi task")]),
+        coder: () => new Scripted([{ calls: [{ tool: "bash", callId: "b1", args: { command: "echo hi" } }] }]),
+        verifier: new Scripted(),
+      },
+    });
+    d1.send("start pi task");
+    await d1.domo.step.worker();
+    await d1.coders[0]!.step.worker();
+    await d1.sync();
+    const domoSession = d1.domo.read.sessions()[0]!.id;
+    const tPiId = dispatchId(domoSession, "d1");
+    expect(d1.ctx.ledger.get(tPiId)).toMatchObject({ status: "awaiting_user", worker: "coder-1" });
+    await d1.stop();
+    s1.close();
+
+    mkdirSync(codexConfig.home, { recursive: true });
+    writeFileSync(join(codexConfig.home, "config.json"), JSON.stringify({ ...codexConfig, home: undefined }));
+    const s2 = sqliteStore(storePath);
+    const fakeCodex1 = new FakeCodex();
+    fakeCodex1.turns.push(
+      cturn("t-new", async (t) => {
+        t.write("feature.txt", "from codex\n");
+        await t.tool("commit", { message: "codex" });
+        await t.tool("submit_for_review", { summary: "codex ready" });
+      }),
+    );
+    const codexRt1 = codexRuntime({
+      codexHome: join(dir, "codex-home-1"),
+      denyPaths: [codexConfig.home],
+      auth: { kind: "apiKey", apiKey: "sk-test" },
+      developerInstructions: CODEX_CODER_PROMPT,
+      spawn: () => fakeCodex1,
+    });
+    const d2 = createDomod({
+      store: s2,
+      config: codexConfig,
+      clock: new FakeClock(),
+      runtimes: {
+        domo: new Scripted([
+          { calls: [{ tool: "dispatch_task", callId: "d-bad", args: { repo: "app", title: "Pin retired", instruction: "x", worker: "coder-1" } }] },
+          dispatch("d2", "New Codex task"),
+        ]),
+        coder: () => new Scripted([implement("feature.txt", "drain-pi")]),
+        verifier: new Scripted([verifyScript(), verifyScript()]),
+      },
+      codex: { runtime: () => codexRt1, status: { get: async () => ({ status: "ready", models: [], defaultModel: null }), invalidate: () => {} }, changed: () => {}, stop: () => codexRt1.stop() },
+    });
+    expect(d2.coders.map((c) => c.name).sort()).toEqual(["coder-1", "codex-1"]);
+
+    // Unrelated settings save must not be blocked by drain-only `coder-1`.
+    expect(
+      d2.settings.save({
+        repos: { app: { ...codexConfig.repos.app!, checks: [{ name: "has feature", cmd: "test -f feature.txt" }, { name: "readme", cmd: "test -f README.md" }] } },
+        teammates: codexConfig.teammates,
+        models: codexConfig.models,
+      }),
+    ).toEqual({ errors: [], restartRequired: false });
+
+    // Targeting retired `coder-1` explicitly is refused; new unpinned task goes only to `codex-1`.
+    d2.send("try retired worker");
+    await d2.domo.step.worker();
+    expect((d2.ctx.ledger.list().find((t) => t.title === "Pin retired"))).toBeUndefined();
+    d2.send("new unpinned task");
+    await d2.domo.step.worker();
+    const tCodexId = d2.ctx.ledger.list().find((t) => t.title === "New Codex task")!.id;
+    expect(d2.ctx.ledger.get(tCodexId)!.worker).toBe("codex-1");
+
+    // Draining legacy `coder-1` still answers its card, verifies, and closes cleanly.
+    await d2.decide("call:b1", { outcome: "approve" });
+    for (let i = 0; i < 6; i++) {
+      for (const a of [d2.domo, ...d2.coders, d2.verifier]) await a.step.worker();
+      await d2.sync();
+    }
+    expect(d2.ctx.ledger.get(tPiId)!.status).toBe("ready_to_merge");
+    await d2.discardTask(tPiId);
+    expect(d2.ctx.ledger.get(tPiId)!.status).toBe("closed");
+
+    // Direction 2: keep a legacy active `codex-1` task alive across upgrade back to Pi-only roster (`coder-1`).
+    const legacyCodexTask = d2.ctx.ledger.insert({
+      id: "task:legcodex",
+      repo: "app",
+      title: "Legacy Codex closing",
+      origin: { channel: "desktop" },
+      worker: "codex-1",
+      trusted: true,
+      branch: "domo/legcodex",
+      status: "active",
+    });
+    await d2.stop();
+    s2.close();
+
+    const s3 = sqliteStore(storePath);
+    const fakeDrainCodex = new FakeCodex();
+    fakeDrainCodex.turns.push(
+      cturn("t-drain", async (t) => {
+        t.write("feature.txt", "drained\n");
+        await t.tool("commit", { message: "drained" });
+        await t.tool("submit_for_review", { summary: "drained" });
+      }),
+    );
+    const drainCodexRt = codexRuntime({
+      codexHome: join(dir, "codex-home-2"),
+      denyPaths: [piConfig.home],
+      auth: { kind: "apiKey", apiKey: "sk-test" },
+      developerInstructions: CODEX_CODER_PROMPT,
+      spawn: () => fakeDrainCodex,
+    });
+    const d3 = createDomod({
+      store: s3,
+      config: piConfig,
+      clock: new FakeClock(),
+      runtimes: {
+        domo: new Scripted([{ calls: [{ tool: "append_task", callId: "a-leg", args: { taskId: legacyCodexTask.id, instruction: "finish up" } }] }]),
+        coder: () => new Scripted(),
+        verifier: new Scripted([verifyScript()]),
+      },
+      codex: { runtime: () => drainCodexRt, status: { get: async () => ({ status: "ready", models: [], defaultModel: null }), invalidate: () => {} }, changed: () => {}, stop: () => drainCodexRt.stop() },
+    });
+    expect(d3.coders.map((c) => c.name).sort()).toEqual(["coder-1", "codex-1"]);
+    d3.send("finish legacy codex");
+    for (let i = 0; i < 6; i++) {
+      for (const a of [d3.domo, ...d3.coders, d3.verifier]) await a.step.worker();
+      await d3.sync();
+    }
+    expect(d3.ctx.ledger.get(legacyCodexTask.id)!.status).toBe("ready_to_merge");
+    await d3.discardTask(legacyCodexTask.id);
+    expect(existsSync(join(workspacesDir, "tasks", "app", "legcodex"))).toBe(false);
+    await d3.stop();
+    s3.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

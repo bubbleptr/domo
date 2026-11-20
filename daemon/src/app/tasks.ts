@@ -33,7 +33,8 @@ export function scheduleQueued(ctx: Ctx): number | null {
   const queued = ctx.ledger.list().filter((t) => t.status === "queued");
   if (queued.length === 0) return null;
 
-  const pool = ctx.coders;
+  const activeNames = new Set(ctx.config.teammates.map((t) => t.name));
+  const pool = ctx.coders.filter((c) => activeNames.has(c.name));
   if (pool.length === 0) return null;
 
   const now = ctx.clock.now();
@@ -126,8 +127,8 @@ export function dispatch(
     }
     return { taskId: existing.id, branch: existing.branch };
   }
-  if (requestedWorker && !ctx.coders.some((c) => c.name === requestedWorker)) {
-    throw new Error(`No teammate ${requestedWorker}; known: ${ctx.coders.map((c) => c.name).join(", ") || "none"}.`);
+  if (requestedWorker && !ctx.config.teammates.some((t) => t.name === requestedWorker)) {
+    throw new Error(`No teammate ${requestedWorker}; known: ${ctx.config.teammates.map((t) => t.name).join(", ") || "none"}.`);
   }
   const task = ctx.ledger.insert({ id: a.id, repo: a.repo, title: a.title, origin: a.origin, worker: requestedWorker ?? null, trusted: a.trusted, branch: branchOf(a.id), status: "queued" });
   enqueueTaskEvent(ctx, a.id, initialEvent);

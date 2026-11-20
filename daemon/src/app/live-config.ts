@@ -138,6 +138,7 @@ export function liveSettings(
     const workerErrors: SettingsError[] = [];
     for (const [worker, n] of openByWorker) {
       const was = ctx.config.teammates.find((tm) => tm.name === worker);
+      if (!was) continue;
       const nextIdx = nextTeammates.findIndex((tm) => tm.name === worker);
       const plural = n === 1 ? "" : "s";
       if (nextIdx === -1) {
@@ -148,7 +149,7 @@ export function liveSettings(
               ? "coderRuntime"
               : "coders";
         workerErrors.push({ path, message: `${n} open task${plural} use teammate ${worker}; merge or discard them first, and let their runs end` });
-      } else if (was && nextTeammates[nextIdx]!.runtime !== was.runtime) {
+      } else if (nextTeammates[nextIdx]!.runtime !== was.runtime) {
         const path = Array.isArray(c.teammates) ? `teammates.${nextIdx}.runtime` : "coderRuntime";
         workerErrors.push({ path, message: `${n} open task${plural} use ${worker}; merge or discard them first, and let their runs end` });
       }

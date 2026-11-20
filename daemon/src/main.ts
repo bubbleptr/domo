@@ -86,7 +86,11 @@ export function codexParts(config: DomoConfig, keyNow: (name: string) => string 
   );
   return {
     runtime: (name) => {
-      const r = runtimes.get(name);
+      let r = runtimes.get(name);
+      if (!r && /^codex-\d+$/.test(name)) {
+        r = codexRuntime(settingsFor(name));
+        runtimes.set(name, r);
+      }
       if (!r) throw new Error(`No Codex runtime for teammate ${name}.`);
       return r;
     },
@@ -203,8 +207,8 @@ async function main() {
         domo: runtimeFor(c, "domo", c.models.domo, DOMO_PROMPT, key(c.models.domo)),
         coder: (name) => {
           const tm = c.teammates.find((t) => t.name === name);
-          if (!tm?.model) throw new Error(`Teammate ${name} has no pi model.`);
-          return runtimeFor(c, tm.name, tm.model, CODER_PROMPT, key(tm.model));
+          const m = tm?.model ?? c.models.coder ?? c.teammates.find((t) => t.runtime === "pi")?.model ?? c.models.domo;
+          return runtimeFor(c, name, m, CODER_PROMPT, key(m));
         },
         verifier: runtimeFor(c, "verifier", c.models.verifier, VERIFIER_PROMPT, key(c.models.verifier)),
       },

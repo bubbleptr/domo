@@ -304,6 +304,18 @@ export function loadConfig(home = defaultHome()): DomoConfig {
   };
 }
 
+/** Unique env variable names referenced for API keys and tokens across models, Pi teammates, Telegram, and Codex. */
+export function configKeyNames(c: DomoConfig): string[] {
+  const codex = c.codex.auth === "apiKey" ? c.codex.apiKeyEnv : null;
+  const names = [
+    ...Object.values(c.models).map((m) => m?.apiKeyEnv),
+    ...c.teammates.map((t) => (t.runtime === "pi" ? t.model?.apiKeyEnv : undefined)),
+    c.telegram?.tokenEnv,
+    codex,
+  ].filter((n): n is string => typeof n === "string" && n.trim() !== "");
+  return [...new Set(names)];
+}
+
 /**
  * Fills `env` from a `KEY=value` file (`<home>/env`), for a domod that launchd starts without the user's shell.
  * Variables already set win. The file holds API keys, so one that others can read is refused, as ssh does.

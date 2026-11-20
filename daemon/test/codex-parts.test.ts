@@ -51,6 +51,8 @@ test("a Codex run fails with why when there is no codex to run or no key to log 
 
   c.codex = { ...c.codex, bin: process.execPath, auth: "apiKey", apiKeyEnv: "CODEX_TEST_KEY" };
   await expect(parts.runtime("codex-2").run(input())).rejects.toThrow("CODEX_TEST_KEY");
+  // Legacy `codex-<n>` drain workers absent from `config.teammates` still resolve on demand.
+  await expect(parts.runtime("codex-3").run(input())).rejects.toThrow("CODEX_TEST_KEY");
   expect(() => parts.runtime("missing")).toThrow("No Codex runtime for teammate missing");
   await parts.stop();
 });

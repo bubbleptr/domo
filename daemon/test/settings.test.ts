@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { configKeyNames, loadConfig } from "../src/config.ts";
 import { serve } from "../src/transport/server.ts";
 import type { SettingsView } from "../src/app/settings.ts";
-import { cleanup, world } from "./support.ts";
+import { cleanup, gitRepo, world } from "./support.ts";
 
 afterEach(cleanup);
 
@@ -248,4 +249,37 @@ test("teammates validate per field, trim optional descriptions, expose keys, and
   } finally {
     server.stop(true);
   }
+});
+
+test("configKeyNames collects keys from all Pi teammates, core roles, Telegram, and optional Codex API key", async () => {
+  const w = await world({});
+  const repoPath = await gitRepo(join(w.home, "key-repo"));
+  const home = join(w.home, "key-home");
+  mkdirSync(home, { recursive: true });
+  writeFileSync(
+    join(home, "config.json"),
+    JSON.stringify({
+      repos: { app: { path: repoPath, base: "main", checks: [] } },
+      teammates: [
+        { name: "alice", runtime: "pi", model: { provider: "anthropic", modelId: "claude-sonnet-5-5", apiKeyEnv: "ALICE_TEAMMATE_KEY" } },
+        { name: "bob", runtime: "pi", model: { provider: "openai", modelId: "gpt-5.2", apiKeyEnv: "BOB_TEAMMATE_KEY" } },
+        { name: "carol", runtime: "codex", codex: { effort: "high" } },
+      ],
+      models: {
+        domo: { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "DOMO_KEY" },
+        verifier: { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "VERIFIER_KEY" },
+        classifier: { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "CLASSIFIER_KEY" },
+      },
+      telegram: { tokenEnv: "TG_BOT_TOKEN", chatId: "1" },
+      codex: { auth: "apiKey", apiKeyEnv: "CODEX_API_KEY" },
+    }),
+  );
+  const loaded = loadConfig(home);
+  expect(configKeyNames(loaded).sort()).toEqual(
+    ["ALICE_TEAMMATE_KEY", "BOB_TEAMMATE_KEY", "CLASSIFIER_KEY", "CODEX_API_KEY", "DOMO_KEY", "TG_BOT_TOKEN", "VERIFIER_KEY"].sort(),
+  );
+  loaded.codex.auth = "chatgpt";
+  expect(configKeyNames(loaded).sort()).toEqual(
+    ["ALICE_TEAMMATE_KEY", "BOB_TEAMMATE_KEY", "CLASSIFIER_KEY", "DOMO_KEY", "TG_BOT_TOKEN", "VERIFIER_KEY"].sort(),
+  );
 });
