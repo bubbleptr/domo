@@ -1,0 +1,198 @@
+import { createHash } from "node:crypto";
+import { formatCadence, formatLocalIso, isValidTimeZone, nextCronRun, nextIntervalRun, parseCron } from "../domain/cron.ts";
+import {
+  MAX_ARMED_SCHEDULES,
+  MIN_INTERVAL_MS,
+  MIN_ONCE_DELAY_MS,
+  type ScheduleId,
+  type ScheduleRecord,
+  type ScheduleSpec,
+} from "../domain/schedule.ts";
+import type { Origin } from "../domain/task.ts";
+import type { ScheduleView } from "../protocol.ts";
+import type { Canvas } from "./canvas.ts";
+import type { Ctx } from "./context.ts";
+
+export class ScheduleNotFound extends Error {
+  constructor(id: string) {
+    super(`No schedule ${id}.`);
+    this.name = "ScheduleNotFound";
+  }
+}
+
+/** Deterministic schedule id per `(sessionId, callId)` so retried tool calls are idempotent. */
+export function scheduleId(sessionId: string, callId: string): ScheduleId {
+  const hex = createHash("sha256").update(`${sessionId}:${callId}`).digest("hex").slice(0, 8);
+  return `sched:${hex}`;
+}
+
+export function scheduleView(r: ScheduleRecord): ScheduleView {
+  if (r.nextRunAt === null) throw new Error(`Armed schedule ${r.id} is missing nextRunAt.`);
+  const cadence = formatCadence(r.spec);
+  return {
+    id: r.id,
+    title: r.title,
+    prompt: r.prompt,
+    kind: r.spec.kind,
+    ...(cadence ? { cadence } : {}),
+    ...(r.spec.kind === "cron" ? { tz: r.spec.tz } : {}),
+    nextRunAt: r.nextRunAt,
+    lastFiredAt: r.lastFiredAt,
+    createdAt: r.createdAt,
+  };
+}
+
+export function scheduleSummary(r: ScheduleRecord, defaultTz: string) {
+  const tz = r.spec.kind === "cron" ? r.spec.tz : defaultTz;
+  const cadence = formatCadence(r.spec);
+  return {
+    id: r.id,
+    title: r.title,
+    prompt: r.prompt,
+    kind: r.spec.kind,
+    status: r.status,
+    ...(cadence ? { cadence } : {}),
+    ...(r.spec.kind === "cron" ? { cron: r.spec.expr } : {}),
+    tz,
+    ...(r.nextRunAt !== null ? { nextRunAt: formatLocalIso(r.nextRunAt, tz), nextRunAtMs: r.nextRunAt } : {}),
+    ...(r.lastFiredAt !== null ? { lastFiredAt: formatLocalIso(r.lastFiredAt, tz) } : {}),
+    channel: r.origin?.channel ?? "auto",
+    runCount: r.runCount,
+  };
+}
+
+export type CreateScheduleInput = {
+  id: ScheduleId;
+  title: string;
+  prompt: string;
+  at?: string;
+  inMs?: number;
+  cron?: string;
+  everyMs?: number;
+  tz?: string;
+  channel?: "auto" | "desktop" | "telegram";
+  batchOrigin?: Origin | null;
+};
+
+function resolveOrigin(ctx: Ctx, channel: CreateScheduleInput["channel"], batchOrigin: Origin | null | undefined): Origin | null {
+  if (!channel || channel === "auto") return null;
+  if (channel === "desktop") return { channel: "desktop" };
+  if (channel === "telegram") {
+    if (!ctx.router.hasChannel("telegram")) throw new Error("Telegram is not configured.");
+    const replyTo = ctx.config.telegram?.chatId ?? (batchOrigin?.channel === "telegram" ? batchOrigin.replyTo : undefined);
+    return { channel: "telegram", ...(replyTo ? { replyTo } : {}) };
+  }
+  throw new Error(`Unsupported channel ${JSON.stringify(channel)}.`);
+}
+
+export function createSchedule(ctx: Ctx, input: CreateScheduleInput) {
+  const existing = ctx.schedules.get(input.id);
+  if (existing) return scheduleSummary(existing, ctx.timeZone);
+
+  const title = typeof input.title === "string" ? input.title.trim() : "";
+  if (!title) throw new Error("title must be non-empty.");
+  const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
+  if (!prompt) throw new Error("prompt must be non-empty.");
+
+  if (ctx.schedules.list().length >= MAX_ARMED_SCHEDULES) {
+    throw new Error(`Too many active schedules (limit ${MAX_ARMED_SCHEDULES}). Cancel one first.`);
+  }
+
+  const modes = [input.at !== undefined, input.inMs !== undefined, input.cron !== undefined, input.everyMs !== undefined].filter(Boolean);
+  if (modes.length !== 1) {
+    throw new Error("Specify exactly one of at, inMs, cron, or everyMs.");
+  }
+
+  const tz = input.tz?.trim() || ctx.timeZone;
+  if (!isValidTimeZone(tz)) throw new Error(`Invalid timezone ${JSON.stringify(tz)}.`);
+
+  const now = ctx.clock.now();
+  let spec: ScheduleSpec;
+  let nextRunAt: number;
+
+  if (input.at !== undefined) {
+    if (typeof input.at !== "string" || input.at.trim() === "") throw new Error("at must be an ISO-8601 timestamp string.");
+    const parsed = Date.parse(input.at);
+    if (!Number.isFinite(parsed)) throw new Error(`Cannot parse timestamp at=${JSON.stringify(input.at)}.`);
+    if (parsed <= now) throw new Error(`Scheduled time ${input.at} is not in the future.`);
+    spec = { kind: "once", at: parsed };
+    nextRunAt = parsed;
+  } else if (input.inMs !== undefined) {
+    if (!Number.isSafeInteger(input.inMs) || input.inMs < MIN_ONCE_DELAY_MS) {
+      throw new Error(`inMs must be an integer >= ${MIN_ONCE_DELAY_MS}.`);
+    }
+    const due = now + input.inMs;
+    spec = { kind: "once", at: due };
+    nextRunAt = due;
+  } else if (input.everyMs !== undefined) {
+    if (!Number.isSafeInteger(input.everyMs) || input.everyMs < MIN_INTERVAL_MS) {
+      throw new Error(`everyMs must be an integer >= ${MIN_INTERVAL_MS}.`);
+    }
+    spec = { kind: "interval", everyMs: input.everyMs, anchor: now };
+    nextRunAt = now + input.everyMs;
+  } else {
+    const expr = typeof input.cron === "string" ? input.cron.trim().replace(/\s+/g, " ") : "";
+    parseCron(expr);
+    const first = nextCronRun(expr, tz, now);
+    if (first === null) throw new Error(`Cron expression ${JSON.stringify(expr)} has no future occurrence.`);
+    spec = { kind: "cron", expr, tz };
+    nextRunAt = first;
+  }
+
+  const origin = resolveOrigin(ctx, input.channel, input.batchOrigin);
+  const record = ctx.schedules.insert({
+    id: input.id,
+    title,
+    prompt,
+    spec,
+    origin,
+    status: "armed",
+    nextRunAt,
+  });
+  return scheduleSummary(record, ctx.timeZone);
+}
+
+/**
+ * Turns due `domo_schedules` entries into `timer` events on the active `canvas:k` thread so reminders and
+ * recurring check-ins survive epoch rollovers and never spawn orphan sessions.
+ */
+export class ScheduleRunner {
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly canvas: Canvas,
+  ) {}
+
+  pass(): number | null {
+    const now = this.ctx.clock.now();
+    for (const s of this.ctx.schedules.due(now)) {
+      const due = s.nextRunAt!;
+      let nextRunAt: number | null = null;
+      if (s.spec.kind === "interval") {
+        nextRunAt = nextIntervalRun(s.spec.everyMs, s.spec.anchor, now);
+      } else if (s.spec.kind === "cron") {
+        nextRunAt = nextCronRun(s.spec.expr, s.spec.tz, now);
+      }
+      const tz = s.spec.kind === "cron" ? s.spec.tz : this.ctx.timeZone;
+
+      // Append first, then conditionally advance: crash recovery deduplicates via `dedupeKey`.
+      this.canvas.append({
+        source: "timer",
+        dedupeKey: `schedule:${s.id}:${due}`,
+        payload: {
+          type: "schedule",
+          scheduleId: s.id,
+          title: s.title,
+          prompt: s.prompt,
+          kind: s.spec.kind,
+          scheduledFor: formatLocalIso(due, tz),
+          firedAt: formatLocalIso(now, tz),
+          tz,
+          ...(s.origin ? { origin: s.origin } : {}),
+        },
+        trusted: true,
+      });
+      this.ctx.schedules.markFired(s.id, due, nextRunAt, now);
+    }
+    return this.ctx.schedules.nextDue();
+  }
+}

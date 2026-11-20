@@ -24,7 +24,7 @@ export function replyFallback(inner: AgentRuntime): AgentRuntime {
     };
     const result = await call({ ...input, tools, emit });
     const reply = text.trim();
-    if (!notified && result.end.kind === "silent" && reply && input.events.some((e) => e.source === "user_message")) {
+    if (!notified && result.end.kind === "silent" && reply && input.events.some((e) => e.source === "user_message" || e.source === "timer")) {
       await input.tools.find((t) => t.name === "notify")?.invoke(`reply-${input.runId}`, { body: reply });
     }
     return result;

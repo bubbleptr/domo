@@ -13,6 +13,7 @@
 | `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }` | `200` 和结果；`id` 是 `DecisionCard.id`（需做 URL 编码，或直接拼 path）。对正在结算或已解决的卡片、未被 `offers` 提供的 outcome、缺少必填 `text` 的 `reply`，或无法满足的前提（如回执分支已移动、主仓未提交改动冲突、`base` 在其他 worktree 检出）返回 `409 { error }`；结构非法返回 `400`。若回执合入遇到 `base`（或 PR 模式下 `origin/<base>`）往前走导致冲突，任务自动退回 coder rebase 并返回 `{ status: "active", note }`；仓库设了 `delivery: "pr"` 时，首次批准推送分支、调用 `gh pr create` 记录 `prUrl` 并进入 `in_review` |
 | `POST /tasks/:id/discard` | `{}` | `200 { status: "closed", busy }`；直接在 Tasks 页停止并丢弃任何未结束任务：中断在途 coder / verifier run、resolve 关联回执决策并安排清理 worktree，保留分支、丢掉 worktree 内未提交改动 |
 | `POST /tasks/:id/continue` | `{ instruction? }` | `200 { status: "active" \| "verifying", queued: true }`；在 Tasks 页继续一个暂停滞留（`stalled`：无在途 run、无排队事件、无待批决策）的 `active` 或 `verifying` 任务（可不传请求体或传 `{}`，可选附 `instruction` 补充说明）；任务已结束、非上述两态或仍有在途/排队/审批中工作时返回 `409 { error }` |
+| `POST /schedules/:id/cancel` | `{}` | `200 { cancelled: true }`；取消一条处于活跃状态的定时提醒或周期日程（`sched:xxxxxxxx`）；不存在或 ID 格式不匹配返 `404`，已完成或已取消返 `409 { error }` |
 
 | `GET /settings` | | `SettingsView` |
 | `PUT /settings` | `EditableConfig` | `200 { ok: true, restartRequired: boolean }`；校验不过是 `400 { errors: { path, message }[] }`，文件不动 |
@@ -82,8 +83,9 @@ type SettingsView = {
 ## 数据
 
 ```ts
-type StateSnapshot = { feed: FeedItem[]; openDecisions?: FeedItem[]; tasks: TaskView[]; typing: string; activity?: string; setupRequired?: string };
+type StateSnapshot = { feed: FeedItem[]; openDecisions?: FeedItem[]; tasks: TaskView[]; schedules?: ScheduleView[]; typing: string; activity?: string; setupRequired?: string };
 // openDecisions：所有尚未处理的决策卡（无论是否落出 feed 最近 200 条窗口），供 Inbox 页直接展示；旧版 domod 可省略
+// schedules：所有活跃日程（按 nextRunAt 升序）；旧版 domod 或设置模式可省略
 // activity：domo 正在做的一步（同 activity 事件），没有就不出现；setupRequired 只在设置模式出现
 
 type FeedItem = {
@@ -163,6 +165,18 @@ type TaskPulse = {
   stalled?: boolean;            // active / verifying 下无在途 run、无待执行事件且无阻塞决策卡；未停滞时省略
 };
 
+type ScheduleView = {
+  id: string;                 // "sched:" + 8 hex
+  title: string;
+  prompt: string;
+  kind: "once" | "interval" | "cron";
+  cadence?: string;           // 周期日程的易读短语（如 "Weekdays at 09:00"、"Every 2h"）；一次性日程省略
+  tz?: string;                // cron 日程使用的 IANA 时区
+  nextRunAt: number;          // 下次触发时间戳（毫秒）
+  lastFiredAt: number | null; // 上次触发时间戳（毫秒）
+  createdAt: number;
+};
+
 type FeedPage = { feed: FeedItem[]; more: boolean };   // more：这页之前还有更早的
 
 type ServerEvent =
@@ -171,6 +185,7 @@ type ServerEvent =
   | { type: "typing"; delta: string }     // domo 正在写的文字增量
   | { type: "typing_end" }
   | { type: "tasks"; tasks: TaskView[] } // 任务列表变了，整份替换
+  | { type: "schedules"; schedules: ScheduleView[] } // 活跃日程变了，整份替换
   | { type: "activity"; label: string | null } // domo 在途的一步（读哪个文件、派什么任务）；null 是结束了或开始回话了
   | { type: "notify"; id: string; title: string; body: string }; // 要弹的系统通知，只在没有聚焦窗口连着时发；id 每条不同、各窗口相同
 ```

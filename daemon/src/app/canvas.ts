@@ -1,4 +1,5 @@
 import type { Memory, NewEvent } from "@aoa-dev/sdk";
+import { formatLocalIso } from "../domain/cron.ts";
 import type { Origin, TaskRecord } from "../domain/task.ts";
 import type { Attachment, FeedItem } from "../protocol.ts";
 import { LAST_ORIGIN } from "../channels/router.ts";
@@ -172,13 +173,14 @@ export class Canvas {
 
   /** A message from the user, from wherever they wrote it, with any files they attached. */
   user(text: string, origin: Origin, o: { trusted?: boolean; key?: string; attachments?: Attachment[] } = {}): void {
-    const { kv, feed, clock } = this.ctx;
+    const { kv, feed, clock, timeZone } = this.ctx;
+    const now = clock.now();
     const key = o.key ?? crypto.randomUUID();
     const attachments = o.attachments ?? [];
     kv.set(LAST_ORIGIN, origin);
-    kv.set(LAST_ACTIVITY, clock.now());
+    kv.set(LAST_ACTIVITY, now);
     feed.add(`in:${key}`, "user", text, { origin, attachments });
-    const payload = { type: "user", text, origin, ...filesOf({ attachments }) };
+    const payload = { type: "user", text, origin, at: formatLocalIso(now, timeZone), tz: timeZone, ...filesOf({ attachments }) };
     this.append({ source: "user_message", dedupeKey: key, payload, trusted: o.trusted ?? true });
   }
 

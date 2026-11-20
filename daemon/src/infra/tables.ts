@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { callDecisionId, decisionKey, receiptDecisionId, type DecisionCard } from "../domain/decision.ts";
+import type { ScheduleId, ScheduleRecord, ScheduleSpec, ScheduleStatus } from "../domain/schedule.ts";
 import type { Origin, RecordedCheck, TaskId, TaskRecord, TaskStatus, VerificationReceipt } from "../domain/task.ts";
 
 type LegacyApproval = {
@@ -123,6 +124,20 @@ export function migrate(db: Database): void {
   // Added after the table: a database from before has no such column yet.
   const feedColumns = db.query<{ name: string }, []>("PRAGMA table_info(domo_feed)").all().map((c) => c.name);
   if (!feedColumns.includes("attachments")) db.run("ALTER TABLE domo_feed ADD COLUMN attachments TEXT");
+  db.run(`CREATE TABLE IF NOT EXISTS domo_schedules (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    spec TEXT NOT NULL,
+    origin TEXT,
+    status TEXT NOT NULL,
+    next_run_at INTEGER,
+    last_fired_at INTEGER,
+    run_count INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`);
+  db.run("CREATE INDEX IF NOT EXISTS domo_schedules_due ON domo_schedules (status, next_run_at)");
   migrateLegacyFeedCards(db);
 }
 
@@ -246,5 +261,114 @@ export class Kv {
       .query<{ key: string; value: string }, [number, string]>("SELECT key, value FROM domo_kv WHERE substr(key, 1, ?) = ? ORDER BY key")
       .all(prefix.length, prefix)
       .map((r) => ({ key: r.key, value: JSON.parse(r.value) as T }));
+  }
+}
+
+type ScheduleRow = {
+  id: string;
+  title: string;
+  prompt: string;
+  spec: string;
+  origin: string | null;
+  status: string;
+  next_run_at: number | null;
+  last_fired_at: number | null;
+  run_count: number;
+  created_at: number;
+  updated_at: number;
+};
+
+const toSchedule = (r: ScheduleRow): ScheduleRecord => ({
+  id: r.id as ScheduleId,
+  title: r.title,
+  prompt: r.prompt,
+  spec: JSON.parse(r.spec) as ScheduleSpec,
+  origin: r.origin === null ? null : (JSON.parse(r.origin) as Origin),
+  status: r.status as ScheduleStatus,
+  nextRunAt: r.next_run_at,
+  lastFiredAt: r.last_fired_at,
+  runCount: r.run_count,
+  createdAt: r.created_at,
+  updatedAt: r.updated_at,
+});
+
+/** Persistent reminders and recurring check-ins (`domo_schedules`), surviving canvas epoch rollovers. */
+export class ScheduleLedger {
+  constructor(
+    private readonly db: Database,
+    private readonly now: () => number,
+  ) {}
+
+  insert(s: Omit<ScheduleRecord, "createdAt" | "updatedAt" | "lastFiredAt" | "runCount">): ScheduleRecord {
+    const at = this.now();
+    this.db
+      .query(
+        `INSERT OR IGNORE INTO domo_schedules (id, title, prompt, spec, origin, status, next_run_at, last_fired_at, run_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)`,
+      )
+      .run(
+        s.id,
+        s.title,
+        s.prompt,
+        JSON.stringify(s.spec),
+        s.origin === null ? null : JSON.stringify(s.origin),
+        s.status,
+        s.nextRunAt,
+        at,
+        at,
+      );
+    return this.get(s.id)!;
+  }
+
+  get(id: string): ScheduleRecord | null {
+    const r = this.db.query<ScheduleRow, [string]>("SELECT * FROM domo_schedules WHERE id = ?").get(id);
+    return r ? toSchedule(r) : null;
+  }
+
+  list(o: { includeInactive?: boolean } = {}): ScheduleRecord[] {
+    const sql = o.includeInactive
+      ? "SELECT * FROM domo_schedules ORDER BY CASE WHEN status = 'armed' THEN 0 ELSE 1 END, next_run_at ASC, updated_at DESC, id ASC"
+      : "SELECT * FROM domo_schedules WHERE status = 'armed' ORDER BY next_run_at ASC, created_at ASC, id ASC";
+    return this.db.query<ScheduleRow, []>(sql).all().map(toSchedule);
+  }
+
+  due(now: number): ScheduleRecord[] {
+    return this.db
+      .query<ScheduleRow, [number]>(
+        "SELECT * FROM domo_schedules WHERE status = 'armed' AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC, created_at ASC, id ASC",
+      )
+      .all(now)
+      .map(toSchedule);
+  }
+
+  nextDue(): number | null {
+    const row = this.db
+      .query<{ due: number | null }, []>(
+        "SELECT min(next_run_at) AS due FROM domo_schedules WHERE status = 'armed' AND next_run_at IS NOT NULL",
+      )
+      .get();
+    return row?.due ?? null;
+  }
+
+  markFired(id: string, expectedDue: number, nextRunAt: number | null, firedAt: number): boolean {
+    const nextStatus: ScheduleStatus = nextRunAt === null ? "done" : "armed";
+    return (
+      this.db
+        .query(
+          "UPDATE domo_schedules SET status = ?, next_run_at = ?, last_fired_at = ?, run_count = run_count + 1, updated_at = ? WHERE id = ? AND status = 'armed' AND next_run_at = ?",
+        )
+        .run(nextStatus, nextRunAt, firedAt, this.now(), id, expectedDue).changes > 0
+    );
+  }
+
+  cancel(id: string): "cancelled" | "not_found" | "inactive" {
+    const cur = this.get(id);
+    if (!cur) return "not_found";
+    if (cur.status !== "armed") return "inactive";
+    const changed =
+      this.db
+        .query("UPDATE domo_schedules SET status = 'cancelled', next_run_at = NULL, updated_at = ? WHERE id = ? AND status = 'armed'")
+        .run(this.now(), id).changes > 0;
+    return changed ? "cancelled" : "inactive";
   }
 }

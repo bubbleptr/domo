@@ -384,6 +384,37 @@ impl TaskView {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScheduleKind {
+    Once,
+    Interval,
+    Cron,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleView {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub prompt: String,
+    pub kind: ScheduleKind,
+    #[serde(default)]
+    pub cadence: Option<String>,
+    #[serde(default)]
+    pub tz: Option<String>,
+    #[serde(default)]
+    pub next_run_at: f64,
+    #[serde(default)]
+    pub last_fired_at: Option<f64>,
+    #[serde(default)]
+    pub created_at: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct StateSnapshot {
     pub feed: Vec<FeedItem>,
@@ -391,6 +422,9 @@ pub struct StateSnapshot {
     #[serde(default, rename = "openDecisions")]
     pub open_decisions: Option<Vec<FeedItem>>,
     pub tasks: Vec<TaskView>,
+    /// Armed reminders and recurring check-ins, sorted by `nextRunAt`.
+    #[serde(default)]
+    pub schedules: Vec<ScheduleView>,
     #[serde(default)]
     pub typing: String,
     /// What domo is looking at before it answers, while it does.
@@ -418,6 +452,7 @@ pub enum ServerEvent {
     Typing { delta: String },
     TypingEnd,
     Tasks { tasks: Vec<TaskView> },
+    Schedules { schedules: Vec<ScheduleView> },
     /// domo's step in flight; `None` when it ends or domo starts to answer.
     Activity {
         #[serde(default)]
@@ -445,6 +480,7 @@ pub enum Request {
     Decide { id: String, outcome: DecisionOutcome, text: Option<String> },
     DiscardTask { task_id: String },
     ContinueTask { task_id: String },
+    CancelSchedule { schedule_id: String },
 }
 
 impl Request {
@@ -454,6 +490,7 @@ impl Request {
             Request::Decide { id, .. } => format!("/decisions/{id}"),
             Request::DiscardTask { task_id } => format!("/tasks/{task_id}/discard"),
             Request::ContinueTask { task_id } => format!("/tasks/{task_id}/continue"),
+            Request::CancelSchedule { schedule_id } => format!("/schedules/{schedule_id}/cancel"),
         }
     }
 
@@ -466,7 +503,7 @@ impl Request {
                 if let Some(text) = text { b["text"] = text.as_str().into(); }
                 b
             }
-            Request::DiscardTask { .. } | Request::ContinueTask { .. } => serde_json::json!({}),
+            Request::DiscardTask { .. } | Request::ContinueTask { .. } | Request::CancelSchedule { .. } => serde_json::json!({}),
         };
         if let Value::Object(map) = &mut body { map.retain(|_, v| !v.is_null()); }
         body
@@ -867,5 +904,40 @@ mod tests {
 
         let legacy: StateSnapshot = serde_json::from_str(r#"{"feed":[],"tasks":[],"typing":""}"#).unwrap();
         assert_eq!(legacy.open_decisions, None);
+        assert!(legacy.schedules.is_empty());
+    }
+
+    #[test]
+    fn schedules_and_unknown_schedule_kinds_decode_cleanly() {
+        let ev: ServerEvent = serde_json::from_value(serde_json::json!({
+            "type": "schedules",
+            "schedules": [
+                {
+                    "id": "sched:01234567",
+                    "title": "Morning check-in",
+                    "prompt": "Summarize open tasks",
+                    "kind": "cron",
+                    "cadence": "Weekdays at 09:00",
+                    "tz": "Asia/Shanghai",
+                    "nextRunAt": 1795222800000.0,
+                    "lastFiredAt": null,
+                    "createdAt": 1795136400000.0
+                },
+                {
+                    "id": "sched:89abcdef",
+                    "title": "Future type",
+                    "prompt": "Check",
+                    "kind": "solar",
+                    "nextRunAt": 1795226400000.0
+                }
+            ]
+        }))
+        .unwrap();
+        let ServerEvent::Schedules { schedules } = ev else { panic!("expected schedules event") };
+        assert_eq!(schedules.len(), 2);
+        assert_eq!(schedules[0].kind, ScheduleKind::Cron);
+        assert_eq!(schedules[0].cadence.as_deref(), Some("Weekdays at 09:00"));
+        assert_eq!(schedules[0].tz.as_deref(), Some("Asia/Shanghai"));
+        assert_eq!(schedules[1].kind, ScheduleKind::Other);
     }
 }

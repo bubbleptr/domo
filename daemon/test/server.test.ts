@@ -282,3 +282,37 @@ test("the event stream outlives the server's idle timeout while nothing happens"
     server.stop(true);
   }
 }, 40_000);
+
+test("GET /state includes schedules, SSE broadcasts updates, and POST /schedules/:id/cancel enforces 200/404/409", async () => {
+  const { w, server, call, post } = await served();
+  try {
+    await w.d.sync();
+    expect(((await (await call("/state")).json()) as StateSnapshot).schedules).toEqual([]);
+    const stream = await call("/events?focused=1");
+    w.d.ctx.schedules.insert({
+      id: "sched:abcdef12",
+      title: "Morning review",
+      prompt: "Check PRs",
+      spec: { kind: "cron", expr: "0 9 * * 1-5", tz: "UTC" },
+      origin: null,
+      status: "armed",
+      nextRunAt: w.clock.now() + 3_600_000,
+    });
+    await w.d.sync();
+
+    const [createdEv] = await readEvents(stream, 1);
+    expect(createdEv).toMatchObject({
+      type: "schedules",
+      schedules: [{ id: "sched:abcdef12", title: "Morning review", kind: "cron", cadence: "Weekdays at 09:00" }],
+    });
+    expect(((await (await call("/state")).json()) as StateSnapshot).schedules).toHaveLength(1);
+
+    expect((await post("/schedules/sched:00000000/cancel", {})).status).toBe(404);
+    expect((await post("/schedules/bad-id/cancel", {})).status).toBe(404);
+    expect((await post("/schedules/sched:abcdef12/cancel", {})).status).toBe(200);
+    expect(((await (await call("/state")).json()) as StateSnapshot).schedules).toEqual([]);
+    expect((await post("/schedules/sched:abcdef12/cancel", {})).status).toBe(409);
+  } finally {
+    server.stop(true);
+  }
+});

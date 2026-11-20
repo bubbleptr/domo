@@ -5,7 +5,8 @@ import type { Origin, TaskRecord } from "../domain/task.ts";
 import type { Feed } from "../infra/feed.ts";
 import type { GitHubListPort, GitHubPrPort, GitHubReadPort } from "../infra/github.ts";
 import type { Uploads } from "../infra/uploads.ts";
-import type { Kv, TaskLedger } from "../infra/tables.ts";
+import type { Kv, ScheduleLedger, TaskLedger } from "../infra/tables.ts";
+import type { DesktopAdapter } from "../channels/desktop.ts";
 import type { RouterChannel } from "../channels/router.ts";
 import type { Decisions } from "./decisions.ts";
 
@@ -14,8 +15,10 @@ export type Ctx = {
   host: Host;
   store: SqliteStore;
   clock: Clock;
+  timeZone: string;
   config: DomoConfig;
   ledger: TaskLedger;
+  schedules: ScheduleLedger;
   kv: Kv;
   feed: Feed;
   uploads: Uploads;
@@ -23,6 +26,7 @@ export type Ctx = {
   githubRead: GitHubReadPort;
   githubList: GitHubListPort;
   deferPrPoll?: (taskId: string) => void;
+  desktop: DesktopAdapter;
   router: RouterChannel;
   decisions: Decisions;
   memory: Memory;

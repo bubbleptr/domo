@@ -36,8 +36,13 @@ export class RouterChannel implements Channel {
     for (const a of adapters) this.adapters.set(a.channel, a);
   }
 
+  hasChannel(channel: string): boolean {
+    return this.adapters.has(channel);
+  }
+
   originFor(m: Pick<OutMsg, "dedupeKey">): Origin {
-    return this.kv.get<Origin>(msgOriginKey(m.dedupeKey)) ?? this.kv.get<Origin>(LAST_ORIGIN) ?? DESKTOP;
+    const candidate = this.kv.get<Origin>(msgOriginKey(m.dedupeKey)) ?? this.kv.get<Origin>(LAST_ORIGIN);
+    return candidate && this.adapters.has(candidate.channel) ? candidate : DESKTOP;
   }
 
   async deliver(m: OutMsg): Promise<void> {

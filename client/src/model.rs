@@ -1,7 +1,7 @@
 //! What the window knows about domod: the feed ordered by `seq`, the task list and domo's in-progress text.
 //! Snapshots and events both merge into it, so a reconnect that re-fetches `/state` never duplicates items.
 
-use crate::protocol::{FeedItem, FeedPage, ServerEvent, StateSnapshot, TaskStatus, TaskView};
+use crate::protocol::{FeedItem, FeedPage, ScheduleView, ServerEvent, StateSnapshot, TaskStatus, TaskView};
 
 /// Whether history older than the window's first item may still be fetched (`GET /feed`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -23,6 +23,7 @@ pub struct Model {
     /// Unresolved decision cards across all history, kept sorted by `seq`.
     pub open_decisions: Vec<FeedItem>,
     pub tasks: Vec<TaskView>,
+    pub schedules: Vec<ScheduleView>,
     pub typing: String,
     /// What domo is doing before it answers: a transient line, gone once it speaks.
     pub activity: Option<String>,
@@ -61,6 +62,7 @@ impl Model {
         open.dedup_by_key(|f| f.seq);
         self.open_decisions = open;
         self.tasks = s.tasks;
+        self.schedules = s.schedules;
         self.typing = s.typing;
         self.activity = s.activity;
     }
@@ -96,6 +98,7 @@ impl Model {
             }
             ServerEvent::TypingEnd => self.typing.clear(),
             ServerEvent::Tasks { tasks } => self.tasks = tasks,
+            ServerEvent::Schedules { schedules } => self.schedules = schedules,
             ServerEvent::Activity { label } => self.activity = label,
             // Posted by the events thread (`link`); nothing in the window changes.
             ServerEvent::Notify { .. } | ServerEvent::Other => {}
@@ -173,7 +176,7 @@ mod tests {
         assert_eq!(seqs(&m), [1, 2, 3]);
 
         // A reconnect re-fetches the snapshot, which overlaps what the stream already delivered.
-        m.load(StateSnapshot { feed: vec![item(2, "user"), item(4, "notice")], open_decisions: None, tasks: vec![], typing: String::new(), activity: None, setup_required: None });
+        m.load(StateSnapshot { feed: vec![item(2, "user"), item(4, "notice")], open_decisions: None, tasks: vec![], schedules: vec![], typing: String::new(), activity: None, setup_required: None });
         assert_eq!(seqs(&m), [1, 2, 3, 4]);
     }
 
@@ -183,7 +186,7 @@ mod tests {
         m.apply(ServerEvent::Feed { item: item(5, "decision") });
         m.apply(ServerEvent::Resolved { seq: 5 });
         assert!(m.feed[0].resolved);
-        m.load(StateSnapshot { feed: vec![item(5, "decision")], open_decisions: None, tasks: vec![], typing: String::new(), activity: None, setup_required: None });
+        m.load(StateSnapshot { feed: vec![item(5, "decision")], open_decisions: None, tasks: vec![], schedules: vec![], typing: String::new(), activity: None, setup_required: None });
         assert!(m.feed[0].resolved);
         assert!(m.open_decisions().is_empty());
         // Resolving an item the window never saw changes nothing.
@@ -194,7 +197,7 @@ mod tests {
     #[test]
     fn a_short_snapshot_is_the_whole_history_but_a_setup_placeholder_is_not() {
         let snapshot = |feed: Vec<FeedItem>, setup: Option<&str>| StateSnapshot {
-            feed, open_decisions: None, tasks: vec![], typing: String::new(), activity: None, setup_required: setup.map(str::to_owned),
+            feed, open_decisions: None, tasks: vec![], schedules: vec![], typing: String::new(), activity: None, setup_required: setup.map(str::to_owned),
         };
         let mut m = Model::default();
         // domod in setup mode sends an empty feed whatever its database holds; the snapshot after the restart is full.
@@ -259,6 +262,7 @@ mod tests {
             feed: vec![item(50, "notice")],
             open_decisions: Some(vec![dec(3, false)]),
             tasks: vec![],
+            schedules: vec![],
             typing: String::new(),
             activity: None,
             setup_required: None,
@@ -274,5 +278,37 @@ mod tests {
         // Stale snapshot claiming 51 is resolved still doesn't resurrect 3, and locally resolved feed items are hidden.
         m.feed.iter_mut().find(|f| f.seq == 51).unwrap().resolved = true;
         assert!(m.open_decisions().is_empty());
+    }
+
+    #[test]
+    fn schedules_load_from_snapshot_and_replace_on_event() {
+        let snap: StateSnapshot = serde_json::from_value(serde_json::json!({
+            "feed": [],
+            "tasks": [],
+            "typing": "",
+            "schedules": [{
+                "id": "sched:11111111", "title": "Standup", "prompt": "Check tasks",
+                "kind": "cron", "cadence": "Weekdays at 09:00", "tz": "Asia/Shanghai",
+                "nextRunAt": 2000.0, "lastFiredAt": null, "createdAt": 1000.0
+            }]
+        }))
+        .unwrap();
+        let mut m = Model::from_snapshot(snap);
+        assert_eq!(m.schedules.len(), 1);
+        assert_eq!(m.schedules[0].id, "sched:11111111");
+
+        let replacement: ScheduleView = serde_json::from_value(serde_json::json!({
+            "id": "sched:22222222", "title": "Staging", "prompt": "Ping staging",
+            "kind": "once", "nextRunAt": 3000.0, "lastFiredAt": null, "createdAt": 1500.0
+        }))
+        .unwrap();
+        m.apply(ServerEvent::Schedules { schedules: vec![replacement] });
+        assert_eq!(m.schedules.len(), 1);
+        assert_eq!(m.schedules[0].id, "sched:22222222");
+
+        // Legacy snapshot without `schedules` clears cleanly via serde default.
+        let legacy: StateSnapshot = serde_json::from_str(r#"{"feed":[],"tasks":[],"typing":""}"#).unwrap();
+        m.load(legacy);
+        assert!(m.schedules.is_empty());
     }
 }
