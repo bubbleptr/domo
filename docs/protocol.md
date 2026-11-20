@@ -16,28 +16,40 @@
 | `GET /settings` | | `SettingsView` |
 | `PUT /settings` | `EditableConfig` | `200 { ok: true, restartRequired: boolean }`；校验不过是 `400 { errors: { path, message }[] }`，文件不动 |
 | `PUT /settings/keys` | `{ name, value }` | `200 { ok: true, restartRequired: boolean }`；`value` 为空串时删除这个 key |
-| `GET /codex` | | `CodexStatus`：Codex coder 现在能不能跑、能选哪些模型。结果缓存约 10 秒，改了设置或 key 立即失效；设置模式也可用 |
+| `GET /codex` | | `CodexStatus`：Codex harness 现在能不能跑、能选哪些模型。结果缓存约 10 秒，改了设置或 key 立即失效；设置模式也可用 |
 
 错误统一是 `{ error: string }`：`400` 请求不对，`404` 没有这个端点，`409` 状态不允许，`413` 文件太大。
 
 ## 设置
 
-Agents 页和设置对话框只改 `~/.domo/config.json` 里的 `repos`、`coders`、`models`、`workspacesDir`、`coderRuntime`、`codex`，其他字段（`rollover`、`debounceMs`、`telegram`）原样保留。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 domod 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
+Agents 页和设置对话框只改 `~/.domo/config.json` 里的 `repos`、`teammates`（及兼容镜像 `coders` / `coderRuntime`）、`models`、`workspacesDir`、`codex`，其他字段（`rollover`、`debounceMs`、`telegram`）原样保留。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 domod 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
 
-- 立即生效（`restartRequired: false`）：仓库的增删、检查与 `delivery` 交付方式、模型、这些模型用到的 key；`coderRuntime` 和 `codex.*`，以及 `codex.auth` 是 `apiKey` 时 `codex.apiKeyEnv` 指的 key。Codex 的设置在每个 Codex coder 下一次 run 开始时读，设置变了就换一个 app-server。
-- 要重启（`restartRequired: true`，内存里一项都不改，文件已写好）：`coders`、`workspacesDir`、加上或去掉 classifier、Telegram 的 token、手改过的 `rollover` / `debounceMs` / `telegram`，以及有角色没写 `apiKeyEnv` 时改模型或改 key（它读 provider 默认的变量，只有重启才会重新载入）。客户端在没有任务运行时自己重启 domod，有任务时提示用户。
-- 拒绝（`400`，`path` 是 `repos.<name>`）：删掉还有未完成任务（含已丢弃、但 run 还没结束、worktree 还没删的任务）的仓库，或改它的 `path` / `base`；有这样的任务时改 `workspacesDir`（`path` 是 `workspacesDir`）。
+- 立即生效（`restartRequired: false`）：仓库的增删、checks 与 `delivery` 交付方式、各个角色或 Pi teammate 的模型及其显式 `apiKeyEnv` key、teammate 的 `description`（立即更新前厅 `dispatch_task` schema），以及共享 `codex.*`（`auth`、`apiKeyEnv`、`bin`、`model`、`effort`）、各 Codex teammate 的 `codex.model`/`codex.effort`、`codex.auth` 为 `apiKey` 时 `codex.apiKeyEnv` 指的 key。Codex 的设置在每个 Codex teammate 下一次 run 开始时重读。
+- 要重启（`restartRequired: true`，内存里一项都不改，文件已写好）：增删或改名 teammate、切换某个 teammate 的 `runtime`（即 `teammates` 拓扑变更），改 `workspacesDir`、加上或去掉 classifier、改 Telegram 的 token、手改过的 `rollover` / `debounceMs` / `telegram`，以及存在未写 `apiKeyEnv` 的 Pi 角色/teammate 时改模型或改 key（它读 provider 默认的变量，只有重启才会重新载入）。客户端在没有任务运行时自己重启 domod，有任务时提示用户。
+- 拒绝（`400`）：删改还有未完成任务（含已丢弃、但 run 还没结束、worktree 还没删的任务）的仓库（`repos.<name>` ）、移动 `workspacesDir`（`workspacesDir`），或移除/改名/切换 `runtime` 给正在承担这类任务的 teammate（`teammates` 或 `teammates.<i>.runtime`）。
 
-首次运行时 `config.json` 不存在，或 `models` 缺 domo/coder/verifier 中任何一个，domod 进入设置模式：`/state` 返回空快照并带上 `setupRequired`（原因），客户端据此直接打开 Agents 页（key 在 Settings → Vault），`/events` 只发 keepalive（客户端靠这两个判断 domod 在线），`/settings` 与 `/settings/keys` 照常可用，其余端点返回 409 并提示去设置页。保存后客户端照常重启 domod，它就以完整模式起来。
+首次运行时 `config.json` 不存在，或 `models.domo`/`models.verifier` 缺失、`teammates` 为空或有 Pi teammate 缺模型（兼容旧配置时 `coderRuntime` 为 `"pi"` 且缺 `models.coder`），domod 进入设置模式：`/state` 返回空快照并带上 `setupRequired`（原因），客户端据此直接打开 Agents 页（key 在 Settings → Vault），`/events` 只发 keepalive（客户端靠这两个判断 domod 在线），`/settings` 与 `/settings/keys` 照常可用，其余端点返回 409 并提示去设置页。纯 Codex teammate 列表无需 `models.coder`。保存后客户端照常重启 domod，它就以完整模式起来。
 
 ```ts
+type TeammateCodexConfig = {
+  model?: string;                                           // 不设就沿用 codex.model 或 Codex 自己的默认
+  effort?: "low" | "medium" | "high" | "xhigh" | "max";     // 不设就沿用 codex.effort（默认 high）
+};
+type TeammateConfig = {
+  name: string;                        // 唯一名与 inbox ID（/^[\w.-]+$/，不能是 domo / verifier）
+  description?: string;                // 可选专长/派单说明；空白折算为未设，热生效给前厅 domo
+  runtime: "pi" | "codex";             // 该 teammate 的底层 harness
+  model?: ModelConfig;                 // runtime == "pi" 时必填
+  codex?: TeammateCodexConfig;         // runtime == "codex" 时的单人覆盖设置
+};
 type EditableConfig = {
   repos: Record<string, { path: string; base: string; delivery?: "local" | "pr"; checks: { name: string; cmd: string; artifacts?: string[]; timeoutMs?: number }[] }>;
-  coders: number;                     // 1..8
-  models: { domo: ModelConfig; coder: ModelConfig; verifier: ModelConfig; classifier?: ModelConfig | null };
+  teammates?: TeammateConfig[];        // 1..8 个命名 teammate；未传时兼容从 coders/coderRuntime/models.coder 推导
+  coders?: number;                     // 兼容镜像：teammates.length（1..8）
+  models: { domo: ModelConfig; coder?: ModelConfig | null; verifier: ModelConfig; classifier?: ModelConfig | null };
   workspacesDir?: string;             // 绝对路径或 ~/…，必须在 home 外（不在里面也不包含它）；视图里未设时给默认的 <home>-workspaces，保存时缺省则不动
-  coderRuntime?: "pi" | "codex";      // 新任务交给哪个 coder 池；视图里默认 "pi"，保存时缺省则不动
-  codex?: {                           // 视图里补齐 auth、apiKeyEnv、effort 的默认值；保存时缺省则不动
+  coderRuntime?: "pi" | "codex";      // 兼容镜像：teammates[0]?.runtime；视图里默认 "pi"，保存时缺省则不动
+  codex?: {                           // 共享 Codex CLI 连接配置（及 fallback effort/model）；视图里补齐 auth、apiKeyEnv、effort 的默认值
     model?: string;                   // 不设就用 Codex 自己的默认（GET /codex 的 defaultModel）
     effort?: "low" | "medium" | "high" | "xhigh" | "max"; // 推理强度，默认 high；不提供 ultra（自动派子任务，部分模型也不支持）
     auth?: "chatgpt" | "apiKey";      // 默认 chatgpt：借用本机 `codex login` 的登录
@@ -51,7 +63,7 @@ type CodexStatus = {
   status: "ready" | "not_logged_in" | "not_found" | "error";
   detail?: string;          // 不是 ready 时的原因：找不到 codex（或它要的 node）、没有登录、哪个变量没设、app-server 报的错
   plan?: string | null;     // ChatGPT 登录时的套餐（"plus" 等）；不会返回邮箱或 token
-  models: string[];         // Codex 的 model/list，去掉隐藏的；可以填进 codex.model
+  models: string[];         // Codex 的 model/list，去掉隐藏的；可以填进 teammate 的 codex.model
   defaultModel: string | null;
 };
 
@@ -62,7 +74,7 @@ type SettingsView = {
 };
 ```
 
-校验错误的 `path` 指向字段，例如 `coders`、`repos.app.path`、`repos.app.base`（分支不存在）、`repos.app.delivery`（须为 `"local"` 或 `"pr"`）、`repos.app.checks.0.artifacts.1`、`models.coder.modelId`、`workspacesDir`、`coderRuntime`、`codex.auth`、`codex.effort`（`low` 到 `max` 之一）、`codex.apiKeyEnv`（要是变量名）、`codex.bin`（要是绝对路径）。
+校验错误的 `path` 指向字段，例如 `teammates`、`teammates.0.name`、`teammates.0.description`、`teammates.0.runtime`、`teammates.0.model.modelId`、`teammates.0.codex.effort`、`coders`、`repos.app.path`、`repos.app.base`（分支不存在）、`repos.app.delivery`（须为 `"local"` 或 `"pr"`）、`repos.app.checks.0.artifacts.1`、`models.domo.modelId`、`workspacesDir`、`coderRuntime`、`codex.auth`、`codex.effort`（`low` 到 `max` 之一）、`codex.apiKeyEnv`（要是变量名）、`codex.bin`（要是绝对路径）。
 
 `GET /codex` 在 `chatgpt` 登录下问 token broker（一个跑在用户自己 `~/.codex` 上的 app-server）：`account/read` 给登录状态和套餐，`model/list` 给模型。`apiKey` 登录下只看 key 有没有设（Settings → Vault 或 domod 启动时的环境），模型来自一个空 `CODEX_HOME` 的临时 app-server。找不到 codex、或它是 `#!/usr/bin/env node` 的脚本而 PATH 上没有 node，是 `not_found`；端点本身不会报错。
 
@@ -133,17 +145,19 @@ type VerificationReceipt = {
   verdict: "verified" | "rejected"; summary: string;
 };
 
-type TaskView = { id; repo; title; status; branch; prUrl?: string; receipt; worker: string | null; createdAt; updatedAt; pulse?: TaskPulse }; // worker: 负责它的 coder（pi 的 coder-1..N 或 Codex 的 codex-1..N；queued 时为 null）
+type TaskView = { id; repo; title; status; branch; prUrl?: string; receipt; worker: string | null; createdAt; updatedAt; pulse?: TaskPulse }; // worker: 分配到的 teammate 名字（无指定排队中时为 null；指定锁定 teammate 排队时保留该名字）
 // status: queued | active | verifying | awaiting_user | ready_to_merge | in_review | merged | closed | dead
 // pulse 只在未结束的任务上（queued | active | verifying | awaiting_user | ready_to_merge | in_review）
 
 type TaskPulse = {
-  runs: number;                 // coder 和 verifier 跑过的 run 数，含在途的
+  runs: number;                 // teammate 和 verifier 跑过的 run 数，含在途的
   commits: number | null;       // 分支领先 base 的提交数；还没数过是 null
   baseAhead?: number;           // ready_to_merge 时目标基线相比 receipt.baseCommit 往前走的提交数；为 0 时省略
   runStartedAt: number | null;  // 在途 run 的开始时间（毫秒）；空闲是 null。已过时长由客户端算
   doing: string | null;         // 在途的那一步，短标签（"Reading src/app.ts"、"Running the checks"），不含命令原文
   lastError: string | null;     // 上一个 run 失败的原因；被中断不算失败
+  runningOn?: string | null;    // 当前正在跑该任务 run 的 agent inbox（某个 teammate 名或 "verifier"）；无在途 run 时省略
+  queuedOn?: string | null;     // 非在途时在某 agent inbox 排队等待执行的任务指向（指定到忙碌 teammate、"verifier" 或非阻塞 pending 批次）；无时省略
 };
 
 type FeedPage = { feed: FeedItem[]; more: boolean };   // more：这页之前还有更早的

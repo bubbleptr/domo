@@ -3,7 +3,7 @@ import { MERGE_METHODS, type MergeMethod } from "../config.ts";
 import { branchOf, isOpen, type Origin, type TaskId, type TaskRecord } from "../domain/task.ts";
 import { commitsAhead, fetchBase, landMerge, MergeConflict, mergesCleanly, pushBranch, repoBaseRef, revParse } from "../infra/git.ts";
 import { formatPrBody } from "../infra/github.ts";
-import { errorText, poolOf, queuedEventsKey, taskOfSession, verifyThread, workerOf, type Ctx } from "./context.ts";
+import { errorText, queuedEventsKey, taskOfSession, verifyThread, workerOf, type Ctx } from "./context.ts";
 import type { Forwarded } from "./attachments.ts";
 import { clearPendingReceipt } from "./pending-receipts.ts";
 
@@ -23,16 +23,17 @@ function enqueueTaskEvent(ctx: Ctx, taskId: string, ev: QueuedEvent): void {
 }
 
 /**
- * Assigns oldest `queued` tasks to free coders in the active runtime pool. A coder with a run in flight, pending
- * inbox events, or a non-question approval still inside its sticky hold window stays reserved so quick approvals
- * resume on the same task without another task jumping ahead on that coder. Returns when the earliest approval
- * hold expires if queued tasks are still waiting.
+ * Assigns oldest `queued` tasks to free teammates. A teammate with a run in flight, pending inbox events, or a
+ * non-question approval still inside its sticky hold window stays reserved so quick approvals resume on the same task
+ * without another task jumping ahead on that teammate. Tasks pinned to a specific `worker` wait for that teammate
+ * without blocking unpinned tasks from taking other free teammates. Returns when the earliest approval hold expires
+ * if queued tasks are still waiting.
  */
 export function scheduleQueued(ctx: Ctx): number | null {
   const queued = ctx.ledger.list().filter((t) => t.status === "queued");
   if (queued.length === 0) return null;
 
-  const pool = ctx.coders.filter((c) => poolOf(c.name) === ctx.config.coderRuntime);
+  const pool = ctx.coders;
   if (pool.length === 0) return null;
 
   const now = ctx.clock.now();
@@ -61,9 +62,18 @@ export function scheduleQueued(ctx: Ctx): number | null {
     })
     .sort((a, b) => openLoad.get(a.coder.name)! - openLoad.get(b.coder.name)! || a.index - b.index);
 
-  while (queued.length > 0 && free.length > 0) {
-    const task = queued.shift()!;
-    const { coder } = free.shift()!;
+  let remaining = 0;
+  for (const task of queued) {
+    if (free.length === 0) {
+      remaining++;
+      continue;
+    }
+    const chosenIndex = task.worker !== null ? free.findIndex(({ coder }) => coder.name === task.worker) : 0;
+    if (chosenIndex === -1) {
+      remaining++;
+      continue;
+    }
+    const { coder } = free.splice(chosenIndex, 1)[0]!;
     const key = queuedEventsKey(task.id);
     const events = ctx.kv.get<QueuedEvent[]>(key) ?? [];
     ctx.ledger.update(task.id, { status: "active", worker: coder.name });
@@ -79,7 +89,7 @@ export function scheduleQueued(ctx: Ctx): number | null {
     ctx.kv.delete(key);
   }
 
-  return queued.length > 0 ? earliestHoldDue : null;
+  return remaining > 0 ? earliestHoldDue : null;
 }
 
 export function requireOpen(ctx: Ctx, taskId: string): TaskRecord {
@@ -91,9 +101,10 @@ export function requireOpen(ctx: Ctx, taskId: string): TaskRecord {
 
 export function dispatch(
   ctx: Ctx,
-  a: { id: TaskId; repo: string; title: string; instruction: string; attachments?: Forwarded[]; origin: Origin; trusted: boolean },
+  a: { id: TaskId; repo: string; title: string; instruction: string; worker?: string; attachments?: Forwarded[]; origin: Origin; trusted: boolean },
 ): { taskId: TaskId; branch: string } {
   if (!ctx.config.repos[a.repo]) throw new Error(`No repo ${a.repo}; known: ${Object.keys(ctx.config.repos).join(", ") || "none"}.`);
+  const requestedWorker = a.worker?.trim() || undefined;
   const initialEvent: QueuedEvent = {
     dedupeKey: `dispatch:${a.id}`,
     payload: { type: "task", taskId: a.id, repo: a.repo, title: a.title, instruction: a.instruction, ...(a.attachments?.length ? { attachments: a.attachments } : {}) },
@@ -115,7 +126,10 @@ export function dispatch(
     }
     return { taskId: existing.id, branch: existing.branch };
   }
-  const task = ctx.ledger.insert({ id: a.id, repo: a.repo, title: a.title, origin: a.origin, worker: null, trusted: a.trusted, branch: branchOf(a.id), status: "queued" });
+  if (requestedWorker && !ctx.coders.some((c) => c.name === requestedWorker)) {
+    throw new Error(`No teammate ${requestedWorker}; known: ${ctx.coders.map((c) => c.name).join(", ") || "none"}.`);
+  }
+  const task = ctx.ledger.insert({ id: a.id, repo: a.repo, title: a.title, origin: a.origin, worker: requestedWorker ?? null, trusted: a.trusted, branch: branchOf(a.id), status: "queued" });
   enqueueTaskEvent(ctx, a.id, initialEvent);
   scheduleQueued(ctx);
   return { taskId: task.id, branch: task.branch };
@@ -186,6 +200,7 @@ export async function inspect(ctx: Ctx, o: { taskId?: string; includeClosed?: bo
         repo: t.repo,
         title: t.title,
         status: t.status,
+        worker: t.worker,
         branch: t.branch,
         prUrl: t.prUrl,
         commits,

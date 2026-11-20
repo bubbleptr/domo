@@ -105,12 +105,57 @@ test("once Settings saves the models, the restarted domod comes up whole", async
     expect(await put("/settings", { repos, coders: 1, models: { domo: model, coder: model, verifier: model } })).toBe(false);
     expect(await put("/settings", { repos, coders: 1, models: { domo: model, coder: flash, verifier: model } })).toBe(false);
     expect(await put("/settings/keys", { name: "DEEPSEEK_API_KEY", value: "sk-1" })).toBe(false);
-    // Codex settings apply at once, and the status follows them.
+    // Changing shared codex config applies at once; changing a teammate's runtime or count requires a restart.
     const codex = { bin: "/nope/codex", auth: "apiKey", apiKeyEnv: "CODEX_KEY" };
-    expect(await put("/settings", { repos, coders: 1, models: { domo: model, coder: flash, verifier: model }, coderRuntime: "codex", codex })).toBe(false);
+    expect(await put("/settings", { repos, coders: 1, models: { domo: model, coder: flash, verifier: model }, codex })).toBe(false);
     expect(await (await second.call("/codex")).json()).toEqual({ status: "not_found", detail: expect.stringContaining("/nope/codex"), models: [], defaultModel: null });
     expect(await put("/settings/keys", { name: "CODEX_KEY", value: "sk-2" })).toBe(false);
+    expect(await put("/settings", { repos, coders: 1, models: { domo: model, coder: flash, verifier: model }, coderRuntime: "codex", codex })).toBe(true);
     expect(await put("/settings", { repos, coders: 2, models: { domo: model, coder: flash, verifier: model } })).toBe(true);
+  } finally {
+    second.p.kill("SIGTERM");
+    await second.p.exited;
+  }
+});
+
+test("a Codex-only roster starts cleanly without models.coder", async () => {
+  const root = mkdtempSync(join(tmpdir(), "domo-first-codex-"));
+  dirs.push(root);
+  const home = join(root, "home");
+  const first = await start(home);
+  const model = { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "DEEPSEEK_API_KEY" };
+  const saved = await first.call("/settings", {
+    method: "PUT",
+    body: JSON.stringify({
+      repos: {},
+      teammates: [{ name: "codex-1", description: "CLI coder", runtime: "codex", codex: { effort: "high" } }],
+      models: { domo: model, verifier: model },
+      codex: { bin: "/nope/codex", auth: "apiKey", apiKeyEnv: "CODEX_KEY" },
+    }),
+    headers: { "content-type": "application/json" },
+  });
+  expect(saved.status).toBe(200);
+  first.p.kill("SIGTERM");
+  expect(await first.p.exited).toBe(0);
+
+  const second = await start(home);
+  try {
+    expect(((await (await second.call("/state")).json()) as StateSnapshot).setupRequired).toBeUndefined();
+    const send = await second.call("/send", { method: "POST", body: JSON.stringify({ text: "hi" }), headers: { "content-type": "application/json" } });
+    expect(send.status).toBe(202);
+    expect(await (await second.call("/codex")).json()).toEqual({ status: "not_found", detail: expect.stringContaining("/nope/codex"), models: [], defaultModel: null });
+    const hotDesc = await second.call("/settings", {
+      method: "PUT",
+      body: JSON.stringify({
+        repos: {},
+        teammates: [{ name: "codex-1", description: "Updated CLI coder", runtime: "codex", codex: { model: "gpt-5.5-codex", effort: "xhigh" } }],
+        models: { domo: model, verifier: model },
+        codex: { bin: "/nope/codex", auth: "apiKey", apiKeyEnv: "CODEX_KEY" },
+      }),
+      headers: { "content-type": "application/json" },
+    });
+    expect(hotDesc.status).toBe(200);
+    expect((await hotDesc.json()) as { ok: boolean; restartRequired: boolean }).toEqual({ ok: true, restartRequired: false });
   } finally {
     second.p.kill("SIGTERM");
     await second.p.exited;

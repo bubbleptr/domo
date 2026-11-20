@@ -25,32 +25,44 @@ scripts/launchd.sh status
 
 `restart`、`uninstall` 同理。`install --dry-run` 只打印并校验 plist。
 
-配置在 `~/.domo/config.json`（`DOMO_HOME` 可改目录），Settings 页编辑的就是它（`rollover`、`debounceMs`、`telegram` 只能手改）。下例省略了 `coderRuntime` 和 `codex`，见下面的说明：
+配置在 `~/.domo/config.json`（`DOMO_HOME` 可改目录），Settings / Agents 页编辑的就是它（`rollover`、`debounceMs`、`telegram` 只能手改）：
 
 ```json
 {
   "repos": {
     "app": { "path": "/Users/me/code/app", "base": "main", "checks": [{ "name": "tests", "cmd": "bun test" }, { "name": "typecheck", "cmd": "bunx tsc --noEmit" }] }
   },
-  "coders": 2,
+  "teammates": [
+    {
+      "name": "coder-1",
+      "description": "Backend APIs & SQLite",
+      "runtime": "pi",
+      "model": { "provider": "anthropic", "modelId": "claude-sonnet-5-5", "apiKeyEnv": "ANTHROPIC_API_KEY" }
+    },
+    {
+      "name": "codex-1",
+      "description": "CLI & heavy refactors",
+      "runtime": "codex",
+      "codex": { "effort": "high" }
+    }
+  ],
   "workspacesDir": "~/.domo-workspaces",
   "models": {
     "domo": { "provider": "anthropic", "modelId": "claude-haiku-5-5", "apiKeyEnv": "ANTHROPIC_API_KEY" },
-    "coder": { "provider": "anthropic", "modelId": "claude-sonnet-5-5", "apiKeyEnv": "ANTHROPIC_API_KEY" },
     "verifier": { "provider": "anthropic", "modelId": "claude-haiku-5-5", "apiKeyEnv": "ANTHROPIC_API_KEY" }
   },
   "telegram": { "tokenEnv": "DOMO_TELEGRAM_TOKEN", "chatId": "123456" }
 }
 ```
 
-- `workspacesDir`（默认 `~/.domo-workspaces`，设了 `DOMO_HOME` 时是 `$DOMO_HOME-workspaces`）是 agent 干活的地方：`domo/` 是前厅的工作目录，`tasks/<repo>/<id>/` 是 coder 的 worktree，`verify/<repo>/<id>/` 是 verifier 的。它必须在 `~/.domo` 外，可以放到另一块盘（装 `target/` 这类大构建目录）；改它要重启 domod，有未完成任务时不让改。旧版放在 `~/.domo/worktrees`、`~/.domo/verify` 的 worktree 在 domod 启动时搬过去。
+- `workspacesDir`（默认 `~/.domo-workspaces`，设了 `DOMO_HOME` 时是 `$DOMO_HOME-workspaces`）是 agent 干活的地方：`domo/` 是前厅的工作目录，`tasks/<repo>/<id>/` 是 teammate 的 worktree，`verify/<repo>/<id>/` 是 verifier 的。它必须在 `~/.domo` 外，可以放到另一块盘（装 `target/` 这类大构建目录）；改它要重启 domod，有未完成任务时不让改。旧版放在 `~/.domo/worktrees`、`~/.domo/verify` 的 worktree 在 domod 启动时搬过去。
 - 检查可以声明 `"artifacts": ["shot.png"]`：命令在工作树里留下的文件（截图、报告）会被复制到 `~/.domo/artifacts/` 并挂到回执上；声明了却没生成，这项检查算失败。例如给 Rune 客户端加一项 `{ "name": "ui", "cmd": "cd client && cargo run --release -- --snap shot.png --scene fixture", "artifacts": ["client/shot.png"] }`。
 - 每项检查默认最多跑 5 分钟，超时连同它启动的子进程一起杀掉并判失败；慢的套件给这项设 `"timeoutMs": 900000` 之类（只能手改，Settings 保存时原样保留）。verifier 的 `check_command` 也接受 `timeoutMs`，上限 30 分钟。
 - `checks` 是 verifier 在候选提交上跑的命令；只有全部通过且 `git merge-tree` 能无冲突合入 `base`，回执才能是 `verified`。不配 `checks` 的仓库，verifier 得先用 `check_command` 自己记一条检查（比如跑测试或构建）才能签 `verified`。
-- 密钥从 `apiKeyEnv` 指的环境变量读出后即从环境里删掉，后厨的子进程拿不到；`codex.auth` 是 `apiKey` 时 `codex.apiKeyEnv` 也一样，在 Settings 里切过去时立即删。没写 `apiKeyEnv` 的角色由 domod 按 pi-ai 的默认变量名（如 openai 的 `OPENAI_API_KEY`）从 shell 或 `~/.domo/env` 读出 key 显式交给它，所以和 Codex 共用这个变量也不受影响。
+- 密钥从 `apiKeyEnv` 指的环境变量读出后即从环境里删掉，后厨的子进程拿不到；`codex.auth` 是 `apiKey` 时 `codex.apiKeyEnv` 也一样，在 Settings 里切过去时立即删。没写 `apiKeyEnv` 的 Pi 角色/teammate 由 domod 按 pi-ai 的默认变量名（如 openai 的 `OPENAI_API_KEY`）从 shell 或 `~/.domo/env` 读出 key 显式交给它，所以和 Codex 共用这个变量也不受影响。
 - `telegram` 可选：只听 `chatId` 这个会话，消息按用户本人处理；审批和回执卡片变成按钮。
-- `coderRuntime`（默认 `"pi"`）选新任务的 coder：`"pi"` 是 `models.coder` 加 domo 的编码工具，`"codex"` 是本机的 `codex app-server`。在 Agents 页切换立即生效，已开的任务留在原来的 coder 上跑完。
-- `codex` 是 Codex coder 的设置：`model`（不设用 Codex 自己的默认）、`effort`（推理强度 `low` / `medium` / `high` / `xhigh` / `max`，默认 `high`）、`auth`（`"chatgpt"` 借用本机 `codex login` 的登录，默认；`"apiKey"` 用 `apiKeyEnv` 指的 key，默认 `OPENAI_API_KEY`）、`bin`（codex 的绝对路径，不设就在 domod 的 PATH 上找）。
+- `teammates`（1–8 位，兼容未设时从旧版 `coders` + `coderRuntime` + `models.coder` 推导）定义每位后厨成员：`name`、`description`（可选，向导给前厅 `domo` 路由用，热生效）、`runtime`（`"pi"` 或 `"codex"`），以及各自的 `model`（Pi）或 `codex: { model?, effort? }`（Codex）。增删改名或切换某人的 `runtime` 需要重启 domod；只改 `description`、换 Pi 模型（已命名 `apiKeyEnv`）或调 Codex 的 `model`/`effort` 立即生效。
+- `codex` 是所有 Codex teammate 共用的连接设置：`auth`（`"chatgpt"` 借用本机 `codex login` 的登录，默认；`"apiKey"` 用 `apiKeyEnv` 指的 key，默认 `OPENAI_API_KEY`）、`bin`（codex 的绝对路径，不设就在 domod 的 PATH 上找），以及未单设时的 fallback `model` / `effort`（默认 `high`）。
 
 ## 测试
 
@@ -68,7 +80,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 
 ## 和规范不同的地方
 
-- 后厨是两组 coder，各 `coders` 个（默认 2）：pi 的 `coder-1..N` 和 Codex 的 `codex-1..N`，每个一个 inbox：SDK 的一个 inbox 同一时间只跑一个 run，要并行就得多个 agent；一个 inbox 也只能是一种 runtime，所以 pi 和 Codex 各一组。派单时如果 `coderRuntime` 池里有空闲 coder 就立刻开跑，全忙时任务先停在应用层的 `queued` 队列（`worker = null`），等任一 coder 空出来再动态领取；如果某位 coder 停在工具权限审批上，该 coder 会保留 2 分钟粘性窗口，避免排队中的新任务趁审批瞬间抢跑，用户批准后能立刻续上原任务（`ask_user` 提问不占保留窗口）。任务记着自己在哪个 coder 上，切换 runtime 后旧组的任务照样跑完，那段时间最多有 2N 个 run 同时跑。
+- 后厨是一组有名字的 teammate（1–8 位，由 `teammates` 配置），各自拥有一个独立 inbox，同一时间最多只跑一个 run，互不阻塞，也各自独立接在 `pi` 或 `codex` harness 底座上。前厅 `dispatch_task` 可带可选 `worker` 指定某位 teammate（工具 schema 会动态列出各 teammate 与其 `description`），或留空由调度器在空闲 teammate 中分配；全忙时未指定任务停在应用层的 `queued` 队列（`worker = null`）等待任一空闲 teammate，指定了 `worker` 的任务则等待该 teammate 空闲而不阻塞其他 teammate 接单。若某位 teammate 停在工具权限审批上，它会保留 2 分钟粘性窗口，避免排队中的新任务趁审批瞬间抢跑，用户批准后能立刻续上原任务（`ask_user` 提问不占保留窗口）。任务全程记着自己的 `worker`，Agents 页按通用 inbox 状态展示各 teammate 与 `verifier`（`running` / `queued` / `idle`）。
 - verifier 不能自己宣布通过：`issue_receipt` 只有在 `run_checks`（配置的命令 + 合并预检）和 `check_command` 记下的检查全部通过时才接受 `verified`。任务已有 PR 时，重新验证通过的修复会自动推到该 PR。推送成功后，前厅收到报告并提醒你去 PR 上 review / 合并，不会再弹一张回执卡。
 - `delivery: "pr"` 的仓库默认开启 `autoOpenPr`。任务还没有 PR 时，可信修复验证通过后会自动开 PR，前厅会发来链接，等你在 GitHub 上 review / 合并。修复不可信、仓库设了 `autoOpenPr: false` 或自动开 PR 失败时，仍会显示 `Open PR` 回执卡，等你批准。
 - 你在聊天里明确说「合入」时，前厅可以用 `gh pr merge` 合入任务在 GitHub 上已打开的 PR。任务须处于 `in_review`，本地分支和 PR 的最新提交都须与已验证回执一致。模型自主发起或批次里含有不可信事件时会被拒绝。GitHub 确认合入后立即关闭任务并回收 worktree；仍有 run 占用时，等它结束再回收。合并方式取 `repos.<name>.mergeMethod`，未配置时按仓库允许的 merge → squash → rebase 依次选择。
@@ -85,7 +97,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 
 ## Codex coder
 
-`coderRuntime: "codex"` 时 coder 是本机的 `codex app-server`（需要 codex-cli 0.154 或更新）。每个 `codex-i` 在 domod 整个生命周期里有一个 runtime，第一次派到任务时才起 app-server。
+选择 `runtime: "codex"` 的 teammate 跑在本机的 `codex app-server` 上（需要 codex-cli 0.154 或更新）。每位 Codex teammate 在 domod 整个生命周期里有一个 runtime，第一次派到任务时才起 app-server；所有 Codex teammate 共用同一套本机 Codex 连接（`codex.auth`、`codex.apiKeyEnv`、`codex.bin` 与 `<workspacesDir>/.codex-home`），并各自按自己的 `codex.model` 与 `codex.effort` 执行。
 
 - 沙箱：codex 自己执行命令和改文件，跑在 domod 钉死的 `domo` 权限配置里：全盘只读、worktree 和临时目录可写、没有网络；`~/.domo`、前厅的 `<workspacesDir>/domo`、Codex 自己的 home 连读都不行。模型和推理强度也一样，这些都用 `-c` 参数钉住，任何配置文件放松不了。
 - 登录：worker 用 `<workspacesDir>/.codex-home`（`0700`，空的，不读你的 `~/.codex/config.toml` 和全局 `AGENTS.md`）。ChatGPT 登录时，domod 另起一个 app-server 跑在你自己的 `~/.codex` 上当 token broker，worker 只拿到 access token，刷新也走它，refresh token 只有一份。API key 登录时 key 从 Settings → Vault 或启动时的环境读，不留在 domod 的环境里；codex 会把它写进 `.codex-home/auth.json`（`0600`）。Codex 的沙箱读不到这个目录，pi 的 coder 和 verifier 被 `protectHome` 挡在外面。

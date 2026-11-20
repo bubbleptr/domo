@@ -98,6 +98,8 @@ pub struct Ui {
     pub open_select: Option<String>,
     /// Each role's searchable model list (Agents, Settings).
     pub model_pickers: [rune_kit::ComboboxState; 4],
+    /// Fallback picker state if a teammate is removed while its combobox closes.
+    pub scratch_model_picker: rune_kit::ComboboxState,
     pub settings: crate::settings::Settings,
     /// Headless/preview flag for showing the living design-system gallery in place of a page.
     pub gallery: bool,
@@ -156,6 +158,7 @@ impl Ui {
             prefs,
             open_select: None,
             model_pickers: Default::default(),
+            scratch_model_picker: Default::default(),
             settings: Default::default(),
             gallery: false,
             chat_floor: None,

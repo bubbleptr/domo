@@ -372,6 +372,8 @@ pub struct TaskPulse {
     pub run_started_at: Option<f64>,
     pub doing: Option<String>,
     pub last_error: Option<String>,
+    pub running_on: Option<String>,
+    pub queued_on: Option<String>,
 }
 
 impl TaskView {
@@ -552,10 +554,33 @@ fn two() -> i64 {
     2
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TeammateCodexConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TeammateConfig {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub runtime: CoderRuntime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex: Option<TeammateCodexConfig>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EditableConfig {
     #[serde(default)]
     pub repos: std::collections::BTreeMap<String, RepoConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teammates: Option<Vec<TeammateConfig>>,
     #[serde(default = "two")]
     pub coders: i64,
     #[serde(default)]

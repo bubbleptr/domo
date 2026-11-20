@@ -4,7 +4,6 @@ import { join } from "node:path";
 import type { RunInput } from "@aoa-dev/sdk";
 import { dispatchId } from "../src/app/tasks.ts";
 import type { DecisionCard } from "../src/protocol.ts";
-import type { EditableConfig } from "../src/app/settings.ts";
 import type { FakeCodex } from "./codex-fake.ts";
 import { RecordingAdapter, cleanup, implement, sh, verifyScript, world, type Script } from "./support.ts";
 
@@ -590,34 +589,47 @@ test("Codex A8: three interrupts in a row interrupt codex's turn each time, noth
   expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("active");
 });
 
-test("switching the coder runtime sends new tasks to Codex and leaves an open pi task on its coder", async () => {
+test("mixed roster runs Pi and Codex teammates side by side, exposes descriptions in dispatch_task, and routes pinned workers", async () => {
   const model = { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "DEEPSEEK_API_KEY" };
   const w = await world({
-    config: { models: { domo: model, coder: model, verifier: model } },
+    config: {
+      models: { domo: model, verifier: model },
+      teammates: [
+        { name: "alice", description: "Backend APIs", runtime: "pi", model },
+        { name: "bob", description: "Frontend UI", runtime: "codex", codex: { model: "gpt-5.5-codex", effort: "high" } },
+      ],
+    },
     domo: [
-      dispatch("d1"),
-      dispatch("d2", "app", "second"),
+      { calls: [{ tool: "dispatch_task", callId: "d1", args: { repo: "app", title: "backend work", instruction: "api", worker: "alice" } }] },
+      { calls: [{ tool: "dispatch_task", callId: "d2", args: { repo: "app", title: "frontend work", instruction: "ui", worker: "bob" } }] },
       { calls: [{ tool: "append_task", callId: "a1", args: (i: RunInput) => ({ taskId: taskFrom("d1")(i), instruction: "one more thing" }) }] },
     ],
     coders: [[{}, {}]],
     codex: [[cturn("t1", async () => {})]],
   });
+
   w.d.send("first");
   await w.settle();
-  const [first] = w.d.ctx.ledger.list();
-  expect(first!.worker).toBe("coder-1");
+  const workerProp = (
+    w.runtimes.domo.runs[0]!.input.tools.find((t) => t.name === "dispatch_task")!.schema as {
+      properties: { worker: { description: string } };
+    }
+  ).properties.worker.description;
+  expect(workerProp).toContain("alice (pi — Backend APIs)");
+  expect(workerProp).toContain("bob (codex — Frontend UI)");
 
-  const c: EditableConfig = { repos: structuredClone(w.config.repos), coders: w.config.coders, models: structuredClone(w.config.models), coderRuntime: "codex" };
-  expect(w.d.settings.save(c)).toEqual({ errors: [], restartRequired: false });
+  const first = w.d.ctx.ledger.list().find((t) => t.title === "backend work")!;
+  expect(first.worker).toBe("alice");
+  expect(w.runtimes.coders[0]!.runs).toHaveLength(1);
+
   w.d.send("second");
   await w.settle();
-  const second = w.d.ctx.ledger.list().find((t) => t.id !== first!.id)!;
-  // Codex's pool counts its own load: the open pi task does not push the new one to codex-2.
-  expect(second.worker).toBe("codex-1");
+  const second = w.d.ctx.ledger.list().find((t) => t.title === "frontend work")!;
+  expect(second.worker).toBe("bob");
   expect(w.runtimes.codex[0]!.calls("turn/start")).toHaveLength(1);
 
   w.d.send("and one more thing on the first");
   await w.settle();
   expect(w.runtimes.coders[0]!.runs).toHaveLength(2);
-  expect(w.d.ctx.ledger.get(first!.id)!.worker).toBe("coder-1");
+  expect(w.d.ctx.ledger.get(first.id)!.worker).toBe("alice");
 });

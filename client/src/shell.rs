@@ -15,7 +15,7 @@ use crate::protocol::{
     CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus,
     RepoDelivery, TaskPulse, TaskStatus, TaskView,
 };
-use crate::settings::{Category, CodexCheck, FieldRef, Load, ROLES, Surface};
+use crate::settings::{Category, CodexCheck, FieldRef, Load, MAX_TEAMMATES, ROLES, Surface, TeammateDraft};
 use crate::ui::{self, Conn, Page, TasksView, Ui};
 
 pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
@@ -251,6 +251,45 @@ fn dead_alert_card(tv: &TaskView, t: &Theme, now: f64) -> El {
 
 // Tasks
 
+/// Which agent inbox (`alice`, `verifier`, …) is actively running this task right now, if any.
+fn running_on(tv: &TaskView) -> Option<&str> {
+    if let Some(p) = &tv.pulse
+        && let Some(on) = p.running_on.as_deref()
+    {
+        return Some(on);
+    }
+    if tv.pulse.as_ref().is_some_and(|p| p.run_started_at.is_some()) {
+        if tv.status == TaskStatus::Verifying {
+            return Some("verifier");
+        }
+        return tv.worker.as_deref();
+    }
+    None
+}
+
+/// Which agent inbox holds a ready queued turn for this task (when not currently running).
+fn queued_on(tv: &TaskView) -> Option<&str> {
+    if running_on(tv).is_some() {
+        return None;
+    }
+    if let Some(p) = &tv.pulse
+        && let Some(on) = p.queued_on.as_deref()
+    {
+        return Some(on);
+    }
+    if tv.status == TaskStatus::Queued {
+        return tv.worker.as_deref();
+    }
+    None
+}
+
+fn status_badge_for(tv: &TaskView, t: &Theme) -> El {
+    if tv.status == TaskStatus::Active && running_on(tv).is_none() && queued_on(tv).is_some() {
+        return status_badge(TaskStatus::Queued, t);
+    }
+    status_badge(tv.status, t)
+}
+
 fn status_badge(status: TaskStatus, t: &Theme) -> El {
     let (label, tone, dot) = match status {
         TaskStatus::Queued => ("queued", Tone::Muted, true),
@@ -356,6 +395,9 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
     if let Some(b) = &tv.branch {
         sub.push(b.clone());
     }
+    if let Some(w) = &tv.worker {
+        sub.push(w.clone());
+    }
     if tv.updated_at > 0.0 {
         sub.push(ago(now, tv.updated_at));
     }
@@ -368,7 +410,7 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
                 .gap(space::SM)
                 .center_y()
                 .child(text(tv.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink())
-                .child(status_badge(tv.status, t)),
+                .child(status_badge_for(tv, t)),
         )
         .child(text(sub.join(" · ")).font(t.mono_small()).color(c.text_muted).truncate());
     if let Some(p) = tv.pulse.as_ref().filter(|_| is_open(tv.status)) {
@@ -555,6 +597,8 @@ fn board_status(tv: &TaskView, open_dec: Option<&DecisionCard>, t: &Theme, now: 
                 }
             } else if tv.status == TaskStatus::AwaitingUser {
                 ("Needs approval".into(), Tone::Attention)
+            } else if tv.status == TaskStatus::Active && running_on(tv).is_none() && queued_on(tv).is_some() {
+                ("Queued".into(), Tone::Muted)
             } else if started.is_some() {
                 let what = if tv.status == TaskStatus::Verifying { "Verifying" } else { "Running" };
                 (format!("{what} · {}", elapsed(now, started.unwrap_or(now))), Tone::Active)
@@ -622,6 +666,7 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
 
     let mut sub = vec![tv.repo.clone()];
     sub.extend(tv.branch.clone());
+    sub.extend(tv.worker.clone());
     card = card.child(text(sub.join(" · ")).font(t.mono_small()).color(c.text_faint).truncate());
     if let Some(p) = &tv.pulse {
         card = card.child(text(counts(p)).font(t.mono_small()).color(c.text_muted).truncate());
@@ -860,9 +905,9 @@ fn model_picker(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize, models: &[String
 
 const ROLE_TEXT: [(&str, &str); 4] = [
     ("Domo", "Talks with you and plans the work."),
-    ("Coder", "Writes the code, each task in its own worktree."),
+    ("Teammates", "Named kitchen agents, each running one task at a time on its own harness."),
     ("Verifier", "Runs the checks and issues receipts."),
-    ("Classifier", "Judges the coders' shell commands and lets the safe ones run. Without it, each one asks you first."),
+    ("Classifier", "Judges the teammates' shell commands and lets the safe ones run. Without it, each one asks you first."),
 ];
 
 /// A role's card: what it does, and once settings load, its provider and model.
@@ -886,29 +931,19 @@ fn role(s: &Ui, t: &Theme, layer: &mut Vec<El>, i: usize) -> El {
     }
     let block = design::surface_card(t).key(format!("role:{}", ROLES[i])).child(head);
     let Some(r) = r.filter(|r| r.enabled) else { return block };
-    let mut fields = row().w_full().gap(space::MD).flex_wrap().items_start();
-    if ROLES[i] == "coder" {
-        fields = fields.child(coder_runtime(s, k));
-        if st.on_codex() {
-            // The Pi pickers are hidden, but domod may still refuse what they hold.
-            let hidden = ["role:1:provider", "role:1:model"].into_iter().filter_map(|f| field_errors(s, k, f));
-            return codex(s, t, layer, block, fields).children(hidden);
-        }
-    }
     let providers: Vec<String> = st.providers.iter().map(|p| p.id.clone()).collect();
     let models: Vec<String> = st.provider(&r.provider).map(|p| p.models.clone()).unwrap_or_default();
-    let block = block.child(
-        fields
+    block.child(
+        row()
+            .w_full()
+            .gap(space::MD)
+            .flex_wrap()
+            .items_start()
             .child(select(s, k, layer, format!("provider-{i}"), "Provider", 140.0, &providers, &r.provider, &format!("role:{i}:provider"), move |s, v| {
                 s.settings.choose_provider(i, v)
             }))
             .child(model_picker(s, k, layer, i, &models, &r.model_id)),
-    );
-    if ROLES[i] != "coder" {
-        return block;
-    }
-    // Likewise Codex's, while the coder runs on Pi.
-    block.children(["codex.model", "codex.effort", "codex.auth"].into_iter().filter_map(|f| field_errors(s, k, f)))
+    )
 }
 
 /// A segmented control as a field of a row, labelled like the selects beside it, with its errors under it. `width` holds
@@ -921,55 +956,56 @@ fn segmented_field(s: &Ui, k: &Kit, label: &str, width: f32, control: El, error_
     field.key(error_id.to_owned()).w(width)
 }
 
-/// What runs the coder's tasks: Pi, on the provider and model chosen beside it, or the Codex CLI.
-fn coder_runtime(s: &Ui, k: &Kit) -> El {
-    let on_codex = s.settings.on_codex();
-    let picker = SegmentedControl::new(&["Pi", "Codex"], Some(usize::from(on_codex)))
-        .label("Runtime")
-        .fit()
-        .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| s.set_coder_runtime(if i == 1 { CoderRuntime::Codex } else { CoderRuntime::Pi }))
-        .build(k)
-        .key("coder-runtime");
-    segmented_field(s, k, "Runtime", 132.0, picker, "coderRuntime")
+/// Searchable Pi model selector for an individual teammate.
+fn teammate_model_picker(s: &Ui, k: &Kit, layer: &mut Vec<El>, tm: &TeammateDraft, models: &[String]) -> El {
+    let id = tm.id;
+    let error_id = format!("teammate:{id}:model");
+    let state = &tm.model_picker;
+    let options: Vec<ComboboxOption> = models.iter().map(|m| ComboboxOption::new(m.clone(), m.clone())).collect();
+    let trigger = Select::new::<&str>(format!("teammate-model-{id}-value"), &[])
+        .appearance(SelectAppearance::Field)
+        .width(220.0)
+        .label("Model")
+        .placeholder("Choose…")
+        .current((!tm.model_id.is_empty()).then_some(tm.model_id.as_str()))
+        .open(state.is_open())
+        .invalid(!s.settings.errors_for(&error_id).is_empty())
+        .trigger(k)
+        .key(format!("teammate-model-{id}-trigger"));
+    let control = Combobox::new(format!("teammate-model-{id}"), state, &options, move |s: &mut Ui| {
+        if let Some(t) = s.settings.draft.as_mut().and_then(|d| d.teammates.iter_mut().find(|t| t.id == id)) {
+            &mut t.model_picker
+        } else {
+            &mut s.scratch_model_picker
+        }
+    })
+    .label("Model")
+    .current((!tm.model_id.is_empty()).then_some(tm.model_id.as_str()))
+    .search_placeholder("Search models")
+    .width(320.0)
+    .max_height(300.0)
+    .trigger(trigger)
+    .on_choose(move |s: &mut Ui, v: &str, _: &mut Tx| {
+        if let Some(t) = s.settings.draft.as_mut().and_then(|d| d.teammates.iter_mut().find(|t| t.id == id)) {
+            t.model_id = v.to_owned();
+        }
+    })
+    .build(k, layer);
+    let mut field = Field::new().label("Model").control(control).build(k);
+    if let Some(errors) = field_errors(s, k, &error_id) {
+        field = field.child(errors);
+    }
+    field.key(error_id).w(220.0)
 }
 
-/// The coder on Codex: its model and how it signs in, then whether the CLI is ready and, for an API key, that key's state.
-fn codex(s: &Ui, t: &Theme, layer: &mut Vec<El>, block: El, fields: El) -> El {
+/// Shared Codex login/CLI status and optional API key row shown whenever at least one teammate uses Codex.
+fn codex_shared(s: &Ui, t: &Theme) -> El {
     let k = &t.kit;
     let c = &k.c;
     let st = &s.settings;
-    let Some(d) = st.draft.as_ref() else { return block };
-    let status = match &st.codex {
-        CodexCheck::Done(v) => Some(v),
-        _ => None,
+    let Some(d) = st.draft.as_ref() else {
+        return col().key("codex-shared");
     };
-    let default = match status.and_then(|v| v.default_model.as_deref()) {
-        Some(m) => format!("Default ({m})"),
-        None => "Default".to_owned(),
-    };
-    let mut models = vec![default.clone()];
-    models.extend(status.map(|v| v.models.clone()).unwrap_or_default());
-    // A model saved earlier stays chosen even when the CLI no longer lists it.
-    if let Some(m) = &d.codex.model
-        && !models.contains(m)
-    {
-        models.push(m.clone());
-    }
-    let current = d.codex.model.clone().unwrap_or_else(|| default.clone());
-    let model = select(s, k, layer, "codex-model".into(), "Model", 220.0, &models, &current, "codex.model", move |s, v| {
-        if let Some(d) = s.settings.draft.as_mut() {
-            d.codex.model = (v != default).then(|| v.to_owned());
-        }
-    });
-    let mut efforts: Vec<String> = CODEX_EFFORTS.iter().map(|e| (*e).to_owned()).collect();
-    if !efforts.contains(&d.codex.effort) {
-        efforts.push(d.codex.effort.clone());
-    }
-    let effort = select(s, k, layer, "codex-effort".into(), "Reasoning", 120.0, &efforts, &d.codex.effort, "codex.effort", |s, v| {
-        if let Some(d) = s.settings.draft.as_mut() {
-            d.codex.effort = v.to_owned();
-        }
-    });
     let auth = SegmentedControl::new(&["ChatGPT login", "API key"], Some(usize::from(d.codex.auth == CodexAuth::ApiKey)))
         .label("Sign in with")
         .fit()
@@ -980,7 +1016,17 @@ fn codex(s: &Ui, t: &Theme, layer: &mut Vec<El>, block: El, fields: El) -> El {
         })
         .build(k)
         .key("codex-auth");
-    let mut block = block.child(fields.child(model).child(effort).child(segmented_field(s, k, "Sign in with", 232.0, auth, "codex.auth")));
+    let mut block = col()
+        .key("codex-shared")
+        .w_full()
+        .gap(space::SM)
+        .px(space::MD)
+        .py(space::MD)
+        .radius(k.radius.md)
+        .fill(c.bg_base)
+        .border(0.5, c.border_base)
+        .child(design::section_head("Codex connection", "Shared CLI login or API key used by all Codex teammates.", t))
+        .child(segmented_field(s, k, "Sign in with", 232.0, auth, "codex.auth"));
 
     let line = |label: String, tone: Tone, dot: bool, hint: Option<String>| {
         let mut r = row().key("codex-status").w_full().gap(space::SM).center_y().child(design::status_pill(label, tone, dot, t));
@@ -1016,7 +1062,7 @@ fn codex(s: &Ui, t: &Theme, layer: &mut Vec<El>, block: El, fields: El) -> El {
                 .child(Button::new("Open Vault").control_size(ControlSize::Small).variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.open_settings_at(Category::Vault)).build(k).key("codex-open-vault")),
         );
     }
-    block
+    block.children(["codex.model", "codex.effort"].into_iter().filter_map(|f| field_errors(s, k, f)))
 }
 
 fn repo(s: &Ui, t: &Theme, index: usize) -> El {
@@ -1166,7 +1212,7 @@ fn agents(s: &Ui, t: &Theme, layer: &mut Vec<El>) -> El {
                                 .gap(1.0)
                                 .child(text("The Atelier").font(t.editorial_heading()).color(c.text_base))
                                 .child(
-                                    text("Front-desk domo routes requests to isolated kitchen coders; an independent verifier signs every receipt before merge.")
+                                    text("Front-desk domo routes requests to named kitchen teammates on their own harnesses; an independent verifier signs every receipt before merge.")
                                         .font(k.ty.small)
                                         .color(c.text_muted)
                                         .wrap(),
@@ -1181,88 +1227,273 @@ fn agents(s: &Ui, t: &Theme, layer: &mut Vec<El>) -> El {
     if s.settings.draft.is_none() {
         page = page.child(settings_status(s, k));
     }
-    let coder = role(s, t, layer, 1).child(pool(s, t));
-    scroll_page("agents", page.child(role(s, t, layer, 0)).child(coder).child(role(s, t, layer, 2)))
+    let now = now_ms();
+    let verifier = role(s, t, layer, 2).child(agent_inbox(s, "verifier", true, false, t, now));
+    scroll_page("agents", page.child(role(s, t, layer, 0)).child(teammates_section(s, t, layer, now)).child(verifier))
 }
 
-/// The coder pool: how many run side by side, and what each is on now.
-fn pool(s: &Ui, t: &Theme) -> El {
+/// Generic domain-agnostic inbox strip for any named agent (`idle`, 0–1 `running`, any `queued`).
+fn agent_inbox(s: &Ui, name: &str, key_slot: bool, show_name: bool, t: &Theme, now: f64) -> El {
     let k = &t.kit;
     let c = &k.c;
-    let mut block = col().key("pool").w_full().gap(10.0);
-    if let Some(d) = s.settings.draft.as_ref() {
-        let picker = SegmentedControl::new(&["1", "2", "3", "4", "5", "6", "7", "8"], usize::try_from(d.coders - 1).ok().filter(|i| *i < 8))
-            .label("Concurrency")
-            .fit()
-            .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| {
-                if let Some(d) = s.settings.draft.as_mut() {
-                    d.coders = i as i64 + 1;
-                }
-            })
-            .build(k)
-            .key("coders-picker");
-        block = block.child(
+    let open: Vec<&TaskView> = s.model.tasks.iter().filter(|tv| is_open(tv.status)).collect();
+    let running = open.iter().copied().find(|tv| running_on(tv) == Some(name));
+    let queued: Vec<&TaskView> = open
+        .iter()
+        .copied()
+        .filter(|tv| running_on(tv) != Some(name) && queued_on(tv) == Some(name))
+        .collect();
+    let mut content = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
+    if running.is_none() && queued.is_empty() {
+        content = content.child(text("Idle").font(k.ty.small).color(c.text_faint));
+    }
+    if let Some(tv) = running {
+        let mut entry = col().w_full().gap(space::XXS).child(
             row()
                 .w_full()
-                .gap(space::MD)
+                .gap(space::SM)
                 .center_y()
-                .child(design::section_head("Concurrency", "How many tasks run side by side.", t))
-                .child(picker),
+                .child(text(tv.title.clone()).font(k.ty.small_medium).color(c.text_base).truncate().grow(1.0).shrink())
+                .child(design::status_pill("running", Tone::Active, true, t)),
         );
-        if let Some(errors) = field_errors(s, k, "coders") {
-            block = block.child(errors);
+        if let Some(p) = &tv.pulse
+            && let Some(doing) = &p.doing
+        {
+            let since = p.run_started_at.map(|at| format!(" · started {}", ago(now, at))).unwrap_or_default();
+            entry = entry.child(text(format!("{doing}…{since}")).font(k.ty.small).color(c.text_muted).truncate());
         }
+        content = content.child(entry);
     }
-    let open: Vec<&TaskView> = s.model.tasks.iter().filter(|t| is_open(t.status)).collect();
-    // The runtime's workers first, then the other's: a task stays on the worker it started on until it closes.
-    let prefixes = if s.settings.on_codex() { ["codex-", "coder-"] } else { ["coder-", "codex-"] };
-    let slot_of = |tv: &TaskView| {
-        let w = tv.worker.as_deref()?;
-        prefixes.iter().enumerate().find_map(|(rank, p)| w.strip_prefix(p).and_then(|n| n.parse::<usize>().ok()).map(|n| (rank, n)))
-    };
-    // A task on a coder past the draft's count is still on it: domod runs the pool it started with until it restarts.
-    // The count itself is capped at the picker's 8: config.json is hand-editable and domod doesn't bound it on read.
-    let pool = s.settings.draft.as_ref().map_or(0, |d| d.coders.clamp(0, 8) as usize);
-    let slots: std::collections::BTreeSet<(usize, usize)> = (1..=pool).map(|n| (0, n)).chain(open.iter().filter_map(|tv| slot_of(tv))).collect();
-    let now = now_ms();
-    for slot in slots {
-        let name = format!("{}{}", prefixes[slot.0], slot.1);
-        let mut on = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
-        let mine: Vec<&&TaskView> = open.iter().filter(|tv| slot_of(tv) == Some(slot)).collect();
-        if mine.is_empty() {
-            on = on.child(text("Idle").font(k.ty.small).color(c.text_faint));
-        }
-        for tv in mine {
-            let mut entry = col().w_full().gap(space::XXS).child(
-                row()
-                    .w_full()
-                    .gap(space::SM)
-                    .center_y()
-                    .child(text(tv.title.clone()).font(k.ty.small_medium).color(c.text_base).truncate().grow(1.0).shrink())
-                    .child(status_badge(tv.status, t)),
-            );
-            if let Some(p) = &tv.pulse
-                && let Some(doing) = &p.doing
-            {
-                let since = p.run_started_at.map(|at| format!(" · started {}", ago(now, at))).unwrap_or_default();
-                entry = entry.child(text(format!("{doing}…{since}")).font(k.ty.small).color(c.text_muted).truncate());
-            }
-            on = on.child(entry);
-        }
-        block = block.child(
+    for tv in queued {
+        content = content.child(
             row()
-                .key(format!("slot:{name}"))
                 .w_full()
-                .gap(space::MD)
-                .items_start()
-                .px(space::MD)
-                .py(space::SM)
-                .radius(k.radius.md)
-                .fill(c.layer_02)
-                .child(text(name).font(t.mono_small()).color(c.text_muted).w(64.0))
-                .child(on),
+                .gap(space::SM)
+                .center_y()
+                .child(text(tv.title.clone()).font(k.ty.small_medium).color(c.text_base).truncate().grow(1.0).shrink())
+                .child(design::status_pill("queued", Tone::Muted, false, t)),
         );
     }
+    let box_el = if show_name {
+        row()
+            .w_full()
+            .gap(space::MD)
+            .items_start()
+            .px(space::MD)
+            .py(space::SM)
+            .radius(k.radius.md)
+            .fill(c.layer_02)
+            .child(text(name.to_owned()).font(t.mono_small()).color(c.text_muted).w(88.0).truncate())
+            .child(content)
+    } else {
+        content.w_full().px(space::MD).py(space::SM).radius(k.radius.md).fill(c.layer_02)
+    };
+    if key_slot && !name.is_empty() {
+        box_el.key(format!("slot:{name}"))
+    } else {
+        box_el
+    }
+}
+
+/// One named teammate card: name, optional description, harness/model pickers, and its live inbox strip.
+fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can_remove: bool, key_slot: bool, now: f64) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let st = &s.settings;
+    let id = tm.id;
+
+    let mut top = row()
+        .w_full()
+        .gap(space::SM)
+        .items_start()
+        .child(input(s, k, "Name", FieldRef::TeammateName(id), &format!("teammate:{id}:name"), Some(140.0), "alice"))
+        .child(input(
+            s,
+            k,
+            "Description",
+            FieldRef::TeammateDescription(id),
+            &format!("teammate:{id}:description"),
+            None,
+            "Specialty or routing note (optional)",
+        ));
+    if can_remove {
+        top = top.child(design::field_aligned(
+            Button::new("Remove")
+                .variant(ButtonVariant::GhostMuted)
+                .on_press(move |s: &mut Ui| s.remove_teammate(id))
+                .build(k)
+                .key(format!("remove-teammate:{id}")),
+        ));
+    }
+
+    let runtime_picker = SegmentedControl::new(&["Pi", "Codex"], Some(usize::from(tm.runtime == CoderRuntime::Codex)))
+        .label("Runtime")
+        .fit()
+        .on_pick(move |s: &mut Ui, i: usize, _: &mut Tx| {
+            s.set_teammate_runtime(id, if i == 1 { CoderRuntime::Codex } else { CoderRuntime::Pi });
+        })
+        .build(k)
+        .key(format!("teammate-runtime:{id}"));
+    let mut fields = row()
+        .w_full()
+        .gap(space::MD)
+        .flex_wrap()
+        .items_start()
+        .child(segmented_field(s, k, "Runtime", 132.0, runtime_picker, &format!("teammate:{id}:runtime")));
+
+    let mut card = col()
+        .key(format!("teammate:{id}"))
+        .w_full()
+        .gap(space::SM)
+        .px(space::MD)
+        .py(space::MD)
+        .radius(k.radius.md)
+        .fill(c.bg_base)
+        .border(0.5, c.border_base)
+        .child(top);
+
+    match tm.runtime {
+        CoderRuntime::Pi => {
+            let providers: Vec<String> = st.providers.iter().map(|p| p.id.clone()).collect();
+            let models: Vec<String> = st.provider(&tm.provider).map(|p| p.models.clone()).unwrap_or_default();
+            fields = fields
+                .child(select(
+                    s,
+                    k,
+                    layer,
+                    format!("teammate-provider-{id}"),
+                    "Provider",
+                    140.0,
+                    &providers,
+                    &tm.provider,
+                    &format!("teammate:{id}:provider"),
+                    move |s, v| s.settings.choose_teammate_provider(id, v),
+                ))
+                .child(teammate_model_picker(s, k, layer, tm, &models));
+            card = card
+                .child(fields)
+                .children(["codex.model", "codex.effort"].into_iter().filter_map(|f| field_errors(s, k, &format!("teammate:{id}:{f}"))));
+        }
+        CoderRuntime::Codex => {
+            let status = match &st.codex {
+                CodexCheck::Done(v) => Some(v),
+                _ => None,
+            };
+            let default = match status.and_then(|v| v.default_model.as_deref()) {
+                Some(m) => format!("Default ({m})"),
+                None => "Default".to_owned(),
+            };
+            let mut models = vec![default.clone()];
+            models.extend(status.map(|v| v.models.clone()).unwrap_or_default());
+            if let Some(m) = &tm.codex_model
+                && !models.contains(m)
+            {
+                models.push(m.clone());
+            }
+            let current = tm.codex_model.clone().unwrap_or_else(|| default.clone());
+            let default_label = default;
+            let model = select(
+                s,
+                k,
+                layer,
+                format!("teammate-codex-model-{id}"),
+                "Model",
+                220.0,
+                &models,
+                &current,
+                &format!("teammate:{id}:codex.model"),
+                move |s, v| {
+                    if let Some(t) = s.settings.draft.as_mut().and_then(|d| d.teammates.iter_mut().find(|t| t.id == id)) {
+                        t.codex_model = (v != default_label).then(|| v.to_owned());
+                    }
+                },
+            );
+            let mut efforts: Vec<String> = CODEX_EFFORTS.iter().map(|e| (*e).to_owned()).collect();
+            if !efforts.contains(&tm.codex_effort) {
+                efforts.push(tm.codex_effort.clone());
+            }
+            let effort = select(
+                s,
+                k,
+                layer,
+                format!("teammate-codex-effort-{id}"),
+                "Reasoning",
+                120.0,
+                &efforts,
+                &tm.codex_effort,
+                &format!("teammate:{id}:codex.effort"),
+                move |s, v| {
+                    if let Some(t) = s.settings.draft.as_mut().and_then(|d| d.teammates.iter_mut().find(|t| t.id == id)) {
+                        t.codex_effort = v.to_owned();
+                    }
+                },
+            );
+            fields = fields.child(model).child(effort);
+            card = card
+                .child(fields)
+                .children(["provider", "model"].into_iter().filter_map(|f| field_errors(s, k, &format!("teammate:{id}:{f}"))));
+        }
+    }
+
+    card.child(agent_inbox(s, tm.name.text.trim(), key_slot, false, t, now))
+}
+
+/// The named teammates roster, each running on its chosen harness, plus shared Codex auth and unassigned queued tasks.
+fn teammates_section(s: &Ui, t: &Theme, layer: &mut Vec<El>, now: f64) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let mut head = row()
+        .w_full()
+        .gap(space::MD)
+        .center_y()
+        .child(design::section_head(
+            "Teammates",
+            "Named kitchen agents, each running one task at a time on its own harness.",
+            t,
+        ));
+    if let Some(d) = s.settings.draft.as_ref() {
+        head = head.child(
+            Button::new("Add teammate")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .disabled(d.teammates.len() >= MAX_TEAMMATES)
+                .on_press(|s: &mut Ui| s.add_teammate())
+                .build(k)
+                .key("add-teammate"),
+        );
+    }
+    let mut block = design::surface_card(t).key("role:teammates").child(head);
+    if let Some(errors) = field_errors(s, k, "teammates") {
+        block = block.child(errors);
+    }
+
+    let mut seen_slots = std::collections::HashSet::new();
+    if let Some(d) = s.settings.draft.as_ref() {
+        let can_remove = d.teammates.len() > 1;
+        for tm in &d.teammates {
+            let slot_name = tm.name.text.trim();
+            let key_slot = !slot_name.is_empty() && seen_slots.insert(slot_name.to_owned());
+            block = block.child(teammate_card(s, t, layer, tm, can_remove, key_slot, now));
+        }
+        if s.settings.has_codex() {
+            block = block.child(codex_shared(s, t));
+        }
+    }
+
+    let open: Vec<&TaskView> = s.model.tasks.iter().filter(|tv| is_open(tv.status)).collect();
+    let mut orphans = std::collections::BTreeSet::new();
+    for tv in &open {
+        for w in [running_on(tv), queued_on(tv)].into_iter().flatten() {
+            if w != "verifier" && !seen_slots.contains(w) {
+                orphans.insert(w.to_owned());
+            }
+        }
+    }
+    for w in orphans {
+        seen_slots.insert(w.clone());
+        block = block.child(agent_inbox(s, &w, true, true, t, now));
+    }
+
     let queued: Vec<&TaskView> = open.iter().copied().filter(|tv| tv.status == TaskStatus::Queued && tv.worker.is_none()).collect();
     if !queued.is_empty() {
         let mut qcol = col().grow(1.0).shrink().min_w(0.0).gap(6.0);
@@ -1273,7 +1504,7 @@ fn pool(s: &Ui, t: &Theme) -> El {
                     .gap(space::SM)
                     .center_y()
                     .child(text(tv.title.clone()).font(k.ty.small_medium).color(c.text_base).truncate().grow(1.0).shrink())
-                    .child(status_badge(tv.status, t)),
+                    .child(design::status_pill("queued", Tone::Muted, false, t)),
             );
         }
         block = block.child(
@@ -1286,7 +1517,7 @@ fn pool(s: &Ui, t: &Theme) -> El {
                 .py(space::SM)
                 .radius(k.radius.md)
                 .fill(c.layer_02)
-                .child(text("queued").font(t.mono_small()).color(c.text_muted).w(64.0))
+                .child(text("queued").font(t.mono_small()).color(c.text_muted).w(88.0))
                 .child(qcol),
         );
     }
@@ -1576,11 +1807,48 @@ fn summon(s: &Ui, t: &Theme) -> El {
 }
 
 impl Ui {
+    pub fn add_teammate(&mut self) {
+        let providers = self.settings.providers.clone();
+        let added_codex = if let Some(d) = self.settings.draft.as_mut() {
+            let before = d.teammates.len();
+            d.add_teammate(&providers);
+            d.teammates.len() > before && d.teammates.last().is_some_and(|t| t.runtime == CoderRuntime::Codex)
+        } else {
+            false
+        };
+        if added_codex && self.settings.codex == CodexCheck::Idle {
+            self.check_codex();
+        }
+    }
+
+    pub fn remove_teammate(&mut self, id: u64) {
+        if let Some(d) = self.settings.draft.as_mut() {
+            d.remove_teammate(id);
+        }
+        if self.open_select.as_deref().is_some_and(|k| {
+            k == format!("teammate-provider-{id}")
+                || k == format!("teammate-codex-model-{id}")
+                || k == format!("teammate-codex-effort-{id}")
+        }) {
+            self.open_select = None;
+        }
+    }
+
     fn toggle_role(&mut self, i: usize) {
         let providers = self.settings.providers.clone();
         if let Some(d) = self.settings.draft.as_mut() {
-            // Turning a role on starts it where the coder is, a working setup to adjust.
-            let template = d.roles.get(1).map(|c| (c.provider.clone(), c.model_id.clone(), c.key_env.text.clone()));
+            // Turning a role on starts it where a working Pi teammate or domo is, a setup to adjust.
+            let template = d
+                .teammates
+                .iter()
+                .find(|t| t.runtime == CoderRuntime::Pi && !t.provider.is_empty())
+                .map(|t| (t.provider.clone(), t.model_id.clone(), t.key_env.text.clone()))
+                .or_else(|| {
+                    d.roles
+                        .first()
+                        .filter(|r| !r.provider.is_empty())
+                        .map(|r| (r.provider.clone(), r.model_id.clone(), r.key_env.text.clone()))
+                });
             if let Some(r) = d.roles.get_mut(i) {
                 r.enabled = !r.enabled;
                 if r.enabled

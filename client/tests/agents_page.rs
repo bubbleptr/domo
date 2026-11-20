@@ -1,10 +1,12 @@
-//! The Agents page: who does the work. It edits the same draft as Settings, saves from its own header, and shows
-//! which open task each coder of the pool is serving.
+//! The Agents page: Domo, editable named teammates (with optional descriptions and per-teammate harnesses),
+//! shared Codex connection settings, and the independent Verifier. Each kitchen agent exposes a domain-agnostic inbox
+//! (`idle`, 0–1 `running`, any `queued`).
 
 mod common;
 
 use common::{click, press, runtime_themed, texts};
-use domo::protocol::{ServerEvent, TaskView};
+use domo::protocol::{CoderRuntime, ServerEvent, TaskStatus, TaskView};
+use domo::settings::FieldRef;
 use domo::ui::{Page, Ui};
 use rune::Key;
 use serde_json::{Value, json};
@@ -29,85 +31,174 @@ fn texts_in(rt: &rune::Runtime<Ui>, key: &str) -> Vec<String> {
     rt.elements().into_iter().filter(|e| e.path.contains(&at)).filter_map(|e| e.text).collect()
 }
 
+fn tm_id(rt: &rune::Runtime<Ui>, index: usize) -> u64 {
+    rt.state.settings.draft.as_ref().unwrap().teammates[index].id
+}
+
 #[test]
-fn agents_holds_each_role_s_model_but_no_key_fields_and_not_the_classifier() {
+fn agents_holds_each_role_and_teammates_but_no_key_fields_and_not_the_classifier() {
     let (rt, _) = opened();
-    for role in ["role:domo", "role:coder", "role:verifier"] {
-        assert!(rt.find(role).is_some(), "{role}");
+    for key in ["role:domo", "role:teammates", "role:verifier", "add-teammate"] {
+        assert!(rt.find(key).is_some(), "{key}");
     }
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates.len(), 2);
+    assert!(rt.find(&format!("teammate:{}", tm_id(&rt, 0))).is_some());
+    assert!(rt.find(&format!("teammate:{}", tm_id(&rt, 1))).is_some());
     assert!(rt.find("role:classifier").is_none());
     assert!(!rt.elements().iter().any(|e| e.path.contains("key-value") || e.path.contains("keyEnv")), "keys belong elsewhere");
 }
 
 #[test]
-fn each_coder_slot_shows_the_open_tasks_assigned_to_it_or_idle() {
+fn each_agent_slot_shows_idle_running_or_queued_only_and_verifier_owns_verifying_runs() {
     let (mut rt, _) = opened();
-    assert!(texts_in(&rt, "slot:coder-1").iter().any(|t| t == "Add feature file"), "{:?}", texts_in(&rt, "slot:coder-1"));
-    assert!(texts_in(&rt, "slot:coder-2").iter().any(|t| t == "Clean build"));
+    // Fixture has ready_to_merge (coder-1) and awaiting_user (coder-2): coding-specific states must not clutter agent inboxes.
+    assert!(texts_in(&rt, "slot:coder-1").iter().any(|t| t == "Idle"), "{:?}", texts_in(&rt, "slot:coder-1"));
+    assert!(texts_in(&rt, "slot:coder-2").iter().any(|t| t == "Idle"), "{:?}", texts_in(&rt, "slot:coder-2"));
+    assert!(texts_in(&rt, "slot:verifier").iter().any(|t| t == "Idle"), "{:?}", texts_in(&rt, "slot:verifier"));
 
-    // The first merges and the second starts a run: coder-1 is free, coder-2 says what it is doing.
     let mut tasks: Vec<TaskView> = rt.state.model.tasks.clone();
-    tasks[0].status = domo::protocol::TaskStatus::Merged;
-    tasks[1].pulse.as_mut().unwrap().doing = Some("Editing src/build.rs".into());
+    // Task 0 actively running on coder-1; Task 1 verifying on verifier (even though its worker is coder-2).
+    tasks[0].status = TaskStatus::Active;
+    tasks[0].pulse.as_mut().unwrap().doing = Some("Editing src/lib.rs".into());
+    tasks[0].pulse.as_mut().unwrap().run_started_at = Some(0.0);
+    tasks[0].pulse.as_mut().unwrap().running_on = Some("coder-1".into());
+
+    tasks[1].status = TaskStatus::Verifying;
+    tasks[1].pulse.as_mut().unwrap().doing = Some("Running the checks".into());
+    tasks[1].pulse.as_mut().unwrap().run_started_at = Some(0.0);
+    tasks[1].pulse.as_mut().unwrap().running_on = Some("verifier".into());
+
+    // Add a queued task pinned on coder-1, an in_review task on coder-2 (must stay hidden from slot), and an unassigned queued task.
+    let extra: Vec<TaskView> = serde_json::from_value(json!([
+        {
+            "id": "task:qpin01", "repo": "app", "title": "Fix migration order", "status": "queued",
+            "branch": "domo/qpin01", "worker": "coder-1", "createdAt": 1.0, "updatedAt": 1.0,
+            "pulse": { "runs": 0, "commits": 0, "runStartedAt": null, "doing": null, "lastError": null, "queuedOn": "coder-1" }
+        },
+        {
+            "id": "task:pr99", "repo": "app", "title": "PR under review", "status": "in_review",
+            "branch": "domo/pr99", "worker": "coder-2", "prUrl": "https://github.com/org/app/pull/99",
+            "createdAt": 1.0, "updatedAt": 1.0
+        },
+        {
+            "id": "task:qfree1", "repo": "app", "title": "Unassigned docs tweak", "status": "queued",
+            "branch": "domo/qfree1", "worker": null, "createdAt": 1.0, "updatedAt": 1.0
+        }
+    ]))
+    .unwrap();
+    tasks.extend(extra);
+    rt.update(|s, _| s.apply(ServerEvent::Tasks { tasks }));
+    common::settle(&mut rt);
+
+    let c1 = texts_in(&rt, "slot:coder-1");
+    assert!(c1.iter().any(|t| t == "Add feature file"), "{c1:?}");
+    assert!(c1.iter().any(|t| t == "running"), "{c1:?}");
+    assert!(c1.iter().any(|t| t.contains("Editing src/lib.rs")), "{c1:?}");
+    assert!(c1.iter().any(|t| t == "Fix migration order"), "{c1:?}");
+    assert!(c1.iter().any(|t| t == "queued"), "{c1:?}");
+
+    let ver = texts_in(&rt, "slot:verifier");
+    assert!(ver.iter().any(|t| t == "Clean build"), "{ver:?}");
+    assert!(ver.iter().any(|t| t == "running"), "{ver:?}");
+    assert!(ver.iter().any(|t| t.contains("Running the checks")), "{ver:?}");
+
+    let c2 = texts_in(&rt, "slot:coder-2");
+    assert!(c2.iter().any(|t| t == "Idle"), "verifying/in_review must not show under coder-2: {c2:?}");
+    assert!(!c2.iter().any(|t| t == "Clean build" || t == "PR under review"), "{c2:?}");
+
+    assert!(texts_in(&rt, "pool-queued").iter().any(|t| t == "Unassigned docs tweak"));
+}
+
+#[test]
+fn a_task_on_an_orphan_worker_still_shows() {
+    let (mut rt, _) = opened();
+    let mut tasks: Vec<TaskView> = rt.state.model.tasks.clone();
+    tasks[1].status = TaskStatus::Active;
+    tasks[1].worker = Some("legacy-worker".into());
+    tasks[1].pulse.as_mut().unwrap().running_on = Some("legacy-worker".into());
     tasks[1].pulse.as_mut().unwrap().run_started_at = Some(0.0);
     rt.update(|s, _| s.apply(ServerEvent::Tasks { tasks }));
     common::settle(&mut rt);
-    assert!(texts_in(&rt, "slot:coder-1").iter().any(|t| t == "Idle"));
-    assert!(!texts(&rt).iter().any(|t| t == "Add feature file"), "a merged task holds no slot");
-    assert!(texts_in(&rt, "slot:coder-2").iter().any(|t| t.contains("Editing src/build.rs")));
-}
-
-#[test]
-fn a_task_on_a_coder_past_the_pool_size_still_shows() {
-    let (mut rt, _) = opened();
-    let mut tasks: Vec<TaskView> = rt.state.model.tasks.clone();
-    tasks[1].worker = Some("coder-4".into());
-    rt.update(|s, _| s.apply(ServerEvent::Tasks { tasks }));
-    common::settle(&mut rt);
-    assert!(texts_in(&rt, "slot:coder-4").iter().any(|t| t == "Clean build"), "domod still runs the pool it started with");
-}
-
-#[test]
-fn a_hand_edited_pool_far_past_eight_lists_at_most_eight_idle_slots() {
-    let (mut rt, api) = runtime_themed(Ui::load_fixture, false);
-    click(&mut rt, "page-agents");
-    let mut view = settings_fixture();
-    view["config"]["coders"] = json!(1_000_000);
-    api.answer(&mut rt, Ok((200, view)));
-    let slots = rt.elements().into_iter().filter(|e| e.path.ends_with("slot:coder-9") || e.path.contains("slot:coder-9/")).count();
-    assert_eq!(slots, 0);
-    assert!(rt.find("slot:coder-8").is_some());
-}
-
-#[test]
-fn the_agents_header_saves_the_shared_draft() {
-    let (mut rt, api) = opened();
-    click(&mut rt, "agents-save");
-    assert_eq!(api.calls.lock().unwrap().len(), 1, "nothing changed, nothing to save");
-
-    rt.update(|s, _| s.settings.draft.as_mut().unwrap().coders = 3);
-    common::settle(&mut rt);
-    click(&mut rt, "agents-save");
-    let (method, path, body) = api.calls.lock().unwrap().last().cloned().unwrap();
-    assert_eq!((method.as_str(), path.as_str()), ("PUT", "/settings"));
-    let mut expected = settings_fixture()["config"].clone();
-    expected["coders"] = json!(3);
-    assert_eq!(body, Some(expected));
-
-    api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "coders", "message": "between 1 and 8" }] }))));
-    assert!(rt.find("error:coders").is_some(), "the refusal sits under the concurrency picker");
+    assert!(texts_in(&rt, "slot:legacy-worker").iter().any(|t| t == "Clean build"), "domod still runs the roster it started with");
 }
 
 #[test]
 fn slots_show_before_settings_load() {
-    let (mut rt, _) = runtime_themed(Ui::load_fixture, false);
+    let (mut rt, _) = runtime_themed(|s| {
+        s.load_fixture();
+        let mut tasks = s.model.tasks.clone();
+        tasks[1].status = TaskStatus::Active;
+        tasks[1].pulse.as_mut().unwrap().running_on = Some("coder-2".into());
+        tasks[1].pulse.as_mut().unwrap().run_started_at = Some(0.0);
+        s.apply(ServerEvent::Tasks { tasks });
+    }, false);
     click(&mut rt, "page-agents");
     assert!(texts_in(&rt, "slot:coder-2").iter().any(|t| t == "Clean build"), "tasks come from /state, not /settings");
 }
 
 #[test]
+fn adding_removing_and_editing_teammates_with_descriptions_saves_from_header() {
+    let (mut rt, api) = opened();
+    click(&mut rt, "agents-save");
+    assert_eq!(api.calls.lock().unwrap().len(), 1, "nothing changed, nothing to save");
+
+    click(&mut rt, "add-teammate");
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates.len(), 3);
+    let id1 = tm_id(&rt, 0);
+    let id3 = tm_id(&rt, 2);
+
+    rt.update(move |s, _| {
+        s.settings.field(FieldRef::TeammateName(id1)).replace_text("alice");
+        s.settings.field(FieldRef::TeammateDescription(id1)).replace_text("Backend & SQLite");
+    });
+    common::settle(&mut rt);
+    assert!(rt.find("slot:alice").is_some(), "slot follows edited teammate name");
+
+    // Duplicate name caught locally before sending.
+    rt.update(move |s, _| s.settings.field(FieldRef::TeammateName(id3)).replace_text("Alice"));
+    common::settle(&mut rt);
+    click(&mut rt, "agents-save");
+    assert_eq!(api.calls.lock().unwrap().len(), 1, "local validation blocks save");
+    assert!(rt.find(&format!("error:teammate:{id3}:name")).is_some());
+
+    // Fix name and save.
+    rt.update(move |s, _| {
+        s.settings.field(FieldRef::TeammateName(id3)).replace_text("charlie");
+        s.settings.errors.clear();
+    });
+    common::settle(&mut rt);
+    click(&mut rt, "agents-save");
+    let (method, path, body) = api.calls.lock().unwrap().last().cloned().unwrap();
+    assert_eq!((method.as_str(), path.as_str()), ("PUT", "/settings"));
+    let body = body.unwrap();
+    assert_eq!(body["coders"], 3);
+    assert_eq!(body["teammates"][0]["name"], "alice");
+    assert_eq!(body["teammates"][0]["description"], "Backend & SQLite");
+    assert_eq!(body["teammates"][2]["name"], "charlie");
+
+    api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "teammates.0.description", "message": "too long" }] }))));
+    assert!(rt.find(&format!("error:teammate:{id1}:description")).is_some());
+
+    // Remove teammate 3 and test min/max bounds.
+    common::scroll_to(&mut rt, &format!("remove-teammate:{id3}"));
+    click(&mut rt, &format!("remove-teammate:{id3}"));
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates.len(), 2);
+    let id2 = tm_id(&rt, 1);
+    click(&mut rt, &format!("remove-teammate:{id2}"));
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates.len(), 1);
+    assert!(rt.find(&format!("remove-teammate:{id1}")).is_none(), "last teammate cannot be removed");
+
+    common::scroll_to(&mut rt, "add-teammate");
+    for _ in 0..8 {
+        click(&mut rt, "add-teammate");
+    }
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates.len(), domo::settings::MAX_TEAMMATES);
+}
+
+#[test]
 fn picking_a_provider_through_its_select_moves_the_model_and_key_variable_with_it() {
     let (mut rt, _) = opened();
+    // Domo's provider select.
     click(&mut rt, "provider-0-trigger");
     let option = rt.elements().into_iter().find(|e| e.role == "option" && e.label.as_deref() == Some("openai")).expect("the open list");
     click(&mut rt, &option.path);
@@ -115,6 +206,14 @@ fn picking_a_provider_through_its_select_moves_the_model_and_key_variable_with_i
     assert_eq!((r.provider.as_str(), r.model_id.as_str(), r.key_env.text.as_str()), ("openai", "gpt-5.2", "OPENAI_API_KEY"));
     assert_eq!(rt.state.open_select, None, "choosing closes the list");
     assert!(rt.state.settings.dirty());
+
+    // Pi teammate's provider select.
+    let id1 = tm_id(&rt, 0);
+    click(&mut rt, &format!("teammate-provider-{id1}-trigger"));
+    let option = rt.elements().into_iter().find(|e| e.role == "option" && e.label.as_deref() == Some("openai")).expect("teammate provider list");
+    click(&mut rt, &option.path);
+    let tm = &rt.state.settings.draft.as_ref().unwrap().teammates[0];
+    assert_eq!((tm.provider.as_str(), tm.model_id.as_str(), tm.key_env.text.as_str()), ("openai", "gpt-5.2", "OPENAI_API_KEY"));
 }
 
 #[test]
@@ -127,6 +226,8 @@ fn a_long_model_list_is_searched_and_the_full_id_is_chosen() {
         p.models.push(long.into());
     });
     common::settle(&mut rt);
+
+    // On Domo:
     click(&mut rt, "model-0-trigger");
     press(&mut rt, Key::Text("thinking-ext".into()));
     let shown = texts(&rt);
@@ -134,6 +235,13 @@ fn a_long_model_list_is_searched_and_the_full_id_is_chosen() {
     assert!(!shown.iter().any(|t| t.starts_with("~anthropic/claude-filler")), "the rest are filtered out");
     press(&mut rt, Key::Enter);
     assert_eq!(rt.state.settings.draft.as_ref().unwrap().roles[0].model_id, long);
+
+    // On a Pi teammate:
+    let id1 = tm_id(&rt, 0);
+    click(&mut rt, &format!("teammate-model-{id1}-trigger"));
+    press(&mut rt, Key::Text("thinking-ext".into()));
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates[0].model_id, long);
 }
 
 fn setup_snapshot(reason: Option<&str>) -> domo::protocol::StateSnapshot {
@@ -156,12 +264,10 @@ fn a_domod_in_setup_mode_opens_agents_and_a_whole_one_returns_to_chat() {
     api.answer(&mut rt, Ok((200, settings_fixture())));
     assert!(texts(&rt).iter().any(|t| t.contains("No config at /home/.domo/config.json")), "the banner says why");
 
-    // A reconnect to the same setup-mode domod leaves the user where they are.
     rt.update(|s, _| s.page = Page::Tasks);
     rt.update(|s, _| s.load(setup_snapshot(Some("No config at /home/.domo/config.json"))));
     assert_eq!(rt.state.page, Page::Tasks);
 
-    // domod restarted with models: back to the stream.
     rt.update(|s, _| s.load(setup_snapshot(None)));
     common::settle(&mut rt);
     assert_eq!(rt.state.page, Page::Chat);
@@ -182,30 +288,39 @@ fn first_run_points_from_agents_to_the_vault_for_keys() {
     assert_eq!(rt.state.page, Page::Agents, "the dialog opens over Agents");
 }
 
-// Codex as the coder's runtime (#14).
+// Per-teammate harnesses (Pi + Codex side by side) and shared Codex connection.
 
 fn codex_status(status: &str) -> Value {
     json!({ "status": status, "detail": "codex exited with 2", "plan": "plus", "models": ["gpt-5.5-codex", "gpt-5.5"], "defaultModel": "gpt-5.5-codex" })
 }
 
-/// Agents open on Pi, then the coder switched to Codex: the GET /codex it makes is left unanswered.
-fn on_codex() -> (rune::Runtime<Ui>, std::sync::Arc<common::Recorder>) {
+/// Agents open on Pi teammates, then the second teammate switched to Codex: `GET /codex` is left unanswered.
+fn with_codex_teammate() -> (rune::Runtime<Ui>, std::sync::Arc<common::Recorder>, u64, u64) {
     let (mut rt, api) = opened();
-    click(&mut rt, "coder-runtime/segment1");
+    let id1 = tm_id(&rt, 0);
+    let id2 = tm_id(&rt, 1);
+    click(&mut rt, &format!("teammate-runtime:{id2}/segment1"));
     assert_eq!(api.calls.lock().unwrap().last().map(|c| (c.0.clone(), c.1.clone())), Some(("GET".into(), "/codex".into())));
-    (rt, api)
+    (rt, api, id1, id2)
 }
 
 #[test]
-fn picking_codex_swaps_the_coder_s_pickers_for_its_status() {
+fn switching_one_teammate_to_codex_keeps_others_on_pi_and_shows_shared_codex_connection() {
     let (rt, _) = opened();
-    assert!(rt.find("provider-1-trigger").is_some() && rt.find("model-1-trigger").is_some(), "Pi keeps its pickers");
-    assert!(rt.find("codex-status").is_none());
+    assert!(rt.find(&format!("teammate-provider-{}-trigger", tm_id(&rt, 0))).is_some());
+    assert!(rt.find("codex-shared").is_none());
 
-    let (mut rt, api) = on_codex();
-    assert_eq!(rt.state.settings.draft.as_ref().unwrap().coder_runtime, domo::protocol::CoderRuntime::Codex);
-    assert!(rt.find("provider-1-trigger").is_none() && rt.find("model-1-trigger").is_none());
+    let (mut rt, api, id1, id2) = with_codex_teammate();
+    let d = rt.state.settings.draft.as_ref().unwrap();
+    assert_eq!(d.teammates[0].runtime, CoderRuntime::Pi);
+    assert_eq!(d.teammates[1].runtime, CoderRuntime::Codex);
+    assert!(rt.find(&format!("teammate-provider-{id1}-trigger")).is_some(), "Pi teammate keeps Pi pickers");
+    assert!(rt.find(&format!("teammate-model-{id1}-trigger")).is_some());
+    assert!(rt.find(&format!("teammate-provider-{id2}-trigger")).is_none(), "Codex teammate hides Pi pickers");
+    assert!(rt.find(&format!("teammate-codex-model-{id2}-trigger")).is_some());
+    assert!(rt.find(&format!("teammate-codex-effort-{id2}-trigger")).is_some());
     assert!(rt.find("provider-0-trigger").is_some(), "domo keeps its own");
+    assert!(rt.find("codex-shared").is_some());
     assert!(texts_in(&rt, "codex-status").iter().any(|t| t == "Checking…"));
 
     api.answer(&mut rt, Ok((200, codex_status("ready"))));
@@ -216,9 +331,9 @@ fn picking_codex_swaps_the_coder_s_pickers_for_its_status() {
         ("not_found", "Not found", "Install the Codex CLI"),
         ("error", "Error", "codex exited with 2"),
     ] {
-        // Picking Pi and Codex again checks again.
-        click(&mut rt, "coder-runtime/segment0");
-        click(&mut rt, "coder-runtime/segment1");
+        click(&mut rt, &format!("teammate-runtime:{id2}/segment0"));
+        assert!(rt.find("codex-shared").is_none(), "shared Codex panel hides when no teammate uses Codex");
+        click(&mut rt, &format!("teammate-runtime:{id2}/segment1"));
         let mut reply = codex_status(status);
         if status != "error" {
             reply["detail"] = Value::Null;
@@ -232,7 +347,7 @@ fn picking_codex_swaps_the_coder_s_pickers_for_its_status() {
 
 #[test]
 fn a_domod_without_codex_shows_no_status() {
-    let (mut rt, api) = on_codex();
+    let (mut rt, api, _, _) = with_codex_teammate();
     api.answer(&mut rt, Ok((404, json!({ "error": "not found" }))));
     assert!(rt.find("codex-status").is_none());
 }
@@ -242,43 +357,44 @@ fn agents_shown_with_codex_saved_checks_it_once_settings_say_so() {
     let (mut rt, api) = runtime_themed(Ui::load_fixture, false);
     click(&mut rt, "page-agents");
     let mut view = settings_fixture();
-    view["config"]["coderRuntime"] = json!("codex");
+    view["config"]["teammates"][1]["runtime"] = json!("codex");
+    view["config"]["teammates"][1].as_object_mut().unwrap().remove("model");
     api.answer(&mut rt, Ok((200, view)));
     assert_eq!(api.calls.lock().unwrap().last().map(|c| c.1.clone()), Some("/codex".into()));
 }
 
 #[test]
 fn the_codex_model_s_default_entry_leaves_it_unset() {
-    let (mut rt, api) = on_codex();
+    let (mut rt, api, _, id2) = with_codex_teammate();
     api.answer(&mut rt, Ok((200, codex_status("ready"))));
     let pick = |rt: &mut rune::Runtime<Ui>, label: &str| {
-        click(rt, "codex-model-trigger");
+        click(rt, &format!("teammate-codex-model-{id2}-trigger"));
         let option = rt.elements().into_iter().find(|e| e.role == "option" && e.label.as_deref() == Some(label)).expect("the open list");
         click(rt, &option.path);
     };
     pick(&mut rt, "gpt-5.5");
-    assert_eq!(rt.state.settings.draft.as_ref().unwrap().codex.model.as_deref(), Some("gpt-5.5"));
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates[1].codex_model.as_deref(), Some("gpt-5.5"));
     pick(&mut rt, "Default (gpt-5.5-codex)");
-    assert_eq!(rt.state.settings.draft.as_ref().unwrap().codex.model, None);
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates[1].codex_model, None);
 }
 
 #[test]
-fn the_codex_reasoning_effort_is_picked_beside_the_model_and_saved() {
-    let (mut rt, api) = on_codex();
+fn the_codex_reasoning_effort_is_picked_per_teammate_and_saved() {
+    let (mut rt, api, _, id2) = with_codex_teammate();
     api.answer(&mut rt, Ok((200, codex_status("ready"))));
-    click(&mut rt, "codex-effort-trigger");
+    click(&mut rt, &format!("teammate-codex-effort-{id2}-trigger"));
     let options: Vec<String> = rt.elements().into_iter().filter(|e| e.role == "option").filter_map(|e| e.label).collect();
     assert_eq!(options, ["low", "medium", "high", "xhigh", "max"]);
     let max = rt.elements().into_iter().find(|e| e.role == "option" && e.label.as_deref() == Some("max")).unwrap();
     click(&mut rt, &max.path);
-    assert_eq!(rt.state.settings.draft.as_ref().unwrap().codex.effort, "max");
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates[1].codex_effort, "max");
 
     click(&mut rt, "agents-save");
     let (_, path, body) = api.calls.lock().unwrap().last().cloned().unwrap();
     assert_eq!(path, "/settings");
-    assert_eq!(body.unwrap()["codex"]["effort"], "max");
-    api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "codex.effort", "message": "low, medium, high, xhigh, max" }] }))));
-    assert!(rt.find("error:codex.effort").is_some(), "the refusal sits under the effort");
+    assert_eq!(body.unwrap()["teammates"][1]["codex"]["effort"], "max");
+    api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "teammates.1.codex.effort", "message": "low, medium, high, xhigh, max" }] }))));
+    assert!(rt.find(&format!("error:teammate:{id2}:codex.effort")).is_some(), "the refusal sits under the teammate's effort");
 }
 
 #[test]
@@ -290,25 +406,27 @@ fn an_old_domod_s_codex_settings_read_as_high_effort() {
 }
 
 #[test]
-fn the_save_carries_the_runtime_and_codex_and_an_api_key_shows_its_vault_status() {
-    // A variable domod hasn't reported on, as before API-key sign-in is saved.
+fn the_save_carries_teammates_and_codex_and_an_api_key_shows_its_vault_status() {
     let mut view = settings_fixture();
     view["config"]["codex"]["apiKeyEnv"] = json!("CODEX_OPENAI_KEY");
     let (mut rt, api) = runtime_themed(Ui::load_fixture, false);
     click(&mut rt, "page-agents");
     api.answer(&mut rt, Ok((200, view.clone())));
-    click(&mut rt, "coder-runtime/segment1");
+    let id2 = tm_id(&rt, 1);
+    click(&mut rt, &format!("teammate-runtime:{id2}/segment1"));
     api.answer(&mut rt, Ok((200, codex_status("ready"))));
     assert!(rt.find("codex-key").is_none(), "ChatGPT login needs no key");
+    common::scroll_to(&mut rt, "codex-auth/segment1");
     click(&mut rt, "codex-auth/segment1");
     let key = texts_in(&rt, "codex-key");
     assert!(key.iter().any(|t| t == "CODEX_OPENAI_KEY"), "{key:?}");
     assert!(!key.iter().any(|t| ["Missing", "Saved", "From environment"].contains(&t.as_str())), "domod hasn't said yet: {key:?}");
+    common::scroll_to(&mut rt, "codex-open-vault");
     click(&mut rt, "codex-open-vault");
     assert_eq!(rt.state.settings_open, Some(domo::settings::Category::Vault));
     assert!(rt.find("vault:CODEX_OPENAI_KEY").is_some(), "the Vault lists it to be set");
     api.answer(&mut rt, Ok((200, view)));
-    assert!(rt.state.settings.on_codex(), "a refresh keeps the unsaved switch");
+    assert!(rt.state.settings.has_codex(), "a refresh keeps the unsaved switch");
     rt.update(|s, _| s.close_settings());
     common::settle(&mut rt);
 
@@ -316,11 +434,12 @@ fn the_save_carries_the_runtime_and_codex_and_an_api_key_shows_its_vault_status(
     let (method, path, body) = api.calls.lock().unwrap().last().cloned().unwrap();
     assert_eq!((method.as_str(), path.as_str()), ("PUT", "/settings"));
     let body = body.unwrap();
-    assert_eq!(body["coderRuntime"], "codex");
+    assert_eq!(body["teammates"][0]["runtime"], "pi");
+    assert_eq!(body["teammates"][1]["runtime"], "codex");
     assert_eq!(body["codex"], json!({ "auth": "apiKey", "apiKeyEnv": "CODEX_OPENAI_KEY", "effort": "high" }));
 
-    api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "codex.model", "message": "unknown model" }] }))));
-    assert!(rt.find("error:codex.model").is_some(), "the refusal sits under the Codex model");
+    api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "teammates.1.codex.model", "message": "unknown model" }] }))));
+    assert!(rt.find(&format!("error:teammate:{id2}:codex.model")).is_some(), "the refusal sits under the teammate's Codex model");
 
     // Accepted: Agents reloads, and domod now reports the key.
     rt.update(|s, _| s.settings.errors.clear());
@@ -328,7 +447,8 @@ fn the_save_carries_the_runtime_and_codex_and_an_api_key_shows_its_vault_status(
     api.answer(&mut rt, Ok((200, json!({ "restartRequired": false }))));
     assert_eq!(api.calls.lock().unwrap().last().map(|c| (c.0.clone(), c.1.clone())), Some(("GET".into(), "/settings".into())));
     let mut saved = settings_fixture();
-    saved["config"]["coderRuntime"] = json!("codex");
+    saved["config"]["teammates"][1]["runtime"] = json!("codex");
+    saved["config"]["teammates"][1].as_object_mut().unwrap().remove("model");
     saved["config"]["codex"] = json!({ "auth": "apiKey", "apiKeyEnv": "CODEX_OPENAI_KEY", "effort": "high" });
     saved["keys"]["CODEX_OPENAI_KEY"] = json!("environment");
     api.answer(&mut rt, Ok((200, codex_status("ready"))));
@@ -353,8 +473,9 @@ fn an_old_domod_s_settings_load_as_pi_and_a_codex_bin_survives_a_save() {
     let config = view["config"].as_object_mut().unwrap();
     config.remove("coderRuntime");
     config.remove("codex");
+    config.remove("teammates");
     let old: domo::protocol::SettingsView = serde_json::from_value(view).unwrap();
-    assert_eq!(old.config.coder_runtime, domo::protocol::CoderRuntime::Pi);
+    assert_eq!(old.config.coder_runtime, CoderRuntime::Pi);
     assert_eq!(old.config.codex.api_key_env, "OPENAI_API_KEY");
 
     let mut view = settings_fixture();
@@ -365,24 +486,8 @@ fn an_old_domod_s_settings_load_as_pi_and_a_codex_bin_survives_a_save() {
 }
 
 #[test]
-fn under_codex_the_pool_lists_codex_slots_and_a_task_still_on_a_pi_coder() {
-    let (mut rt, api) = on_codex();
-    api.answer(&mut rt, Ok((200, codex_status("ready"))));
-    assert!(texts_in(&rt, "slot:codex-1").iter().any(|t| t == "Idle"));
-    assert!(texts_in(&rt, "slot:codex-2").iter().any(|t| t == "Idle"));
-    assert!(texts_in(&rt, "slot:coder-2").iter().any(|t| t == "Clean build"), "tasks stay on the worker they started on");
-
-    let mut tasks: Vec<TaskView> = rt.state.model.tasks.clone();
-    tasks[0].worker = Some("codex-1".into());
-    rt.update(|s, _| s.apply(ServerEvent::Tasks { tasks }));
-    common::settle(&mut rt);
-    assert!(texts_in(&rt, "slot:codex-1").iter().any(|t| t == "Add feature file"));
-    assert!(rt.find("slot:coder-1").is_none(), "an idle Pi coder isn't listed under Codex");
-}
-
-#[test]
 fn domod_s_own_reason_replaces_the_generic_hint() {
-    let (mut rt, api) = on_codex();
+    let (mut rt, api, _, id2) = with_codex_teammate();
     let mut reply = codex_status("not_logged_in");
     reply["detail"] = json!("OPENAI_API_KEY is not set");
     api.answer(&mut rt, Ok((200, reply)));
@@ -390,8 +495,8 @@ fn domod_s_own_reason_replaces_the_generic_hint() {
     assert!(shown.iter().any(|t| t.contains("OPENAI_API_KEY is not set")), "{shown:?}");
     assert!(!shown.iter().any(|t| t.contains("codex login")), "{shown:?}");
 
-    click(&mut rt, "coder-runtime/segment0");
-    click(&mut rt, "coder-runtime/segment1");
+    click(&mut rt, &format!("teammate-runtime:{id2}/segment0"));
+    click(&mut rt, &format!("teammate-runtime:{id2}/segment1"));
     let mut reply = codex_status("not_found");
     reply["detail"] = json!("env: node: No such file or directory");
     api.answer(&mut rt, Ok((200, reply)));
@@ -404,10 +509,11 @@ fn codex_calls(api: &common::Recorder) -> usize {
     api.calls.lock().unwrap().iter().filter(|c| c.1 == "/codex").count()
 }
 
-/// Codex checked and ready, its view the fixture's with the coder on Codex and an API key.
+/// Codex checked and ready, its view the fixture's with teammate 2 on Codex and an API key.
 fn on_codex_saved() -> (rune::Runtime<Ui>, std::sync::Arc<common::Recorder>, Value) {
     let mut view = settings_fixture();
-    view["config"]["coderRuntime"] = json!("codex");
+    view["config"]["teammates"][1]["runtime"] = json!("codex");
+    view["config"]["teammates"][1].as_object_mut().unwrap().remove("model");
     view["config"]["codex"] = json!({ "auth": "apiKey", "apiKeyEnv": "OPENAI_API_KEY" });
     let (mut rt, api) = runtime_themed(Ui::load_fixture, false);
     click(&mut rt, "page-agents");
@@ -421,17 +527,21 @@ fn a_save_that_changes_codex_checks_it_again_and_one_that_doesn_t_leaves_it() {
     let (mut rt, api, view) = on_codex_saved();
     assert_eq!(codex_calls(&api), 1);
 
-    // The pool size has nothing to do with Codex.
-    rt.update(|s, _| s.settings.draft.as_mut().unwrap().coders = 3);
+    // Changing a teammate's description has nothing to do with Codex auth/bin.
+    let id1 = tm_id(&rt, 0);
+    rt.update(move |s, _| {
+        s.settings.field(FieldRef::TeammateDescription(id1)).replace_text("Docs");
+    });
     common::settle(&mut rt);
     click(&mut rt, "agents-save");
-    api.answer(&mut rt, Ok((200, json!({ "restartRequired": true }))));
+    api.answer(&mut rt, Ok((200, json!({ "restartRequired": false }))));
     let mut saved = view.clone();
-    saved["config"]["coders"] = json!(3);
+    saved["config"]["teammates"][0]["description"] = json!("Docs");
     api.answer(&mut rt, Ok((200, saved.clone())));
     assert_eq!(codex_calls(&api), 1, "an unrelated save doesn't ask again");
 
     // Signing in another way does.
+    common::scroll_to(&mut rt, "codex-auth/segment0");
     click(&mut rt, "codex-auth/segment0");
     click(&mut rt, "agents-save");
     api.answer(&mut rt, Ok((200, json!({ "restartRequired": false }))));
@@ -456,7 +566,6 @@ fn saving_codex_s_key_in_the_vault_checks_it_again_and_another_key_doesn_t() {
         if checks == 2 {
             api.answer(&mut rt, Ok((200, json!({ "status": "ready", "models": [], "defaultModel": null }))));
         }
-        // The reload the key save makes.
         api.answer(&mut rt, Ok((200, view.clone())));
     }
     assert!(texts_in(&rt, "codex-status").iter().any(|t| t == "Ready"), "{:?}", texts_in(&rt, "codex-status"));

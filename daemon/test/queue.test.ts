@@ -328,6 +328,7 @@ test("queued tasks survive a daemon restart and run once a coder is free", async
     home,
     workspacesDir,
     repos: { app: { path: repoPath, base: "main", delivery: "local", checks: [{ name: "has feature", cmd: "test -f feature.txt" }] } },
+    teammates: [{ name: "coder-1", runtime: "pi", model: { provider: "x", modelId: "x" } }],
     coders: 1,
     debounceMs: { domo: 0, coder: 0, verifier: 0 },
     rollover: { ...DEFAULTS.rollover },
@@ -455,4 +456,57 @@ test("state().openDecisions keeps unresolved decisions older than the 200-item f
 
   await w.d.decide("call:old-b1", { outcome: "deny", text: "skip" });
   expect(w.d.state().openDecisions).toEqual([]);
+});
+
+test("pinned task waits for its named teammate without blocking unpinned tasks on other free teammates", async () => {
+  let releaseAlice = () => {};
+  const gateAlice = new Promise<void>((r) => (releaseAlice = r));
+  const model = { provider: "x", modelId: "x" };
+  const w = await world({
+    config: {
+      teammates: [
+        { name: "alice", description: "Backend", runtime: "pi", model },
+        { name: "bob", description: "Frontend", runtime: "pi", model },
+      ],
+    },
+    domo: [
+      { calls: [{ tool: "dispatch_task", callId: "d1", args: { repo: "app", title: "A1", instruction: "one", worker: "alice" } }] },
+      { calls: [{ tool: "dispatch_task", callId: "d2", args: { repo: "app", title: "A2 pinned", instruction: "two", worker: "alice" } }] },
+      { calls: [{ tool: "dispatch_task", callId: "d3", args: { repo: "app", title: "B1 unpinned", instruction: "three" } }] },
+    ],
+    coders: [[{ gate: gateAlice, ...implement("feature.txt", "a1") }, implement("feature.txt", "a2")], [implement("feature.txt", "b1")]],
+    verifier: [verifyScript(), verifyScript(), verifyScript()],
+  });
+
+  w.d.send("start a1");
+  await w.d.domo.step.worker();
+  const domoSession = w.runtimes.domo.runs[0]!.input.session.id;
+  const a1Id = dispatchId(domoSession, "d1");
+  expect(w.d.ctx.ledger.get(a1Id)).toMatchObject({ status: "active", worker: "alice" });
+  const runningAlice = w.d.coders[0]!.step.worker();
+  await w.runtimes.coders[0]!.started(1);
+
+  // Task A2 is pinned to busy alice: stays queued with worker="alice" and pulse.queuedOn="alice".
+  w.d.send("start a2 pinned to alice");
+  await w.d.domo.step.worker();
+  const a2Id = dispatchId(domoSession, "d2");
+  expect(w.d.ctx.ledger.get(a2Id)).toMatchObject({ status: "queued", worker: "alice" });
+  expect(w.d.state().tasks.find((t) => t.id === a2Id)!.pulse?.queuedOn).toBe("alice");
+
+  // Task B1 (unpinned) does NOT wait behind A2: it immediately takes free bob.
+  w.d.send("start unpinned b1");
+  await w.d.domo.step.worker();
+  const b1Id = dispatchId(domoSession, "d3");
+  expect(w.d.ctx.ledger.get(b1Id)).toMatchObject({ status: "active", worker: "bob" });
+  await w.d.coders[1]!.step.worker();
+  await w.d.verifier.step.worker();
+  expect(w.d.ctx.ledger.get(b1Id)!.status).toBe("ready_to_merge");
+  expect(w.d.ctx.ledger.get(a2Id)!.status).toBe("queued");
+
+  // Once alice finishes A1, pinned A2 runs on alice.
+  releaseAlice();
+  await runningAlice;
+  await w.settle();
+  expect(w.d.ctx.ledger.get(a1Id)!.status).toBe("ready_to_merge");
+  expect(w.d.ctx.ledger.get(a2Id)).toMatchObject({ status: "ready_to_merge", worker: "alice" });
 });

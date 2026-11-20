@@ -44,8 +44,9 @@ function runtimeFor(config: DomoConfig, role: string, m: ModelConfig, systemProm
 }
 
 /**
- * Codex for the running domod: one runtime per `codex-i` for its whole life, reading `config.codex` (which Settings
- * changes in place) at every run, one token broker shared by all, and the status `GET /codex` serves.
+ * Codex for the running domod: one runtime per Codex teammate for its whole life, reading `config.teammates` and
+ * `config.codex` (which Settings changes in place) at every run, one token broker shared by all, and the status
+ * `GET /codex` serves.
  */
 export function codexParts(config: DomoConfig, keyNow: (name: string) => string | undefined): CodexParts {
   const codexHome = codexHomeOf(config.workspacesDir);
@@ -53,8 +54,9 @@ export function codexParts(config: DomoConfig, keyNow: (name: string) => string 
   chmodSync(codexHome, 0o700);
   const broker = brokerFor();
   const status = codexStatus({ settings: () => config.codex, keySet: (n) => keyNow(n) !== undefined, broker: broker.get });
-  const settings = () => {
+  const settingsFor = (name: string) => () => {
     const c = config.codex;
+    const tm = config.teammates.find((t) => t.name === name);
     const found = findCodex(c.bin);
     if ("problem" in found) throw new Error(`Codex can't start: ${found.problem}.`);
     let auth: CodexAuth;
@@ -65,19 +67,29 @@ export function codexParts(config: DomoConfig, keyNow: (name: string) => string 
     } else {
       auth = { kind: "chatgpt", broker: broker.get(found.bin) };
     }
+    const model = tm?.codex?.model ?? c.model;
+    const effort = tm?.codex?.effort ?? c.effort;
     return {
       codexBin: found.bin,
       codexHome,
-      ...(c.model ? { model: c.model } : {}),
-      effort: c.effort,
+      ...(model ? { model } : {}),
+      effort,
       denyPaths: [config.home, join(config.workspacesDir, "domo")],
       auth,
       developerInstructions: CODEX_CODER_PROMPT,
     };
   };
-  const runtimes = Array.from({ length: config.coders }, () => codexRuntime(settings));
+  const runtimes = new Map(
+    config.teammates
+      .filter((tm) => tm.runtime === "codex")
+      .map((tm) => [tm.name, codexRuntime(settingsFor(tm.name))]),
+  );
   return {
-    runtime: (i) => runtimes[i - 1]!,
+    runtime: (name) => {
+      const r = runtimes.get(name);
+      if (!r) throw new Error(`No Codex runtime for teammate ${name}.`);
+      return r;
+    },
     status,
     changed() {
       status.invalidate();
@@ -85,7 +97,7 @@ export function codexParts(config: DomoConfig, keyNow: (name: string) => string 
       if (config.codex.auth === "apiKey") delete process.env[config.codex.apiKeyEnv];
     },
     async stop() {
-      await Promise.all([...runtimes.map((r) => r.stop()), broker.stop()]);
+      await Promise.all([...[...runtimes.values()].map((r) => r.stop()), broker.stop()]);
     },
   };
 }
@@ -174,19 +186,26 @@ async function main() {
   // Out of the environment before any agent starts; the models read them through keyNow, now and on every rebuild.
   const keys = takeKeys({
     domo: config.models.domo.apiKeyEnv,
-    coder: config.models.coder.apiKeyEnv,
+    coder: config.models.coder?.apiKeyEnv,
     verifier: config.models.verifier.apiKeyEnv,
     telegram: config.telegram?.tokenEnv,
     classifier: config.models.classifier?.apiKeyEnv,
     codex: config.codex.auth === "apiKey" ? config.codex.apiKeyEnv : undefined,
   });
+  for (const tm of config.teammates) {
+    if (tm.runtime === "pi" && tm.model?.apiKeyEnv) delete process.env[tm.model.apiKeyEnv];
+  }
   const models = (c: DomoConfig, key: (m: ModelConfig | undefined) => string | undefined): Models => {
     const k = c.models.classifier;
     return {
       ...(k ? { classify: piClassifier({ provider: k.provider, modelId: k.modelId, ...(key(k) ? { apiKey: key(k)! } : {}) }) } : {}),
       runtimes: {
         domo: runtimeFor(c, "domo", c.models.domo, DOMO_PROMPT, key(c.models.domo)),
-        coder: (i) => runtimeFor(c, `coder-${i}`, c.models.coder, CODER_PROMPT, key(c.models.coder)),
+        coder: (name) => {
+          const tm = c.teammates.find((t) => t.name === name);
+          if (!tm?.model) throw new Error(`Teammate ${name} has no pi model.`);
+          return runtimeFor(c, tm.name, tm.model, CODER_PROMPT, key(tm.model));
+        },
         verifier: runtimeFor(c, "verifier", c.models.verifier, VERIFIER_PROMPT, key(c.models.verifier)),
       },
     };
@@ -206,8 +225,10 @@ async function main() {
     runtimes: atStart.runtimes,
     codex: codexParts(config, keyNow),
     rebuild: (c) => {
-      // The env file filled process.env at start; a role now naming one of its keys must not leave it to the kitchen.
-      for (const m of Object.values(c.models)) if (m?.apiKeyEnv) delete process.env[m.apiKeyEnv];
+      // The env file filled process.env at start; a role or teammate now naming one of its keys must not leave it to the kitchen.
+      for (const m of [c.models.domo, c.models.coder, c.models.verifier, c.models.classifier, ...c.teammates.map((t) => t.model)]) {
+        if (m?.apiKeyEnv) delete process.env[m.apiKeyEnv];
+      }
       return models(c, keyOf);
     },
   });

@@ -28,10 +28,10 @@ import type { CodexStatus } from "../codex/status.ts";
 
 export type { Runtimes };
 
-/** What domod runs Codex coders with; it owns them, and stops them with itself. */
+/** What domod runs Codex teammates with; it owns them, and stops them with itself. */
 export type CodexParts = {
-  /** The runtime of `codex-i` for domod's whole life; it reads the current Codex settings at every run. */
-  runtime: (i: number) => HarnessRuntime;
+  /** The runtime of a Codex teammate for domod's whole life; it reads the current teammate & Codex settings at every run. */
+  runtime: (name: string) => HarnessRuntime;
   /** `GET /codex`. */
   status: { get(): Promise<CodexStatus>; invalidate(): void };
   /** Settings changed what Codex runs with (a save, or its key): the status is stale, and a key it now names must leave the environment. */
@@ -98,7 +98,10 @@ export function createDomod(o: DomodOptions) {
   const host = createHost({ store: o.store, clock, log });
   const memory = o.memory ?? dirMemory(join(o.config.home, "memory"));
 
-  const models = liveModels({ runtimes: o.runtimes, ...(o.classify ? { classify: o.classify } : {}) }, o.config.coders);
+  const models = liveModels(
+    { runtimes: o.runtimes, ...(o.classify ? { classify: o.classify } : {}) },
+    o.config.teammates.filter((t) => t.runtime === "pi").map((t) => t.name),
+  );
   const github = o.github ?? ghCli();
   const ctx = {
     host,

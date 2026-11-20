@@ -19,6 +19,10 @@ function config(codex: Partial<DomoConfig["codex"]>): DomoConfig {
     home: join(root, "home"),
     workspacesDir: join(root, "ws"),
     repos: {},
+    teammates: [
+      { name: "codex-1", runtime: "codex", codex: { effort: "high" } },
+      { name: "codex-2", runtime: "codex", codex: { model: "gpt-6-astra", effort: "max" } },
+    ],
     coders: 2,
     debounceMs: { ...DEFAULTS.debounceMs },
     rollover: { ...DEFAULTS.rollover },
@@ -42,10 +46,11 @@ test("a Codex run fails with why when there is no codex to run or no key to log 
   const c = config({ bin: "/nope/codex" });
   const parts = codexParts(c, () => undefined);
   expect(statSync(join(c.workspacesDir, ".codex-home")).mode & 0o777).toBe(0o700);
-  await expect(parts.runtime(1).run(input())).rejects.toThrow("/nope/codex");
+  await expect(parts.runtime("codex-1").run(input())).rejects.toThrow("/nope/codex");
   expect(await parts.status.get()).toMatchObject({ status: "not_found" });
 
   c.codex = { ...c.codex, bin: process.execPath, auth: "apiKey", apiKeyEnv: "CODEX_TEST_KEY" };
-  await expect(parts.runtime(2).run(input())).rejects.toThrow("CODEX_TEST_KEY");
+  await expect(parts.runtime("codex-2").run(input())).rejects.toThrow("CODEX_TEST_KEY");
+  expect(() => parts.runtime("missing")).toThrow("No Codex runtime for teammate missing");
   await parts.stop();
 });

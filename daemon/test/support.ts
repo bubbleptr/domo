@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dirMemory, type Clock, type KernelRuntime, type RunInput, type RunResult, type ToolResult } from "@aoa-dev/sdk";
 import { sqliteStore } from "@aoa-dev/sdk";
-import { DEFAULTS, type DomoConfig, type RepoConfig } from "../src/config.ts";
+import { DEFAULTS, deriveTeammates, type DomoConfig, type RepoConfig } from "../src/config.ts";
 import { createDomod, type CodexParts, type Domod, type DomodOptions } from "../src/app/domod.ts";
 import type { Adapter } from "../src/channels/router.ts";
 import type { Origin } from "../src/domain/task.ts";
@@ -162,17 +162,28 @@ export async function world(o: {
     const path = await gitRepo(join(home, "src", name));
     repos[name] = { path, base: "main", checks: [{ name: "has feature", cmd: "test -f feature.txt" }], ...r };
   }
+  const baseModels = { domo: { provider: "x", modelId: "x" }, coder: { provider: "x", modelId: "x" }, verifier: { provider: "x", modelId: "x" }, ...o.config?.models };
+  const baseCodex = { ...DEFAULTS.codex, ...o.config?.codex };
+  const teammates =
+    o.config?.teammates ??
+    deriveTeammates({
+      ...(o.config?.coders !== undefined ? { coders: o.config.coders } : {}),
+      ...(o.config?.coderRuntime !== undefined ? { coderRuntime: o.config.coderRuntime } : {}),
+      models: baseModels,
+      codex: baseCodex,
+    });
   const config: DomoConfig = {
     home: join(home, "domo"),
     workspacesDir: join(home, "domo-workspaces"),
     repos,
-    coders: 2,
     debounceMs: { domo: 0, coder: 0, verifier: 0 },
     rollover: { ...DEFAULTS.rollover },
-    models: { domo: { provider: "x", modelId: "x" }, coder: { provider: "x", modelId: "x" }, verifier: { provider: "x", modelId: "x" } },
-    coderRuntime: "pi",
-    codex: { ...DEFAULTS.codex },
     ...o.config,
+    teammates,
+    coders: teammates.length,
+    models: baseModels,
+    coderRuntime: teammates[0]?.runtime ?? "pi",
+    codex: baseCodex,
   };
   // The file a real domod started from, so Settings compares a save against what is running.
   mkdirSync(config.home, { recursive: true });
@@ -180,11 +191,14 @@ export async function world(o: {
   writeFileSync(join(config.home, "config.json"), JSON.stringify(file));
   const clock = new FakeClock();
   const domo = new Scripted(o.domo);
-  const coders = Array.from({ length: config.coders }, (_, i) => new Scripted(o.coders?.[i] ?? []));
+  const piTeammates = teammates.filter((t) => t.runtime === "pi");
+  const codexTeammates = teammates.filter((t) => t.runtime === "codex");
+  const coders = piTeammates.map((_, i) => new Scripted(o.coders?.[i] ?? []));
+  const coderByName = new Map(piTeammates.map((t, i) => [t.name, coders[i]!]));
   const verifier = new Scripted(o.verifier);
   const notified: string[] = [];
   const logs: string[] = [];
-  const fakes = Array.from({ length: config.coders }, (_, i) => {
+  const fakes = codexTeammates.map((_, i) => {
     const fake = new FakeCodex();
     fake.turns.push(...(o.codex?.[i] ?? []));
     return fake;
@@ -198,6 +212,7 @@ export async function world(o: {
       spawn: () => fake,
     }),
   );
+  const codexByName = new Map(codexTeammates.map((t, i) => [t.name, codexRuntimes[i]!]));
   const status: CodexStatus = o.codexStatus ?? { status: "ready", models: ["gpt-6-astra"], defaultModel: "gpt-6-astra" };
   const d: Domod = createDomod({
     store,
@@ -213,9 +228,9 @@ export async function world(o: {
     ...(o.prPollIntervalMs !== undefined ? { prPollIntervalMs: o.prPollIntervalMs } : {}),
     ...(o.approvalHoldMs !== undefined ? { approvalHoldMs: o.approvalHoldMs } : {}),
     memory: dirMemory(join(config.home, "memory")),
-    runtimes: { domo, coder: (i) => coders[i - 1]!, verifier },
+    runtimes: { domo, coder: (name) => coderByName.get(name)!, verifier },
     codex: o.codexParts?.(config) ?? {
-      runtime: (i) => codexRuntimes[i - 1]!,
+      runtime: (name) => codexByName.get(name)!,
       status: { get: async () => status, invalidate: () => {} },
       changed: () => {},
       stop: async () => void (await Promise.all(codexRuntimes.map((r) => r.stop()))),

@@ -32,8 +32,6 @@ import {
 import {
   VERIFIER_INBOX,
   candidateKey,
-  codexInbox,
-  coderInbox,
   errorText,
   mergeKey,
   sessionTainted,
@@ -104,15 +102,16 @@ function whileOpen(ctx: Ctx, agentName: string, inner: AgentRuntime): AgentRunti
 }
 
 /**
- * The coder pools, pi's (`coder-i`) then Codex's (`codex-i`): each coder its own inbox, so tasks in different coders
- * run side by side (spec §4.2). New tasks go to the pool of `coderRuntime`; a task stays with the coder it started on.
+ * Kitchen teammates from `config.teammates`: each teammate owns its own inbox and runs one task at a time on its
+ * configured runtime (`pi` or `codex`).
  */
-export function coderSpecs(ctx: Ctx, runtimes: { pi: (i: number) => AgentRuntime; codex: (i: number) => AgentRuntime }): AgentSpec[] {
-  const n = Array.from({ length: ctx.config.coders }, (_, i) => i + 1);
-  return [...n.map((i) => coderSpec(ctx, coderInbox(i), runtimes.pi(i), "pi")), ...n.map((i) => coderSpec(ctx, codexInbox(i), runtimes.codex(i), "codex"))];
+export function coderSpecs(ctx: Ctx, runtimes: { pi: (name: string) => AgentRuntime; codex: (name: string) => AgentRuntime }): AgentSpec[] {
+  return ctx.config.teammates.map((tm) =>
+    coderSpec(ctx, tm.name, tm.runtime === "codex" ? runtimes.codex(tm.name) : runtimes.pi(tm.name), tm.runtime, tm.description),
+  );
 }
 
-function coderSpec(ctx: Ctx, name: string, runtime: AgentRuntime, pool: CoderRuntime): AgentSpec {
+function coderSpec(ctx: Ctx, name: string, runtime: AgentRuntime, pool: CoderRuntime, description?: string): AgentSpec {
   const commit: ToolDef = {
     name: "commit",
     description: "Stage everything in the worktree and commit it on the task's branch.",
@@ -184,7 +183,7 @@ function coderSpec(ctx: Ctx, name: string, runtime: AgentRuntime, pool: CoderRun
   const codex = pool === "codex";
   return {
     name,
-    description: "Implements a task in its own worktree.",
+    description: description?.trim() || "Implements a task in its own worktree.",
     inbox: name,
     runtime: whileOpen(ctx, name, withRepoInstructions(ctx, withAttachments(ctx, runtime), { files: codex ? ["CLAUDE.md"] : ["AGENTS.md", "CLAUDE.md"] })),
     debounceMs: ctx.config.debounceMs.coder,
