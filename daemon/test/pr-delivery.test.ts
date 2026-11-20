@@ -134,7 +134,7 @@ test.each(["webhook", "mixed", "autonomous"])("merge_pr refuses unauthorized bat
 test("merge_pr requires in_review, a PR URL, and a verified receipt", async () => {
   const { w, gh, task } = await reviewablePr();
   const ctx = w.d.ctx;
-  for (const status of ["ready_to_merge", "active"] as const) {
+  for (const status of ["queued", "ready_to_merge", "active"] as const) {
     ctx.ledger.update(task.id, { status });
     await expect(mergePr(ctx, task.id)).rejects.toThrow("in_review");
   }

@@ -3,7 +3,7 @@ import { MERGE_METHODS, type MergeMethod } from "../config.ts";
 import { branchOf, isOpen, type Origin, type TaskId, type TaskRecord } from "../domain/task.ts";
 import { commitsAhead, fetchBase, landMerge, MergeConflict, mergesCleanly, pushBranch, repoBaseRef, revParse } from "../infra/git.ts";
 import { formatPrBody } from "../infra/github.ts";
-import { poolOf, queuedEventsKey, taskOfSession, verifyThread, workerOf, type Ctx } from "./context.ts";
+import { errorText, poolOf, queuedEventsKey, taskOfSession, verifyThread, workerOf, type Ctx } from "./context.ts";
 import type { Forwarded } from "./attachments.ts";
 import { clearPendingReceipt } from "./pending-receipts.ts";
 
