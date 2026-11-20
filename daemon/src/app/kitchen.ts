@@ -359,7 +359,8 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
     name: "git_diff",
     description:
       "Show the candidate's change: git diff from where it left the base to the candidate commit, optionally for one " +
-      "repo-relative path. Read-only and not recorded on the receipt; long output is cut (truncated: true).",
+      "repo-relative path. Call run_checks first so the base is the one it fetched. Read-only and not recorded on the receipt; " +
+      "long output is cut (truncated: true): then diff one path at a time.",
     schema: obj({ path: { type: "string", description: "A file or directory relative to the repo root." } }, []),
     risk: "low",
     idempotent: true,
@@ -380,7 +381,8 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
     name: "git_show",
     description:
       "Read one file as it is at the base (rev: base) or at the candidate commit (rev: candidate), by its repo-relative " +
-      "path. Read-only and not recorded on the receipt; long output is cut (truncated: true).",
+      "path. Read-only and not recorded on the receipt; long output is cut (truncated: true): read the candidate's copy " +
+      "with read in the worktree for the rest.",
     schema: obj({ rev: { type: "string", enum: ["base", "candidate"] }, path: { type: "string" } }, ["rev", "path"]),
     risk: "low",
     idempotent: true,
@@ -390,7 +392,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       const { repo, commit, base } = await revisions(c.sessionId);
       const at = a.rev === "base" ? base : commit;
       const r = await sh(["git", "cat-file", "blob", `${at}:${path}`], repo.path);
-      if (r.code !== 0) throw new Error(`${path} does not exist at the ${a.rev} (${at.slice(0, 12)}).`);
+      if (r.code !== 0) throw new Error(`${path} is not a file at the ${a.rev} (${at.slice(0, 12)}).`);
       return { rev: a.rev, commit: at, path, ...bounded(r.out) };
     },
   };
@@ -564,7 +566,7 @@ Never run git commit or git add yourself: the repository's .git is outside your 
 Your sandbox can write only inside the worktree and has no network. When the task needs more, ask for additional permissions on the command that needs them: filesystem write access to the specific path, or network access. The user decides; a plain escalation without additional permissions is refused.
 Put any question for the user through the ask_user tool, and only when you cannot proceed without them.`;
 
-export const VERIFIER_PROMPT = `You verify one candidate commit. Call run_checks, read the change if needed with git_diff (and git_show for a file at the base or the candidate), optionally add check_command proofs (e.g. the new test fails on the base), then issue_receipt.
+export const VERIFIER_PROMPT = `You verify one candidate commit. Call run_checks, then read the change if needed with git_diff (and git_show for a file at the base or the candidate), optionally add check_command proofs (e.g. the new test fails on the base), then issue_receipt.
 check_command is only for proofs that go on the receipt: never use it to look at the change, and never write files outside the worktree.
 If run_checks returned no checks (the repo configures none), you must record at least one with check_command, e.g. the repo's tests or build.
 You cannot mark a commit verified unless every check passed and it merges cleanly; summarize what was proved in one or two sentences.`;
