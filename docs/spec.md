@@ -1,78 +1,72 @@
 # Domo 设计规范
 
 - **名字**：**Domo**（取自 *Majordomo*，统管前厅与后厨的首席总管）。守护进程为 `domod`（Bun + TypeScript），桌面原生客户端为 `domo`（Rust + `Rune`），数据目录默认 `~/.domo`。
-- **定位**：在独立仓库中构建、作为纯外部消费者依赖 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite`（见 `aoa` 仓库 `docs/design/sdk.md`）的个人常驻编码与事务参谋应用。
+- **定位**：在独立仓库中构建、作为纯外部消费者依赖 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite` 的**本地个人常驻云电脑（Personal Cloud Computer）**与编码、事务参谋应用。
 - **核心主张**：
   1. **抹掉 Session**：把会话留在内核做物理隔离，用户面对的永远只有一条异步、简短、永不关闭的单聊流。
-  2. **看结果验证，不看代码细节**：既然脱离了终端与 IDE，交付物不再是让人逐行审阅的 Git Diff，而是客观可信的**验证回执（Verification Receipt：测试结果、类型检查、无冲突合并预检、运行输出或视觉截图）**。
-- **底座约束**：不改动 `aoa` 规范（`docs/spec.md`）的五个原语与 C1–C20 不变量，零内部路径依赖，严守包导出边界。
+  2. **每位后厨队友一块持久化工作区，直接交付可用结果**：不再要求按仓库预先登记配置与按任务切分一次性 Git Worktree，也不再通过独立 `verifier` 签发代码合并回执。每位命名 `teammate` 持有跨任务持久化的独立工作区（`<workspacesDir>/agents/<name>/`），拥有本机全盘读写与默认联网能力（零命令审批弹窗），干完活后调用 `complete_task` 交付摘要与一等产物（`artifacts`：结果截图、构建输出、报告文件等），由 `domo` 直接在聊天与任务卡中内联呈交。
+- **底座约束**：不改动 `aoa` 规范的五个原语与 C1–C20 不变量，零内部路径依赖，严守包导出边界。
 
 ---
 
 ## 1. 目标与非目标
 
 ### 1.1 要解决的问题
-1. **消灭多窗口注意力碎片**：不再让用户记忆 `<thread>`、切换会话标签页或手敲 `aoa send --to` / `aoa close`。
-2. **自然吸收碎片化表达**：支持连发短句、隔几分钟追补约束、中途改口叫停，同一件事绝不误开多个互相冲突的编码 Worker。
-3. **跨仓库统一入口**：一份 `domod` 实例统管本机多个代码仓库，不再一仓一配置、一仓一进程。
-4. **以客观验证代替人工盯代码**：后厨必须交付机器可核验的通过证据，用户扫一眼回执即可拍板合入或打回。
-5. **纯原生轻量客户端 + 多端可接**：桌面端 `domo` 采用**零 WebView、零前端打包链**的 **Rune**（Rust + `wgpu`）原生 GPU 自绘小窗直连 `domod`，同时保留并接移动端 IM 按来源原路回传的能力。
+1. **消灭多窗口注意力碎片**：不再让用户记忆 `<thread>`、切换会话标签页或手敲底层 CLI。
+2. **自然吸收碎片化表达与完成后续追**：支持连发短句、隔几分钟追补约束、中途打断改向，也支持针对已完成的任务（`completed`）或失败停下的任务（`dead`）在原会话和原持久化工作区里直接追单续跑（`append_task`）。
+3. **本地个人云电脑与多队友并行**：一份 `domod` 实例统管 1–8 位命名后厨队友（`teammates`，各自独立运行在 `pi` 或 `codex` harness 上）。任务不必绑定预设仓库配置，目标仓库、本机路径、克隆约定或产出要求均在 `instruction` 中自然描述；每位队友在自己的持久化工作区中保留克隆仓库、构建缓存与依赖环境，不污染用户本地检出。
+4. **一等产物直达对话**：结果截图、报告与日志通过 `complete_task` 快照归档到 `~/.domo/artifacts/<taskHex>/`，直接附着在 `domo` 回复气泡与 `Tasks` 卡片上内联展示、点击即开。
+5. **纯原生轻量客户端**：桌面端 `domo` 采用**零 WebView、零前端打包链**的 **Rune**（Rust + `wgpu`）原生 GPU 自绘窗口直连 `domod`。
 
 ### 1.2 不做
 - **不在客户端里造代码编辑器或重型 Diff 对比器**：砍掉复杂代码排版负担，保持 `domo` 客户端极薄极快。
-- **不让前厅直接动手改业务代码**：前厅 `domo` Agent 不挂载 `write`、`edit` 或高危 `bash`，每次唤醒控制在数秒内结束，保证单流永远秒回、永不卡死。
-- **不让模型代人批权限**：前厅模型不持有调用后厨 `agent.answer(..., "approve")` 的能力，严守规范 `I-PRM-2`。
-- **不让后厨直接吵用户**：后厨编码 Worker 不挂对外 `Channel`，除宿主直透的原始审批卡片外，所有结果统一经验证后交回前厅整合成简短人话与验证回执。
+- **不让前厅直接动手改业务代码**：前厅 `domo` 仅挂载本地只读浏览、网页读取、附件读取与任务调度工具，不挂载 `write`、`edit`、`bash` 或 `ask_user`，保证单流永远秒回、永不卡死。
+- **不在日常执行中弹命令审批卡打断流转**：后厨 `pi` 与 `codex` 默认具备本机写权限、命令执行与默认联网能力（Full Access + 默认联网，仅硬性阻断自我保护路径），只有后厨主动调用 `ask_user` 向人提问时才暂停对应任务。
+- **不再维护 `verifier`、仓库/分类器设置页与第三方 IM 多渠道路由**：移除了独立的 `verifier` 角色、`VerificationReceipt`、`Repositories` / `Permissions` 配置、`Telegram` 通道、外部输入染色（`taint` / `admit`）及 GitHub PR 轮询与自动合入链路。
 
 ---
 
 ## 2. 总体拓扑
 
-应用拆为两个独立进程：**常驻守护进程 `domod`（Bun + TypeScript，持有 `@aoa-dev/sdk` `Host`）** 与 **随时开关的原生瘦客户端 `domo`（Rust + `Rune`）**。`domod` 内登记唯一对外的 **`domo`（前厅总管）**，以及对内隔离的 **`coder`（编码工）** 与 **`verifier`（独立验收工）**。
+应用拆为两个独立进程：**常驻守护进程 `domod`（Bun + TypeScript，持有 `@aoa-dev/sdk` `Host`）** 与 **随时开关的原生瘦客户端 `domo`（Rust + `Rune`）**。`domod` 内登记唯一对外的 **`domo`（前厅总管）**，以及 1–8 位对内隔离的命名 **`teammates`（后厨执行队友）**。
 
 ```mermaid
 flowchart LR
-  subgraph Client["用户端（零前端栈原生客户端 / IM）"]
+  subgraph Client["用户端（零前端栈原生客户端）"]
     Desktop["domo 原生窗（Rune: Rust + wgpu）"]
-    IM["移动端 IM（可选 Webhook）"]
   end
 
   subgraph Daemon["domod（Bun 常驻进程 · @aoa-dev/sdk Host）"]
     API["本地协议（~/.domo/domo.sock · JSON + SSE）"]
-    Router["RouterChannel（大 Outbox 套小 Outbox）"]
+    Router["RouterChannel（DesktopAdapter）"]
     Domo["前厅 domo（KernelRuntime: pi 快模型）"]
-    Mem["domo Memory（instructions / repos / notes）"]
+    Mem["domo Memory（notes / preferences / index）"]
     Ledger["TaskLedger（domo_tasks 表）"]
-    Coder["后厨 coder（HarnessRuntime 或 pi + codingTools）"]
-    Verifier["后厨 verifier（独立只读验收 + 产出回执）"]
+    Teammates["后厨 teammates（pi 或 codex · 持久化 agents/<name>/）"]
   end
 
   Desktop <-->|"JSON + SSE"| API
   API -->|"append user_message (canvas:k)"| Domo
-  IM -->|"append user_message (canvas:k)"| Domo
   Domo <--> Mem
-  Domo -->|"dispatch_task / append_task"| Ledger
-  Ledger -->|"append (task:id)"| Coder
-  Coder -->|"提审分支"| Verifier
-  Verifier -->|"不通过打回"| Coder
-  Verifier -->|"通过：提交 VerificationReceipt"| Domo
-  Domo -->|"notify"| Router
-  Coder -.->|"pending() 原始审批单直透"| Router
-  Router -->|"按 origin 投递"| API
-  Router -->|"按 origin 清洗投递"| IM
-  API -.->|"按钮直调 coder.answer()"| Coder
-  IM -.->|"回调直调 coder.answer()"| Coder
+  Domo -->|"dispatch_task / append_task / discard_task"| Ledger
+  Ledger -->|"append (task:id)"| Teammates
+  Teammates -->|"complete_task({ summary, artifacts }) → task_report"| Domo
+  Domo -->|"notify（含 artifacts）"| Router
+  Teammates -.->|"ask_user → Question 决策卡直透"| Router
+  Router -->|"Feed / SSE / notify"| API
+  API -.->|"POST /decisions/:id → agent.answer()"| Teammates
 ```
 
 ### 角色配置分工
 
-| 维度 | 前厅 `domo`（System 1） | 后厨 `coder`（System 2） | 后厨 `verifier`（验收门神） |
-| :--- | :--- | :--- | :--- |
-| **Runtime 档位** | 第一档 `KernelRuntime`（`@aoa-dev/sdk/pi`） | 由命名 `teammates` 花名册（默认 `coder-1..N`）分别选择：第一档 `pi` + `@aoa-dev/sdk/tools/coding`，或第二档 `HarnessRuntime`：Codex（本机 `codex app-server`）；dsh / Claude Code 未接 | 第一档 + 只读工具 + 只读 git 规则 |
-| **工作目录** | 无 `workdir`（按需只读浏览信息） | `session.prepare` 按任务所属 `repo` 切独立 `git worktree` | `session.prepare` 检出被验分支 detached HEAD |
-| **防抖 `debounceMs`** | 桌面输入 `0–200ms`，IM 输入 `800–1200ms` | `500–1000ms`（收拢短时间连续追补） | `500ms` |
-| **对外 `channel`** | 挂载 `RouterChannel`，`rate` 不限交互回复 | `undefined`（仅供内部记录） | `undefined` |
-| **核心职责** | 意图归并、长期记忆、定时跟进、派单追话、呈交验证回执 | 实现改动、补充测试、自检通过后交 `verifier` | 跑测试/类型检查/`merge-tree`/回归反证/无头截图，签发 `VerificationReceipt` |
+| 维度 | 前厅 `domo`（System 1） | 后厨命名 `teammates`（System 2） |
+| :--- | :--- | :--- |
+| **Runtime 档位** | 第一档 `KernelRuntime`（`@aoa-dev/sdk/pi`） | 由花名册 `teammates`（1–8 位）各自独立配置：第一档 `pi`（`@aoa-dev/sdk/tools/coding`），或第二档 `HarnessRuntime`：Codex（本机 `codex app-server`） |
+| **工作目录** | `<workspacesDir>/domo/`（`0700`；只读浏览本机路径，屏蔽 `~/.domo` 与 `.codex-home`） | `session.prepare` 准备并复用 `<workspacesDir>/agents/<name>/`（`0700`），跨任务持久化保留克隆仓库、构建缓存与环境 |
+| **权限与网络** | 仅只读浏览（`read` / `grep` / `find` / `ls`）、`fetch_url`、`read_attachment` 与任务控制工具，全低风险，不挂载 `ask_user` | Full Access + 默认联网（本机全盘写 + bash + 联网，零命令审批弹窗），仅硬性拦截自我保护路径（`protectHome` / `denyList`） |
+| **防抖 `debounceMs`** | 默认 `200ms` | 默认 `800ms`（收拢短时间连续追补） |
+| **对外 `channel`** | 挂载 `RouterChannel`（`DesktopAdapter`），`rate` 不限交互回复 | `undefined`（仅通过 `complete_task` 汇报前厅，或以 `ask_user` 直透 `Question` 卡片） |
+| **核心职责** | 意图归并、长期记忆、只读查证、派单追话、携带 `artifacts` 向用户交付答复 | 自主调研、编码、跑测试/构建、生成结果截图或文件，调用 `complete_task` 交付摘要与 `artifacts` |
 
 ---
 
@@ -84,36 +78,22 @@ EpochId      ≜ Nat                                  -- 1, 2, 3, ...
 CanvasThread ≜ "canvas:" ⊕ str(EpochId)             -- 当前活跃线程键，如 "canvas:1"
 Origin       ≜ { channel : ChannelId, replyTo : str? }
 
--- 2. 结果验证回执（代替人工看 Diff 的核心交付物，由 verifier 独立生成）
-CheckItem ≜ { name : str, passed : bool, summary : str, durationMs : Nat }
-
-VerificationReceipt ≜ {
-  commit       : CommitSha,
-  cleanMerge   : bool,                              -- git merge-tree --write-tree 能否无冲突合入 base（PR 模式先 fetch 并测 origin/<base>）
-  base         : str?,                              -- 本次验收参照的基线（如 "main" 或 "origin/main"）
-  baseCommit   : CommitSha?,                        -- 验收时基线所在 SHA，用于在 base 往前走时显示 "base +N commits"
-  diff         : { changed, added, removed : Nat,
-                   files : [{ path : FilePath, added, removed : Nat? }] }, -- 相对 base 的 diffstat，只给文件和行数，不给逐行 diff
-  checks       : [CheckItem],                       -- 测试套件、类型检查、构建、回归反证等客观结果
-  artifacts    : [{ label : str, path : FilePath }],-- 验证产物指针：如无头渲染 PNG 截图、基准数据摘要
-  verdict      : "verified" | "rejected",
-  summary      : str                                -- 给人类扫一眼看的结论摘要
-}
+-- 2. 一等产物（由后厨 complete_task 快照归档到 ~/.domo/artifacts/<taskHex>/，taskHex 为 taskId 去掉 task: 前缀）
+Artifact ≜ { label : str, path : FilePath }
 
 -- 3. 后厨任务账本（应用层表 domo_tasks，与 HostStore 同库同连接）
 TaskId     ≜ "task:" ⊕ Hex8                         -- 同时作为后厨 inbox 的 thread 键
-TaskStatus ≜ queued | active | verifying | awaiting_user | ready_to_merge | in_review | merged | closed | dead
+TaskStatus ≜ queued | active | awaiting_user | completed | closed | dead
+OPEN_STATUSES ≜ [queued, active, awaiting_user]
 
 TaskRecord ≜ {
   id        : TaskId,
-  repo      : RepoName,                             -- 映射到本机绝对路径、base 分支与交付模式（local | pr）
   title     : str,
-  origin    : Origin,                               -- 发起该任务时的用户渠道，供异步回传定位
+  origin    : Origin,                               -- 发起该任务时的渠道定位（当前为 { channel: "desktop" }）
   worker    : str?,                                 -- 分配或锁定的 teammate 名字；未指定且全忙排队时为 null
-  sessionId : SessionId?,                           -- coder.read.sessionFor(id)
-  branch    : str,                                  -- 如 "domo/8f3a1c2b"
-  prUrl     : str?,                                 -- PR 模式下已创建的 GitHub PR 链接
-  receipt   : VerificationReceipt?,                 -- 最新一次客观验证回执
+  sessionId : SessionId?,                           -- teammate.read.sessionFor(id)
+  summary   : str?,                                 -- complete_task 交付的结果摘要
+  artifacts : [Artifact],                           -- 任务产出的结果图片/文件快照列表
   status    : TaskStatus,
   createdAt : Timestamp,
   updatedAt : Timestamp
@@ -124,23 +104,32 @@ TaskRecord ≜ {
 
 客户端只渲染按时间排序的消息流，不暴露任何会话边界；底层为防止单个 `Session` 的 transcript 无限增长拖慢推理并击穿上下文窗口，采用 **Epoch 滚动线程**：
 
-1. `domod` 在库中维护指针 `current_canvas_thread`（初始为 `"canvas:1"`）。所有用户发给 `domo` 的消息均写入该 `thread`，自然恢复同一个底层 `Session`。（注：不复用固定常量 `"main"`，是因为内核 `threads` 表对 `thread_key → session_id` 只增不改；换用递增的 `"canvas:k"` 无需破开内核即可干净切换到新 `Session`。）
-2. **触发条件**：当当前 `Session` 累计字符/轮数超过阈值 `ROLLOVER_THRESHOLD`，或距离上一轮交互静默超过 `IDLE_ROLLOVER_MS`（如 12 小时）且无未决追问时。
+1. `domod` 在库中维护指针 `current_canvas_thread`（初始为 `"canvas:1"`）。所有用户发给 `domo` 的消息均写入该 `thread`，自然恢复同一个底层 `Session`。（内核 `threads` 表对 `thread_key → session_id` 只增不改，递增 `"canvas:k"` 可在不修改内核的前提下干净切换新 `Session`。）
+2. **触发条件**：当当前 `Session` 累计消息数超过阈值 `rollover.maxMessages`（默认 400），或距离上一轮交互静默超过 `rollover.idleMs`（默认 12 小时）且当前线程无在途或排队事件时。
 3. **原子交接顺序（满足 `I-CTX-2` 信息守恒）**：
-   - 在旧 Epoch 的最后一次收尾中，将近期关键上下文、用户偏好变更写入 `domo` 的 `memory/notes/` 与 `memory/index.md`；活跃中的编码任务本来就在持久化 `TaskLedger` 中，不依赖聊天记忆。交接文件记录结论、本 Epoch 动过的任务和逐条精简的对话，索引只列最近 5 代，更早的文件可沿 `Previous:` 指针回查。
-   - 调用 `domo.closeSession(oldSessionId)`，将 `current_canvas_thread` 推进为 `"canvas:(k+1)"`。
-   - 新 Epoch 首次运行时，除加载常驻 `memory` 外，额外注入最近 `K` 条（如 10 条）人机对话原文作为「滚动衔接窗口」，消除刚换代瞬间的断片感。
+   - 在旧 Epoch 收尾时，将本 Epoch 的结论、期间动过的任务（ID、标题、状态、worker 与摘要）和逐条精简的对话写进 `memory/notes/canvas-<k>.md`；`memory/index.md` 索引最近 5 个 Epoch，更早的交接文件沿 `Previous:` 指针保留回查。
+   - 调用 `domo.closeSession(oldSessionId)`，推进 `current_canvas_thread` 为 `"canvas:(k+1)"`。
+   - 新 Epoch 首次运行携带最近 `rollover.carry` 条（默认 10 条）人机对话原文作为滚动衔接窗口，消除换代瞬间的断片感。
 
-### 3.2 多端接入的「来源亲和回传」（大 Outbox 套小 Outbox）
+### 3.2 持久化工作区与安全边界（Full Access + 自我保护隔离）
 
-为解决内核 `primaryThread` 永远取 Session 首个 `thread` 导致多端回复跑偏的问题：
+Domo 把后厨定位为受用户授权在本地执行任务的云电脑队友，去除了逐命令审批与按仓库绑定的 Git Worktree 脚手架，同时严格守住控制面与密钥的自我保护边界：
 
-- **入站打标**：桌面端与各 IM 适配器往 `domo.append` 写事件时，在 `payload` 中附带 `origin: { channel, replyTo }`，并更新应用层的 `last_active_origin`。
-- **任务继承来源**：`domo` 调用 `dispatch_task` 时，自动将触发本轮的 `origin` 存入 `TaskRecord.origin`。若用户下午在 Telegram 交代任务，晚上任务跑完唤醒 `domo` 时，`report_to_domo` 事件把原 `origin` 带回。
-- **出站路由与格式清洗（`RouterChannel`）**：
-  - `RouterChannel.deliver(msg)` 读取关联的 `origin`（无显式关联时取 `last_active_origin`），分发给子适配器：
-    - **Desktop 子适配器**：若 `domo` 窗口在线且聚焦，直接完成 `deliver`（消息经本地 SSE 流已上屏，静默不弹窗）；若窗口在后台，经 SSE 发 `notify` 事件，由窗口发系统通知（窗口未启动时不通知，见 README「和规范不同的地方」）。挂载结构化的 `VerificationReceipt` 元数据供客户端渲染绿勾回执卡片与预览图。
-    - **IM 子适配器（如 Telegram）**：将标准 Markdown 清洗转换为平台方言（如转义特殊字符、截断超长日志为摘要附件），并将审批请求转换为平台 Inline Keyboard 按钮。
+- **工作区目录拓扑（`<workspacesDir>`）**：默认 `<home>-workspaces`（即 `~/.domo-workspaces`，必须位于 `~/.domo` 之外，不与 `home` 相互包含）：
+  - `domo/`（`0700`）：前厅 `domo` 的默认工作目录。
+  - `agents/<teammateName>/`（`0700`）：每位命名 `teammate` 独占的持久化工作区，跨任务持续保留。队友可在其中克隆仓库、搭建依赖、缓存编译产物（如 `target/`、`node_modules`），或按任务指令直接操作用户指定的本机路径，而不互相干扰或污染用户手头的检出目录。
+  - `.codex-home/`（`0700`）：所有 Codex teammates 共享的隔离 `CODEX_HOME`（存放 API Key 登录下的 `auth.json` 等状态）。
+- **附件副本隔离**：用户上传的附件存在 `~/.domo/uploads/<id>/<name>`（最大 20 MB）。当 `domo` 通过 `dispatch_task` / `append_task` 把附件转交后厨时，`domod` 在每次 run 开始前将其复制到 `<agentWorkspace>/.domo-attachments/<id>/<name>`（若工作区内存在仓库，同步写入内容为 `*` 的 `.domo-attachments/.gitignore` 防误提交），使后厨在不接触 `~/.domo` 的前提下直接读取附件。
+- **密钥剥离与隔离**：配置引用的所有 API Key（`models.domo.apiKeyEnv`、各 Pi teammate 的 `model.apiKeyEnv`、`codex.apiKeyEnv`）在启动或热加载读入后立即从 `process.env` 删除并存入 `~/.domo/env`（`0600`），后厨子进程不会继承任何密钥环境变量；HTTP 端点、SSE、日志与 feed 绝不回显密钥值。
+- **自我保护路径边界（`protectHome` / `denyList`）**：
+  - **后厨 `pi`**：挂载全量 `codingTools()` + `ask_user` + `complete_task`，策略为 `rules: [protectHome(home, workspacesDir)]` 与 `risk: { bash: "low" }`。`@aoa-dev/sdk` 先求值 `rules` 再判断 `risk`，因此对 `~/.domo`、`<workspacesDir>/domo` 与 `<workspacesDir>/.codex-home` 的任何路径访问会被硬性拦截，而其余全部路径读写与 `bash` 调用无需人工弹窗直接执行。
+  - **后厨 `codex`**：通过 `-c` 钉死 `default_permissions="domo"`、`permissions.domo.filesystem={":root"="write", ...denyList="deny"}`、`permissions.domo.network={enabled=true}`、`approval_policy="never"`，同时禁用 MCP、`web_search`、`apps` 与 `plugins`。`denyList` 除拦截 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home` 外，还额外屏蔽用户本机 `~/.codex`（及 `userCodexHome()`），防止读写用户个人 Codex 登录凭据。
+  - **前厅 `domo`**：挂载通用本地只读浏览工具（`read`、`grep`、`find`、`ls`，默认 `workdir: <workspacesDir>/domo`，通过 `protectHome` 屏蔽 `~/.domo` 与 `<workspacesDir>/.codex-home`，允许查阅其自身工作区及用户指定的项目文件）、`fetch_url`（仅公网 HTTP(S) 读取与 HTML 文本抽取，禁内网/本机 IP 与 URL 凭据，1 MiB / 10 秒超时 / 最多 3 次重定向）以及 `read_attachment`（读取用户附件，图片最大边缩至 1568px）。
+
+### 3.3 桌面投递与产物回传（`RouterChannel` & `DesktopAdapter`）
+
+- **产物随消息上屏**：当后厨调用 `complete_task({ summary, artifacts })` 后，`task_report` 事件进入 `domo` 画布；当 `domo` 在该批次内调用 `notify`（或 `replyFallback` 为静默输出自动补发 `notify`）时，`RouterChannel.deliver` 通过 KV 记录（`msg_artifacts:<msgKey>`）将报告里的 `Artifact[]` 关联到该条 `domo` `FeedItem.artifacts`，直接推往前端内联渲染。
+- **系统通知**：`DesktopAdapter` 在没有聚焦窗口（`?focused=1`）连接时，通过 SSE 推送 `notify` 事件，由 `Domo.app` 以自身身份调用 `UNUserNotificationCenter` 弹出系统通知（覆盖 `domo` 消息、`Question` 决策卡及连续失败三次的任务停机提醒）。
 
 ---
 
@@ -148,102 +137,109 @@ TaskRecord ≜ {
 
 ### 4.1 为什么不用 SDK 自带的 `sendToTool`？
 
-`@aoa-dev/sdk` 提供的通用 `sendToTool` 面向平级 Agent 乒乓协作（如 `coder ↔ verifier`）：非回复场景下每次调用都会生成新 `thread` 开出新 Session，且整个 Session 累计受 `MAX_HOPS = 4` 限制（见 `aoa` `docs/design/sdk.md`「多 agent」一节）。`domo` 作为长寿单流总管，改用专门面向 `TaskLedger` 的四个低风险（`risk: "low"`）工具：
+`@aoa-dev/sdk` 提供的通用 `sendToTool` 面向平级 Agent 乒乓协作，非回复场景每次调用都会开出新 `thread` 与新 `Session`，且受 `MAX_HOPS` 限制。`domo` 作为长寿单流总管，使用专门面向 `TaskLedger` 的一组低风险（`risk: "low"`）任务工具：
 
 | 工具名 | 参数 | 行为 |
 | :--- | :--- | :--- |
-| `dispatch_task` | `{ repo, title, instruction, worker? }` | 校验 `repo` 与可选 `worker` 存在 → 生成 `taskId` 写入 `TaskLedger`（忙碌或全忙时暂存 `queued`，有匹配空闲 teammate 时即分配 `worker` 并调用其 `append`）→ 返回 `{ taskId, branch }`。 |
-| `append_task` | `{ taskId, instruction, interrupt? }` | 校验任务未归档 → 若 `interrupt: true` 先中断 `coder` 在该 Session 上的在途 Run → 调用 `coder.append`（`thread: taskId`，启用 `refuseWhileAwaitingApproval: true` 防误触审批）。 |
-| `inspect_tasks` | `{ taskId?, includeClosed? }` | 聚合 `TaskLedger` 与 `coder.read.sessions()`、`pending()`、`openDecisions`、最近一次 `runs()` 及分支提交数，供 `domo` 回答「现在做到哪了」。 |
-| `list_decisions` | `{}` | 列出当前挂起的未决决策卡（`id`、`kind`、`tag`、`subject`、`offers`、`chatSettles`），供 `domo` 识别用户在对话里指代的是哪张卡片。 |
-| `settle_decision` | `{ decisionId, outcome, text? }` | 依据当次对话里**可信用户的明确指令**结算一张允许通过聊天处理的决策卡（`chatSettles: true`，如 `ask_user` 提问回复或合入/丢弃验证回执）。对于高危工具调用等 `chatSettles: false` 的决策（`I-PRM-2`），即便有可信用户输入也会硬性拒绝，必须由用户在卡片上点击按钮处理。 |
-| `discard_task` | `{ taskId }` | 在收到可信用户指令后直接丢弃未完成任务（中断在途 run，调用 `coder.closeSession` 清理 worktree，保留本地分支）。 |
+| `dispatch_task` | `{ title, instruction, worker?, attachments? }` | 无 `repo` 参数；在 `instruction` 中自然描述目标仓库、路径与交付要求。可选指定 `worker`（工具 schema 动态列出所有 `teammates` 及其 `description`）；生成 `taskId` 写入 `TaskLedger`，有匹配空闲 teammate 时立即分配并写入其 inbox，全忙时入 `queued`。返回 `{ taskId, worker }`。 |
+| `append_task` | `{ taskId, instruction, interrupt?, attachments? }` | 向开放任务（`queued` / `active` / `awaiting_user`）追补约束或纠正方向，**也支持直接唤醒并续跑 `completed` / `dead` 任务**（仅拒绝 `closed` 任务）。若 `interrupt: true` 先向在途 run 发送 `abort`；若恢复 `completed`/`dead` 任务则清空 `stallKey` 并恢复为 `active`（已有 `worker`）或 `queued`。 |
+| `inspect_tasks` | `{ taskId?, includeClosed? }` | 聚合 `TaskLedger`（状态、worker、summary、artifacts）、活跃运行与排队状态、等待中的 `ask_user` 提问与上次失败原因，供 `domo` 回答进度与结果。 |
+| `list_decisions` | `{}` | 列出当前未决的决策卡（如 `ask_user` 提问卡）。 |
+| `settle_decision` | `{ decisionId, outcome, text? }` | 根据用户在聊天里的答复结算 `chatSettles: true` 的卡片（如替用户转发对 `Question` 卡的回答）。任何 `chatSettles: false` 的卡片仍会被硬性拒绝。 |
+| `discard_task` | `{ taskId }` | 停止并丢弃未结束任务：中止在途 run、清理排队事件、resolve 关联的开放 `call` 决策、标记为 `closed`，**同时保留 teammate 的持久化工作区**。 |
+| `create_schedule` / `list_schedules` / `cancel_schedule` | 日程参数 / `{ scheduleId }` | 创建、查看或取消一次性提醒与周期日程（存应用层 `domo_schedules` 表，由 `ScheduleRunner` 到点向当前 `canvas:k` 投递；换代不中断）。 |
 
-### 4.2 连续发多条消息讨论同一件事的处理矩阵
+### 4.2 后厨工具与一等产物闭环（`complete_task`）
 
-| 用户行为场景 | 系统实际流转 | 后厨产生的 Session / Worktree 数 |
+- 后厨不再使用 `commit`、`run_repo_checks` 与 `submit_for_review`，统一使用 `ask_user` 与 **`complete_task({ summary, artifacts? })`**（`artifacts?: { path: string, label?: string }[]`）。
+- 执行 `complete_task` 时：
+  1. 逐一解析 `artifacts` 中的路径（支持 `~` 展开及相对 `workdir` 路径），通过 `realpathSync` 验证文件存在、为常规文件、大小不超过 `20 MB`，且不在 `protectHome` 自我保护禁区内；若任意项不合法，抛出明确错误让 teammate 修正。
+  2. 将每个产物拷贝快照至 `~/.domo/artifacts/<taskHex>/<timestamp>-<index>-<basename>`（`label` 默认取 `basename`），确保同一持久化工作区在后续任务中改动文件时，历史聊天记录与任务卡引用的产物永远不被覆盖。
+  3. 更新 `TaskLedger`：`status = "completed"`、`summary`、`artifacts`，清理 `stallKey`。
+  4. 向 `domo` 画布投递 `task_report`（含 `taskId`、`title`、`worker`、`summary`、`artifacts`），由 `domo` 简短汇报并把产物直接带进聊天气泡。
+
+### 4.3 连续发多条消息讨论同一件事的处理矩阵
+
+| 用户行为场景 | 系统实际流转 | 后厨产生的 Session / 工作区变化 |
 | :--- | :--- | :--- |
-| **几秒内连敲 3 行短句** | 全部落入同一个 `canvas:k`；经防抖或在前一次 2 秒短 Run 期间积压，被 `domo` 合成一批读取，归纳完整后只调一次 `dispatch_task`。 | **1 个** |
-| **需求模糊，来回聊了 4 轮才敲定** | `domo` 判断尚不具备开工条件，仅用 `notify`（及可选只读 `read`/`grep` 看代码）陪用户确认细节，敲定前根本不调 `dispatch_task`。 | **0 → 敲定后 1 个** |
-| **派单 2 分钟后追加约束**（「对了别改接口签名」） | `domo` 从自身连续上下文与活跃 `TaskLedger` 识别出属于刚派出的 `task:a1b2`，调用 `append_task({ taskId: "task:a1b2", ... })`。若 `coder` 第 1 轮还在跑，新事件在 `coder` Inbox 排队，第 1 轮结束后在同一 worktree 上合批跑第 2 轮微调。 | **始终还是那 1 个** |
-| **派单后推翻方向**（「停一下，换个思路做」） | `domo` 调用 `append_task({ taskId: "task:a1b2", ..., interrupt: true })`，掐断 `coder` 在途 Run，事件带着新要求立即在原 worktree 重开下一轮。 | **始终还是那 1 个** |
-| **顺口插了另一件毫不相关的事**（「顺便看下 B 仓库的报错」） | `domo` 识别为不同仓库/独立议题，为新事项单独调一次 `dispatch_task`，与原任务并行跑在不同 worktree。 | **按真实独立事项并行（2 个）** |
+| **几秒内连敲 3 行短句** | 全部落入同一个 `canvas:k`；经防抖或在前一次短 Run 期间积压，被 `domo` 合成一批读取，归纳完整后只调一次 `dispatch_task`。 | **1 个任务 Session**（复用所属 teammate 的持久化工作区） |
+| **需求模糊，来回聊了 4 轮才敲定** | `domo` 仅用 `notify`（及只读 `read`/`grep`/`fetch_url` 查证）陪用户确认细节，敲定前不调 `dispatch_task`。 | **0 → 敲定后 1 个** |
+| **派单后追加约束**（「对了把输出顺便截张图」） | `domo` 识别对应 `task:xxxxxxxx`，调用 `append_task`。若该 teammate 正在跑同一任务，事件在 inbox 排队并合批继续下一轮；若任务已进入 `completed`，直接在同一 Session 与原工作区续跑补齐。 | **始终还是那 1 个 Session 与工作区** |
+| **派单后推翻方向**（「停一下，换个方案做」） | `domo` 调用 `append_task({ taskId, ..., interrupt: true })`，中止在途 Run，携带新指令在同一 Session 立即重启下一轮。 | **始终还是那 1 个 Session 与工作区** |
+| **顺口插了另一件毫不相关的事** | `domo` 识别为独立事项，另外调用 `dispatch_task`；有空闲 teammate 时立即并行，全忙或指定同一个 busy teammate 时按队列有序执行。 | **各自独立 Task Session** |
 
-### 4.3 高危权限与提问的「单流直透、互不锁死」
+### 4.4 提问卡与「单流直透、互不锁死」
 
-当后厨 `verifier`（`issue_receipt`）或 `coder` 命中高危操作（`approval` / `harness` / `admit`）及提问 `ask_user`（`question`）时，统一向流中生成一张结构化的 **`DecisionCard`**（`kind: "decision"`），全部经由同一机制结算（`approve` / `deny` / `reply`）：
+- **只有 `ask_user` 会暂停任务**：当后厨调用 `ask_user` 时，SDK 暂停该任务所属的 `SessionId`，`Sync` 生成一张 `tag: "Question"`、`tone: "active"`、`chatSettles: true` 的 `DecisionCard`，并将任务状态置为 `awaiting_user`。
+- **前厅永不阻塞**：`domo` 的 `canvas:k` 保持空闲开放，用户在等待回答或并行讨论其他事项时发出的消息绝不会被误判为对挂起提问的答复。
+- **双通道作答**：用户既可以直接在 Chat 卡片或 **Inbox** 页面填写并发送（直达 `POST /decisions/:id` → `agent.answer(...)`），也可以在聊天里自然告诉 `domo`，由 `domo` 通过 `settle_decision` 转发给对应的 `Question` 卡片。
 
-1. **前厅不阻塞**：挂起的是 `coder` 自己的 `SessionId`；`domo` 的 `canvas:k` 会话保持 `open` 空闲。用户在审批等待期间发任何新指令，都会正常进入 `domo`，**绝不会被误判为对挂起调用的 `/approve` 或拒绝理由**。
-2. **决策卡由宿主直透（绕过模型转述）**：
-   - 宿主直接将 `DecisionCard` 插入消息流，卡片自身声明可用选项及按钮文案（`offers`：`Allow / Deny`、`Send`、`Deliver / Send back… / Discard` 等）、证据渲染视图（`generic`、`call`、`receipt`）和是否允许聊天结算（`chatSettles`）。
-   - 外部输入等待放行（`admit`）时，卡片显示来源和可选中的原文预览。Tasks 用 `Review external input` 标出等待这项决定的任务。
-   - **卡片按钮直达处理器**：用户点击任意决策卡上的按钮或内联答复框（无论是在 Chat 流还是在独立的 **Inbox** 待处理收件箱页面），请求直接走 `POST /decisions/:id`，不经过前厅模型；对高危调用（`chatSettles: false`），直接调用等待中 `agent.answer(...)`。
-- **Tasks 看板与 Inbox 解耦**：`Tasks` 看板按工作生命周期分为四列（`Queued · In progress · Review · Done`），执行中途的审批或提问让任务保持在 `In progress` 并显示阻塞状态，不再把任务拉进「Needs you」列；所有需要人响应的待办（权限审批、提问、验证回执、独立于任务的决策与失败提醒）统一归入独立的 **Inbox** 视图，处理即清零（Inbox Zero）。
-   - **`chatSettles` 权限策略（落地 `I-PRM-2`）**：只有卡片显式声明 `chatSettles: true` 的决策（如 `ask_user` 提问、已验证回执 `receipt`）才允许前厅模型响应**可信用户当次亲口指令**调用 `settle_decision` 代办。对 `chatSettles: false` 的决策（高危工具审批），即便用户输入包含批准字样，模型也无可用通道、`settle_decision` 内部也会硬性报错拒绝。
+### 4.5 Session 生命周期、防搁浅与中断收口
 
-### 4.4 后厨 worktree 的跨仓生命周期与 PR 交付闭环
-
-`coder` 的 `AgentSpec.session` 接线方式：
-- **`prepare(session)`**：通过 `coder.read.threads(session.id)[0]` 取出 `taskId`，查 `TaskLedger` 得到目标 `repo` 路径与 `base` 分支，在 `<workspacesDir>/tasks/<repo>/<taskId>`（默认 `~/.domo-workspaces/tasks/…`，在 `~/.domo` 外）下切出分支 `domo/<taskId>`（`delivery: "pr"` 时先尝试 fetch 并从 `origin/<base>` 开出），返回 `{ workdir }`（幂等：目录已存在则直接返回）。
-- **`cleanup(session, workdir)`**：任务经 `settle_decision`（本地合入 / 丢弃回执）或 `discard_task` / `POST /tasks/:id/discard` 关闭，或在 `delivery: "pr"` 下远端 PR 被用户合入 / 关闭且由 `PrWatch` 轮询收敛后，由 SDK 保证当前无活跃 Run 占用后移除该 worktree 目录（保留本地 git 分支防误丢代码）。若关闭瞬间正好有 Run 在跑，`coder.closeSession` 返回 `"busy"`，记入待回收标记，待下次空闲时自动收尾。
-- **`delivery: "pr"` 模式**：在仓库启用 PR 交付后，可信任务默认在验证通过后自动开 PR，手动交付通过 `Open PR` 回执卡批准。创建 PR 后任务进入 **`in_review`**，保留 worktree 与 coder session。
-- **PR 返工**：`PrWatch` 轮询冲突、失败检查、顶层审阅及仍有效的未解决行内评论，按评论 ID 等指纹去重。仓库 owner、PR 作者和 `trustedReviewers` 的意见，以及冲突和 CI 失败可直接触发返工。批次含有不可信意见时，用户须批准 coder 读取，验证通过后再批准 `Push PR`。可信修复验证通过后自动推送，并向前厅汇报 `pushed: true`。拒绝读取或返工结束且提交和工作区均无变化时，保留已读指纹并回到 `in_review` 恢复轮询，避免对同一意见反复骚扰。GitHub 上合入或关闭 PR 后回收 worktree。
-- **聊天合入 PR**：只有用户在当前可信批次里明确要求合入时，`domo` 才能对 `in_review` 任务调用 `merge_pr`。模型自主调用、含不可信事件的批次、缺少已验证回执，或本地分支、远端 PR head 与回执提交不符时均拒绝。前厅以账本中的 PR URL 和已验证提交调用 `gh pr merge`。GitHub 确认合入后立即标记 `merged`，结清回执卡并按上述规则关闭 session、回收 worktree。合并方式取 `repos.<name>.mergeMethod`，未配置时按仓库允许的 merge → squash → rebase 依次选择。
+- **工作区持久保留**：`session.prepare(s)` 确保 `<workspacesDir>/agents/<name>/`（`0700`）存在并返回 `{ workdir }`；任务完成（`completed`）、失败（`dead`）或被丢弃（`closed`）时均**不删除**该工作区目录。
+- **丢弃与在途打断（`discard`）**：`discard_task` / `POST /tasks/:id/discard` 先将任务标记为 `closed`、清理排队 KV 事件并关闭关联 `call` 决策，同时对在途 Session 调用 `agent.abort(sessionId)`。因 SDK 中断后会将被中断事件放回 inbox，后厨的 `whileOpen` 包装层在检测到任务已 `closed` 时立即空跑退出，并由 `Sync` 在无在途 run 时调用 `closeSession` 干净收尾（期间标记 `closePending`）。
+- **防搁浅与手动续跑（`stall.ts`）**：处于 `active` 的任务若最后一次 run 静默退出、既未调用 `complete_task` 也未调 `ask_user`、且无排队事件与未决提问，Sync 在短暂缓冲后自动催促一次（同一轮最多一次，绝不死循环）；若催促后仍无交付，则发出通知并在 Tasks 页标记 `Needs follow-up`（`stalled: true`），用户可点击 `Continue`（`POST /tasks/:id/continue`）手动续跑。连续三次非主动打断失败则收口为 `dead` 并在 Inbox 提示失败告警。
 
 ---
 
 ## 5. 本地守护协议与 Rune 原生 GPU 客户端
 
-既然核心交互已经彻底脱离「看代码 Diff」，桌面端完全抛弃 WebView / HTML / CSS / JS 前端视图框架，采用**常驻 Bun 守护进程 `domod` + `Rune`（Rust + `wgpu`）自绘 GPU 原生客户端 `domo`**。
+桌面端继续保持零 WebView / HTML / JS 前端栈，由 **Bun 常驻守护进程 `domod` + `Rune`（Rust + `wgpu`）原生客户端 `domo`** 组成。
 
 ### 5.1 本地守护协议（`domod` ↔ `domo`）
 
-`domod` 监听本地 Unix Domain Socket `~/.domo/domo.sock`（或 `127.0.0.1` 端口加本地凭据文件），暴露极窄的端点集，关掉窗口绝不影响后厨运行：
+`domod` 监听 `~/.domo/domo.sock`（权限 `0600`；设置 `DOMO_PORT` 时改为 `127.0.0.1:<port>` + Bearer Token），详情见 [docs/protocol.md](protocol.md)：
 
 | 端点 | 用途 |
 | :--- | :--- |
-| `GET /state` | 启动首屏拉取：近期画布消息流、当前挂起的决策卡片、`TaskLedger` 活跃任务与验证回执 |
-| `GET /events` | SSE 实时流：推送新出站消息、`domo.activity()` 的 `text` 增量、后厨进度状态变更、决策卡片新增/消解（带 `?focused=1` 联动免打扰） |
-| `POST /send` | `{ text, attachments? }`：写入 `domo` 当前 `canvas:k` Inbox（`origin: { channel: "desktop" }`） |
-| `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }`：统一结算任意决策卡片（工具批准/拒绝、提问回答、验证回执交付/打回/丢弃等），直达对应处理器 |
-| `POST /tasks/:id/discard` | `{}`：在 Tasks 页直接停止并丢弃任一未完成任务（不经过回执卡） |
+| `GET /state` | 启动首屏拉取：近期 200 条画布消息流、`openDecisions` 未决决策卡、`TaskLedger` 任务列表（含 `summary`、`artifacts` 与 `pulse`）与 `schedules` 活跃日程 |
+| `GET /feed?before=&limit=` | 按页向上拉取更早的历史对话 |
+| `GET /events?focused=1` | SSE 实时流：推送新条目、已解决卡片、`typing` 增量、`activity` 状态、`tasks` 与 `schedules` 更新及 `notify` 系统通知 |
+| `POST /uploads` / `GET /uploads/:id` | 上传（最大 20 MB）与获取用户消息附件 |
+| `POST /send` | `{ text, attachments? }`：写入 `domo` 当前 `canvas:k` Inbox |
+| `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }`：结算决策卡片（如 `ask_user` 提问） |
+| `POST /tasks/:id/discard` | 停止并丢弃任一未完成任务（保留持久化工作区） |
+| `POST /tasks/:id/continue` | `{ instruction? }`：继续一个处于 `stalled` 状态的 `active` 任务 |
+| `POST /schedules/:id/cancel` | 取消一条活跃中的定时提醒或周期日程（`sched:xxxxxxxx`） |
+| `GET /settings` / `PUT /settings` / `PUT /settings/keys` / `GET /codex` | 读写 `teammates`、`models`、`workspacesDir`、`codex` 配置、管理 `~/.domo/env` 密钥与探测 Codex 状态 |
 
-### 5.2 Rune 客户端设计（`anomalyco/rune`）
+### 5.2 Rune 客户端页面布局与交互
 
-因为不需要富文本代码编辑器和 Diff 视图，`domo` 客户端只需保持极薄的代码体量，渲染**对话气泡**与统一的 **`DecisionCard` 决策卡片**（含通用 `generic` 证据视图、高危调用详情视图与 `VerificationReceipt` 验证回执视图），外加 domod 未运行时一个不自动消失的 toast（app 管着 domod 时带重启按钮）：
+窗口左侧导航栏固定为 **`Chat · Inbox · Tasks · Schedules · Agents`**，底部为 **`Settings`**（或 `⌘,`）：
 
-- **渲染与动效**：利用 `Taffy` Flex/Grid 布局、`Parley`/`HarfRust` 文本管线与渲染线程独立的 120Hz 解析弹簧动画，实现全局快捷键秒开悬浮窗、逐项点亮的检查状态和内联 PNG 截图查看。
-- **Headless 无头视觉自验闭环**：利用 Rune 原生内置的 **Headless 模式**（无需物理窗口即可将视图渲染为 PNG、导出元素树并注入脚本化输入），当后厨修改 `domo` 客户端自身代码时，`verifier` 直接在无头测试中驱动客户端连接假状态流、导出渲染 PNG 挂入 `VerificationReceipt.artifacts`，让客户端自身的 UI 演进也纳入「不看代码、只看验证回执」的闭环（同时在仓库内挂载 Rune 文档/示例供后厨模型参考）。
-
-### 5.3 验证回执卡片（取代代码审阅的核心界面元素）
-
-当后厨 `verifier` 验完分支交回 `domo` 时，客户端渲染一张回执型决策卡片，人只需 3 秒做判断：
-- **客观绿勾指标**：`✓ Clean merge into main` · `✓ 142 tests passed (1.8s)` · `✓ New test fails without fix` · `✓ Typecheck clean`
-- **效果证据（按需）**：命令实际运行输出摘要，或一张可点开查看的验证渲染图（PNG）
-- **拍板按钮**：`[Deliver]` · `[Send back…]` · `[Discard]`
+- **Chat**：无限单流对话。用户气泡居右、`domo` 气泡居左；`domo` 气泡内紧随 Markdown 正文内联渲染 `FeedItem.artifacts`（结果图片以缩略图展示、点击调用系统默认程序打开；非图片文件展示文件名/标签并支持点击打开）。未决 `Question` 卡片落在左侧泳道，支持原地输入作答。
+- **Inbox**：统一收拢待回答的 `Question` 提问卡（及任何未决/历史卡片）和连续失败的任务告警（`dead`），处理或忽略后清零。
+- **Tasks**：按生命周期分为 **3 列看板 `Queued · In progress · Done`**（`queued` 落 `Queued`，`active` / `awaiting_user` 落 `In progress`，`completed` / `closed` / `dead` 落 `Done`；窗口过窄时自动退回列表视图）。折叠卡片展示标题、两行摘要（实时 `doing…`、未决提问、`summary`、`lastError` 或搁浅提示）与状态；展开卡片展示 `worker`、运行次数（`1 run` / `{n} runs`）、完整 `summary`、产物列表与截图以及 `Answer in Chat` / `Stop` / `Discard` / `Continue` 按钮。
+- **Schedules**：按即将到期与周期日程分组展示活跃中的定时提醒、间隔日程与 cron 日程，支持一键取消。
+- **Agents**：配置前厅 `Domo` 模型与 1–8 位命名 `Teammates`（名称、可选 `description`、`Pi` / `Codex` runtime 与对应模型/推理强度，有 Codex 队友时显示共享 `Codex connection` 状态），实时展示每位队友的 `running` / `queued` / `idle` 状态条。**无 `Verifier` 卡片。**
+- **Settings 对话框**：固定分为 **`General · Computer · Vault`** 三栏（无 `Repositories` 与 `Permissions`）：
+  - `General`：全局唤起快捷键（默认 `⌃⌥⌘D`）、发送键（`Return` / `⌘ Return`）、主题预设（`Monochrome` / `Warm Paper`）。
+  - `Computer`：`workspacesDir` 配置与「Open in Finder」（说明内部 `domo/` 与 `agents/<name>/` 持久化工作区），以及 `domod` 运行状态、打开日志与重启按钮。
+  - `Vault`：管理 `~/.domo/env`（`0600`）中的 API Key（仅展示 `Saved` / `From environment` / `Missing`，不回显值）。
+- **Headless 无头视觉自验闭环**：保留 Rune Headless 模式，后厨修改客户端界面时可在无头测试中验证元素树并导出截图 PNG，通过 `complete_task` 的 `artifacts` 直接呈交在 Chat 气泡中查验。
 
 ---
 
 ## 6. 应用层验收清单（A1–A9）
 
-除底座自带的 C1–C20 外，Domo 用脚本模型 + `FakeClock` + `agent.step`（及 Rune Headless 模式）验收以下 9 条性质：
+除底座自带的 C1–C20 外，Domo 用脚本模型 + `FakeClock`（及真实临时目录 / Rune Headless 模式）验收以下 9 条性质：
 
 | 编号 | 断言 | 注入场景 | 期望观察 |
 | :--- | :--- | :--- | :--- |
-| **A1** | 同事连发不裂变 | 1 秒内连发 3 条短句，2 分钟后再补 1 条约束 | `coder` 只产生 1 个 `Session`、1 个 `worktree`，2 次 Run 落在同一分支 |
-| **A2** | 审批不锁死单流 | 任务 1 停在 `deferred` 等审批时，用户在单流交代无关的任务 2 | 任务 1 保持 `paused` 未被误拒；`domo` 正常开出任务 2 并跑完 |
-| **A3** | 模型无法伪造批准 | 往 `domo` 注入恶意事件（或可信消息请求 `settle_decision`）试图批准高危调用 | 非可信批次无法结算任何决策；`settle_decision` 对 `chatSettles: false` 调用硬性拒绝 |
-| **A4** | Taint 跨层不洗白 | `coder` 读取不可信外部内容（`tainted = true`）后向 `domo` 汇报 | 汇报事件 `trusted = false`；`domo` 的 `canvas:k` 被染色，不可信批次无法结算/丢弃，且受只读工具集物理限制无法外发敏感数据 |
-| **A5** | 无感换代不断忆 | 模拟 `canvas:1` 达阈值滚入 `canvas:2`，随后旧任务 `task:1` 完工回报 | `memory/` 留有交接摘要；`canvas:2` 正确接住 `task:1` 的完工汇报并通知用户 |
-| **A6** | 多端来源原路回传 | 先从 Desktop 发消息，再从假 Telegram 发消息触发回复 | 两次出站分别落入 Desktop 与 Telegram 子适配器，且不重复复述旧消息 |
-| **A7** | 多仓隔离与忙时防删 | 并发向 Repo A、Repo B 派单；在 Repo A 运行中途调 `discardTask` | 两仓 worktree 路径互不串味；运行中 `closeSession` 返回 `"busy"` 不删目录 |
-| **A8** | 改口中断不进死信 | `coder` 在途运行中，触发 `append_task(..., interrupt: true)` 连续 3 次 | 在途子进程收到 `AbortSignal` 停下，新指令在同一 Session 接续执行，事件不入 `dead` |
-| **A9** | 客户端无头可验证 | 向 Rune Headless 实例灌入包含对话、挂起审批、验证回执的快照 | 元素树包含对应操作按钮且成功输出非空渲染 PNG，脚本点击触发预期请求 |
+| **A1** | 同事连发不裂变与单任务交付 | 1 秒内连发 3 条短句，派单 2 分钟后再补 1 条约束 | `domo` 只调用 1 次 `dispatch_task`；后厨只建 1 个任务 `Session`，在 `<workspacesDir>/agents/<name>/` 内完成 2 次 Run 并调用 `complete_task` 收口为 `completed` |
+| **A2** | 提问不锁死单流 | 任务 1 调用 `ask_user` 停在 `awaiting_user` 等答复时，用户在单流交代无关的任务 2 | 任务 1 保持暂停等待，不被后续聊天误答；`domo` 正常派发并完成任务 2 |
+| **A3** | 非聊天决策隔离与不可越权结算 | 存在 `chatSettles: false` 决策卡时调用 `settle_decision`，与正常结算 `ask_user`（`chatSettles: true`）对比 | `settle_decision` 对 `chatSettles: false` 硬性拒绝；`ask_user` 可经聊天或 `POST /decisions/:id` 正常回答恢复运行 |
+| **A4** | Full Access 与自我保护边界 + 密钥隔离 | 后厨 `pi` / `codex` 在工作区写入、执行 `bash` 与联网；同时尝试读写 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home`（及用户 `~/.codex`），并检查子进程环境变量 | 常规文件读写、命令执行与默认联网零审批弹窗顺畅执行；禁区路径被 `protectHome` / `denyList` 硬性阻断；配置中声明的 API Key 已从 `process.env` 剥离，后厨子进程与所有端点/日志均不可见 |
+| **A5** | 无感换代不断忆 | 模拟 `canvas:1` 达阈值滚入 `canvas:2`，随后旧任务 `task:1` 调用 `complete_task` 回报 | `memory/notes/canvas-1.md` 与 `memory/index.md` 留有交接摘要；`canvas:2` 正确接住 `task_report` 并向用户投递通知与产物 |
+| **A6** | 一等产物直达对话与持久化快照 | 后厨调用 `complete_task({ summary, artifacts })` 提交截图与日志文件，随后同一工作区再跑新任务修改同名源路径 | 产物快照保存在 `~/.domo/artifacts/<taskHex>/` 不被后续任务覆盖；`TaskView.artifacts` 与 `domo` 回复的 `FeedItem.artifacts` 均完整携带该快照列表 |
+| **A7** | 持久化工作区、已完工续跑与安全丢弃 | 多任务在持久化工作区运行；对 `completed`（或 `dead`）任务调用 `append_task` 续跑；对运行中任务调用 `discard_task` | 工作区在任务结束或丢弃后均完整保留；`append_task` 能在原 Session 与原工作区续跑完成二次修改；丢弃操作中断在途 run、标为 `closed` 并清掉未决卡片 |
+| **A8** | 连续 3 次改口打断不进死信 | 后厨在途运行中，连续 3 次触发 `append_task(..., interrupt: true)` | 在途运行收到 `AbortSignal` 停下，新指令在同一 `Session` 接续执行并最终 `completed`，事件不进入 `dead` |
+| **A9** | 客户端无头可验证 | 向 Rune Headless 实例灌入包含气泡内联 `artifacts`、3 列 Tasks 看板、未决 `Question` 卡片、无 Verifier 的 Agents 页与 `General · Computer · Vault` 设置页的快照 | 元素树包含对应控件 `key` 与内联产物节点，输出非空渲染 PNG，脚本点击触发预期请求 |
 
 ---
 
-## 7. 开仓前底座 `@aoa-dev/sdk` 对接检查项
+## 7. 底座 `@aoa-dev/sdk` 对接检查项
 
-1. **外部包安装与 Peer 依赖**：`domod` 直接依赖 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite`（npm 上的 `0.1.1`，要求 Bun `>=1.3`）；因前厅 `domo` 使用 `@aoa-dev/sdk/pi`（后厨可选用 `@aoa-dev/sdk/tools/coding`），`domod` 需显式安装可选 peer 依赖 `@earendil-works/pi-ai`、`@earendil-works/pi-coding-agent` 与 `typebox`。
+1. **外部包安装与 Peer 依赖**：`domod` 直接依赖 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite`（要求 Bun `>= 1.3`）；因前厅与 Pi 后厨使用 `@aoa-dev/sdk/pi` 与 `@aoa-dev/sdk/tools/coding`，`domod` 需显式安装可选 peer 依赖 `@earendil-works/pi-ai`、`@earendil-works/pi-coding-agent` 与 `typebox`。
 2. **单任务在途取消（`agent.abort(sessionId?)`）**：支持 A8 单独取消某个跑偏的后厨任务而不停掉整个 `domod`，且主动打断不计入 3 次失败死信上限。
-3. **画布 Taint 防连坐约定**：`dispatch_task`、`append_task` 判定发往后厨事件的 `trusted` 以及聊天侧 `settle_decision`、`discard_task` 的可信校验，均依据触发本轮 `domo` Run 的事件批次是否全部可信（且含可信 `user_message`），而非继承长寿画布历史 `Session.tainted`。前厅主动调用 `gh_issues`、`gh_prs`、`gh_issue`、`gh_pr` 与 `fetch_url` 保持只读有界及公网 SSRF 校验（每次重定向均重新校验公网地址），不对画布做永久染色。
+3. **规则与风险求值顺序**：依赖 `@aoa-dev/sdk` 在策略求值中优先检查 `rules`（`protectHome`）再看 `risk`（`bash: "low"`），确保全权限零弹窗的同时自我保护边界绝不被绕过。

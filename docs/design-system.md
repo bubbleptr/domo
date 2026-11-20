@@ -6,13 +6,13 @@
 
 ## 1. 核心理念：总管与凭据（Majordomo & Ledger）
 
-Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec.md) §1.2）。界面只服务两件事：**轻快的单流对话（前厅）** 与 **3 秒拍板的客观凭据（回执 / 审批）**。
+Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec.md) §1.2）。界面只服务两件事：**轻快的单流对话（前厅）** 与 **清晰的任务状态与结果交付（任务板 / 提问卡 / 一等产物）**。
 
-1. **极简黑白墨色主调**：日常表面、边框、气泡、主操作按钮全部使用纯中性黑白灰（OKLCH 无色相墨色阶梯），最大程度减少视觉噪音，让注意力自然落在**状态与决策**上。
-2. **彩色只属于语义状态**：绿色（通过）、琥珀色（等你拍板）、蓝色（运行中/交互提问）、红色（失败/拒绝/告警）是全界面唯四的彩色信号，禁止装饰性用色。
+1. **极简黑白墨色主调**：日常表面、边框、气泡、主操作按钮全部使用纯中性黑白灰（OKLCH 无色相墨色阶梯），最大程度减少视觉噪音，让注意力自然落在**状态、提问与产物**上。
+2. **彩色只属于语义状态**：绿色（完成/就绪）、琥珀色（待人工注意/重试/搁浅）、蓝色（运行中/交互提问）、红色（失败/拒绝/告警）是全界面唯四的彩色信号，禁止装饰性用色。
 3. **人话与机器事实字体分离**：
    - `SF Pro`（macOS 系统字体 `"System Font"`，缺失时回退内置 `Inter`；`kit.ty.*`）负责人类对话、标题、按钮与说明。
-   - `ui-monospace`（macOS 上即 `SF Mono`；`kit.ty.mono` / `theme.mono_small()`）专用于**机器可核验事实**：Commit SHA、分支名、文件路径、diffstat（`+58 −9`）、待批命令、检查耗时与测试输出。
+   - `ui-monospace`（macOS 上即 `SF Mono`；`kit.ty.mono` / `theme.mono_small()`）专用于**机器事实**：任务 ID、teammate 名称、运行次数、工作区路径、环境变量名与非图片产物标签。
 
 ---
 
@@ -41,8 +41,8 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 | `layer_01` | 标准卡片（`surface_card`）、Composer 外框、Domo 气泡 | `0.215` | `0.974` |
 | `card_bg` | Chat 凭据卡 Header + Body 背景 | `0.222` | `1.000`（纯白） |
 | `card_footer_bg` | Chat 凭据卡 Footer 浅灰动作栏（上方带 `0.5pt` 分割线） | `0.194` | `0.966` |
-| `layer_02` | 嵌套块（coder slot、已挂载附件 chip、Muted 胶囊） | `0.250` | `0.950` |
-| `bg_contrast` | 主操作按钮（`Merge`、`Approve`、`Save`、`Send`）与亮色用户气泡 | `0.945`（反白墨） | `0.185`（深墨） |
+| `layer_02` | 嵌套块（teammate slot、已挂载附件 chip、Muted 胶囊） | `0.250` | `0.950` |
+| `bg_contrast` | 主操作按钮（`Send`、`Save`、`Continue`）与亮色用户气泡 | `0.945`（反白墨） | `0.185`（深墨） |
 | `border_base` / `border_muted` | 基于 `text_base` 低透明度的半透明描边 | `12%` / `8%` | `11%` / `7%` |
 
 **强制对比度底线（已由 `design::tests` 单元测试锁定）**：
@@ -54,15 +54,15 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 
 ## 4. 五级语义状态字典（`design::Tone`）
 
-全客户端所有状态标识（Chat 凭据卡、Tasks 任务列表、Agents 并发槽位、Settings/Vault 状态）必须通过 `Tone` 映射：
+全客户端所有状态标识（Chat 决策卡、Tasks 任务状态、Agents 队友槽位、Settings/Vault 状态）必须通过 `Tone` 映射：
 
-| `Tone` | 语义 | Chat 凭据卡 | Tasks 状态胶囊 | 系统 / Vault 状态 |
+| `Tone` | 语义 | Chat 决策卡 | Tasks 状态胶囊 | 系统 / Vault 状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| `Tone::Pass` | 客观通过 / 已就绪 | `Verified` 回执、`✓` 检查项 | `ready to merge`（带绿点） | `Running`、`Saved`、Codex `Ready` |
-| `Tone::Attention` | 阻塞等待人类确认 / 重试退避 / 停滞续跑 | `Approval` 高危命令卡 | `needs approval`、`retrying`、`needs follow-up`（带琥珀点） | `Setup`、`Missing`、`restart_pending`、Codex `Not logged in` / `Not found` |
-| `Tone::Active` | 后台运行 / 交互追问 | `Question` 提问卡 | `running` / `verifying` / `in review`（带蓝点） | — |
-| `Tone::Danger` | 失败 / 拒绝 / 异常 | `Rejected` 回执、`✗` 检查项 | `failed` | `Not running`、`domod` 断连提示、表单报错、Codex `Error` |
-| `Tone::Muted` | 已归档 / 空闲 / 只读 / 排队 | 已消解的单行留痕 | `queued`、`merged`、`closed`、`unknown` | `Connecting`、`From environment`、`Idle` |
+| `Tone::Pass` | 已完成 / 已就绪 | 历史通过卡 | `completed`（或就绪状态） | `Running`、`Saved`、Codex `Ready` |
+| `Tone::Attention` | 等待注意 / 重试退避 / 停滞续跑 | 历史审批卡 | `needs approval`、`retrying`、`needs follow-up`（带琥珀点） | `Setup`、`Missing`、`restart_pending`、Codex `Not logged in` / `Not found` |
+| `Tone::Active` | 后台运行 / 交互提问 | `Question` 提问卡 | `running`、`waiting on reply`（带蓝点） | — |
+| `Tone::Danger` | 失败 / 拒绝 / 异常 | 历史拒绝卡 | `failed`（`dead`） | `Not running`、`domod` 断连提示、表单报错、Codex `Error` |
+| `Tone::Muted` | 已关闭 / 空闲 / 只读 / 排队 | 已消解的单行留痕 | `queued`、`closed`、`unknown` | `Connecting`、`From environment`、`Idle` |
 
 ---
 
@@ -73,45 +73,45 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 - **统一版心**：Chat、Inbox、Agents 页面与 Tasks 列表视图内容列统一 `layout::PAGE_MAX_W = 720.0`；Tasks 看板最宽 `layout::BOARD_MAX_W = 1280.0`（见 `board_column`）；Settings 对话框 `760 × 600`。
 - **嵌套圆角同心**：内层贴着外层边角、间距 `gap` 小于外层圆角时，内外圆角应满足 `outer = inner + gap`，让两条圆弧同一圆心（如 `board_column` 为 `radius.lg + SM`，卡片保持 `radius.lg`）。胶囊（半径 = 高度/2）不受此限；`gap ≥ outer` 时规则不再约束。
 - **Chat 双侧对话泳道**：
-  - 用户气泡居右、Domo 气泡居左（上限 `BUBBLE_MAX_W = 540.0`）。
-  - Chat 中的凭据卡（`Approval` / `Question` / `Verified` / `Rejected`）及已消解留痕行统一通过 `design::left_lane` 落在左侧 Domo 对话泳道中，卡片按内容自适应宽度（`CARD_MIN_W = 300.0` .. `CARD_MAX_W = 480.0`），短命令保持紧凑、长路径与多文件回执在 `480pt` 处折行，不再横跨切入右侧用户泳道（Agents / Settings 页与 Tasks 列表视图则继续使用铺满 `720pt` 版心的 `surface_card`）。
+  - 用户气泡居右、Domo 气泡居左（上限 `BUBBLE_MAX_W = 540.0`）；`domo` 气泡内紧随正文展示任务内联图片与产物文件芯片。
+  - Chat 中的决策卡（`Question` 及宽容解码的历史卡片）及已消解留痕行统一通过 `design::left_lane` 落在左侧 Domo 对话泳道中，卡片按内容自适应宽度（`CARD_MIN_W = 300.0` .. `CARD_MAX_W = 480.0`），不会切入右侧用户泳道（Agents / Settings 页与 Tasks 列表视图则使用铺满 `720pt` 版心的 `surface_card`）。
 
 ### 5.2 Domo 专属原语与操作层级
 基础表单控件直接使用 `rune-kit`（`Button`、`TextInput`、`Select`、`Combobox`、`Switch`、`SegmentedControl`、`Toast`、`Sidebar`、`SplitView`、`Toolbar`），Domo 专属布局与凭据一律使用 `design.rs` 导出原语：
 
 - **`design::surface_card(t)`**：标准卡片容器（`layer_01`、`0.5pt` `border_base`、`radius.lg`），用于 Tasks / Agents / Settings / 画廊（铺满所属列宽）。
-- **`design::board_column(key, title, count, t, cards)`**：Tasks 看板的一列（`bg_deep` 下沉泳道 + 大写列名 + 计数），按工作生命周期分四列 `Queued` / `In progress` / `Review` / `Done` 等宽，单列不窄于 `layout::COLUMN_MIN_W = 146.0`；页面放不下四列时 Tasks 自动退回列表视图。看板卡片默认折叠（标题、两行摘要、状态行），展开后才有回执与操作按钮。
-- **`design::left_lane(child)`**：将 Domo 侧凭据卡或已消解留痕置入 Chat 左侧对话泳道，保证视觉上与用户右栏清楚分区。
-- **`design::ticket_card(tone, tag, title, mono_sub, t, body, footer)`** / **`design::wide_ticket_card(...)`**：三段式账本凭据卡（Header 含标题 + 右侧语义 `status_pill` + 等宽元信息行；纯白/高提亮 `card_bg` 的 Body；上方带 `0.5pt` 分割线且底色为浅灰 `card_footer_bg` 的 Footer 按钮区，去掉了左侧彩色竖条）；`ticket_card` 在 Chat 左侧泳道按 `CARD_MIN_W`–`CARD_MAX_W` 自适应伸缩，`wide_ticket_card` 铺满 `Inbox` 页的 `720pt` 内容列。
+- **`design::board_column(key, title, count, t, cards)`**：Tasks 看板的一列（`bg_deep` 下沉泳道 + 大写列名 + 计数），按工作生命周期分 **3 列 `Queued` / `In progress` / `Done`** 等宽，单列不窄于 `layout::COLUMN_MIN_W = 146.0`；页面放不下 3 列时 Tasks 自动退回列表视图。看板卡片默认折叠（标题、两行摘要、状态行），展开后显示 `worker`、运行次数、完整摘要、产物图片/文件与操作按钮。
+- **`design::left_lane(child)`**：将 Domo 侧决策卡或已消解留痕置入 Chat 左侧对话泳道，保证视觉上与用户右栏清楚分区。
+- **`design::ticket_card(tone, tag, title, mono_sub, t, body, footer)`** / **`design::wide_ticket_card(...)`**：三段式账本凭据卡（Header 含标题 + 右侧语义 `status_pill` + 等宽元信息行；纯白/高提亮 `card_bg` 的 Body；上方带 `0.5pt` 分割线且底色为浅灰 `card_footer_bg` 的 Footer 按钮区）；`ticket_card` 在 Chat 左侧泳道按 `CARD_MIN_W`–`CARD_MAX_W` 自适应伸缩，`wide_ticket_card` 铺满 `Inbox` 页的 `720pt` 内容列。
 - **`design::status_pill(label, tone, dot, t)`**：五级语义胶囊，内置 `role("status")` 与 `label` 供无障碍与无头测试读取。
-- **`design::code_well(t)`**：内凹等宽代码块（`code_bg` + `0.5pt` `code_border`），用于 `Approval` 命令与折叠展开的 check 日志。
+- **`design::code_well(t)`**：内凹等宽代码块（`code_bg` + `0.5pt` `code_border`），用于兼容展示历史调用详情等结构化等宽内容。
 - **`design::section_head(title, desc, t)`**：卡片标题 + 自动折行副标题。
 - **`design::field_aligned(control)`**：替代魔法 `.mt(24.0)`，让同行操作按钮对齐 `Field` 控件区（`FIELD_CONTROL_TOP = 24.0`）。
 - **`design::icons::*`**：集中管理全部客户端 SVG 图标，界面图标取自 [Lucide](https://lucide.dev)（`24×24` 视口、`stroke-width=2` 圆角描边，ISC 许可）；品牌头像 `DOMO` 仍为手绘；通用符号（关闭、复制、搜索）优先复用 `t.kit.glyph`。
 
 **按钮层级规则**：
-1. 唯一主操作（`Merge`、`Approve`、`Send`、`Save`）：`ButtonVariant::Contrast`（或 Toolbar 中的 `Submit`）。
-2. 安全次操作（`Deny`、`Send back…`、`Cancel`）：`ButtonVariant::Neutral`。
-3. 辅助/添加操作（`Add repo`、`Add check`、`Open in Finder`、`Open log`）：`ButtonVariant::Outline`。
+1. 唯一主操作（`Send`、`Save`、`Continue`）：`ButtonVariant::Contrast`（或 Toolbar 中的 `Submit`）。
+2. 安全次操作（`Answer in Chat`、`Cancel`、`Dismiss`）：`ButtonVariant::Neutral`。
+3. 辅助/添加操作（`Add teammate`、`Open in Finder`、`Open log`、`Open Vault`）：`ButtonVariant::Outline`。
 4. 低危/破坏性次操作（`Discard`、`Remove`）：`ButtonVariant::GhostMuted`；在途强制中断（Tasks 页 `Stop` / `Discard`）使用 `ButtonVariant::Danger`。
 
-Chat、Inbox 和 Tasks 共享决策卡的提交状态。点击后立即禁用决策按钮，所选按钮显示 `Working…`，创建 PR 时显示 `Opening PR…`。结算期间仍可切换页面和发送消息。失败时在当前 Chat、Inbox 或 Tasks 页显示错误，保留回复草稿供重试。已有 PR 的任务链接使用 `View PR`。
+Chat、Inbox 和 Tasks 共享决策卡的提交状态。点击后立即禁用决策按钮，所选按钮显示 `Working…`。结算期间仍可切换页面和发送消息。失败时在当前 Chat、Inbox 或 Tasks 页显示错误，保留回复草稿供重试。
 
 ---
 
-## 6. 无头视觉自验与后厨 `coder` 护栏
+## 6. 无头视觉自验与后厨 `teammate` 护栏
 
 修改 `client/` 任何界面或 `design.rs` 后，必须经过以下闭环：
 
-1. **活体画廊检查**：
+1. **活体画廊与场景检查**：
    ```bash
    cd client
    cargo run -- --snap /tmp/design-dark.png --scene design-system --theme dark
    cargo run -- --snap /tmp/design-light.png --scene design-system --theme light
    ```
-   如需核对完整主对话卡片，可继续生成 `--scene fixture`（dark / light）检查；针对 `WarmPaper` 预设可使用 `--scene paper-gallery`、`paper-chat`、`paper-welcome`、`paper-tasks`、`paper-tasks-empty`、`paper-agents`。**禁止将临时 `.png` 提交或覆盖 `client/fixtures/shot.png`**（`a9.rs` 依赖该夹具的 `800×520` 尺寸）。
+   如需核对主对话、内联产物、Tasks 三列看板或 Settings 弹窗，可使用 `--scene fixture`、`task-artifacts`、`tasks-board`、`inbox`、`agents`、`settings-computer`、`settings-vault` 检查；针对 `WarmPaper` 预设可使用 `--scene paper-gallery`、`paper-chat`、`paper-welcome`、`paper-tasks`、`paper-tasks-empty`、`paper-agents`、`paper-inbox`、`paper-inbox-empty`。**禁止将临时 `.png` 提交或覆盖 `client/fixtures/shot.png`**（`a9.rs` 依赖该夹具的 `800×520` 尺寸）。
 2. **禁止双轨 Token**：`client/` 业务代码不得引入 `rune::tok` 或散落的硬编码 `oklch(...)`、魔法字号和魔法间距；新元素颜色、圆角、间距必须从 `design::{Theme, space, layout}` 与 `t.kit` 读取。
-3. **无头测试契约**：所有可交互控件必须保留稳定的 `.key(...)` 与可访问 `.label(...)`（例如 `approve:<callId>`、`merge:<taskId>`、`vault-status:<name>`），且主夹具的关键按钮必须在 `900×720` 默认窗口首屏可点击。
+3. **无头测试契约**：所有可交互控件必须保留稳定的 `.key(...)` 与可访问 `.label(...)`（例如 `reply:<decisionId>`、`stop:<taskId>`、`continue:<taskId>`、`artifact:<scopeId>:<index>`、`vault-status:<name>`），且主夹具的关键按钮必须在 `900×720` 默认窗口首屏可点击。
 4. **运行完整测试与静态检查**：
    ```bash
    cd client && cargo test && cargo clippy --all-targets -- -D warnings
