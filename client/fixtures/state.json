@@ -22,6 +22,66 @@
     {
       "seq": 2,
       "at": 1794992400000,
+      "kind": "domo",
+      "body": "Two tasks are underway.",
+      "data": null,
+      "origin": {
+        "channel": "desktop"
+      },
+      "resolved": false
+    },
+    {
+      "seq": 3,
+      "at": 1794992400000,
+      "kind": "decision",
+      "body": "Clean build: bash rm -rf build",
+      "data": {
+        "id": "call:b1",
+        "kind": "call",
+        "tag": "Approval",
+        "tone": "attention",
+        "subject": "Clean build",
+        "agent": "coder-2",
+        "taskId": "task:f20c258b",
+        "repo": "app",
+        "subtitle": "app · coder-2",
+        "offers": {
+          "approve": {
+            "label": "Allow"
+          },
+          "deny": {
+            "label": "Deny"
+          }
+        },
+        "chatSettles": false,
+        "evidence": {
+          "kind": "call",
+          "callKind": "approval",
+          "tool": "bash",
+          "args": {
+            "command": "rm -rf build"
+          }
+        }
+      },
+      "origin": {
+        "channel": "desktop"
+      },
+      "resolved": false
+    },
+    {
+      "seq": 4,
+      "at": 1794992400000,
+      "kind": "domo",
+      "body": "**Add feature file** is verified and ready to merge.",
+      "data": null,
+      "origin": {
+        "channel": "desktop"
+      },
+      "resolved": false
+    },
+    {
+      "seq": 5,
+      "at": 1794992400000,
       "kind": "decision",
       "body": "Add feature file: feature.txt exists",
       "data": {
@@ -82,66 +142,6 @@
           }
         }
       },
-      "origin": {
-        "channel": "desktop"
-      },
-      "resolved": false
-    },
-    {
-      "seq": 3,
-      "at": 1794992400000,
-      "kind": "domo",
-      "body": "Two tasks are underway.",
-      "data": null,
-      "origin": {
-        "channel": "desktop"
-      },
-      "resolved": false
-    },
-    {
-      "seq": 4,
-      "at": 1794992400000,
-      "kind": "decision",
-      "body": "Clean build: bash rm -rf build",
-      "data": {
-        "id": "call:b1",
-        "kind": "call",
-        "tag": "Approval",
-        "tone": "attention",
-        "subject": "Clean build",
-        "agent": "coder-2",
-        "taskId": "task:f20c258b",
-        "repo": "app",
-        "subtitle": "app · coder-2",
-        "offers": {
-          "approve": {
-            "label": "Allow"
-          },
-          "deny": {
-            "label": "Deny"
-          }
-        },
-        "chatSettles": false,
-        "evidence": {
-          "kind": "call",
-          "callKind": "approval",
-          "tool": "bash",
-          "args": {
-            "command": "rm -rf build"
-          }
-        }
-      },
-      "origin": {
-        "channel": "desktop"
-      },
-      "resolved": false
-    },
-    {
-      "seq": 5,
-      "at": 1794992400000,
-      "kind": "domo",
-      "body": "**Add feature file** is verified and ready to merge.",
-      "data": null,
       "origin": {
         "channel": "desktop"
       },

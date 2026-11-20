@@ -22,6 +22,7 @@ import { Sync } from "./sync.ts";
 import { appendTo, finish } from "./tasks.ts";
 
 import { liveModels, liveSettings, type Models, type Runtimes } from "./live-config.ts";
+import { flushReceiptsForMessage } from "./pending-receipts.ts";
 import { CODEX_UNAVAILABLE } from "./setup.ts";
 import type { CodexStatus } from "../codex/status.ts";
 
@@ -90,7 +91,7 @@ export function createDomod(o: DomodOptions) {
   const kv = new Kv(o.store.db);
   const ledger = new TaskLedger(o.store.db, now);
   const desktop = new DesktopAdapter((title, body) => feed.emit({ type: "notify", id: crypto.randomUUID(), title, body }));
-  const router = new RouterChannel(feed, kv, [desktop, ...(o.adapters ?? [])]);
+  const router = new RouterChannel(feed, kv, [desktop, ...(o.adapters ?? [])], (m) => flushReceiptsForMessage(ctx, m.dedupeKey));
   const decisions = new Decisions(feed, router);
   const host = createHost({ store: o.store, clock, log });
   const memory = o.memory ?? dirMemory(join(o.config.home, "memory"));
@@ -258,6 +259,7 @@ export function createDomod(o: DomodOptions) {
     async stop(): Promise<void> {
       unwatch?.();
       timer?.();
+      sync.stop();
       await host.stop();
       await codex.stop();
       host.close();

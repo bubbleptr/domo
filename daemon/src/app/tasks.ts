@@ -4,6 +4,7 @@ import { commitsAhead, fetchBase, landMerge, MergeConflict, mergesCleanly, pushB
 import { formatPrBody } from "../infra/github.ts";
 import { poolOf, verifyThread, workerOf, type Ctx } from "./context.ts";
 import type { Forwarded } from "./attachments.ts";
+import { clearPendingReceipt } from "./pending-receipts.ts";
 
 /** The task id for a dispatch, derived from the call so a re-executed call finds the task it made. */
 export function dispatchId(sessionId: string, callId: string): TaskId {
@@ -75,6 +76,7 @@ export function appendTo(
   // The verified commit (or PR under review) is no longer the latest instruction for this task.
   if (task.status === "ready_to_merge" || task.status === "verifying" || task.status === "in_review") {
     ctx.ledger.update(task.id, { status: "active" });
+    clearPendingReceipt(ctx, task.id);
     ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
   }
   let interrupted = false;
@@ -151,6 +153,7 @@ export async function closeTaskSessions(ctx: Ctx, task: TaskRecord): Promise<boo
 /** Finalizes an `in_review` task once its PR has merged or closed on GitHub, closing sessions/worktrees and posting a notice. */
 export async function closePrTask(ctx: Ctx, task: TaskRecord, status: "merged" | "closed", noticeKey: string, notice: string): Promise<boolean> {
   ctx.ledger.update(task.id, { status });
+  clearPendingReceipt(ctx, task.id);
   ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
   if (status === "closed") {
     for (const { agent, sessionId } of kitchenSessions(ctx, task)) agent.abort(sessionId);
@@ -204,6 +207,7 @@ export async function finish(
           body: formatPrBody(task, r),
         });
         ctx.ledger.update(task.id, { status: "in_review", prUrl });
+        clearPendingReceipt(ctx, task.id);
         ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
         ctx.deferPrPoll?.(task.id);
         const note = `Opened PR for ${task.title}: ${prUrl}`;
@@ -211,6 +215,7 @@ export async function finish(
         return { status: "in_review", prUrl, note, busy: false };
       }
       ctx.ledger.update(task.id, { status: "in_review" });
+      clearPendingReceipt(ctx, task.id);
       ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
       ctx.deferPrPoll?.(task.id);
       const note = `Pushed fix for ${task.title} to ${task.prUrl}.`;
@@ -238,12 +243,14 @@ export async function finish(
       return { status: "active", note, busy: false };
     }
     ctx.ledger.update(task.id, { status: "merged" });
+    clearPendingReceipt(ctx, task.id);
     ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
     const done = await closeTaskSessions(ctx, ctx.ledger.get(task.id)!);
     ctx.feed.add(`finish:${task.id}`, "notice", `Merged ${task.title} into ${repo.base} (${merged.slice(0, 8)}).`);
     return { status: "merged", merged, busy: !done };
   }
   ctx.ledger.update(task.id, { status: "closed" });
+  clearPendingReceipt(ctx, task.id);
   ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
   // A run in flight stops now. Its events go back to the inbox, and the run they get finds the task closed (`whileOpen`).
   for (const { agent, sessionId } of kitchenSessions(ctx, task)) agent.abort(sessionId);
