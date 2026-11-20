@@ -86,7 +86,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 - **`design::code_well(t)`**：内凹等宽代码块（`code_bg` + `0.5pt` `code_border`），用于 `Approval` 命令与折叠展开的 check 日志。
 - **`design::section_head(title, desc, t)`**：卡片标题 + 自动折行副标题。
 - **`design::field_aligned(control)`**：替代魔法 `.mt(24.0)`，让同行操作按钮对齐 `Field` 控件区（`FIELD_CONTROL_TOP = 24.0`）。
-- **`design::icons::*`**：集中管理全部客户端定制 SVG 图标，统一 `16×16` 视口与圆角描边；通用符号（关闭、复制、搜索）优先复用 `t.kit.glyph`。
+- **`design::icons::*`**：集中管理全部客户端 SVG 图标，界面图标取自 [Lucide](https://lucide.dev)（`24×24` 视口、`stroke-width=2` 圆角描边，ISC 许可）；品牌头像 `DOMO` 仍为手绘；通用符号（关闭、复制、搜索）优先复用 `t.kit.glyph`。
 
 **按钮层级规则**：
 1. 唯一主操作（`Merge`、`Approve`、`Send`、`Save`）：`ButtonVariant::Contrast`（或 Toolbar 中的 `Submit`）。

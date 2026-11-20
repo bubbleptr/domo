@@ -50,7 +50,8 @@ pub mod layout {
     pub const THUMB_MAX_W: f32 = 316.0;
 }
 
-/// Consolidated monochrome stroke/mark catalog (`16×16` viewBox unless noted).
+/// Consolidated monochrome icon catalog: Lucide (https://lucide.dev, ISC; notice in
+/// `client/LICENSES/lucide.txt`) `24×24` strokes, except the hand-drawn `DOMO` avatar.
 pub mod icons {
     use rune::Icon;
 
@@ -61,69 +62,69 @@ pub mod icons {
         body: r#"<path fill-rule="evenodd" fill="currentColor" d="M12 1.5a10.5 10.5 0 1 1 0 21a10.5 10.5 0 1 1 0-21ZM8.6 7.6c-1.2 0-2 1.1-2 2.6s.8 2.6 2 2.6s2-1.1 2-2.6s-.8-2.6-2-2.6ZM15.4 7.6c-1.2 0-2 1.1-2 2.6s.8 2.6 2 2.6s2-1.1 2-2.6s-.8-2.6-2-2.6Z"/>"#,
     };
     pub static PLUS: Icon = Icon {
-        name: "domo-plus",
-        view: 16.0,
-        body: r#"<path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+        name: "lucide-plus",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></g>"#,
     };
     pub static ARROW_UP: Icon = Icon {
-        name: "domo-arrow-up",
-        view: 16.0,
-        body: r#"<path d="M8 12.5V3.5M4 7.5L8 3.5L12 7.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+        name: "lucide-arrow-up",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></g>"#,
     };
     pub static CHEVRON_RIGHT: Icon = Icon {
-        name: "domo-chevron-right",
-        view: 16.0,
-        body: r#"<path d="M6 4L10 8L6 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+        name: "lucide-chevron-right",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></g>"#,
     };
     pub static CHEVRON_DOWN: Icon = Icon {
-        name: "domo-chevron-down",
-        view: 16.0,
-        body: r#"<path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+        name: "lucide-chevron-down",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></g>"#,
     };
     pub static ALERT: Icon = Icon {
-        name: "domo-alert",
-        view: 16.0,
-        body: r#"<path d="M8 2.5L14 13H2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><path d="M8 6.5V9M8 11V11.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+        name: "lucide-triangle-alert",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></g>"#,
     };
     pub static CHAT: Icon = Icon {
-        name: "domo-chat",
-        view: 16.0,
-        body: r#"<path d="M3 4.5C3 3.67 3.67 3 4.5 3H11.5C12.33 3 13 3.67 13 4.5V9.5C13 10.33 12.33 11 11.5 11H7L4.5 13V11H4.5C3.67 11 3 10.33 3 9.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#,
+        name: "lucide-message-square",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></g>"#,
     };
     pub static INBOX: Icon = Icon {
-        name: "domo-inbox",
-        view: 16.0,
-        body: r#"<path d="M2.5 9.5L4.2 3.8C4.35 3.32 4.8 3 5.3 3H10.7C11.2 3 11.65 3.32 11.8 3.8L13.5 9.5V12C13.5 12.55 13.05 13 12.5 13H3.5C2.95 13 2.5 12.55 2.5 12V9.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><path d="M2.5 9.5H5.5L6.5 11H9.5L10.5 9.5H13.5" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#,
+        name: "lucide-inbox",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></g>"#,
     };
     pub static TASKS: Icon = Icon {
-        name: "domo-tasks",
-        view: 16.0,
-        body: r#"<path d="M3.5 5L5 6.5L7.5 3.5M3.5 11L5 12.5L7.5 9.5M9.5 5H13M9.5 11H13" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+        name: "lucide-list-checks",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/></g>"#,
     };
     pub static AGENTS: Icon = Icon {
-        name: "domo-agents",
-        view: 16.0,
-        body: r#"<circle cx="6" cy="5.5" r="2.2" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M2 13C2 10.8 3.8 9.5 6 9.5S10 10.8 10 13" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/><circle cx="11.2" cy="6" r="1.7" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M11.5 9.6C13 9.8 14 10.9 14 12.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/>"#,
+        name: "lucide-users",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><path d="M16 3.128a4 4 0 0 1 0 7.744"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><circle cx="9" cy="7" r="4"/></g>"#,
     };
     pub static SLIDERS: Icon = Icon {
-        name: "domo-sliders",
-        view: 16.0,
-        body: r#"<path d="M3 5H13M3 11H13" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="6" cy="5" r="1.6" fill="currentColor"/><circle cx="10.5" cy="11" r="1.6" fill="currentColor"/>"#,
+        name: "lucide-sliders-horizontal",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 5H3"/><path d="M12 19H3"/><path d="M14 3v4"/><path d="M16 17v4"/><path d="M21 12h-9"/><path d="M21 19h-5"/><path d="M21 5h-7"/><path d="M8 10v4"/><path d="M8 12H3"/></g>"#,
     };
     pub static CHECK: Icon = Icon {
-        name: "domo-check",
-        view: 16.0,
-        body: r#"<path d="M3.5 8.5L6.5 11.5L12.5 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+        name: "lucide-check",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></g>"#,
     };
     pub static CROSS: Icon = Icon {
-        name: "domo-cross",
-        view: 16.0,
-        body: r#"<path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+        name: "lucide-x",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></g>"#,
     };
     pub static DIFF: Icon = Icon {
-        name: "domo-diff",
-        view: 16.0,
-        body: r#"<path d="M8 3.5V9.5M5 6.5H11M5 12.5H11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+        name: "lucide-diff",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v14"/><path d="M5 10h14"/><path d="M5 21h14"/></g>"#,
     };
 }
 
@@ -1365,6 +1366,16 @@ pub fn gallery(t: &Theme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pasted SVG body that Rune's icon subset can't parse draws nothing rather than failing.
+    #[test]
+    fn every_icon_draws_ink() {
+        use icons::*;
+        for i in [&DOMO, &PLUS, &ARROW_UP, &CHEVRON_RIGHT, &CHEVRON_DOWN, &ALERT, &CHAT, &INBOX, &TASKS, &AGENTS, &SLIDERS, &CHECK, &CROSS, &DIFF] {
+            let ink = rune::text::icon_coverage(i, 32).iter().filter(|&&a| a > 0).count();
+            assert!(ink > 20, "{} draws {ink} px", i.name);
+        }
+    }
 
     fn assert_contrast_floors(preset: ThemePreset) {
         for dark in [true, false] {
