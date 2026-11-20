@@ -76,11 +76,27 @@ export type TaskView = Pick<TaskRecord, "id" | "repo" | "title" | "status" | "br
   pulse?: TaskPulse;
 };
 
+export type ScheduleKind = "once" | "interval" | "cron";
+
+export type ScheduleView = {
+  id: string;
+  title: string;
+  prompt: string;
+  kind: ScheduleKind;
+  cadence?: string;
+  tz?: string;
+  nextRunAt: number;
+  lastFiredAt: number | null;
+  createdAt: number;
+};
+
 export type StateSnapshot = {
   feed: FeedItem[];
   /** Unresolved decisions regardless of feed window age, for the Inbox view. */
   openDecisions?: FeedItem[];
   tasks: TaskView[];
+  /** Armed reminders and recurring check-ins, sorted by `nextRunAt`. */
+  schedules?: ScheduleView[];
   typing: string;
   /** What domo is looking at before it answers, while it does. */
   activity?: string;
@@ -99,6 +115,7 @@ export type ServerEvent =
   /** domo's step in flight (a file it reads, a task it dispatches); null when it ends or domo starts to answer. */
   | { type: "activity"; label: string | null }
   | { type: "tasks"; tasks: TaskView[] }
+  | { type: "schedules"; schedules: ScheduleView[] }
   /**
    * Something the user should hear about while no focused window is connected; the window posts it as a system
    * notification under `id`, which every window gets alike, so two windows of one app show it once.

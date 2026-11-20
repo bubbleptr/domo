@@ -150,6 +150,8 @@ export async function world(o: {
   approvalHoldMs?: number;
   /** Override for silent stall auto-nudge delay in tests. */
   stallNudgeMs?: number;
+  /** Default IANA timezone for local-time schedules and user event timestamps. */
+  timeZone?: string;
   /** Where the temp home goes; the system temp dir when unset. */
   root?: string;
 }) {
@@ -230,6 +232,7 @@ export async function world(o: {
     ...(o.prPollIntervalMs !== undefined ? { prPollIntervalMs: o.prPollIntervalMs } : {}),
     ...(o.approvalHoldMs !== undefined ? { approvalHoldMs: o.approvalHoldMs } : {}),
     ...(o.stallNudgeMs !== undefined ? { stallNudgeMs: o.stallNudgeMs } : {}),
+    ...(o.timeZone !== undefined ? { timeZone: o.timeZone } : {}),
     memory: dirMemory(join(config.home, "memory")),
     runtimes: { domo, coder: (name) => coderByName.get(name)!, verifier },
     codex: o.codexParts?.(config) ?? {

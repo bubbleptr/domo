@@ -2,13 +2,18 @@ import type { Agent, PendingCall, RunActivity } from "@aoa-dev/sdk";
 import { LAST_ORIGIN } from "../channels/router.ts";
 import { callDecisionId, type DecisionCard } from "../domain/decision.ts";
 import type { Origin } from "../domain/task.ts";
+import type { ScheduleView } from "../protocol.ts";
 import type { Canvas } from "./canvas.ts";
 import { errorText, taskOfSession, verifyThread, type Ctx } from "./context.ts";
 import { closeTaskSessions, scheduleQueued } from "./tasks.ts";
 import { asPrAdmission, DEFAULT_PR_POLL_MS, PrWatch } from "./pr-watch.ts";
 import { Pulse, toolLabel } from "./pulse.ts";
 import { flushDuePendingReceipts } from "./pending-receipts.ts";
+import { ScheduleRunner, scheduleView } from "./schedules.ts";
 import { hasDeadEvent, reconcileStalled } from "./stall.ts";
+
+// JavaScript timers overflow signed 32-bit delays (~24.85 days) and clamp to 1ms, causing busy loops.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 function cardBody(p: PendingCall, title: string | null): string {
   const args = (p.args ?? {}) as Record<string, unknown>;
@@ -52,11 +57,14 @@ export class Sync {
   private running: Promise<void> | null = null;
   private again = false;
   private lastTasks = "";
+  private lastSchedules: string;
   private readonly pulse: Pulse;
   private readonly prWatch: PrWatch;
+  private readonly scheduleRunner: ScheduleRunner;
   private receiptTimer: (() => void) | null = null;
   private holdTimer: (() => void) | null = null;
   private stallTimer: (() => void) | null = null;
+  private scheduleTimer: (() => void) | null = null;
   /** domo's step in flight, as the status line shows it. */
   activity: string | null = null;
   /** How many passes have run; a pass that wakes itself would show here. */
@@ -69,6 +77,8 @@ export class Sync {
   ) {
     this.pulse = new Pulse(ctx);
     this.prWatch = new PrWatch(ctx, prPollIntervalMs);
+    this.scheduleRunner = new ScheduleRunner(ctx, canvas);
+    this.lastSchedules = JSON.stringify(this.schedules());
     for (const agent of this.kitchen()) {
       agent.activity((a, run) => {
         if (this.pulse.take(a, run)) this.publish();
@@ -80,6 +90,13 @@ export class Sync {
     this.prWatch.defer(taskId);
   }
 
+  private armTimer(prev: (() => void) | null, dueAt: number | null): (() => void) | null {
+    prev?.();
+    if (dueAt === null) return null;
+    const delay = Math.min(Math.max(0, dueAt - this.ctx.clock.now()), MAX_TIMER_DELAY_MS);
+    return this.ctx.clock.setTimer(delay, () => void this.pass());
+  }
+
   stop(): void {
     this.receiptTimer?.();
     this.receiptTimer = null;
@@ -87,6 +104,8 @@ export class Sync {
     this.holdTimer = null;
     this.stallTimer?.();
     this.stallTimer = null;
+    this.scheduleTimer?.();
+    this.scheduleTimer = null;
   }
 
   /** domo's activity: a tool call names what it does until domo speaks or starts something else. */
@@ -107,13 +126,25 @@ export class Sync {
     return this.pulse.views();
   }
 
-  /** Sends the task list if it changed since it was last sent. */
+  /** Armed schedules as clients see them, sorted by `nextRunAt`. */
+  schedules(): ScheduleView[] {
+    return this.ctx.schedules.list().map(scheduleView);
+  }
+
+  /** Sends the task list and active schedules if either changed since it was last sent. */
   publish(): void {
     const tasks = this.pulse.views();
     const json = JSON.stringify(tasks);
-    if (json === this.lastTasks) return;
-    this.lastTasks = json;
-    this.ctx.feed.emit({ type: "tasks", tasks });
+    if (json !== this.lastTasks) {
+      this.lastTasks = json;
+      this.ctx.feed.emit({ type: "tasks", tasks });
+    }
+    const schedules = this.schedules();
+    const schedulesJson = JSON.stringify(schedules);
+    if (schedulesJson !== this.lastSchedules) {
+      this.lastSchedules = schedulesJson;
+      this.ctx.feed.emit({ type: "schedules", schedules });
+    }
   }
 
   /** Runs a pass; a call during a pass schedules one more after it. */
@@ -219,25 +250,15 @@ export class Sync {
       }
     }
     for (const task of ctx.ledger.list({ includeClosed: true }).filter((t) => t.closePending)) await closeTaskSessions(ctx, task);
+    const nextScheduleDue = this.scheduleRunner.pass();
+    this.scheduleTimer = this.armTimer(this.scheduleTimer, nextScheduleDue);
     await this.prWatch.poll();
     const nextHoldDue = scheduleQueued(ctx);
-    this.holdTimer?.();
-    this.holdTimer =
-      nextHoldDue === null
-        ? null
-        : ctx.clock.setTimer(Math.max(0, nextHoldDue - ctx.clock.now()), () => void this.pass());
+    this.holdTimer = this.armTimer(this.holdTimer, nextHoldDue);
     const nextReceiptDue = await flushDuePendingReceipts(ctx);
-    this.receiptTimer?.();
-    this.receiptTimer =
-      nextReceiptDue === null
-        ? null
-        : ctx.clock.setTimer(Math.max(0, nextReceiptDue - ctx.clock.now()), () => void this.pass());
+    this.receiptTimer = this.armTimer(this.receiptTimer, nextReceiptDue);
     const nextStallDue = await reconcileStalled(ctx);
-    this.stallTimer?.();
-    this.stallTimer =
-      nextStallDue === null
-        ? null
-        : ctx.clock.setTimer(Math.max(0, nextStallDue - ctx.clock.now()), () => void this.pass());
+    this.stallTimer = this.armTimer(this.stallTimer, nextStallDue);
     await this.canvas.maybeRoll();
 
     // A run that ended without a word, or was stopped mid-call, leaves no step in flight.

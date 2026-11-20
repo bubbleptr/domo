@@ -1,4 +1,5 @@
 import type { Memory, NewEvent } from "@aoa-dev/sdk";
+import { formatLocalIso } from "../domain/cron.ts";
 import type { Origin, TaskRecord } from "../domain/task.ts";
 import type { Attachment, FeedItem } from "../protocol.ts";
 import { LAST_ORIGIN } from "../channels/router.ts";
@@ -7,6 +8,7 @@ import type { Ctx } from "./context.ts";
 const CURRENT = "current_canvas_thread";
 const EPOCH_START = "canvas_epoch_start_seq";
 const EPOCH_START_AT = "canvas_epoch_start_at";
+const LAST_HANDOFF = "canvas_last_handoff_epoch";
 const CARRY = "canvas_carry_pending";
 const LAST_ACTIVITY = "canvas_last_activity";
 
@@ -30,7 +32,14 @@ function excerpt(text: string, limit: number): string {
 }
 
 /** The feed supplies the epoch's nonempty conversation in sequence order. */
-export function handoffNote(epoch: number, talk: FeedItem[], tasks: TaskRecord[], startAt: number, now: number): string {
+export function handoffNote(
+  epoch: number,
+  talk: FeedItem[],
+  tasks: TaskRecord[],
+  startAt: number,
+  now: number,
+  previousEpoch: number | null = epoch > 1 ? epoch - 1 : null,
+): string {
   const first = talk[0]!.at;
   const conclusions = talk.filter((i) => i.kind === "domo" && i.body.trim()).slice(-8).map((i) => {
     const firstLine = i.body.trim().split(/[\r\n\u2028\u2029]/u, 1)[0]!;
@@ -47,7 +56,7 @@ export function handoffNote(epoch: number, talk: FeedItem[], tasks: TaskRecord[]
   return [
     `# Canvas epoch ${epoch} handoff`,
     `${new Date(first).toISOString()} to ${new Date(now).toISOString()} · ${talk.length} messages`,
-    ...(epoch > 1 ? [`Previous: ${notePath(epoch - 1)}`] : []),
+    ...(previousEpoch !== null ? [`Previous: ${notePath(previousEpoch)}`] : []),
     "", "## Conclusions", ...conclusions,
     "", "## Tasks", ...touched,
     "", "## Conversation", ...conversation, "",
@@ -172,13 +181,14 @@ export class Canvas {
 
   /** A message from the user, from wherever they wrote it, with any files they attached. */
   user(text: string, origin: Origin, o: { trusted?: boolean; key?: string; attachments?: Attachment[] } = {}): void {
-    const { kv, feed, clock } = this.ctx;
+    const { kv, feed, clock, timeZone } = this.ctx;
+    const now = clock.now();
     const key = o.key ?? crypto.randomUUID();
     const attachments = o.attachments ?? [];
     kv.set(LAST_ORIGIN, origin);
-    kv.set(LAST_ACTIVITY, clock.now());
+    kv.set(LAST_ACTIVITY, now);
     feed.add(`in:${key}`, "user", text, { origin, attachments });
-    const payload = { type: "user", text, origin, ...filesOf({ attachments }) };
+    const payload = { type: "user", text, origin, at: formatLocalIso(now, timeZone), tz: timeZone, ...filesOf({ attachments }) };
     this.append({ source: "user_message", dedupeKey: key, payload, trusted: o.trusted ?? true });
   }
 
@@ -191,30 +201,46 @@ export class Canvas {
     if (sessionId === null) return false;
     const start = kv.get<number>(EPOCH_START) ?? 0;
     const talk = feed.conversationSince(start);
-    if (talk.length === 0) return false;
-    const quiet = clock.now() - (kv.get<number>(LAST_ACTIVITY) ?? clock.now()) >= config.rollover.idleMs;
-    if (talk.length < config.rollover.maxMessages && !quiet) return false;
+    const timerEvents = domo.read.events({ sessionId, status: "done" }).filter((e) => e.source === "timer");
+    const activity = talk.length + timerEvents.length;
+    if (activity === 0) return false;
+    const lastRunAt =
+      timerEvents.length > 0
+        ? domo.read.runs({ sessionId }).reduce((max, r) => Math.max(max, r.endedAt ?? r.startedAt), 0)
+        : 0;
+    const lastTimerAt = timerEvents.reduce((max, e) => Math.max(max, e.receivedAt), 0);
+    const lastActivityAt =
+      timerEvents.length > 0
+        ? Math.max(kv.get<number>(LAST_ACTIVITY) ?? 0, lastRunAt, lastTimerAt)
+        : (kv.get<number>(LAST_ACTIVITY) ?? clock.now());
+    const quiet = clock.now() - lastActivityAt >= config.rollover.idleMs;
+    if (activity < config.rollover.maxMessages && !quiet) return false;
     const busy = domo.read.events().some((e) => (e.status === "pending" || e.status === "in_run") && (e.resume === sessionId || e.thread === thread));
     if (busy) return false;
 
-    // Information is conserved before the session closes (I-CTX-2): the epoch's conversation goes to memory.
     const k = epochOf(thread);
     const now = clock.now();
-    const startAt = kv.get<number>(EPOCH_START_AT) ?? talk[0]!.at;
-    await ctx.memory.write(notePath(k), handoffNote(k, talk, ctx.ledger.list({ includeClosed: true }), startAt, now));
-    const contents = (await ctx.memory.exists("index.md")) ? await ctx.memory.read("index.md") : "# Memory\n";
-    const index = parseEpochIndex(contents, k, new Date(now).toISOString().slice(0, 10));
-    const earlier = await linkBeforePruning(ctx.memory, index);
-    await ctx.memory.write("index.md", mergeIndex(index, earlier));
+    if (talk.length > 0) {
+      // Information is conserved before the session closes (I-CTX-2): the epoch's conversation goes to memory.
+      const startAt = kv.get<number>(EPOCH_START_AT) ?? talk[0]!.at;
+      const prevHandoff =
+        kv.get<number>(LAST_HANDOFF) ?? (k > 1 && (await ctx.memory.exists(notePath(k - 1))) ? k - 1 : null);
+      await ctx.memory.write(notePath(k), handoffNote(k, talk, ctx.ledger.list({ includeClosed: true }), startAt, now, prevHandoff));
+      const contents = (await ctx.memory.exists("index.md")) ? await ctx.memory.read("index.md") : "# Memory\n";
+      const index = parseEpochIndex(contents, k, new Date(now).toISOString().slice(0, 10));
+      const earlier = await linkBeforePruning(ctx.memory, index);
+      await ctx.memory.write("index.md", mergeIndex(index, earlier));
+    }
 
     // A message received during the memory writes still belongs to this epoch.
-    const end = talk.at(-1)!.seq;
+    const end = talk.at(-1)?.seq ?? start;
     if (feed.conversationSince(end).length > 0) return false;
     if ((await domo.closeSession(sessionId)) === "busy") return false;
     ctx.store.db.transaction(() => {
       kv.set(CURRENT, `canvas:${k + 1}`);
       kv.set(EPOCH_START, end);
       kv.set(EPOCH_START_AT, now);
+      if (talk.length > 0) kv.set(LAST_HANDOFF, k);
       kv.set(CARRY, true);
     })();
     ctx.log(`canvas rolled over to canvas:${k + 1}`);

@@ -6,7 +6,7 @@ import type { Origin } from "../domain/task.ts";
 import { Feed } from "../infra/feed.ts";
 import { ghCli, ghList, ghRead, type GitHubListPort, type GitHubPrPort, type GitHubReadPort } from "../infra/github.ts";
 import { Uploads, onWire, type Stored } from "../infra/uploads.ts";
-import { Kv, TaskLedger, migrate } from "../infra/tables.ts";
+import { Kv, ScheduleLedger, TaskLedger, migrate } from "../infra/tables.ts";
 import { DesktopAdapter } from "../channels/desktop.ts";
 import { RouterChannel, type Adapter } from "../channels/router.ts";
 import { AlreadyDecided, type DecisionCard } from "../domain/decision.ts";
@@ -23,6 +23,7 @@ import { appendTo, continueTask, finish } from "./tasks.ts";
 
 import { liveModels, liveSettings, type Models, type Runtimes } from "./live-config.ts";
 import { flushReceiptsForMessage } from "./pending-receipts.ts";
+import { ScheduleNotFound } from "./schedules.ts";
 import { CODEX_UNAVAILABLE } from "./setup.ts";
 import type { CodexStatus } from "../codex/status.ts";
 
@@ -78,6 +79,8 @@ export type DomodOptions = {
   approvalHoldMs?: number;
   /** How long a silent idle turn waits before receiving one bounded auto-nudge. */
   stallNudgeMs?: number;
+  /** Default IANA timezone for local-time schedules and user event timestamps. */
+  timeZone?: string;
 };
 
 /** How often the sync pass runs without a store change, for idle rollover and retried closes. */
@@ -94,6 +97,8 @@ export function createDomod(o: DomodOptions) {
   const uploads = new Uploads(join(o.config.home, "uploads"));
   const kv = new Kv(o.store.db);
   const ledger = new TaskLedger(o.store.db, now);
+  const schedules = new ScheduleLedger(o.store.db, now);
+  const timeZone = o.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const desktop = new DesktopAdapter((title, body) => feed.emit({ type: "notify", id: crypto.randomUUID(), title, body }));
   const router = new RouterChannel(feed, kv, [desktop, ...(o.adapters ?? [])], (m) => flushReceiptsForMessage(ctx, m.dedupeKey));
   const decisions = new Decisions(feed, router);
@@ -114,14 +119,17 @@ export function createDomod(o: DomodOptions) {
     host,
     store: o.store,
     clock,
+    timeZone,
     config: o.config,
     ledger,
+    schedules,
     kv,
     feed,
     uploads,
     github,
     githubRead: o.githubRead ?? ghRead,
     githubList: o.githubList ?? ghList,
+    desktop,
     router,
     decisions,
     memory,
@@ -246,11 +254,21 @@ export function createDomod(o: DomodOptions) {
       return r;
     },
 
+    /** Cancels an active schedule (`POST /schedules/:id/cancel`). */
+    async cancelSchedule(id: string): Promise<{ cancelled: true }> {
+      const outcome = schedules.cancel(id);
+      if (outcome === "not_found") throw new ScheduleNotFound(id);
+      if (outcome === "inactive") throw new Error(`Schedule ${id} is already ${schedules.get(id)!.status}.`);
+      await sync.pass();
+      return { cancelled: true };
+    },
+
     state(): StateSnapshot {
       return {
         feed: feed.recent(200),
         openDecisions: feed.open("decision").map(({ key: _, ...item }) => item),
         tasks: sync.tasks(),
+        schedules: sync.schedules(),
         typing,
         ...(sync.activity !== null ? { activity: sync.activity } : {}),
       };

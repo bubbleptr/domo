@@ -1,12 +1,13 @@
 import { chmodSync, existsSync, rmSync } from "node:fs";
 import type { Domod } from "../app/domod.ts";
 import { errorText } from "../app/context.ts";
+import { ScheduleNotFound } from "../app/schedules.ts";
 import { MAX_UPLOAD_BYTES, onWire, type Stored } from "../infra/uploads.ts";
 import type { Attachment, DecideBody, SendBody, ServerEvent } from "../protocol.ts";
 import type { EditableConfig } from "../app/settings.ts";
 
 /** What the endpoints use of a domod; a first-run domod in setup mode (`setupDomod`) offers the same. */
-export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "discardTask" | "continueTask" | "settings" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
+export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "discardTask" | "continueTask" | "cancelSchedule" | "settings" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
 
 export type ServeOptions = { unix: string } | { port: number; hostname?: string; token: string };
 
@@ -165,9 +166,14 @@ export function serve(d: Served, o: ServeOptions) {
         }
         return json(await d.continueTask(cont[1]!, instruction));
       }
+      const cancelSched = /^\/schedules\/(sched:[0-9a-f]{8})\/cancel$/.exec(url.pathname);
+      if (req.method === "POST" && cancelSched) {
+        return json(await d.cancelSchedule(cancelSched[1]!));
+      }
       return bad("not found", 404);
     } catch (err) {
       if (err instanceof HttpError) return bad(err.message, err.status);
+      if (err instanceof ScheduleNotFound) return bad(err.message, 404);
       return bad(errorText(err), 409);
     }
   };

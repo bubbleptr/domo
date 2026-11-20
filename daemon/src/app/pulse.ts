@@ -55,6 +55,12 @@ export function toolLabel(tool: string, args: unknown): string | null {
       return a.outcome === "approve" ? "Settling a decision" : a.outcome === "deny" ? "Declining a decision" : "Replying to a decision";
     case "discard_task":
       return "Discarding a task";
+    case "create_schedule":
+      return "Setting a schedule";
+    case "list_schedules":
+      return "Checking schedules";
+    case "cancel_schedule":
+      return "Cancelling a schedule";
     case "gh_issues":
       return `Listing issues in ${repo ?? "GitHub"}`;
     case "gh_prs":
