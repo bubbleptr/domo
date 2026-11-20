@@ -765,7 +765,7 @@ test.each(["pi", "codex"] as const)("external inline feedback needs admission an
     await w.settle();
     const [card] = w.d.ctx.decisions.open({ kind: "call", taskId: task!.id });
     expect(card!.data.chatSettles).toBe(false);
-    if (runtime === "codex") expect(card!.data.evidence).toMatchObject({ kind: "call", callKind: "admit" });
+    expect(card!.data.evidence).toMatchObject({ kind: "call", callKind: "admit" });
     expect(runs()).toBe(1);
     await w.d.decide(card!.data.id, { outcome });
     await w.settle();

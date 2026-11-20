@@ -1,4 +1,4 @@
-import type { AgentRuntime, ToolDef } from "@aoa-dev/sdk";
+import type { AgentRuntime, PendingCall, ToolDef } from "@aoa-dev/sdk";
 import type { TaskRecord } from "../domain/task.ts";
 import type { PrComment, PrReview } from "../infra/github.ts";
 import { head, isClean } from "../infra/git.ts";
@@ -22,11 +22,17 @@ type PrSeen = {
 // Only its approved execution puts the external text in the inbox, with trusted: false.
 const admitPrefix = "pr-admit:";
 const admitTool = "admit_pr_feedback";
+
+/** Present Pi's tool gate as the same admission request the SDK generates for a harness. */
+export function asPrAdmission(call: PendingCall): PendingCall {
+  return call.kind === "approval" && call.tool === admitTool ? { ...call, kind: "admit" } : call;
+}
+
 export function prAdmissionTool(ctx: Ctx): ToolDef {
   return {
     name: admitTool,
     description: "Let the coder read this PR feedback.",
-    schema: { type: "object", properties: { preview: { type: "string" } } },
+    schema: { type: "object", properties: { from: { type: "string" }, preview: { type: "string" } } },
     risk: "high",
     idempotent: true,
     async execute(_, c) {
@@ -66,7 +72,7 @@ export function withPrAdmission(ctx: Ctx, inner: AgentRuntime): AgentRuntime {
           } else {
             const callId = admitPrefix + pending.key;
             const tool = input.tools.find(t => t.name === admitTool)!;
-            const result = await tool.invoke(callId, { preview: pending.held });
+            const result = await tool.invoke(callId, { from: "GitHub PR", preview: pending.held });
             if (result.status === "deferred") return { end: { kind: "deferred", callId } };
           }
         }
