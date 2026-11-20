@@ -126,6 +126,11 @@ pub mod icons {
         view: 24.0,
         body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v14"/><path d="M5 10h14"/><path d="M5 21h14"/></g>"#,
     };
+    pub static CLOCK: Icon = Icon {
+        name: "lucide-clock",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></g>"#,
+    };
 }
 
 /// Handcrafted two-tone editorial SVG illustrations and archival stamps for the `WarmPaper` theme.
@@ -1372,7 +1377,7 @@ mod tests {
     #[test]
     fn every_icon_draws_ink() {
         use icons::*;
-        for i in [&DOMO, &PLUS, &ARROW_UP, &CHEVRON_RIGHT, &CHEVRON_DOWN, &ALERT, &CHAT, &INBOX, &TASKS, &AGENTS, &SLIDERS, &CHECK, &CROSS, &DIFF] {
+        for i in [&DOMO, &PLUS, &ARROW_UP, &CHEVRON_RIGHT, &CHEVRON_DOWN, &ALERT, &CHAT, &INBOX, &TASKS, &CLOCK, &AGENTS, &SLIDERS, &CHECK, &CROSS, &DIFF] {
             let ink = rune::text::icon_coverage(i, 32).iter().filter(|&&a| a > 0).count();
             assert!(ink > 20, "{} draws {ink} px", i.name);
         }

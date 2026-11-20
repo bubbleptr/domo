@@ -1,0 +1,121 @@
+//! The Schedules page: Upcoming reminders and Recurring check-ins, live SSE sync, and one-click cancel.
+
+mod common;
+
+use common::{assert_button, click, render, runtime_themed, runtime_with, settle, texts};
+use domo::design::ThemePreset;
+use domo::protocol::{ScheduleView, ServerEvent};
+use domo::ui::{Page, Ui};
+use rune::render::write_png;
+use serde_json::json;
+
+fn texts_in(rt: &rune::Runtime<Ui>, key: &str) -> Vec<String> {
+    let at = format!("{key}/");
+    rt.elements().into_iter().filter(|e| e.path.contains(&at)).filter_map(|e| e.text).collect()
+}
+
+fn reveal(rt: &mut rune::Runtime<Ui>, key: &str) {
+    let owned = key.to_owned();
+    rt.update(move |_, tx| tx.scroll_into_view(owned));
+    settle(rt);
+}
+
+#[test]
+fn sidebar_badge_and_schedules_page_render_upcoming_and_recurring_sections() {
+    let (mut rt, _) = runtime_with(|s| {
+        domo::schedules_scene(s);
+        s.page = Page::Chat;
+    });
+    assert!(texts_in(&rt, "page-schedules").iter().any(|t| t == "3"), "{:?}", texts_in(&rt, "page-schedules"));
+
+    click(&mut rt, "page-schedules");
+    assert_eq!(rt.state.page, Page::Schedules);
+    for key in [
+        "schedules",
+        "schedule:sched:1a2b3c4d",
+        "schedule:sched:5e6f7a8b",
+        "schedule:sched:9c0d1e2f",
+        "cancel-schedule:sched:1a2b3c4d",
+        "cancel-schedule:sched:5e6f7a8b",
+        "cancel-schedule:sched:9c0d1e2f",
+    ] {
+        assert!(rt.find(key).is_some(), "missing {key}");
+    }
+
+    let all = texts(&rt);
+    assert!(all.iter().any(|t| t.eq_ignore_ascii_case("upcoming")));
+    assert!(all.iter().any(|t| t.eq_ignore_ascii_case("recurring")));
+    assert!(all.iter().any(|t| t == "Weekdays at 09:00"));
+    assert!(all.iter().any(|t| t == "Reminder"));
+
+    let (w, h, px) = render(&mut rt);
+    assert!(px.iter().any(|&b| b != 0));
+    write_png(&std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("schedules.png"), w, h, &px).unwrap();
+}
+
+#[test]
+fn cancel_shows_pending_recovers_on_error_and_removes_on_success() {
+    let (mut rt, api) = runtime_with(domo::schedules_scene);
+
+    reveal(&mut rt, "cancel-schedule:sched:1a2b3c4d");
+    click(&mut rt, "cancel-schedule:sched:1a2b3c4d");
+    assert_eq!(
+        *api.calls.lock().unwrap(),
+        vec![("POST".to_owned(), "/schedules/sched:1a2b3c4d/cancel".to_owned(), Some(json!({})))]
+    );
+    assert_button(&rt, "cancel-schedule:sched:1a2b3c4d", "Cancelling…", false);
+
+    // Server refusal restores the button and surfaces the error.
+    api.answer(&mut rt, Ok((409, json!({ "error": "Schedule is already done." }))));
+    assert!(texts(&rt).iter().any(|t| t == "Schedule is already done."));
+    assert_button(&rt, "cancel-schedule:sched:1a2b3c4d", "Cancel", true);
+    assert!(rt.find("schedule:sched:1a2b3c4d").is_some());
+
+    // Retrying and succeeding removes the card and decrements the sidebar badge.
+    click(&mut rt, "cancel-schedule:sched:1a2b3c4d");
+    api.answer(&mut rt, Ok((200, json!({ "cancelled": true }))));
+    assert!(rt.find("schedule:sched:1a2b3c4d").is_none());
+    assert!(texts_in(&rt, "page-schedules").iter().any(|t| t == "2"), "{:?}", texts_in(&rt, "page-schedules"));
+}
+
+#[test]
+fn reactive_sse_updates_and_empty_states_render_in_both_themes() {
+    for (preset, dark) in [
+        (ThemePreset::Monochrome, true),
+        (ThemePreset::Monochrome, false),
+        (ThemePreset::WarmPaper, true),
+        (ThemePreset::WarmPaper, false),
+    ] {
+        let (mut rt, _) = runtime_themed(domo::schedules_scene, dark);
+        rt.update(move |s, _| s.theme = preset);
+        settle(&mut rt);
+        assert!(rt.find("schedule:sched:1a2b3c4d").is_some());
+
+        // Clearing via SSE switches immediately to the empty state and drops the sidebar badge.
+        rt.update(|s, _| s.apply(ServerEvent::Schedules { schedules: vec![] }));
+        settle(&mut rt);
+        assert!(rt.find("schedules-empty").is_some());
+        assert!(!texts_in(&rt, "page-schedules").iter().any(|t| t.chars().all(|c| c.is_ascii_digit()) && !t.is_empty()));
+
+        // Re-populating via SSE restores the card and badge.
+        let one: Vec<ScheduleView> = serde_json::from_value(json!([{
+            "id": "sched:aaaa1111",
+            "title": "Evening check",
+            "prompt": "Review failed runs",
+            "kind": "cron",
+            "cadence": "Daily at 18:00",
+            "tz": "UTC",
+            "nextRunAt": 2_000_000_000_000.0,
+            "lastFiredAt": null,
+            "createdAt": 1_700_000_000_000.0
+        }]))
+        .unwrap();
+        rt.update(|s, _| s.apply(ServerEvent::Schedules { schedules: one }));
+        settle(&mut rt);
+        assert!(rt.find("schedule:sched:aaaa1111").is_some());
+        assert!(texts_in(&rt, "page-schedules").iter().any(|t| t == "1"));
+
+        let (_, _, px) = render(&mut rt);
+        assert!(px.iter().any(|&b| b != 0));
+    }
+}

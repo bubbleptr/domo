@@ -13,7 +13,7 @@ use crate::design::{self, Theme, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
 use crate::protocol::{
     ApprovalKind, CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus,
-    RepoDelivery, TaskPulse, TaskStatus, TaskView,
+    RepoDelivery, ScheduleKind, ScheduleView, TaskPulse, TaskStatus, TaskView,
 };
 use crate::settings::{Category, CodexCheck, FieldRef, Load, MAX_TEAMMATES, ROLES, Surface, TeammateDraft};
 use crate::ui::{self, Conn, Page, TasksView, Ui};
@@ -42,6 +42,12 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
                     .child(tasks(s, &t, board).shrink().min_h(0.0))
                     .children(ui::error_line(s, &t));
                 ("Tasks", page, fits.then(|| tasks_view_picker(s, k)))
+            }
+            Page::Schedules => {
+                let page = col().w_full().h_full()
+                    .child(schedules(s, &t).shrink().min_h(0.0))
+                    .children(ui::error_line(s, &t));
+                ("Schedules", page, None)
             }
             Page::Agents => ("Agents", agents(s, &t, &mut layer), Some(save_button(s, k, "agents-save"))),
         }
@@ -91,6 +97,7 @@ fn dead_alerts(s: &Ui) -> Vec<&TaskView> {
 fn sidebar(s: &Ui, k: &Kit) -> El {
     let inbox_count = s.model.open_decisions().len() + dead_alerts(s).len();
     let open_tasks = s.model.tasks.iter().filter(|t| is_open(t.status)).count();
+    let schedule_count = s.model.schedules.len();
     let page_row = |label: &str, glyph: &'static rune::Icon, page: Page, key: &str, detail: Option<String>, open: fn(&mut Ui)| {
         let mut r = SidebarRow::new(label).icon(glyph).height(32.0).selected(!s.gallery && s.page == page);
         if let Some(d) = detail {
@@ -111,6 +118,7 @@ fn sidebar(s: &Ui, k: &Kit) -> El {
         .child(page_row("Chat", &icons::CHAT, Page::Chat, "page-chat", None, |s| s.page = Page::Chat))
         .child(page_row("Inbox", &icons::INBOX, Page::Inbox, "page-inbox", (inbox_count > 0).then(|| inbox_count.to_string()), |s| s.page = Page::Inbox))
         .child(page_row("Tasks", &icons::TASKS, Page::Tasks, "page-tasks", (open_tasks > 0).then(|| open_tasks.to_string()), |s| s.page = Page::Tasks))
+        .child(page_row("Schedules", &icons::CLOCK, Page::Schedules, "page-schedules", (schedule_count > 0).then(|| schedule_count.to_string()), |s| s.page = Page::Schedules))
         .child(page_row("Agents", &icons::AGENTS, Page::Agents, "page-agents", None, Ui::open_agents))
         .footer(
             SidebarRow::new("Settings")
@@ -836,6 +844,124 @@ fn decision_actions(s: &Ui, seq: u64, d: &DecisionCard, task_id: &str, k: &Kit) 
         );
     }
     out
+}
+
+// Schedules
+
+fn until(now_ms: f64, due_ms: f64) -> String {
+    let diff = due_ms - now_ms;
+    if !diff.is_finite() || diff <= 0.0 {
+        return "due now".into();
+    }
+    if diff < 60_000.0 {
+        return "in <1m".into();
+    }
+    let min = (diff / 60_000.0).round() as i64;
+    match min {
+        m if m < 60 => format!("in {m}m"),
+        m if m < 60 * 24 => {
+            let h = m / 60;
+            let rem = m % 60;
+            if rem == 0 { format!("in {h}h") } else { format!("in {h}h {rem}m") }
+        }
+        m => format!("in {}d", m / (60 * 24)),
+    }
+}
+
+fn schedule_card(s: &Ui, sc: &ScheduleView, t: &Theme, now: f64) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let cancelling = s.cancelling_schedules.contains(&sc.id);
+    let pill = match sc.kind {
+        ScheduleKind::Once => design::status_pill("Reminder", Tone::Muted, false, t),
+        _ => design::status_pill(sc.cadence.as_deref().unwrap_or("Recurring"), Tone::Active, true, t),
+    };
+    let cancel_id = sc.id.clone();
+    let head = row()
+        .w_full()
+        .gap(space::SM)
+        .center_y()
+        .child(text(sc.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink())
+        .child(pill)
+        .child(
+            Button::new(if cancelling { "Cancelling…" } else { "Cancel" })
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .disabled(cancelling)
+                .on_press(move |s: &mut Ui| s.cancel_schedule(&cancel_id))
+                .build(k)
+                .key(format!("cancel-schedule:{}", sc.id)),
+        );
+    let mut meta = vec![format!("Next: {}", until(now, sc.next_run_at))];
+    if let Some(tz) = &sc.tz {
+        meta.push(tz.clone());
+    }
+    if let Some(last) = sc.last_fired_at {
+        meta.push(format!("Last ran {}", ago(now, last)));
+    }
+    let mut card = design::surface_card(t).gap(space::SM).py(space::MD).child(head);
+    if !sc.prompt.trim().is_empty() {
+        card = card.child(text(sc.prompt.clone()).font(k.ty.small).color(c.text_muted).wrap());
+    }
+    card.child(text(meta.join(" · ")).font(t.mono_small()).color(c.text_faint).truncate())
+        .key(format!("schedule:{}", sc.id))
+}
+
+fn schedule_section(title: &str, items: Vec<&ScheduleView>, s: &Ui, t: &Theme, now: f64) -> El {
+    let k = &t.kit;
+    col()
+        .w_full()
+        .gap(space::SM)
+        .child(text(title).font(k.ty.small_medium).color(k.c.text_muted).text_case(rune::TextCase::Uppercase))
+        .children(items.into_iter().map(|sc| schedule_card(s, sc, t, now)))
+}
+
+fn schedules(s: &Ui, t: &Theme) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let now = now_ms();
+    let mut list = col().key("schedules").w_full().max_w(layout::PAGE_MAX_W).gap(space::LG);
+    if s.model.schedules.is_empty() {
+        list = list.child(if t.is_editorial() {
+            col()
+                .key("schedules-empty-editorial")
+                .w_full()
+                .pt(56.0)
+                .pb(space::XL)
+                .items_center()
+                .gap(space::MD)
+                .child(icon(&design::illustrations::ARCHIVAL_LEDGER, 116.0).color(c.text_base))
+                .child(text("Nothing scheduled").font(t.editorial_display()).color(c.text_base))
+                .child(
+                    text("Ask domo in Chat to set a reminder or recurring check-in.")
+                        .key("schedules-empty")
+                        .font(t.editorial_italic())
+                        .color(c.text_muted),
+                )
+        } else {
+            text("Nothing scheduled. Ask domo in Chat to set a reminder or recurring check-in.")
+                .key("schedules-empty")
+                .font(k.ty.body)
+                .color(c.text_muted)
+        });
+    } else {
+        let mut upcoming: Vec<&ScheduleView> = s.model.schedules.iter().filter(|sc| sc.kind == ScheduleKind::Once).collect();
+        let mut recurring: Vec<&ScheduleView> = s.model.schedules.iter().filter(|sc| sc.kind != ScheduleKind::Once).collect();
+        upcoming.sort_by(|a, b| a.next_run_at.total_cmp(&b.next_run_at));
+        recurring.sort_by(|a, b| a.next_run_at.total_cmp(&b.next_run_at));
+        if !upcoming.is_empty() {
+            list = list.child(schedule_section("Upcoming", upcoming, s, t, now));
+        }
+        if !recurring.is_empty() {
+            list = list.child(schedule_section("Recurring", recurring, s, t, now));
+        }
+    }
+    col()
+        .key("schedules-scroll")
+        .w_full()
+        .h_full()
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(col().w_full().px(space::XXL).py(space::XL).items_center().child(list))
 }
 
 // Settings
