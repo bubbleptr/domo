@@ -530,3 +530,71 @@ test("long-horizon (> 24.85d) schedules cap setTimer delays to 2^31 - 1 and fire
   expect(w.notified).toContain("30-day reminder!");
   expect(w.d.state().schedules).toEqual([]);
 });
+
+test("mixed debounce batch with a user message preserves pinned schedule delivery target", async () => {
+  const telegram = new RecordingAdapter("telegram");
+  const w = await world({
+    config: { debounceMs: { domo: 200, coder: 0, verifier: 0 } },
+    adapters: [telegram],
+    domo: [
+      {
+        calls: [
+          { tool: "create_schedule", callId: "s1", args: { title: "Tg check 1", prompt: "Ping tg", inMs: 10_000, channel: "telegram" } },
+          { tool: "notify", callId: "n1", args: { body: "Armed tg 1." } },
+        ],
+      },
+      // Case A: mixed [timer(telegram), user_message(desktop)] batch where notify explicitly targets scheduleId.
+      {
+        calls: [
+          {
+            tool: "notify",
+            callId: "n2",
+            args: (input: RunInput) => {
+              const timerEv = input.events.find((e) => e.source === "timer")!;
+              const scheduleId = (timerEv.payload as { scheduleId: string }).scheduleId;
+              return { body: "Telegram schedule only", scheduleId };
+            },
+          },
+        ],
+      },
+      {
+        calls: [
+          { tool: "create_schedule", callId: "s2", args: { title: "Tg check 2", prompt: "Ping tg 2", inMs: 10_000, channel: "telegram" } },
+          { tool: "notify", callId: "n3", args: { body: "Armed tg 2." } },
+        ],
+      },
+      // Case B: mixed [timer(telegram), user_message(desktop)] batch via untargeted replyFallback delivers to both channels.
+      { text: "Combined reply across channels" },
+    ],
+  });
+
+  w.d.send("arm telegram schedule", { channel: "telegram", replyTo: "42" });
+  w.clock.advance(250);
+  await w.settle();
+
+  // Trigger schedule, then send a desktop message inside the 200ms debounce window so both merge into one batch.
+  w.clock.advance(10_000);
+  w.clock.advance(50);
+  w.d.send("hi from desktop", { channel: "desktop" });
+  w.clock.advance(250);
+  await w.settle();
+
+  expect(w.runtimes.domo.runs[1]!.input.events).toHaveLength(2);
+  expect(telegram.sent.map((m) => m.text)).toContain("Telegram schedule only");
+  expect(w.notified).not.toContain("Telegram schedule only");
+
+  // Repeat for untargeted replyFallback: neither Telegram nor desktop loses its delivery.
+  w.d.send("arm second telegram schedule", { channel: "telegram", replyTo: "42" });
+  w.clock.advance(250);
+  await w.settle();
+
+  w.clock.advance(10_000);
+  w.clock.advance(50);
+  w.d.send("another desktop note", { channel: "desktop" });
+  w.clock.advance(250);
+  await w.settle();
+
+  expect(w.runtimes.domo.runs[3]!.input.events).toHaveLength(2);
+  expect(telegram.sent.map((m) => m.text)).toContain("Combined reply across channels");
+  expect(w.notified).toContain("Combined reply across channels");
+});

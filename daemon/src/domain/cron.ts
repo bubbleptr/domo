@@ -212,14 +212,13 @@ export function parseCron(expr: string): ParsedCron {
   };
 }
 
-/** Pulls a fast-forward jump back by any DST spring-forward delta so non-:00 transitions aren't skipped. */
+/** Halves any fast-forward jump that crosses a DST offset change so spring-forward and fall-back transitions are stepped cleanly. */
 function safeAdvance(candidate: number, proposedJump: number, currentOffsetMin: number, tz: string): number {
-  if (proposedJump <= 60_000) return candidate + 60_000;
-  const nextOffsetMin = partsInTz(candidate + proposedJump, tz).offsetMin;
-  if (nextOffsetMin <= currentOffsetMin) return candidate + proposedJump;
-  const shiftMs = (nextOffsetMin - currentOffsetMin) * 60_000;
-  const adjusted = proposedJump - shiftMs;
-  return candidate + (adjusted >= 60_000 ? adjusted : 60_000);
+  let jump = Math.max(60_000, proposedJump);
+  while (jump > 60_000 && partsInTz(candidate + jump, tz).offsetMin !== currentOffsetMin) {
+    jump = Math.max(60_000, Math.floor(jump / 120_000) * 60_000);
+  }
+  return candidate + jump;
 }
 
 /**

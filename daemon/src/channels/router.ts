@@ -40,17 +40,35 @@ export class RouterChannel implements Channel {
     return this.adapters.has(channel);
   }
 
+  originsFor(m: Pick<OutMsg, "dedupeKey">): Origin[] {
+    const stored = this.kv.get<Origin | Origin[]>(msgOriginKey(m.dedupeKey));
+    const candidates = Array.isArray(stored) ? stored : stored ? [stored] : [this.kv.get<Origin>(LAST_ORIGIN) ?? DESKTOP];
+    const seen = new Set<string>();
+    const out: Origin[] = [];
+    for (const c of candidates) {
+      const resolved = c && this.adapters.has(c.channel) ? c : DESKTOP;
+      const k = `${resolved.channel}:${resolved.replyTo ?? ""}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(resolved);
+    }
+    return out.length > 0 ? out : [DESKTOP];
+  }
+
   originFor(m: Pick<OutMsg, "dedupeKey">): Origin {
-    const candidate = this.kv.get<Origin>(msgOriginKey(m.dedupeKey)) ?? this.kv.get<Origin>(LAST_ORIGIN);
-    return candidate && this.adapters.has(candidate.channel) ? candidate : DESKTOP;
+    return this.originsFor(m)[0]!;
   }
 
   async deliver(m: OutMsg): Promise<void> {
     // Approval requests of domo's own never happen (its tools are all low risk); anything else is a message.
-    const origin = this.originFor(m);
-    const item = this.feed.add(`out:${m.id}`, "domo", m.body, { origin }) ?? this.feed.byKey(`out:${m.id}`)!;
-    // Delivered again after a failure: the feed already has it, the adapter must take the repeat (I-OUT-2).
-    await this.adapterFor(origin).message(item.body, origin);
+    const origins = this.originsFor(m);
+    const primary = origins[0]!;
+    const item = this.feed.add(`out:${m.id}`, "domo", m.body, { origin: primary }) ?? this.feed.byKey(`out:${m.id}`)!;
+    // Delivered again after a failure: deliver external channels before desktop so retries cannot double-notify desktop (I-OUT-2).
+    const ordered = [...origins.filter((o) => o.channel !== "desktop"), ...origins.filter((o) => o.channel === "desktop")];
+    for (const origin of ordered) {
+      await this.adapterFor(origin).message(item.body, origin);
+    }
     try {
       await this.onDelivered?.(m);
     } catch {

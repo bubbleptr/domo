@@ -74,6 +74,16 @@ test("nextCronRun and formatLocalIso handle timezones, half-hour offsets, and DS
   const lordHoweMatch = nextCronRun("30 2 * * *", "Australia/Lord_Howe", Date.UTC(2026, 9, 3, 14, 40));
   expect(lordHoweMatch).toBe(Date.UTC(2026, 9, 3, 15, 30));
   expect(formatLocalIso(lordHoweMatch!, "Australia/Lord_Howe")).toBe("2026-10-04T02:30:00+11:00");
+
+  // Non-top-of-hour DST fall-back: Pacific/Chatham (03:45 +13:45 -> 02:45 +12:45 at 2026-04-04T14:00:00Z).
+  const chathamFall = nextCronRun("50 2 * * *", "Pacific/Chatham", Date.parse("2026-04-04T13:15:00Z"));
+  expect(chathamFall).toBe(Date.parse("2026-04-04T14:05:00Z"));
+  expect(formatLocalIso(chathamFall!, "Pacific/Chatham")).toBe("2026-04-05T02:50:00+12:45");
+
+  // Half-hour DST fall-back: Australia/Lord_Howe (02:00 +11:00 -> 01:30 +10:30 at 2026-04-04T15:00:00Z).
+  const lordHoweFall = nextCronRun("35 1 * * *", "Australia/Lord_Howe", Date.parse("2026-04-04T14:50:00Z"));
+  expect(lordHoweFall).toBe(Date.parse("2026-04-04T15:05:00Z"));
+  expect(formatLocalIso(lordHoweFall!, "Australia/Lord_Howe")).toBe("2026-04-05T01:35:00+10:30");
 });
 
 test("nextIntervalRun stays aligned to anchor and formatCadence renders readable summaries", () => {
