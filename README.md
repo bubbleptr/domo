@@ -70,7 +70,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 
 - 后厨是两组 coder，各 `coders` 个（默认 2）：pi 的 `coder-1..N` 和 Codex 的 `codex-1..N`，每个一个 inbox：SDK 的一个 inbox 同一时间只跑一个 run，要并行就得多个 agent；一个 inbox 也只能是一种 runtime，所以 pi 和 Codex 各一组。新任务只派给 `coderRuntime` 那一组里任务最少的，任务记着自己在哪个 coder 上。切换 runtime 后旧组的任务照样跑完，那段时间最多有 2N 个 run 同时跑。
 - verifier 不能自己宣布通过：`issue_receipt` 只有在 `run_checks`（配置的命令 + 合并预检）和 `check_command` 记下的检查全部通过时才接受 `verified`。任务已有 PR 时，重新验证通过的修复会自动推到该 PR。推送成功后，前厅收到报告并提醒你去 PR 上 review / 合并，不会再弹一张回执卡。
-- verifier 用只读的 `git_diff`（候选相对 base 的改动，可限定路径）和 `git_show`（某文件在 base 或候选提交的内容）看改动，不弹审批卡、不记进回执；输出超过 6 万字符截断。`check_command` 只用来记回执上的验证证明。
+- `delivery: "pr"` 的仓库默认开启 `autoOpenPr`。任务还没有 PR 时，可信修复验证通过后会自动开 PR，前厅会发来链接，等你在 GitHub 上 review / 合并。修复不可信、仓库设了 `autoOpenPr: false` 或自动开 PR 失败时，仍会显示 `Open PR` 回执卡，等你批准。
 - 换代时，domod 把结论、本 epoch 动过的任务和逐条精简的对话写进 `memory/notes/canvas-<k>.md`。`memory/index.md` 只索引最近 5 个 epoch，更早的交接文件保留在磁盘上，可沿 `Previous:` 逐代回查。新 epoch 的第一个事件带上最近 `rollover.carry` 条对话原文。
 - 前厅用 `gh_issues`、`gh_prs` 列出已配置仓库的 issue / PR 摘要，用 `gh_issue`、`gh_pr` 只读查看单条讨论（均限已配置仓库、最多 64 KiB），用 `fetch_url` 在可信用户消息批次里读取公网 HTTP(S) 文档（禁止内网/本机地址与凭据，最多 1 MiB，10 秒超时）。用户在场交互时主动读取这些外部信息不会永久染色画布 session；真正来自外部的不可信事件（webhook、PR 评论反馈、被染色后厨的汇报等）仍按批次隔离并跨层保持 `trusted = false`，不可信批次无法在聊天里结算或丢弃任务。
 - 前厅没有 `ask_user`：它会让画布 session 停下等答复，单流就卡住了。前厅用普通消息问。
