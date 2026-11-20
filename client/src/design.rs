@@ -50,7 +50,9 @@ pub mod layout {
     pub const THUMB_MAX_W: f32 = 316.0;
 }
 
-/// Consolidated monochrome stroke/mark catalog (`16×16` viewBox unless noted).
+/// Consolidated monochrome icon catalog. Most come from Remix Icon (https://remixicon.com, Remix Icon
+/// License v1.0, `24×24` filled outlines); `DOMO` (brand mark, which that license excludes) and
+/// `DIFF` stay hand-drawn on `24×24` / `16×16`.
 pub mod icons {
     use rune::Icon;
 
@@ -61,65 +63,66 @@ pub mod icons {
         body: r#"<path fill-rule="evenodd" fill="currentColor" d="M12 1.5a10.5 10.5 0 1 1 0 21a10.5 10.5 0 1 1 0-21ZM8.6 7.6c-1.2 0-2 1.1-2 2.6s.8 2.6 2 2.6s2-1.1 2-2.6s-.8-2.6-2-2.6ZM15.4 7.6c-1.2 0-2 1.1-2 2.6s.8 2.6 2 2.6s2-1.1 2-2.6s-.8-2.6-2-2.6Z"/>"#,
     };
     pub static PLUS: Icon = Icon {
-        name: "domo-plus",
-        view: 16.0,
-        body: r#"<path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+        name: "ri-add-line",
+        view: 24.0,
+        body: r#"<path fill="currentColor" d="M11 11V5H13V11H19V13H13V19H11V13H5V11H11Z"/>"#,
     };
     pub static ARROW_UP: Icon = Icon {
-        name: "domo-arrow-up",
-        view: 16.0,
-        body: r#"<path d="M8 12.5V3.5M4 7.5L8 3.5L12 7.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+        name: "ri-arrow-up-line",
+        view: 24.0,
+        body: r#"<path fill="currentColor" d="M13.0001 7.82843V20H11.0001V7.82843L5.63614 13.1924L4.22192 11.7782L12.0001 4L19.7783 11.7782L18.3641 13.1924L13.0001 7.82843Z"/>"#,
     };
     pub static CHEVRON_RIGHT: Icon = Icon {
-        name: "domo-chevron-right",
-        view: 16.0,
-        body: r#"<path d="M6 4L10 8L6 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+        name: "ri-arrow-right-s-line",
+        view: 24.0,
+        body: r#"<path fill="currentColor" d="M13.1717 12.0007L8.22192 7.05093L9.63614 5.63672L16.0001 12.0007L9.63614 18.3646L8.22192 16.9504L13.1717 12.0007Z"/>"#,
     };
     pub static CHEVRON_DOWN: Icon = Icon {
-        name: "domo-chevron-down",
-        view: 16.0,
-        body: r#"<path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+        name: "ri-arrow-down-s-line",
+        view: 24.0,
+        body: r#"<path fill="currentColor" d="M11.9999 13.1714L16.9497 8.22168L18.3639 9.63589L11.9999 15.9999L5.63599 9.63589L7.0502 8.22168L11.9999 13.1714Z"/>"#,
     };
     pub static ALERT: Icon = Icon {
-        name: "domo-alert",
-        view: 16.0,
-        body: r#"<path d="M8 2.5L14 13H2Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><path d="M8 6.5V9M8 11V11.01" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+        name: "ri-alert-line",
+        view: 24.0,
+        body: r#"<path fill="currentColor" d="M12.8659 3.00017L22.3922 19.5002C22.6684 19.9785 22.5045 20.5901 22.0262 20.8662C21.8742 20.954 21.7017 21.0002 21.5262 21.0002H2.47363C1.92135 21.0002 1.47363 20.5525 1.47363 20.0002C1.47363 19.8246 1.51984 19.6522 1.60761 19.5002L11.1339 3.00017C11.41 2.52187 12.0216 2.358 12.4999 2.63414C12.6519 2.72191 12.7782 2.84815 12.8659 3.00017ZM4.20568 19.0002H19.7941L11.9999 5.50017L4.20568 19.0002ZM10.9999 16.0002H12.9999V18.0002H10.9999V16.0002ZM10.9999 9.00017H12.9999V14.0002H10.9999V9.00017Z"/>"#,
     };
     pub static CHAT: Icon = Icon {
-        name: "domo-chat",
-        view: 16.0,
-        body: r#"<path d="M3 4.5C3 3.67 3.67 3 4.5 3H11.5C12.33 3 13 3.67 13 4.5V9.5C13 10.33 12.33 11 11.5 11H7L4.5 13V11H4.5C3.67 11 3 10.33 3 9.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#,
+        name: "ri-chat-3-line",
+        view: 24.0,
+        body: r#"<path fill="currentColor" d="M7.29117 20.8242L2 22L3.17581 16.7088C2.42544 15.3056 2 13.7025 2 12C2 6.47715 6.47715 2 12 2C17.5228 2 22 6.47715 22 12C22 17.5228 17.5228 22 12 22C10.2975 22 8.6944 21.5746 7.29117 20.8242ZM7.58075 18.711L8.23428 19.0605C9.38248 19.6745 10.6655 20 12 20C16.4183 20 20 16.4183 20 12C20 7.58172 16.4183 4 12 4C7.58172 4 4 7.58172 4 12C4 13.3345 4.32549 14.6175 4.93949 15.7657L5.28896 16.4192L4.63416 19.3658L7.58075 18.711Z"/>"#,
     };
     pub static INBOX: Icon = Icon {
-        name: "domo-inbox",
-        view: 16.0,
-        body: r#"<path d="M2.5 9.5L4.2 3.8C4.35 3.32 4.8 3 5.3 3H10.7C11.2 3 11.65 3.32 11.8 3.8L13.5 9.5V12C13.5 12.55 13.05 13 12.5 13H3.5C2.95 13 2.5 12.55 2.5 12V9.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><path d="M2.5 9.5H5.5L6.5 11H9.5L10.5 9.5H13.5" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#,
+        name: "ri-inbox-line",
+        view: 24.0,
+        body: r#"<path fill="currentColor" d="M21 3C21.5523 3 22 3.44772 22 4V20C22 20.5523 21.5523 21 21 21H3C2.44772 21 2 20.5523 2 20V4C2 3.44772 2.44772 3 3 3H21ZM7.41604 14H4V19H20V14H16.584C15.8124 15.7659 14.0503 17 12 17C9.94968 17 8.1876 15.7659 7.41604 14ZM20 5H4V12H9C9 13.6569 10.3431 15 12 15C13.6569 15 15 13.6569 15 12H20V5Z"/>"#,
     };
     pub static TASKS: Icon = Icon {
-        name: "domo-tasks",
-        view: 16.0,
-        body: r#"<path d="M3.5 5L5 6.5L7.5 3.5M3.5 11L5 12.5L7.5 9.5M9.5 5H13M9.5 11H13" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+        name: "ri-list-check-3",
+        view: 24.0,
+        body: r#"<path fill="currentColor" d="M8.00008 6V9H5.00008V6H8.00008ZM3.00008 4V11H10.0001V4H3.00008ZM13.0001 4H21.0001V6H13.0001V4ZM13.0001 11H21.0001V13H13.0001V11ZM13.0001 18H21.0001V20H13.0001V18ZM10.7072 16.2071L9.29297 14.7929L6.00008 18.0858L4.20718 16.2929L2.79297 17.7071L6.00008 20.9142L10.7072 16.2071Z"/>"#,
     };
     pub static AGENTS: Icon = Icon {
-        name: "domo-agents",
-        view: 16.0,
-        body: r#"<circle cx="6" cy="5.5" r="2.2" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M2 13C2 10.8 3.8 9.5 6 9.5S10 10.8 10 13" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/><circle cx="11.2" cy="6" r="1.7" stroke="currentColor" stroke-width="1.3" fill="none"/><path d="M11.5 9.6C13 9.8 14 10.9 14 12.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" fill="none"/>"#,
+        name: "ri-team-line",
+        view: 24.0,
+        body: r#"<path fill="currentColor" d="M12 11C14.7614 11 17 13.2386 17 16V22H15V16C15 14.4023 13.7511 13.0963 12.1763 13.0051L12 13C10.4023 13 9.09634 14.2489 9.00509 15.8237L9 16V22H7V16C7 13.2386 9.23858 11 12 11ZM5.5 14C5.77885 14 6.05009 14.0326 6.3101 14.0942C6.14202 14.594 6.03873 15.122 6.00896 15.6693L6 16L6.0007 16.0856C5.88757 16.0456 5.76821 16.0187 5.64446 16.0069L5.5 16C4.7203 16 4.07955 16.5949 4.00687 17.3555L4 17.5V22H2V17.5C2 15.567 3.567 14 5.5 14ZM18.5 14C20.433 14 22 15.567 22 17.5V22H20V17.5C20 16.7203 19.4051 16.0796 18.6445 16.0069L18.5 16C18.3248 16 18.1566 16.03 18.0003 16.0852L18 16C18 15.3343 17.8916 14.694 17.6915 14.0956C17.9499 14.0326 18.2211 14 18.5 14ZM5.5 8C6.88071 8 8 9.11929 8 10.5C8 11.8807 6.88071 13 5.5 13C4.11929 13 3 11.8807 3 10.5C3 9.11929 4.11929 8 5.5 8ZM18.5 8C19.8807 8 21 9.11929 21 10.5C21 11.8807 19.8807 13 18.5 13C17.1193 13 16 11.8807 16 10.5C16 9.11929 17.1193 8 18.5 8ZM5.5 10C5.22386 10 5 10.2239 5 10.5C5 10.7761 5.22386 11 5.5 11C5.77614 11 6 10.7761 6 10.5C6 10.2239 5.77614 10 5.5 10ZM18.5 10C18.2239 10 18 10.2239 18 10.5C18 10.7761 18.2239 11 18.5 11C18.7761 11 19 10.7761 19 10.5C19 10.2239 18.7761 10 18.5 10ZM12 2C14.2091 2 16 3.79086 16 6C16 8.20914 14.2091 10 12 10C9.79086 10 8 8.20914 8 6C8 3.79086 9.79086 2 12 2ZM12 4C10.8954 4 10 4.89543 10 6C10 7.10457 10.8954 8 12 8C13.1046 8 14 7.10457 14 6C14 4.89543 13.1046 4 12 4Z"/>"#,
     };
     pub static SLIDERS: Icon = Icon {
-        name: "domo-sliders",
-        view: 16.0,
-        body: r#"<path d="M3 5H13M3 11H13" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="6" cy="5" r="1.6" fill="currentColor"/><circle cx="10.5" cy="11" r="1.6" fill="currentColor"/>"#,
+        name: "ri-equalizer-2-line",
+        view: 24.0,
+        body: r#"<path fill="currentColor" d="M5 7C5 6.17157 5.67157 5.5 6.5 5.5C7.32843 5.5 8 6.17157 8 7C8 7.82843 7.32843 8.5 6.5 8.5C5.67157 8.5 5 7.82843 5 7ZM6.5 3.5C4.567 3.5 3 5.067 3 7C3 8.933 4.567 10.5 6.5 10.5C8.433 10.5 10 8.933 10 7C10 5.067 8.433 3.5 6.5 3.5ZM12 8H20V6H12V8ZM16 17C16 16.1716 16.6716 15.5 17.5 15.5C18.3284 15.5 19 16.1716 19 17C19 17.8284 18.3284 18.5 17.5 18.5C16.6716 18.5 16 17.8284 16 17ZM17.5 13.5C15.567 13.5 14 15.067 14 17C14 18.933 15.567 20.5 17.5 20.5C19.433 20.5 21 18.933 21 17C21 15.067 19.433 13.5 17.5 13.5ZM4 16V18H12V16H4Z"/>"#,
     };
     pub static CHECK: Icon = Icon {
-        name: "domo-check",
-        view: 16.0,
-        body: r#"<path d="M3.5 8.5L6.5 11.5L12.5 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+        name: "ri-check-line",
+        view: 24.0,
+        body: r#"<path fill="currentColor" d="M9.9997 15.1709L19.1921 5.97852L20.6063 7.39273L9.9997 17.9993L3.63574 11.6354L5.04996 10.2212L9.9997 15.1709Z"/>"#,
     };
     pub static CROSS: Icon = Icon {
-        name: "domo-cross",
-        view: 16.0,
-        body: r#"<path d="M4.5 4.5L11.5 11.5M11.5 4.5L4.5 11.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
+        name: "ri-close-line",
+        view: 24.0,
+        body: r#"<path fill="currentColor" d="M11.9997 10.5865L16.9495 5.63672L18.3637 7.05093L13.4139 12.0007L18.3637 16.9504L16.9495 18.3646L11.9997 13.4149L7.04996 18.3646L5.63574 16.9504L10.5855 12.0007L5.63574 7.05093L7.04996 5.63672L11.9997 10.5865Z"/>"#,
     };
+    /// Hand-drawn: Remix Icon has no plus/minus mark.
     pub static DIFF: Icon = Icon {
         name: "domo-diff",
         view: 16.0,
@@ -1365,6 +1368,16 @@ pub fn gallery(t: &Theme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pasted SVG body that Rune's icon subset can't parse draws nothing rather than failing.
+    #[test]
+    fn every_icon_draws_ink() {
+        use icons::*;
+        for i in [&DOMO, &PLUS, &ARROW_UP, &CHEVRON_RIGHT, &CHEVRON_DOWN, &ALERT, &CHAT, &INBOX, &TASKS, &AGENTS, &SLIDERS, &CHECK, &CROSS, &DIFF] {
+            let ink = rune::text::icon_coverage(i, 32).iter().filter(|&&a| a > 0).count();
+            assert!(ink > 20, "{} draws {ink} px", i.name);
+        }
+    }
 
     fn assert_contrast_floors(preset: ThemePreset) {
         for dark in [true, false] {

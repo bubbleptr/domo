@@ -113,3 +113,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - coder 用 Claude Code / dsh 这类 harness：现在接了 pi 和 Codex。
 - Settings 页编辑 Telegram。
 - `~/.domo/uploads/` 不会自动清理；Telegram 发来的图片和文件还不收。
+
+## 致谢
+
+客户端界面图标来自 [Remix Icon](https://remixicon.com)，遵循 Remix Icon License v1.0。
