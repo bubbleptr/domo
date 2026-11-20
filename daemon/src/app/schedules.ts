@@ -111,8 +111,12 @@ export function createSchedule(ctx: Ctx, input: CreateScheduleInput) {
   let nextRunAt: number;
 
   if (input.at !== undefined) {
-    if (typeof input.at !== "string" || input.at.trim() === "") throw new Error("at must be an ISO-8601 timestamp string.");
-    const parsed = Date.parse(input.at);
+    const atRaw = typeof input.at === "string" ? input.at.trim() : "";
+    if (!atRaw) throw new Error("at must be an ISO-8601 timestamp string.");
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[zZ]|[+-]\d{2}:\d{2})$/.test(atRaw)) {
+      throw new Error(`at must include an explicit timezone offset (e.g. 2026-11-21T09:00:00+08:00 or Z), got ${JSON.stringify(input.at)}.`);
+    }
+    const parsed = Date.parse(atRaw);
     if (!Number.isFinite(parsed)) throw new Error(`Cannot parse timestamp at=${JSON.stringify(input.at)}.`);
     if (parsed <= now) throw new Error(`Scheduled time ${input.at} is not in the future.`);
     spec = { kind: "once", at: parsed };

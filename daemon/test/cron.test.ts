@@ -36,6 +36,12 @@ test("nextCronRun obeys Vixie dom/dow OR semantics, leap years, and impossible d
   // 2026-11-15 UTC -> skips even Monday Nov 16, lands on odd Monday Nov 23 09:00.
   expect(nextCronRun("0 9 */2 * 1", "UTC", Date.UTC(2026, 10, 15, 0, 0))).toBe(Date.UTC(2026, 10, 23, 9, 0));
 
+  // Lists starting with `*/n` preserve Vixie wildcard semantics instead of switching to OR.
+  const stepList = parseCron("0 9 */2,2 * MON");
+  expect(stepList.domWildcard).toBe(true);
+  expect(stepList.dowWildcard).toBe(false);
+  expect(nextCronRun("0 9 */2,2 * MON", "UTC", Date.UTC(2026, 10, 16, 10, 0))).toBe(Date.UTC(2026, 10, 23, 9, 0));
+
   // Leap year Feb 29 resolves across 2026 -> 2028; Feb 31 never resolves.
   expect(nextCronRun("0 9 29 2 *", "UTC", Date.UTC(2026, 0, 1, 0, 0))).toBe(Date.UTC(2028, 1, 29, 9, 0));
   expect(nextCronRun("0 9 31 2 *", "UTC", Date.UTC(2026, 0, 1, 0, 0))).toBeNull();

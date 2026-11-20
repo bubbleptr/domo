@@ -147,7 +147,7 @@ function parseField(
 ): { values: Set<number>; wildcard: boolean } {
   const trimmed = raw.trim();
   if (!trimmed) throw new Error("Empty cron field");
-  const wildcard = trimmed === "*" || /^\*\/\d+$/.test(trimmed);
+  const wildcard = trimmed.startsWith("*");
   const values = new Set<number>();
   const map = options.mapValue ?? ((n: number) => n);
 
