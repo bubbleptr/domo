@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { settings } from "../src/app/settings.ts";
+import { loadConfig } from "../src/config.ts";
 import { AlreadyDecided } from "../src/domain/decision.ts";
 import type { CreatePrInput, GitHubPrPort, PrView } from "../src/infra/github.ts";
 import { cleanup, implement, sh, verifyScript, world, type Script, type World } from "./support.ts";
@@ -73,7 +75,7 @@ function fakeGitHub(initial?: Partial<PrView>) {
   };
 }
 
-test("PR mode: verifier fetches origin/<base>, records baseCommit, and Open PR pushes + formats table without local artifacts", async () => {
+test("PR mode: verification automatically opens a PR against the fetched base and reports it to domo", async () => {
   const gh = fakeGitHub();
   const shotScript: Script = {
     calls: [
@@ -108,20 +110,22 @@ test("PR mode: verifier fetches origin/<base>, records baseCommit, and Open PR p
   await w.settle();
 
   const [task] = w.d.ctx.ledger.list();
-  expect(task!.status).toBe("ready_to_merge");
+  expect(gh.created).toHaveLength(1);
+  expect(task!.status).toBe("in_review");
   expect(task!.receipt!.base).toBe("origin/main");
   expect(task!.receipt!.baseCommit).toBe(remoteMain);
   expect(task!.receipt!.artifacts).toHaveLength(1);
 
-  const card = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id })[0]!;
-  expect(card.data.offers.approve?.label).toBe("Open PR");
+  const report = w.runtimes.domo.runs.at(-1)!.input.events[0]!;
+  expect(report.trusted).toBe(true);
+  expect(report.payload).toMatchObject({
+    type: "task_report", taskId: task!.id, verdict: "verified", pushed: true, prUrl: task!.prUrl,
+    summary: expect.stringContaining("等你在 PR 上 review / 合并"), origin: task!.origin,
+  });
+  expect(report.payload).not.toHaveProperty("decisionId");
+  expect(w.d.ctx.feed.recent().some((f) => f.kind === "decision")).toBe(false);
+  expect(w.d.ctx.feed.recent().some((f) => f.kind === "notice" && f.body.includes("Opened PR for Add feature"))).toBe(true);
 
-  const opening = w.d.decide(card.data.id, { outcome: "approve" });
-  await expect(w.d.decide(card.data.id, { outcome: "approve" })).rejects.toBeInstanceOf(AlreadyDecided);
-  const res = await opening;
-  expect(res).toMatchObject({ status: "in_review", prUrl: "https://github.com/org/app/pull/42", busy: false });
-
-  expect(gh.created).toHaveLength(1);
   const pr = gh.created[0]!;
   expect(pr.base).toBe("main");
   expect(pr.head).toBe(task!.branch);
@@ -133,22 +137,20 @@ test("PR mode: verifier fetches origin/<base>, records baseCommit, and Open PR p
   expect(pr.body).not.toContain("artifacts/");
   expect(await sh(["git", "rev-parse", `refs/heads/${task!.branch}`], remote.bare)).toBe(task!.receipt!.commit);
 
-  const updated = w.d.ctx.ledger.get(task!.id)!;
-  expect(updated.status).toBe("in_review");
-  expect(updated.prUrl).toBe("https://github.com/org/app/pull/42");
+  expect(task!.prUrl).toBe("https://github.com/org/app/pull/42");
   expect(w.d.ctx.decisions.open({ kind: "receipt" })).toEqual([]);
   // Worktree and coder session remain open while the PR is in review.
   const wt = join(w.config.workspacesDir, "tasks", "app", task!.id.slice(5));
   expect(existsSync(wt)).toBe(true);
   const coder = w.d.coders.find((c) => c.name === task!.worker)!;
-  expect(coder.read.sessions().find((s) => s.id === updated.sessionId)!.status).toBe("open");
+  expect(coder.read.sessions().find((s) => s.id === task!.sessionId)!.status).toBe("open");
   expect(gh.viewed).toEqual([]);
 });
 
 test("PR mode: clean base drift shows baseAhead on pulse and delivers; conflicting origin/<base> drift asks coder to rebase", async () => {
   const gh = fakeGitHub();
   const w = await world({
-    repos: { app: { delivery: "pr" } },
+    repos: { app: { delivery: "pr", autoOpenPr: false } },
     domo: [dispatch()],
     coders: [[implement()]],
     verifier: [verifyScript()],
@@ -160,6 +162,9 @@ test("PR mode: clean base drift shows baseAhead on pulse and delivers; conflicti
   await w.settle();
   const [task] = w.d.ctx.ledger.list();
 
+  expect(gh.created).toHaveLength(0);
+  expect(task!.status).toBe("ready_to_merge");
+  expect(await sh(["git", "branch", "--list", task!.branch], remote.bare)).toBe("");
   // Advance origin/main cleanly by 2 non-conflicting commits and fetch locally (e.g. from another verification or user fetch).
   await remote.pushUpstream("docs1.md", "a\n", "docs 1");
   await remote.pushUpstream("docs2.md", "b\n", "docs 2");
@@ -172,6 +177,7 @@ test("PR mode: clean base drift shows baseAhead on pulse and delivers; conflicti
   // Now push a conflicting change to feature.txt on origin/main: clicking Open PR catches the conflict and sends coder to rebase.
   await remote.pushUpstream("feature.txt", "upstream conflict\n", "conflict");
   const card = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id })[0]!;
+  expect(card.data.offers.approve?.label).toBe("Open PR");
   const r = await w.d.decide(card.data.id, { outcome: "approve" });
   await w.settle();
 
@@ -187,7 +193,7 @@ test("PR mode: clean base drift shows baseAhead on pulse and delivers; conflicti
 test("PR mode: clean base drift still opens PR without re-verifying", async () => {
   const gh = fakeGitHub();
   const w = await world({
-    repos: { app: { delivery: "pr" } },
+    repos: { app: { delivery: "pr", autoOpenPr: false } },
     domo: [dispatch()],
     coders: [[implement()]],
     verifier: [verifyScript()],
@@ -201,8 +207,9 @@ test("PR mode: clean base drift still opens PR without re-verifying", async () =
   await remote.pushUpstream("other.md", "clean upstream\n", "clean drift");
 
   const card = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id })[0]!;
-  const r = await w.d.decide(card.data.id, { outcome: "approve" });
-  expect(r).toMatchObject({ status: "in_review", prUrl: "https://github.com/org/app/pull/42" });
+  const opening = w.d.decide(card.data.id, { outcome: "approve" });
+  await expect(w.d.decide(card.data.id, { outcome: "approve" })).rejects.toBeInstanceOf(AlreadyDecided);
+  expect(await opening).toMatchObject({ status: "in_review", prUrl: "https://github.com/org/app/pull/42", busy: false });
   expect(gh.created).toHaveLength(1);
 });
 
@@ -229,8 +236,7 @@ test("PR watcher polls in_review tasks, dedupes feedback with A4 taint, auto-pus
   w.d.send("go");
   await w.settle();
   const [task] = w.d.ctx.ledger.list();
-  const openCard = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id })[0]!;
-  await w.d.decide(openCard.data.id, { outcome: "approve" });
+  expect(task!.status).toBe("in_review");
   const initialCommit = task!.receipt!.commit;
 
   // Freshly opened PR is deferred until the poll interval elapses.
@@ -322,7 +328,7 @@ test("PR watcher polls in_review tasks, dedupes feedback with A4 taint, auto-pus
   expect(existsSync(join(w.config.workspacesDir, "verify", "app", task!.id.slice(5)))).toBe(false);
 });
 
-test("an untrusted task's auto-push report reaches domo untrusted", async () => {
+test("an untrusted task needs approval to open its PR and later reports pushed fixes as untrusted", async () => {
   const gh = fakeGitHub();
   const w = await world({
     repos: { app: { delivery: "pr" } },
@@ -332,13 +338,17 @@ test("an untrusted task's auto-push report reaches domo untrusted", async () => 
     github: gh.port,
     prPollIntervalMs: 60_000,
   });
-  await attachRemote(w);
+  const remote = await attachRemote(w);
   w.d.domo.append({ source: "webhook", dedupeKey: "issue-1", thread: w.d.canvas.current(), payload: { text: "add feature.txt" }, trusted: false });
   await w.settle();
 
   const [task] = w.d.ctx.ledger.list();
   expect(task!.trusted).toBe(false);
+  expect(await sh(["git", "branch", "--list", task!.branch], remote.bare)).toBe("");
+  expect(gh.created).toHaveLength(0);
+  expect(task!.status).toBe("ready_to_merge");
   const [card] = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id });
+  expect(card!.data.offers.approve?.label).toBe("Open PR");
   await w.d.decide(card!.data.id, { outcome: "approve" });
   gh.setState({ headRefOid: task!.receipt!.commit, comments: [{ id: "fix", body: "Add fix.txt" }] });
   w.clock.advance(60_000);
@@ -371,8 +381,7 @@ test("PR watcher: CLOSED on GitHub closes task and worktree while keeping branch
   w.d.send("go");
   await w.settle();
   const [task] = w.d.ctx.ledger.list();
-  const card = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id })[0]!;
-  await w.d.decide(card.data.id, { outcome: "approve" });
+  expect(task!.status).toBe("in_review");
 
   // Simulate an external nudge leaving the coder waiting on a bash approval while task is temporarily moved to in_review.
   const coder = w.d.coders.find((c) => c.name === task!.worker)!;
@@ -408,4 +417,54 @@ test("PR watcher: CLOSED on GitHub closes task and worktree while keeping branch
   expect(w.notified).toContain(`PR closed for ${task!.title}; branch ${task!.branch} is kept.`);
   expect(existsSync(join(w.config.workspacesDir, "tasks", "app", task!.id.slice(5)))).toBe(false);
   expect(await sh(["git", "branch", "--list", task!.branch], remote.repo)).toContain(task!.branch);
+});
+
+test.each(["createPr", "deferPrPoll"])("automatic PR delivery records a %s error and allows a manual retry", async (step) => {
+  const gh = fakeGitHub();
+  const createPr = gh.port.createPr;
+  const w = await world({
+    repos: { app: { delivery: "pr" } }, domo: [dispatch()], coders: [[implement()]], verifier: [verifyScript()], github: gh.port,
+  });
+  await attachRemote(w);
+  const deferPrPoll = w.d.ctx.deferPrPoll!;
+  const reason = step === "createPr" ? "GitHub unavailable" : "poll unavailable";
+  const fail = () => { throw new Error(reason); };
+  if (step === "createPr") gh.port.createPr = fail;
+  else w.d.ctx.deferPrPoll = fail;
+  w.d.send("go");
+  await w.settle();
+
+  expect(w.d.ctx.feed.recent().some((f) => f.kind === "notice" && f.body.includes(reason))).toBe(true);
+  const [task] = w.d.ctx.ledger.list();
+  const prUrl = "https://github.com/org/app/pull/42";
+  expect(task).toMatchObject({ status: "ready_to_merge", prUrl: step === "createPr" ? null : prUrl });
+  const [card] = w.d.ctx.decisions.open({ kind: "receipt", taskId: task!.id });
+  expect(card!.data.offers.approve?.label).toBe("Open PR");
+  gh.port.createPr = createPr;
+  w.d.ctx.deferPrPoll = deferPrPoll;
+  expect(await w.d.decide(card!.data.id, { outcome: "approve" })).toMatchObject({ status: "in_review", prUrl });
+  expect(gh.created).toHaveLength(1);
+});
+
+test("autoOpenPr defaults on for PR delivery and settings preserves the opt-out for older clients", async () => {
+  const model = { provider: "deepseek", modelId: "deepseek-flash" };
+  const w = await world({
+    repos: { app: { delivery: "pr" }, local: {} },
+    config: { models: { domo: model, coder: model, verifier: model } },
+  });
+  const file = settings(w.config.home);
+  const config = file.view().config;
+  expect(loadConfig(w.config.home).repos.app!.autoOpenPr).toBe(true);
+  expect(config.repos.app!.autoOpenPr).toBe(true);
+  expect(config.repos.local!.autoOpenPr).toBeUndefined();
+
+  config.repos.app!.autoOpenPr = false;
+  expect(file.save(config)).toEqual([]);
+  expect(file.view().config.repos.app!.autoOpenPr).toBe(false);
+  delete config.repos.app!.autoOpenPr;
+  expect(file.save(config)).toEqual([]);
+  expect(loadConfig(w.config.home).repos.app!.autoOpenPr).toBe(false);
+  // @ts-expect-error A client may send the JSON string "false" in place of a boolean.
+  config.repos.app!.autoOpenPr = "false";
+  expect(file.save(config)).toEqual([{ path: "repos.app.autoOpenPr", message: "a boolean" }]);
 });

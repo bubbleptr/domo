@@ -21,11 +21,24 @@ export type RepoConfig = {
   base: string;
   /** How verified tasks are delivered; defaults to `"local"`. */
   delivery?: RepoDelivery;
+  /** Open a PR automatically after trusted verification; defaults to true for PR delivery. */
+  autoOpenPr?: boolean;
   /** What the verifier runs on every candidate commit, in the commit's worktree (shell commands). */
   checks: CheckConfig[];
 };
 
 export type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string };
+
+/** Effective repo settings used both by the daemon and by the settings view. */
+export function withRepoDefaults(r: RepoConfig): RepoConfig {
+  return {
+    path: r.path,
+    base: r.base ?? "main",
+    delivery: r.delivery ?? "local",
+    ...(r.delivery === "pr" ? { autoOpenPr: r.autoOpenPr ?? true } : {}),
+    checks: r.checks ?? [],
+  };
+}
 
 /** Which runtime new tasks' coders run on: pi with domo's coding tools, or a local `codex app-server`. */
 export type CoderRuntime = "pi" | "codex";
@@ -127,7 +140,10 @@ export function loadConfig(home = defaultHome()): DomoConfig {
   const repos: Record<string, RepoConfig> = {};
   for (const [name, r] of Object.entries(raw.repos ?? {})) {
     if (!/^[\w.-]+$/.test(name)) throw new Error(`Repo name ${JSON.stringify(name)} must be a plain word.`);
-    repos[name] = { path: resolve(r.path), base: r.base ?? "main", delivery: r.delivery ?? "local", checks: r.checks ?? [] };
+    if (r.delivery === "pr" && r.autoOpenPr !== undefined && typeof r.autoOpenPr !== "boolean") {
+      throw new Error(`${file}: repos.${name}.autoOpenPr must be a boolean.`);
+    }
+    repos[name] = withRepoDefaults({ ...r, path: resolve(r.path) });
   }
   const workspacesDir = workspacesDirOf(home, raw.workspacesDir);
   const wsProblem = workspacesProblem(home, workspacesDir);

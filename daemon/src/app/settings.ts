@@ -1,11 +1,11 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
-import { CODEX_EFFORTS, DEFAULTS, workspacesDirOf, workspacesProblem, type CheckConfig, type CodexConfig, type CoderRuntime, type ModelConfig, type RepoDelivery } from "../config.ts";
+import { CODEX_EFFORTS, DEFAULTS, withRepoDefaults, workspacesDirOf, workspacesProblem, type CodexConfig, type CoderRuntime, type ModelConfig, type RepoConfig } from "../config.ts";
 
 /** What the settings screen edits; everything else in config.json is kept as it is. */
 export type EditableConfig = {
-  repos: Record<string, { path: string; base: string; delivery?: RepoDelivery; checks: CheckConfig[] }>;
+  repos: Record<string, RepoConfig>;
   coders: number;
   models: { domo: ModelConfig; coder: ModelConfig; verifier: ModelConfig; classifier?: ModelConfig | null };
   /** As config.json gives it (absolute or `~/…`); the view fills in the default. Absent on a save keeps the file's. */
@@ -90,6 +90,7 @@ export function validate(sent: EditableConfig, home: string): SettingsError[] {
     if (!isRepo) err(`${at}.path`, "an absolute path to a git checkout");
     else if (Bun.spawnSync(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${r.base}`], { cwd: r.path }).exitCode !== 0) err(`${at}.base`, `no branch ${r.base} in this repo`);
     if (r.delivery !== undefined && r.delivery !== "local" && r.delivery !== "pr") err(`${at}.delivery`, "local or pr");
+    if (r.autoOpenPr !== undefined && typeof r.autoOpenPr !== "boolean") err(`${at}.autoOpenPr`, "a boolean");
     const seen = new Set<string>();
     (r.checks ?? []).forEach((k, i) => {
       const ck = `${at}.checks.${i}`;
@@ -140,12 +141,7 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
       const r = raw() as Partial<EditableConfig>;
       const codex = { ...DEFAULTS.codex, ...r.codex };
       const config: EditableConfig = {
-        repos: Object.fromEntries(
-          Object.entries(r.repos ?? {}).map(([n, x]) => [
-            n,
-            { path: x.path, base: x.base ?? "main", delivery: x.delivery ?? "local", checks: x.checks ?? [] },
-          ]),
-        ),
+        repos: Object.fromEntries(Object.entries(r.repos ?? {}).map(([n, x]) => [n, withRepoDefaults(x)])),
         coders: r.coders ?? 2,
         models: r.models ?? ({} as EditableConfig["models"]),
         workspacesDir: r.workspacesDir ?? workspacesDirOf(home, undefined),
@@ -172,7 +168,8 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
       const repos = Object.fromEntries(
         Object.entries(c.repos ?? {}).map(([n, x]) => {
           const delivery = x.delivery ?? prevRepos[n]?.delivery;
-          return [n, { ...x, ...(delivery === undefined ? {} : { delivery }) }];
+          const autoOpenPr = x.autoOpenPr ?? prevRepos[n]?.autoOpenPr;
+          return [n, { ...x, delivery, autoOpenPr }];
         }),
       );
       const kept = {

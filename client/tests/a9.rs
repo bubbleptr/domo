@@ -7,7 +7,7 @@ mod common;
 use std::sync::Arc;
 
 use common::{Recorder, assert_button, click, press, render, runtime_with};
-use domo::protocol::{Request, StateSnapshot};
+use domo::protocol::{FeedItem, Request, StateSnapshot};
 use domo::ui::Ui;
 use rune::render::write_png;
 use rune::{Key, Runtime};
@@ -17,6 +17,10 @@ const RECEIPT_ID: &str = "receipt:task:c57a3762:2349f56f2595";
 
 fn fixture_runtime() -> (Runtime<Ui>, Arc<Recorder>) {
     runtime_with(Ui::load_fixture)
+}
+
+fn decision<'a>(feed: &'a [FeedItem], id: &str) -> &'a FeedItem {
+    feed.iter().find(|item| item.data["id"] == id).expect(id)
 }
 
 #[test]
@@ -59,8 +63,9 @@ fn a9_the_fixture_renders_its_cards_and_their_buttons_reach_domod() {
     api.assert_decisions(&[("call:b1", json!({ "outcome": "approve" }))]);
     api.answer(&mut rt, Ok((200, json!({ "status": "answered" }))));
     assert_button(&rt, "approve:call:b1", "Working…", false);
-    common::resolve(&mut rt, 4);
-    assert!(rt.find("card:4").is_none());
+    let call_seq = decision(&rt.state.model.feed, "call:b1").seq;
+    common::resolve(&mut rt, call_seq);
+    assert!(rt.find(&format!("card:{call_seq}")).is_none());
     click(&mut rt, &approve_receipt);
     api.assert_decisions(&[("call:b1", json!({ "outcome": "approve" })), (RECEIPT_ID, json!({ "outcome": "approve" }))]);
 }
@@ -69,7 +74,8 @@ fn a9_the_fixture_renders_its_cards_and_their_buttons_reach_domod() {
 fn opening_a_pr_disables_its_actions_until_resolved_and_allows_retry_after_a_refusal() {
     let (mut rt, api) = runtime_with(|s| {
         s.load_fixture();
-        s.model.feed.iter_mut().find(|i| i.seq == 2).unwrap().data["offers"]["approve"]["label"] = json!("Open PR");
+        let receipt = s.model.feed.iter_mut().find(|i| i.data["id"] == RECEIPT_ID).expect(RECEIPT_ID);
+        receipt.data["offers"]["approve"]["label"] = json!("Open PR");
     });
     let approve = format!("approve:{RECEIPT_ID}");
     click(&mut rt, &approve);
@@ -85,13 +91,14 @@ fn opening_a_pr_disables_its_actions_until_resolved_and_allows_retry_after_a_ref
     click(&mut rt, &approve);
     api.assert_decisions(&[(RECEIPT_ID, json!({"outcome": "approve"})), (RECEIPT_ID, json!({"outcome": "approve"}))]);
     // A reconnect can deliver the resolved card before the POST callback.
+    let receipt_seq = decision(&rt.state.model.feed, RECEIPT_ID).seq;
     rt.update(|s, _| {
         let mut snapshot: StateSnapshot = serde_json::from_str(domo::ui::FIXTURE).unwrap();
-        snapshot.feed.iter_mut().find(|i| i.seq == 2).unwrap().resolved = true;
+        snapshot.feed.iter_mut().find(|i| i.data["id"] == RECEIPT_ID).expect(RECEIPT_ID).resolved = true;
         s.load(snapshot);
     });
     common::settle(&mut rt);
-    assert!(rt.find("card:2").is_none());
+    assert!(rt.find(&format!("card:{receipt_seq}")).is_none());
     click(&mut rt, "deny:call:b1");
     api.answer(&mut rt, Err("late response from the PR request".into()));
     assert_button(&rt, "deny:call:b1", "Working…", false);
@@ -111,7 +118,7 @@ fn a_reconnect_that_misses_an_old_cards_resolution_releases_the_confirmed_decisi
         s.load(snapshot);
     });
     common::settle(&mut rt);
-    assert!(rt.state.model.feed.iter().find(|f| f.seq == 4).unwrap().resolved);
+    assert!(decision(&rt.state.model.feed, "call:b1").resolved);
     click(&mut rt, "expand:task:c57a3762");
     assert_button(&rt, "task-approve:task:c57a3762", "Deliver", true);
 }
@@ -136,7 +143,8 @@ fn send_back_opens_a_note_that_goes_out_with_rework() {
     assert_button(&rt, &send, "Send back", true);
     click(&mut rt, &send);
     api.assert_decisions(&[(RECEIPT_ID, body.clone()), (RECEIPT_ID, body)]);
-    common::resolve(&mut rt, 2);
+    let receipt_seq = decision(&rt.state.model.feed, RECEIPT_ID).seq;
+    common::resolve(&mut rt, receipt_seq);
     assert!(rt.find(&send).is_none());
     assert!(!rt.state.replies.contains_key(RECEIPT_ID));
 }

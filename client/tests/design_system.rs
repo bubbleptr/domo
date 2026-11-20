@@ -9,16 +9,18 @@ use domo::protocol::DecisionCard;
 use domo::ui::Ui;
 use rune::Runtime;
 
-fn card_key(rt: &Runtime<Ui>, pred: impl Fn(&DecisionCard) -> bool) -> String {
-    let seq = rt
-        .state
+fn card_seq(rt: &Runtime<Ui>, pred: impl Fn(&DecisionCard) -> bool) -> u64 {
+    rt.state
         .model
         .feed
         .iter()
         .find(|i| i.decision().is_some_and(|d| pred(&d)))
         .expect("matching decision card in feed")
-        .seq;
-    format!("card:{seq}")
+        .seq
+}
+
+fn card_key(rt: &Runtime<Ui>, pred: impl Fn(&DecisionCard) -> bool) -> String {
+    format!("card:{}", card_seq(rt, pred))
 }
 
 #[test]
@@ -62,7 +64,8 @@ fn fixture_cards_remain_on_screen_and_clickable_in_light_mode() {
     assert!(pixels.iter().any(|p| *p != pixels[0]), "light fixture frame is blank");
 
     click(&mut rt, "approve:call:b1");
-    common::resolve(&mut rt, 4);
+    let call_seq = card_seq(&rt, |d| d.id == "call:b1");
+    common::resolve(&mut rt, call_seq);
     click(&mut rt, "approve:receipt:task:c57a3762:2349f56f2595");
     api.assert_decisions(&[
         ("call:b1", serde_json::json!({ "outcome": "approve" })),
@@ -145,7 +148,8 @@ fn warm_paper_gallery_welcome_and_fixture_render_and_stay_interactive() {
         assert!(cpixels.iter().any(|p| *p != cpixels[0]), "dark={dark}: paper chat frame is blank");
 
         click(&mut chat_rt, "approve:call:b1");
-        common::resolve(&mut chat_rt, 4);
+        let call_seq = card_seq(&chat_rt, |d| d.id == "call:b1");
+        common::resolve(&mut chat_rt, call_seq);
         click(&mut chat_rt, "approve:receipt:task:c57a3762:2349f56f2595");
         api.assert_decisions(&[
             ("call:b1", serde_json::json!({ "outcome": "approve" })),

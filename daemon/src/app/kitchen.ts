@@ -7,6 +7,7 @@ import { DEFAULTS, codexHomeOf, within, type CheckConfig, type CoderRuntime } fr
 import { receiptDecisionId } from "../domain/decision.ts";
 import { canVerify, isOpen, type CheckItem, type RecordedCheck, type VerificationReceipt } from "../domain/task.ts";
 import { runShell } from "../infra/shell.ts";
+import { formatPrBody } from "../infra/github.ts";
 import { collectArtifacts } from "./artifacts.ts";
 import {
   addDetachedWorktree,
@@ -451,48 +452,67 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       };
       const trusted = !sessionTainted(ctx.verifier, c.sessionId) && task.trusted;
       if (a.verdict === "verified") {
-        let pushRetry: string | undefined;
-        // Re-verified fix on a task that already has an open PR: push directly without another click.
-        if (task.prUrl !== null) {
-          const tip = await revParse(repo.path, task.branch);
-          if (tip !== commit) {
-            throw new Error(`Branch ${task.branch} moved past the verified commit ${commit.slice(0, 8)}; submit_for_review again.`);
-          }
+        let retry: string | undefined;
+        let prUrl = task.prUrl;
+        const existingPr = prUrl !== null;
+        const autoOpen = repo.delivery === "pr" && repo.autoOpenPr !== false && trusted;
+        if (existingPr || autoOpen) {
+          const checkTip = async () => {
+            if ((await revParse(repo.path, task.branch)) !== commit) {
+              throw new Error(`Branch ${task.branch} moved past the verified commit ${commit.slice(0, 8)}; submit_for_review again.`);
+            }
+          };
+          const stillVerifying = () => ctx.ledger.get(task.id)?.status === "verifying" && ctx.kv.get(candidateKey(task.id)) === commit;
+          // Existing PRs require re-verification on branch drift. A first PR can fall back to manual delivery.
+          if (existingPr) await checkTip();
           try {
-            await pushBranch(repo.path, task.branch, true);
-          } catch (err) {
-            pushRetry = `Could not push fix for ${task.title} to ${task.prUrl}. Click Push PR to retry.`;
-            ctx.feed.add(
-              `pr-push-err:${task.id}:${commit}`,
-              "notice",
-              `${pushRetry}\n${errorText(err)}`,
-            );
-          }
-          if (!pushRetry) {
-            ctx.ledger.update(task.id, { status: "in_review", receipt });
+            if (!existingPr) await checkTip();
+            if (!stillVerifying()) return { stale: true };
+            await pushBranch(repo.path, task.branch, existingPr);
+            if (prUrl === null) {
+              if (!stillVerifying()) return { stale: true };
+              prUrl = await ctx.github.createPr({
+                repoPath: repo.path, base: repo.base, head: task.branch, title: task.title, body: formatPrBody(task, receipt),
+              });
+            }
+            const notice = existingPr ? `Pushed fix for ${task.title} to ${prUrl}.` : `Opened PR for ${task.title}: ${prUrl}`;
+            // A discard or new instruction can arrive while GitHub is handling the request.
+            if (!stillVerifying()) {
+              ctx.ledger.update(task.id, { prUrl });
+              ctx.feed.add(`pr-push:${task.id}:${commit}`, "notice", notice);
+              return { stale: true, prUrl };
+            }
+            ctx.ledger.update(task.id, { status: "in_review", receipt, prUrl });
             clearPendingReceipt(ctx, task.id);
             ctx.decisions.resolveWhere((d) => d.kind === "receipt" && d.taskId === task.id);
             ctx.deferPrPoll?.(task.id);
-            ctx.feed.add(`pr-push:${task.id}:${commit}`, "notice", `Pushed fix for ${task.title} to ${task.prUrl}.`);
+            ctx.feed.add(`pr-push:${task.id}:${commit}`, "notice", notice);
+            const action = existingPr ? "已把修复推送到" : "已自动开 PR";
             canvas.append({
               source: "agent_message",
               dedupeKey: `report:${task.id}:${commit}:pushed:${c.callId}`,
               payload: {
                 type: "task_report", taskId: task.id, title: task.title, repo: task.repo,
-                verdict: "verified", pushed: true, prUrl: task.prUrl,
-                summary: `${a.summary}\n\n已把修复推送到 ${task.prUrl}，等你在 PR 上 review / 合并。`,
+                verdict: "verified", pushed: true, prUrl,
+                summary: `${a.summary}\n\n${action} ${prUrl}，等你在 PR 上 review / 合并。`,
                 origin: task.origin,
               },
               trusted,
             });
-            return { verdict: a.verdict, commit, prUrl: task.prUrl, pushed: true };
+            return { verdict: a.verdict, commit, prUrl, pushed: true };
+          } catch (err) {
+            retry = existingPr
+              ? `Could not push fix for ${task.title} to ${prUrl}. Click Push PR to retry.`
+              : `Automatic PR delivery failed for ${task.title}. Click Open PR to retry.`;
+            ctx.feed.add(`pr-push-err:${task.id}:${commit}`, "notice", `${retry}\n${errorText(err)}`);
+            if (!stillVerifying() && ctx.ledger.get(task.id)?.status !== "in_review") return { stale: true };
           }
         }
-        const summary = pushRetry ? `${a.summary}\n\n${pushRetry}` : a.summary;
+        const summary = retry ? `${a.summary}\n\n${retry}` : a.summary;
         const decisionId = receiptDecisionId(task.id, commit);
-        const approveLabel = task.prUrl ? "Push PR" : repo.delivery === "pr" ? "Open PR" : "Deliver";
+        const approveLabel = existingPr ? "Push PR" : repo.delivery === "pr" ? "Open PR" : "Deliver";
         const reportKey = `report:${task.id}:${commit}:${c.callId}`;
-        ctx.ledger.update(task.id, { status: "ready_to_merge", receipt });
+        ctx.ledger.update(task.id, { status: "ready_to_merge", receipt, prUrl });
         clearPendingReceipt(ctx, task.id);
         ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
         stagePendingReceipt(ctx, {
