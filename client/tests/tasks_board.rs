@@ -81,7 +81,7 @@ fn a_folded_card_shows_its_summary_and_opens_to_its_actions() {
         "what it is doing, in {texts:?}"
     );
     assert!(
-        texts.iter().any(|t| t == "Added feature.txt and verified output."),
+        texts.iter().any(|t| t == "Added feature.txt."),
         "completed summary shows folded too: {texts:?}"
     );
     assert!(rt.find("stop:task:9b1c04aa").is_none(), "folded, the card holds no actions");
@@ -222,7 +222,7 @@ fn completed_task_renders_summary_and_artifacts_in_board_and_list_views() {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
     assert_eq!(column_of(&rt, "task:c57a3762"), "done");
     click(&mut rt, "expand:task:c57a3762");
-    assert!(common::texts(&rt).iter().any(|t| t == "Added feature.txt and verified output."));
+    assert!(common::texts(&rt).iter().any(|t| t == "Added feature.txt."));
     assert!(rt.presented("artifact:task:c57a3762:0").is_some());
     click(&mut rt, "artifact:task:c57a3762:0");
     click(&mut rt, "artifact:task:c57a3762:2");

@@ -15,7 +15,7 @@
           "id": "0123456789abcdef",
           "name": "build.log",
           "mime": "text/plain",
-          "size": 23
+          "size": 20
         }
       ]
     },
@@ -23,7 +23,7 @@
       "seq": 2,
       "at": 1794992400000,
       "kind": "domo",
-      "body": "**Add feature file** is complete: added feature.txt and verified output.",
+      "body": "Two tasks are underway.",
       "data": null,
       "origin": {
         "channel": "desktop"
@@ -34,7 +34,7 @@
       "seq": 3,
       "at": 1794992400000,
       "kind": "decision",
-      "body": "Should build/ be removed permanently?",
+      "body": "Clean build: Should build/ be removed permanently?",
       "data": {
         "id": "call:q1",
         "kind": "call",
@@ -59,6 +59,17 @@
         "channel": "desktop"
       },
       "resolved": false
+    },
+    {
+      "seq": 4,
+      "at": 1794992400000,
+      "kind": "domo",
+      "body": "**Add feature file** is done: Added feature.txt.",
+      "data": null,
+      "origin": {
+        "channel": "desktop"
+      },
+      "resolved": false
     }
   ],
   "openDecisions": [
@@ -66,7 +77,7 @@
       "seq": 3,
       "at": 1794992400000,
       "kind": "decision",
-      "body": "Should build/ be removed permanently?",
+      "body": "Clean build: Should build/ be removed permanently?",
       "data": {
         "id": "call:q1",
         "kind": "call",
@@ -99,7 +110,7 @@
       "title": "Add feature file",
       "status": "completed",
       "worker": "coder-1",
-      "summary": "Added feature.txt and verified output.",
+      "summary": "Added feature.txt.",
       "artifacts": [],
       "createdAt": 1794992400000,
       "updatedAt": 1794992400000

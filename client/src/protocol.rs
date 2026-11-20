@@ -617,7 +617,7 @@ mod tests {
         let completed = s.tasks.iter().find(|t| t.id == "task:c57a3762").expect("completed task");
         assert_eq!(completed.status, TaskStatus::Completed);
         assert_eq!(completed.worker.as_deref(), Some("coder-1"));
-        assert_eq!(completed.summary.as_deref(), Some("Added feature.txt and verified output."));
+        assert_eq!(completed.summary.as_deref(), Some("Added feature.txt."));
         assert!(completed.artifacts.is_empty());
 
         let waiting = s.tasks.iter().find(|t| t.id == "task:f20c258b").expect("awaiting task");
