@@ -1,37 +1,5 @@
 {
   "config": {
-    "repos": {
-      "app": {
-        "path": "/Users/me/code/app",
-        "base": "main",
-        "delivery": "local",
-        "checks": [
-          {
-            "name": "tests",
-            "cmd": "bun test",
-            "timeoutMs": 600000
-          },
-          {
-            "name": "ui",
-            "cmd": "bun run shot",
-            "artifacts": [
-              "out/shot.png"
-            ]
-          }
-        ]
-      },
-      "site": {
-        "path": "/Users/me/code/site",
-        "base": "main",
-        "delivery": "local",
-        "checks": [
-          {
-            "name": "build",
-            "cmd": "bun run build"
-          }
-        ]
-      }
-    },
     "teammates": [
       {
         "name": "coder-1",
@@ -64,11 +32,6 @@
         "provider": "anthropic",
         "modelId": "claude-sonnet-5-5",
         "apiKeyEnv": "ANTHROPIC_API_KEY"
-      },
-      "verifier": {
-        "provider": "openai",
-        "modelId": "gpt-5.2",
-        "apiKeyEnv": "OPENAI_API_KEY"
       }
     },
     "coderRuntime": "pi",

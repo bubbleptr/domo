@@ -1,5 +1,6 @@
-//! The Settings dialog against a recorded domod: how it opens over the page and goes away, what it loads, what
-//! Save sends, where refusals show, and that a key's value only ever leaves in its own request.
+//! The Settings dialog against a recorded domod: General, Computer, and Vault categories, how it opens
+//! over the page and goes away, what Save sends, where refusals show, and that a key's value only ever leaves
+//! in its own request.
 
 mod common;
 
@@ -34,6 +35,17 @@ fn textbox(rt: &Runtime<Ui>, key: &str) -> String {
 }
 
 #[test]
+fn settings_dialog_only_exposes_general_computer_and_vault() {
+    let (rt, _) = opened_at(Category::General);
+    for cat in ["general", "computer", "vault"] {
+        assert!(rt.find(&format!("settings-cat:{cat}")).is_some(), "missing {cat}");
+    }
+    for removed in ["repositories", "permissions"] {
+        assert!(rt.find(&format!("settings-cat:{removed}")).is_none(), "unexpected {removed}");
+    }
+}
+
+#[test]
 fn command_comma_opens_settings_over_the_page_and_escape_or_close_puts_it_away() {
     let (mut rt, _) = runtime_themed(Ui::load_fixture, false);
     click(&mut rt, "composer");
@@ -60,64 +72,30 @@ fn command_comma_opens_settings_over_the_page_and_escape_or_close_puts_it_away()
 }
 
 #[test]
-fn a_select_in_the_dialog_opens_above_it_and_escape_closes_only_the_select() {
-    let (mut rt, _) = opened_at(Category::Permissions);
-    click(&mut rt, "classifier-switch");
-    click(&mut rt, "provider-3-trigger");
-    let elements = rt.elements();
-    let at = |key: &str| elements.iter().position(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"));
-    let panel = elements[at("settings-dialog")].rect;
-    let inside = |r: [f32; 4]| r[0] >= panel[0] && r[0] + r[2] <= panel[0] + panel[2] && r[1] >= panel[1] && r[1] + r[3] <= panel[1] + panel[3];
-    let option = elements.iter().position(|e| e.role == "option" && e.label.as_deref() == Some("google")).expect("the open list");
-    assert!(option > at("settings-dialog"), "the list is drawn after the dialog, so above it");
-    assert!(inside(elements[option].rect), "this option lies over the panel: a click on it must reach it");
-    let path = elements[option].path.clone();
-
-    press(&mut rt, Key::Escape);
-    assert!(rt.state.settings_open.is_some(), "Escape closed the list, not the dialog");
-    assert_eq!(rt.state.open_select, None);
-
-    click(&mut rt, "model-3-trigger");
-    assert!(rt.state.model_pickers[3].is_open());
-    press(&mut rt, Key::Escape);
-    assert!(rt.state.settings_open.is_some() && !rt.state.model_pickers[3].is_open(), "so does the model's list");
-
-    click(&mut rt, "provider-3-trigger");
-    let path = rt.elements().into_iter().find(|e| e.role == "option" && e.label.as_deref() == Some("google")).map_or(path, |e| e.path);
-    click(&mut rt, &path);
-    assert_eq!(rt.state.settings.draft.as_ref().unwrap().roles[3].provider, "google");
-    assert!(rt.state.settings_open.is_some());
-}
-
-#[test]
 fn save_sends_the_whole_draft_and_shows_refusals_under_their_fields() {
-    let (mut rt, api) = opened_at(Category::Repositories);
+    let (mut rt, api) = opened_at(Category::Computer);
     assert!(rt.find("settings-save").is_none(), "nothing changed, nothing to save");
 
-    let site = rt.state.settings.draft.as_ref().unwrap().repos[1].id;
-    rt.update(|s, _| s.settings.field(FieldRef::RepoBase(site)).replace_text("trunk"));
+    rt.update(|s, _| s.settings.field(FieldRef::WorkspacesDir).replace_text("/Users/me/elsewhere"));
     common::settle(&mut rt);
     click(&mut rt, "settings-save");
     let (method, path, body) = api.calls.lock().unwrap().last().cloned().unwrap();
     assert_eq!((method.as_str(), path.as_str()), ("PUT", "/settings"));
     let mut expected = settings_fixture()["config"].clone();
-    expected["repos"]["site"]["base"] = json!("trunk");
+    expected["workspacesDir"] = json!("/Users/me/elsewhere");
     assert_eq!(body, Some(expected), "everything domod sent, with the one edit");
 
-    // While the request is out, the user renames the repo; the error still lands on the field it named.
-    rt.update(|s, _| s.settings.field(FieldRef::RepoName(site)).replace_text("website"));
-    common::settle(&mut rt);
     api.answer(
         &mut rt,
         Ok((400, json!({ "errors": [
-            { "path": "repos.site.base", "message": "no branch trunk in this repo" },
+            { "path": "workspacesDir", "message": "must be outside ~/.domo" },
             { "path": "rollover.maxTokens", "message": "not editable here" },
             { "path": "coders", "message": "between 1 and 8" }
         ] }))),
     );
     let shown = texts(&rt);
-    assert!(rt.find(&format!("error:repo:{site}:base")).is_some(), "the message sits under the base branch field");
-    assert!(shown.iter().any(|t| t == "no branch trunk in this repo"));
+    assert!(rt.find("error:workspacesDir").is_some(), "the message sits under the workspaces field");
+    assert!(shown.iter().any(|t| t == "must be outside ~/.domo"));
     assert!(shown.iter().any(|t| t == "rollover.maxTokens: not editable here"), "a path no field shows goes in the banner");
     assert!(shown.iter().any(|t| t == "1 field needs attention on Agents."), "one that is on the other surface is pointed at");
 }
@@ -125,6 +103,7 @@ fn save_sends_the_whole_draft_and_shows_refusals_under_their_fields() {
 #[test]
 fn the_workspaces_folder_round_trips_and_its_refusal_shows_on_the_field() {
     let (mut rt, api) = opened_at(Category::Computer);
+    assert!(texts(&rt).iter().any(|t| t.contains("domo/") && t.contains("agents/<name>/")));
     let field = textbox(&rt, "workspacesDir");
     click(&mut rt, &field);
     press(&mut rt, Key::Command('a'));
@@ -163,7 +142,7 @@ fn the_vault_lists_every_key_with_its_status_and_never_a_value() {
     assert_eq!(label(&rt, "vault-status:OPENAI_API_KEY").as_deref(), Some("Missing"));
 
     // A role pointed at a provider whose key domod hasn't seen lists that key too.
-    rt.update(|s, _| s.settings.choose_provider(2, "google"));
+    rt.update(|s, _| s.settings.choose_provider(0, "google"));
     common::settle(&mut rt);
     assert_eq!(label(&rt, "vault-status:GOOGLE_API_KEY").as_deref(), Some("Missing"));
 
@@ -196,7 +175,7 @@ fn settings_that_fail_to_load_say_why_and_offer_a_retry() {
     let (mut rt, api) = runtime_themed(Ui::load_fixture, false);
     click(&mut rt, "page-settings");
     api.answer(&mut rt, Ok((404, json!({ "error": "not found" }))));
-    click(&mut rt, "settings-cat:repositories");
+    click(&mut rt, "settings-cat:computer");
     assert!(texts(&rt).iter().any(|t| t == "Couldn't load settings: not found"));
     click(&mut rt, "settings-retry");
     assert_eq!(api.calls.lock().unwrap().len(), 2);
@@ -214,31 +193,15 @@ fn the_summon_shortcut_stays_in_reach_while_domod_is_down() {
 }
 
 #[test]
-fn typing_into_a_repo_name_keeps_focus_across_keystrokes() {
-    let (mut rt, _) = opened_at(Category::Repositories);
-    let app = rt.state.settings.draft.as_ref().unwrap().repos[0].id;
-    let field = textbox(&rt, &format!("repo:{app}:name"));
-    click(&mut rt, &field);
-    press(&mut rt, Key::End);
-    press(&mut rt, Key::Text("-".into()));
-    press(&mut rt, Key::Text("2".into()));
-    assert_eq!(rt.state.settings.draft.as_ref().unwrap().repos[0].name.text, "app-2", "the second key lands in the same field");
-
-    common::scroll_to(&mut rt, "add-repo");
-    click(&mut rt, "add-repo");
-    assert_eq!(rt.state.settings.draft.as_ref().unwrap().repos.len(), 3);
-}
-
-#[test]
 fn errors_below_the_fold_are_announced_at_the_top() {
-    let (mut rt, api) = opened_at(Category::Repositories);
+    let (mut rt, api) = opened_at(Category::Computer);
     rt.update(|s, _| s.add_teammate());
     common::settle(&mut rt);
     click(&mut rt, "settings-save");
-    api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "repos.app.path", "message": "an absolute path to a git checkout" }] }))));
+    api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "workspacesDir", "message": "must be outside ~/.domo" }] }))));
     assert!(texts(&rt).iter().any(|t| t == "1 field needs attention below."));
     click(&mut rt, "settings-cat:general");
-    assert!(texts(&rt).iter().any(|t| t == "1 field needs attention in Repositories."), "from another category");
+    assert!(texts(&rt).iter().any(|t| t == "1 field needs attention in Computer."), "from another category");
 }
 
 /// Saves a new value for the Anthropic key from the Vault.
@@ -251,7 +214,7 @@ fn save_anthropic_key(rt: &mut Runtime<Ui>) {
 
 #[test]
 fn a_saved_draft_becomes_the_baseline_and_says_how_to_apply_it() {
-    let (mut rt, api) = opened_at(Category::Repositories);
+    let (mut rt, api) = opened_at(Category::Computer);
     rt.update(|s, _| s.apply(domo::protocol::ServerEvent::Tasks { tasks: vec![] }));
     rt.update(|s, _| s.add_teammate());
     common::settle(&mut rt);
@@ -281,7 +244,7 @@ fn a_change_domod_applied_at_once_says_saved_and_asks_for_no_restart() {
 
 #[test]
 fn a_restart_while_tasks_run_waits_for_the_user() {
-    let (mut rt, api) = opened_at(Category::Repositories);
+    let (mut rt, api) = opened_at(Category::Computer);
     assert!(rt.state.model.tasks_running(), "the fixture has work in flight");
     rt.update(|s, _| s.add_teammate());
     common::settle(&mut rt);
@@ -321,21 +284,4 @@ fn the_summon_shortcut_takes_typing_from_a_settings_field_to_the_composer() {
     assert_eq!(rt.state.settings_open, None, "the dialog goes, or it would keep the keys");
     assert_eq!(rt.state.composer.text, "hi");
     assert!(rt.state.settings.key_values.get("ANTHROPIC_API_KEY").is_none_or(|e| e.text.is_empty()), "the key field got none of it");
-}
-
-#[test]
-fn switching_repo_delivery_to_github_pr_marks_draft_dirty_and_saves_pr_mode() {
-    let (mut rt, api) = opened_at(Category::Repositories);
-    let site = rt.state.settings.draft.as_ref().unwrap().repos[1].id;
-    common::scroll_to(&mut rt, &format!("repo-delivery:{site}"));
-    click(&mut rt, &format!("repo-delivery:{site}/segment1"));
-    assert!(rt.state.settings.dirty());
-
-    click(&mut rt, "settings-save");
-    let (method, path, body) = api.calls.lock().unwrap().last().cloned().unwrap();
-    assert_eq!((method.as_str(), path.as_str()), ("PUT", "/settings"));
-    assert_eq!(body.unwrap()["repos"]["site"]["delivery"], "pr");
-
-    api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "repos.site.delivery", "message": "local or pr" }] }))));
-    assert!(rt.find(&format!("error:repo:{site}:delivery")).is_some());
 }

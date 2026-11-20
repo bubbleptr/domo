@@ -1,5 +1,5 @@
-//! The window: one stream of bubbles and cards over a composer, with a warning on top while domod is down (spec §5.2, §5.3).
-//! Every control has a stable key (`approve:<callId>`, `merge:<taskId>`, `composer`, …) for the headless tree.
+//! The window: one stream of bubbles and cards over a composer, with a warning on top while domod is down (spec §5.2).
+//! Every control has a stable key (`approve:<callId>`, `reply:<id>`, `composer`, …) for the headless tree.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -17,8 +17,8 @@ use crate::markdown::{LinkTarget, link_target, split_links};
 use crate::model::{Model, Older};
 pub use crate::prefs::TasksView;
 use crate::protocol::{
-    ApprovalKind, Artifact, Attachment, DecisionCard, DecisionEvidence, DecisionOutcome, DecisionTone, FeedItem, FeedKind, FeedPage, Request,
-    ServerEvent, StateSnapshot, TaskStatus, VerificationReceipt,
+    Artifact, Attachment, DecisionCard, DecisionEvidence, DecisionOutcome, DecisionTone, FeedItem, FeedKind, FeedPage, Request,
+    ServerEvent, StateSnapshot,
 };
 
 pub const FIXTURE: &str = include_str!("../fixtures/state.json");
@@ -72,7 +72,7 @@ pub struct Ui {
     pub reply_open: Option<String>,
     pub replies: HashMap<String, TextEdit>,
     pending: Option<PendingDecision>,
-    /// Unfolded parts of receipts: `log:<taskId>:<check>` and `diff:<taskId>`.
+    /// Unfolded board cards (`expand:<taskId>`).
     pub unfolded: HashSet<String>,
     /// The last request domod refused or that couldn't reach it.
     pub error: Option<String>,
@@ -80,7 +80,7 @@ pub struct Ui {
     pub daemon: Option<Daemon>,
     /// Whether AppKit took the window frame to remember (`rune_mac::remember_frame`).
     pub frame_remembered: bool,
-    /// Decoded images in the chat (receipt screenshots, attachments), by path.
+    /// Decoded images in the chat and tasks (artifacts, attachments), by path or upload id.
     pub images: Images,
     pub page: Page,
     pub sidebar: rune_kit::shell::PaneState,
@@ -97,14 +97,14 @@ pub struct Ui {
     pub theme: design::ThemePreset,
     /// The key of the one open select (Agents, Settings), if any.
     pub open_select: Option<String>,
-    /// Each role's searchable model list (Agents, Settings).
-    pub model_pickers: [rune_kit::ComboboxState; 4],
+    /// Each role's searchable model list (Agents).
+    pub model_pickers: [rune_kit::ComboboxState; 2],
     /// Fallback picker state if a teammate is removed while its combobox closes.
     pub scratch_model_picker: rune_kit::ComboboxState,
     pub settings: crate::settings::Settings,
     /// Headless/preview flag for showing the living design-system gallery in place of a page.
     pub gallery: bool,
-    /// The oldest seq the chat draws, once Load earlier or Show receipt reached back; `None` is the newest
+    /// The oldest seq the chat draws, once Load earlier or Answer in Chat reached back; `None` is the newest
     /// [`CHAT_WINDOW`]. A floor, so items arriving below never take away the history above.
     pub chat_floor: Option<u64>,
     pub tasks_view: TasksView,
@@ -189,7 +189,7 @@ impl Ui {
         true
     }
 
-    /// Merges a `/state` snapshot and starts decoding any new receipt screenshots.
+    /// Merges a `/state` snapshot and starts decoding any new artifact screenshots.
     pub fn load(&mut self, snapshot: StateSnapshot) {
         // Only the change moves the page: every reconnect reloads, and the user may have gone elsewhere since.
         let setup = snapshot.setup_required.clone();
@@ -223,7 +223,7 @@ impl Ui {
         self.close_settings();
     }
 
-    /// Starts decoding receipt screenshots, and fetching from domod the images attached to messages and to the
+    /// Starts decoding artifact screenshots, and fetching from domod the images attached to messages and to the
     /// composer, that aren't on their way yet.
     fn sync_images(&mut self) {
         self.images.sync(&self.model);
@@ -391,11 +391,10 @@ impl Ui {
     }
 
     pub(crate) fn decision_button(&self, id: &str, outcome: DecisionOutcome, label: &str) -> Button {
-        let working = self.pending.as_ref().is_some_and(|p| p.id == id && p.outcome == outcome);
-        let label = match (working, outcome, label) {
-            (true, DecisionOutcome::Approve, "Open PR") => "Opening PR…",
-            (true, _, _) => "Working…",
-            _ => label,
+        let label = if self.pending.as_ref().is_some_and(|p| p.id == id && p.outcome == outcome) {
+            "Working…"
+        } else {
+            label
         };
         Button::new(label).disabled(self.pending.is_some())
     }
@@ -497,7 +496,7 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
                 .child(icon(&design::illustrations::WRITING_DESK, 124.0).color(c.text_base))
                 .child(text("What shall we tend to?").font(t.editorial_display()).color(c.text_base))
                 .child(
-                    text("Leave a note below — domo sorts the work and returns with verified receipts.")
+                    text("Leave a note below — domo sorts the work and brings back the results.")
                         .font(t.editorial_italic())
                         .color(c.text_muted)
                         .wrap(),
@@ -752,7 +751,18 @@ fn feed_item(s: &Ui, item: &FeedItem, run: Run, t: &Theme, scale: f32) -> El {
             }
             bubble_row(true, run, content, t)
         }
-        FeedKind::Domo => bubble_row(false, run, markdown_text(&item.body, &item.seq.to_string(), t.kit.c.text_base, t), t),
+        FeedKind::Domo => {
+            let content = if item.artifacts.is_empty() {
+                markdown_text(&item.body, &item.seq.to_string(), t.kit.c.text_base, t)
+            } else {
+                let mut col_el = col().gap(space::SM);
+                if !item.body.is_empty() {
+                    col_el = col_el.child(markdown_text(&item.body, &item.seq.to_string(), t.kit.c.text_base, t));
+                }
+                col_el.children(artifact_elements(s, &format!("msg:{}", item.seq), &item.artifacts, t, scale))
+            };
+            bubble_row(false, run, content, t)
+        }
         FeedKind::Notice => notice_line(&item.body, t),
         // Unknown kinds and cards whose data didn't decode.
         _ => muted_line(&item.body, t),
@@ -845,25 +855,7 @@ fn resolved_line(verb: &str, body: &str, t: &Theme) -> El {
     )
 }
 
-pub(crate) fn admit_evidence(args: &Value, t: &Theme) -> El {
-    let k = &t.kit;
-    let title = match args["from"].as_str().filter(|source| !source.is_empty()) {
-        Some(source) => format!("External input · {source}"),
-        None => "External input".to_owned(),
-    };
-    let mut evidence = design::code_well(t)
-        .child(text(title).font(k.ty.small_medium).color(k.c.text_muted).wrap_anywhere());
-    if let Some(preview) = args["preview"].as_str().filter(|p| !p.is_empty()) {
-        evidence = evidence.child(text(preview.to_owned()).font(k.ty.body).color(k.c.text_base)
-            .wrap_anywhere().selectable(true).selection_color(k.selection()));
-    }
-    evidence
-}
-
-pub(crate) fn call_evidence(call_kind: ApprovalKind, tool: &str, args: &Value, t: &Theme) -> El {
-    if call_kind == ApprovalKind::Admit {
-        return admit_evidence(args, t);
-    }
+pub(crate) fn call_evidence(tool: &str, args: &Value, t: &Theme) -> El {
     let k = &t.kit;
     let mono = |s: String| text(s).font(k.ty.mono).color(k.c.text_base).wrap().wrap_anywhere();
     let muted = |s: String| text(s).font(t.mono_small()).color(k.c.text_muted).wrap().wrap_anywhere();
@@ -892,9 +884,7 @@ pub(crate) fn call_evidence(call_kind: ApprovalKind, tool: &str, args: &Value, t
     call
 }
 
-/// What a Codex call asks for beyond running: `+ network`, then `+ write <path>` and `+ read <path>` for each path.
-/// `entries` repeats `write` and `read` when they are there; alone, each is `+ <access> <path>`, or as it came if it
-/// doesn't have that shape, rather than being left out of what is approved.
+/// What a legacy Codex call asks for beyond running: `+ network`, then `+ write <path>` and `+ read <path>`.
 fn permission_lines(permissions: &Value) -> Vec<String> {
     let mut out = Vec::new();
     if permissions["network"]["enabled"].as_bool() == Some(true) {
@@ -915,33 +905,6 @@ fn permission_lines(permissions: &Value) -> Vec<String> {
     out
 }
 
-pub(crate) fn duration(ms: f64) -> String {
-    match ms {
-        ms if ms < 1000.0 => format!("{} ms", ms.round()),
-        ms if ms < 60_000.0 => format!("{:.1} s", ms / 1000.0),
-        ms => format!("{:.1} min", ms / 60_000.0),
-    }
-}
-
-/// One line of a receipt: a pass or fail mark, a label and an optional monospace detail on the right.
-pub(crate) fn check_row(passed: bool, label: String, detail: String, t: &Theme) -> El {
-    mark_row(passed, if passed { Tone::Pass } else { Tone::Danger }, label, detail, t)
-}
-
-fn mark_row(passed: bool, tone: Tone, label: String, detail: String, t: &Theme) -> El {
-    let k = &t.kit;
-    let sc = t.tone(tone);
-    let glyph = if passed { &icons::CHECK } else { &icons::CROSS };
-    let mut r = row().w_full().gap(space::SM).center_y()
-        .child(el().w(14.0).center().child(icon(glyph, 13.0).color(sc.icon)).a11y_hidden())
-        .child(text(label).font(k.ty.ui).color(k.c.text_base).truncate().shrink())
-        .child(el().grow(1.0));
-    if !detail.is_empty() {
-        r = r.child(text(detail).font(t.mono_small()).color(k.c.text_muted));
-    }
-    r
-}
-
 /// `line` with a chevron that says whether `key` is unfolded, folding or unfolding it when pressed.
 pub(crate) fn folding(s: &Ui, line: El, key: String, label: String, t: &Theme) -> El {
     let chevron = if s.unfolded.contains(&key) { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT };
@@ -953,127 +916,16 @@ pub(crate) fn folding(s: &Ui, line: El, key: String, label: String, t: &Theme) -
     })
 }
 
-fn line_counts(added: Option<u64>, removed: Option<u64>) -> String {
-    match (added, removed) {
-        (Some(a), Some(r)) => format!("+{a} −{r}"),
-        _ => "binary".into(),
-    }
-}
-
-/// A receipt's evidence, on its card and on the Tasks page: what the commit touched (files folded), then one line for
-/// its checks and the merge preflight that unfolds to each check (its output folded again). A failed check stays in
-/// sight while the rest fold. `stale` marks a receipt kept from before the task went back for rework.
-pub(crate) fn receipt_body(s: &Ui, task_id: &str, r: &VerificationReceipt, stale: bool, t: &Theme) -> El {
-    let k = &t.kit;
-    let c = &k.c;
-    let mut body = col().w_full().gap(space::XS);
-    if let Some(d) = &r.diff {
-        let key = format!("diff:{task_id}");
-        let files = if d.changed == 1 { "1 file changed".to_owned() } else { format!("{} files changed", d.changed) };
-        let line = row().w_full().gap(space::SM).center_y()
-            .child(el().w(14.0).center().child(icon(&icons::DIFF, 13.0).color(c.icon_muted)).a11y_hidden())
-            .child(text(files).font(k.ty.ui).color(c.text_base).truncate().shrink())
-            .child(el().grow(1.0))
-            .child(text(line_counts(Some(d.added), Some(d.removed))).font(t.mono_small()).color(c.text_muted));
-        body = body.child(folding(s, line, key.clone(), "Files changed".into(), t));
-        if s.unfolded.contains(&key) {
-            let mut list = col().w_full().gap(space::XXS).pl(14.0 + space::SM);
-            for f in &d.files {
-                list = list.child(
-                    row().w_full().gap(space::SM).center_y()
-                        .child(text(f.path.clone()).font(t.mono_small()).color(c.text_base).truncate().shrink())
-                        .child(el().grow(1.0))
-                        .child(text(line_counts(f.added, f.removed)).font(t.mono_small()).color(c.text_muted)),
-                );
-            }
-            let hidden = d.changed.saturating_sub(d.files.len() as u64);
-            if hidden > 0 {
-                list = list.child(text(format!("and {hidden} more")).font(k.ty.small).color(c.text_muted));
-            }
-            body = body.child(list);
-        }
-    }
-
-    let target = r.base.as_deref().unwrap_or("main");
-    let ahead = s
-        .model
-        .tasks
-        .iter()
-        .find(|t| t.id == task_id && t.status == TaskStatus::ReadyToMerge && t.receipt().is_some_and(|tr| tr.commit == r.commit))
-        .and_then(|t| t.pulse.as_ref()?.base_ahead)
-        .filter(|&n| n > 0);
-    let failed = r.checks.iter().filter(|c| !c.passed).count();
-    let total = r.checks.len();
-    let mut summary = checks_line(r);
-    if stale {
-        summary = format!("Before rework · {summary}");
-    }
-    let detail = match ahead {
-        Some(1) => "base +1 commit".to_owned(),
-        Some(n) => format!("base +{n} commits"),
-        None if total > 0 => duration(r.checks.iter().map(|c| c.duration_ms).sum()),
-        None => String::new(),
-    };
-    let key = format!("checks:{task_id}");
-    let unfolded = s.unfolded.contains(&key);
-    let passed = failed == 0 && r.clean_merge;
-    let tone = if stale { Tone::Muted } else if passed { Tone::Pass } else { Tone::Danger };
-    let line = mark_row(passed, tone, summary, detail, t);
-    body = body.child(folding(s, line, key, "Checks".into(), t));
-
-    let mut rows = col().w_full().gap(space::XS).pl(14.0 + space::SM);
-    // Folded, only the failures stay; each keeps its index so its output key is the same either way.
-    for (i, check) in r.checks.iter().enumerate().filter(|(_, c)| unfolded || !c.passed) {
-        let line = check_row(check.passed, check.name.clone(), duration(check.duration_ms), t);
-        // A command that passed and printed nothing has nothing to unfold.
-        if check.summary.is_empty() || check.summary == "exit 0" {
-            rows = rows.child(line);
-            continue;
-        }
-        let key = format!("log:{task_id}:{i}");
-        rows = rows.child(folding(s, line, key.clone(), format!("{} output", check.name), t));
-        if s.unfolded.contains(&key) {
-            // Plain monospace: a test runner's output, not Markdown.
-            let output = design::code_well(t)
-                .child(text(check.summary.clone()).font(t.mono_small()).color(c.text_muted).wrap().wrap_anywhere());
-            rows = rows.child(col().w_full().pl(14.0 + space::SM).child(output));
-        }
-    }
-    if unfolded {
-        let label = if r.clean_merge { format!("Clean merge into {target}") } else { format!("Conflicts with {target}") };
-        rows = rows.child(check_row(r.clean_merge, label, String::new(), t));
-    }
-    if unfolded || failed > 0 {
-        body = body.child(rows);
-    }
-    body
-}
-
-/// "1 check passed · clean merge into main": a receipt's checks and merge preflight in one line.
-pub(crate) fn checks_line(r: &VerificationReceipt) -> String {
-    let target = r.base.as_deref().unwrap_or("main");
-    let failed = r.checks.iter().filter(|c| !c.passed).count();
-    let merge = if r.clean_merge { format!("clean merge into {target}") } else { format!("conflicts with {target}") };
-    match (r.checks.len(), failed) {
-        // Receipts from before domod recorded checks hold only the merge preflight.
-        (0, _) if r.clean_merge => format!("Clean merge into {target}"),
-        (0, _) => format!("Conflicts with {target}"),
-        (1, 0) => format!("1 check passed · {merge}"),
-        (n, 0) => format!("{n} checks passed · {merge}"),
-        (n, f) => format!("{f} of {n} checks failed · {merge}"),
-    }
-}
-
-/// Opens the artifact's file when pressed; keyed `artifact:<taskId>:<index>` and labelled with its label.
-fn artifact_link(task_id: &str, index: usize, a: &Artifact, content: El) -> El {
+/// Opens the artifact's file when pressed; keyed `artifact:<scopeId>:<index>` and labelled with its label.
+fn artifact_link(scope_id: &str, index: usize, a: &Artifact, content: El) -> El {
     let path = a.path.clone();
-    content.key(format!("artifact:{task_id}:{index}")).role("button").label(a.label.clone()).cursor(Cursor::Pointer)
+    content.key(format!("artifact:{scope_id}:{index}")).role("button").label(a.label.clone()).cursor(Cursor::Pointer)
         .on_press(move |s: &mut Ui| s.api.open_path(&path))
 }
 
-/// A screenshot fitted to the card's width, at most 220 pt tall and never above its own size, its label under it.
+/// A screenshot fitted to its container, at most 220 pt tall and never above its own size, its label under it.
 /// While it decodes, or when the file is missing or isn't an image, the label stands in with a muted line.
-fn screenshot(s: &Ui, task_id: &str, index: usize, a: &Artifact, t: &Theme, scale: f32) -> El {
+fn screenshot(s: &Ui, scope_id: &str, index: usize, a: &Artifact, t: &Theme, scale: f32) -> El {
     let k = &t.kit;
     let c = &k.c;
     let caption = text(a.label.clone()).font(k.ty.small).color(c.text_muted).truncate();
@@ -1083,18 +935,18 @@ fn screenshot(s: &Ui, task_id: &str, index: usize, a: &Artifact, t: &Theme, scal
             let image = image.expect("matched above");
             let ratio = w as f32 / h as f32;
             let max_w = (w as f32 / scale).min(layout::THUMB_MAX_H * ratio);
-            let thumb = el().aspect_fit(ratio).max_w(max_w).max_h(layout::THUMB_MAX_H)
+            let thumb = el().aspect_fit(ratio).max_w(max_w).max_h(layout::THUMB_MAX_H).shrink().min_w(0.0)
                 .radius(k.radius.sm).border(0.5, c.border_base).pixels_fit(image.pixels(), SurfaceFit::Fill);
-            return col().w_full().gap(space::XS).child(artifact_link(task_id, index, a, thumb)).child(caption);
+            return col().gap(space::XS).shrink().min_w(0.0).child(artifact_link(scope_id, index, a, thumb)).child(caption);
         }
         Some((_, false)) => "loading image…",
         _ => "image unavailable",
     };
-    let line = row().w_full().gap(space::SM).child(caption.shrink()).child(text(picture).font(k.ty.small).color(c.text_muted));
-    artifact_link(task_id, index, a, line)
+    let line = row().gap(space::SM).shrink().min_w(0.0).child(caption.shrink()).child(text(picture).font(k.ty.small).color(c.text_muted));
+    artifact_link(scope_id, index, a, line)
 }
 
-fn artifact_elements(s: &Ui, scope_id: &str, artifacts: &[Artifact], t: &Theme, scale: f32) -> Vec<El> {
+pub(crate) fn artifact_elements(s: &Ui, scope_id: &str, artifacts: &[Artifact], t: &Theme, scale: f32) -> Vec<El> {
     let k = &t.kit;
     let mut out = Vec::new();
     for (i, a) in artifacts.iter().enumerate().filter(|(_, a)| images::is_image(&a.path)) {
@@ -1102,7 +954,7 @@ fn artifact_elements(s: &Ui, scope_id: &str, artifacts: &[Artifact], t: &Theme, 
     }
     let files: Vec<(usize, &Artifact)> = artifacts.iter().enumerate().filter(|(_, a)| !images::is_image(&a.path)).collect();
     if !files.is_empty() {
-        let mut list = row().w_full().gap(space::SM).flex_wrap().center_y()
+        let mut list = row().gap(space::SM).flex_wrap().center_y().shrink().min_w(0.0)
             .child(text("Artifacts").font(k.ty.small).color(k.c.text_muted));
         for (i, a) in files {
             list = list.child(artifact_link(scope_id, i, a, text(a.label.clone()).font(t.mono_small()).color(k.c.text_accent)));
@@ -1157,29 +1009,14 @@ pub(crate) fn decision_card(
         DecisionTone::Danger => Tone::Danger,
         DecisionTone::Muted | DecisionTone::Other => Tone::Muted,
     };
-    let mut sub = d.subtitle.clone().unwrap_or_else(|| {
-        [d.repo.as_deref(), Some(d.agent.as_str())]
-            .into_iter()
-            .flatten()
-            .filter(|x| !x.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ")
-    });
+    let mut sub = d.subtitle.clone().unwrap_or_else(|| d.agent.clone());
     if let Some(extra) = extra_sub.filter(|e| !e.is_empty()) {
         sub = if sub.is_empty() { extra } else { format!("{sub} · {extra}") };
     }
     let scope_id = d.task_id.as_deref().unwrap_or(&d.id);
 
     let mut children: Vec<El> = match &d.evidence {
-        DecisionEvidence::Call { call_kind, tool, args } => vec![call_evidence(*call_kind, tool, args, t)],
-        DecisionEvidence::Receipt { receipt, .. } => {
-            let mut v = vec![receipt_body(s, scope_id, receipt, false, t)];
-            if !receipt.summary.is_empty() {
-                v.push(markdown_text(&receipt.summary, &item.seq.to_string(), k.c.text_muted, t));
-            }
-            v.extend(artifact_elements(s, scope_id, &receipt.artifacts, t, scale));
-            v
-        }
+        DecisionEvidence::Call { tool, args, .. } => vec![call_evidence(tool, args, t)],
         DecisionEvidence::Generic { summary, rows, artifacts } => {
             let mut v = Vec::new();
             if let Some(summary) = summary.as_deref().filter(|s| !s.is_empty()) {

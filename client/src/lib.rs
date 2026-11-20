@@ -32,8 +32,7 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
         scenes: &[
             ("fixture", |s| s.load_fixture()),
             ("busy", busy),
-            ("receipt-image", receipt_image),
-            ("receipt-unfolded", receipt_unfolded),
+            ("task-artifacts", task_artifacts),
             ("markdown", markdown_chat),
             ("attachments", attachments_chat),
             ("tasks", |s| {
@@ -62,8 +61,6 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             ("browsing", browsing),
             ("settings", settings_scene),
             ("settings-computer", |s| settings_at(s, settings::Category::Computer)),
-            ("settings-repos", |s| settings_at(s, settings::Category::Repositories)),
-            ("settings-permissions", |s| settings_at(s, settings::Category::Permissions)),
             ("settings-vault", |s| settings_at(s, settings::Category::Vault)),
             ("settings-errors", settings_errors),
             ("agents", agents_scene),
@@ -71,15 +68,7 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 agents_scene(s);
                 s.settings.setup = Some("No config at /Users/me/.domo/config.json".into());
             }),
-            ("settings-select", |s| {
-                settings_at(s, settings::Category::Permissions);
-                if let Some(d) = s.settings.draft.as_mut() {
-                    d.roles[3] = settings::RoleDraft { enabled: true, provider: "openai".into(), model_id: "gpt-5-mini".into(), key_env: rune::TextEdit::new("") };
-                }
-                s.open_select = Some("provider-3".into());
-            }),
             ("agents-codex", agents_codex),
-            ("codex-approvals", codex_approvals),
             ("agents-select", |s| {
                 agents_scene(s);
                 if let Some(d) = s.settings.draft.as_mut()
@@ -165,38 +154,38 @@ pub fn paper_welcome(s: &mut ui::Ui) {
     s.theme = design::ThemePreset::WarmPaper;
 }
 
-/// The fixture plus what it lacks: a question card, domo mid-reply and a receipt's "Send back…" note open.
+/// The fixture plus a generic release decision, a domo reply, domod down, and typing in flight.
 pub fn busy(s: &mut ui::Ui) {
     s.load_fixture();
-    let question = serde_json::json!({
-        "seq": 6, "at": 0, "kind": "decision", "body": "Should the feature file be **Markdown** or plain text?", "origin": null, "resolved": false,
+    let decision = serde_json::json!({
+        "seq": 6, "at": 0, "kind": "decision", "body": "Ship release bundle?", "origin": null, "resolved": false,
         "data": {
-            "id": "call:q1", "kind": "call", "tag": "Question", "tone": "active", "subject": "Add feature file",
-            "agent": "coder-1", "taskId": "task:c57a3762", "repo": "app", "subtitle": "app · coder-1",
-            "offers": { "reply": { "label": "Send" } }, "chatSettles": true,
-            "evidence": { "kind": "generic", "summary": "Should the feature file be **Markdown** or plain text?" }
+            "id": "custom:deploy-long", "kind": "release", "tag": "Release", "tone": "attention", "subject": "Deploy bundle",
+            "agent": "coder-2", "taskId": "task:f20c258b", "subtitle": "coder-2",
+            "offers": {
+                "approve": { "label": "Deploy" },
+                "deny": { "label": "Hold" },
+                "reply": { "label": "Revise…", "submitLabel": "Send", "optional": true }
+            },
+            "chatSettles": false,
+            "evidence": {
+                "kind": "generic",
+                "summary": "Ready to ship `/Users/someone/workspaces/agents/coder-2/build/intermediates/generated/bundle-0123456789abcdef`."
+            }
         }
     });
-    s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(question).expect("question item") });
-    let long = serde_json::json!({
-        "seq": 7, "at": 0, "kind": "decision", "body": "Clean build: bash rm", "origin": null, "resolved": false,
-        "data": {
-            "id": "call:b2", "kind": "call", "tag": "Approval", "tone": "attention", "subject": "Clean build",
-            "agent": "coder-2", "taskId": "task:f20c258b", "repo": "app", "subtitle": "app · coder-2",
-            "offers": { "approve": { "label": "Allow" }, "deny": { "label": "Deny" } }, "chatSettles": false,
-            "evidence": { "kind": "call", "callKind": "approval", "tool": "bash",
-                          "args": { "command": "rm -rf /Users/me/code/app/.domo/worktrees/task-f20c258b/build/intermediates/generated/cache-0123456789abcdef" } }
-        }
+    s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(decision).expect("decision item") });
+    let reply = "Both tasks are moving. **Add feature file** finished cleanly; **Clean build** is waiting on your answer in chat.";
+    s.apply(protocol::ServerEvent::Feed {
+        item: serde_json::from_value(serde_json::json!({
+            "seq": 7, "at": 0, "kind": "domo", "body": reply, "data": null, "origin": null, "resolved": false
+        }))
+        .expect("domo item"),
     });
-    s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(long).expect("long approval") });
-    let reply = "Both tasks are moving. **Add feature file** passed its checks and can merge whenever you like; **Clean build** is waiting on your approval for a `rm -rf` inside its own worktree, which is safe to allow.";
-    s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(serde_json::json!({
-        "seq": 8, "at": 0, "kind": "domo", "body": reply, "data": null, "origin": null, "resolved": false
-    })).expect("domo item") });
     s.conn = ui::Conn::Down;
     s.sock = "/Users/someone-with-a-long-name/Library/Application Support/domo/home/domo.sock".into();
-    s.apply(protocol::ServerEvent::Typing { delta: "Merging `domo/c57a3762` now".into() });
-    s.reply_open = Some("receipt:task:c57a3762:2349f56f2595".into());
+    s.apply(protocol::ServerEvent::Typing { delta: "Checking `feature.txt` now".into() });
+    s.reply_open = Some("custom:deploy-long".into());
 }
 
 /// A traceback pasted by the user and domo's Markdown answer: a code block, a nested list, a web and a file link.
@@ -207,13 +196,19 @@ pub fn markdown_chat(s: &mut ui::Ui) {
 /// [`markdown_chat`] with a screenshot and a log attached to the traceback: issue #11's "done looks like".
 pub fn attachments_chat(s: &mut ui::Ui) {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-    chat_with(s, serde_json::json!([
-        { "id": "5f0c1a2b3c4d5e6f", "name": "Pasted image.png", "mime": "image/png", "size": 48213 },
-        { "id": "0a1b2c3d4e5f6071", "name": "build.log", "mime": "text/plain", "size": 2311 },
-    ]));
+    chat_with(
+        s,
+        serde_json::json!([
+            { "id": "5f0c1a2b3c4d5e6f", "name": "Pasted image.png", "mime": "image/png", "size": 48213 },
+            { "id": "0a1b2c3d4e5f6071", "name": "build.log", "mime": "text/plain", "size": 2311 },
+        ]),
+    );
     // The next message's files: a screenshot that is in, a log still uploading.
     let shot = s.staging.start("Pasted image.png");
-    s.staging.finish(shot, Ok(protocol::Attachment { id: "6b7c8d9e0f1a2b3c".into(), name: "Pasted image.png".into(), mime: "image/png".into(), size: 48213 }));
+    s.staging.finish(
+        shot,
+        Ok(protocol::Attachment { id: "6b7c8d9e0f1a2b3c".into(), name: "Pasted image.png".into(), mime: "image/png".into(), size: 48213 }),
+    );
     s.staging.start("server.log");
     // What domod would send for `GET /uploads/:id`.
     let png = std::fs::read(fixtures.join("shot.png")).expect("fixtures/shot.png");
@@ -238,60 +233,50 @@ fn chat_with(s: &mut ui::Ui, attachments: serde_json::Value) {
     }
 }
 
-/// The fixture's tasks plus two at work: one editing, one verifying after a failed run.
+/// The fixture's tasks plus two active runs: one editing, one running checks after a failed run.
 pub fn live_tasks(s: &mut ui::Ui) {
     s.load_fixture();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64);
     let mut tasks = s.model.tasks.clone();
     let at_work = serde_json::json!([
-        { "id": "task:9b1c04aa", "repo": "app", "title": "Speed up the feed query", "status": "active", "branch": "domo/9b1c04aa", "receipt": null,
-          "worker": "coder-1", "createdAt": now - 600_000.0, "updatedAt": now - 30_000.0,
-          "pulse": { "runs": 3, "commits": 2, "runStartedAt": now - 150_000.0, "doing": "Editing daemon/src/infra/feed.ts", "lastError": null, "runningOn": "coder-1" } },
-        { "id": "task:3f2e7d10", "repo": "app", "title": "Retry the Telegram poll", "status": "verifying", "branch": "domo/3f2e7d10", "receipt": null,
-          "worker": "coder-2", "createdAt": now - 900_000.0, "updatedAt": now - 40_000.0,
-          "pulse": { "runs": 4, "commits": 1, "runStartedAt": now - 40_000.0, "doing": "Running the checks", "lastError": "provider returned 429: rate limited", "runningOn": "verifier" } },
+        { "id": "task:9b1c04aa", "title": "Speed up the feed query", "status": "active",
+          "worker": "coder-1", "summary": null, "artifacts": [], "createdAt": now - 600_000.0, "updatedAt": now - 30_000.0,
+          "pulse": { "runs": 3, "runStartedAt": now - 150_000.0, "doing": "Editing daemon/src/infra/feed.ts", "lastError": null, "runningOn": "coder-1" } },
+        { "id": "task:3f2e7d10", "title": "Retry the feed sync", "status": "active",
+          "worker": "coder-2", "summary": null, "artifacts": [], "createdAt": now - 900_000.0, "updatedAt": now - 40_000.0,
+          "pulse": { "runs": 4, "runStartedAt": now - 40_000.0, "doing": "Running tests", "lastError": "provider returned 429: rate limited", "runningOn": "coder-2" } },
     ]);
     tasks.extend(serde_json::from_value::<Vec<protocol::TaskView>>(at_work).expect("tasks at work"));
     s.apply(protocol::ServerEvent::Tasks { tasks });
 }
 
-/// [`live_tasks`] plus one for each column's other kinds: queued, in review, failed, merged.
+/// [`live_tasks`] plus tasks spanning all three columns (`Queued`, `In progress`, `Done`).
 pub fn board_tasks(s: &mut ui::Ui) {
     live_tasks(s);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64);
     let mut tasks = s.model.tasks.clone();
     let more = serde_json::json!([
-        { "id": "task:queue001", "repo": "app", "title": "Add dark mode toggle", "status": "queued", "branch": "domo/queue001",
-          "worker": null, "createdAt": now - 10_000.0, "updatedAt": now - 10_000.0 },
-        { "id": "task:pr420000", "repo": "app", "title": "Cache the repo list", "status": "in_review", "branch": "domo/pr420000",
-          "prUrl": "https://github.com/org/app/pull/42", "worker": "coder-2", "updatedAt": now - 300_000.0, "pulse": { "runs": 2, "commits": 1 } },
-        { "id": "task:dead0001", "repo": "app", "title": "Rename the feed table", "status": "dead", "branch": "domo/dead0001",
-          "updatedAt": now - 3_600_000.0 },
-        { "id": "task:merged01", "repo": "app", "title": "Bump the SDK", "status": "merged", "branch": "domo/merged01",
-          "prUrl": "https://github.com/org/app/pull/41", "updatedAt": now - 7_200_000.0 },
+        { "id": "task:queue001", "title": "Add dark mode toggle", "status": "queued",
+          "worker": null, "summary": null, "artifacts": [], "createdAt": now - 10_000.0, "updatedAt": now - 10_000.0 },
+        { "id": "task:dead0001", "title": "Rename the feed table", "status": "dead",
+          "worker": "coder-1", "summary": null, "artifacts": [], "updatedAt": now - 3_600_000.0,
+          "pulse": { "runs": 3, "runStartedAt": null, "doing": null, "lastError": "exit code 1" } },
+        { "id": "task:closed01", "title": "Bump the SDK", "status": "closed",
+          "worker": "coder-2", "summary": "Superseded by newer release.", "artifacts": [], "updatedAt": now - 7_200_000.0 },
     ]);
     tasks.extend(serde_json::from_value::<Vec<protocol::TaskView>>(more).expect("board tasks"));
     s.apply(protocol::ServerEvent::Tasks { tasks });
 }
 
-/// Inbox filled with every attention kind: an approval, a receipt, a question, a standalone decision, and a failed alert.
+/// Inbox filled with a question, a standalone decision, and a failed task alert.
 pub fn inbox_scene(s: &mut ui::Ui) {
     board_tasks(s);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64);
-    let question = serde_json::json!({
-        "seq": 6, "at": now - 60_000.0, "kind": "decision", "body": "Should the feature file be **Markdown** or plain text?", "origin": null, "resolved": false,
-        "data": {
-            "id": "call:q1", "kind": "call", "tag": "Question", "tone": "active", "subject": "Speed up the feed query",
-            "agent": "coder-1", "taskId": "task:9b1c04aa", "repo": "app", "subtitle": "app · coder-1",
-            "offers": { "reply": { "label": "Send" } }, "chatSettles": true,
-            "evidence": { "kind": "generic", "summary": "Should the feature file be **Markdown** or plain text?" }
-        }
-    });
     let standalone = serde_json::json!({
         "seq": 7, "at": now - 30_000.0, "kind": "decision", "body": "Ship release v2.4?", "origin": null, "resolved": false,
         "data": {
             "id": "custom:deploy-1", "kind": "release", "tag": "Release", "tone": "active",
-            "subject": "Ship v2.4", "agent": "domo", "taskId": null, "repo": null, "subtitle": "app · production", "chatSettles": false,
+            "subject": "Ship v2.4", "agent": "domo", "taskId": null, "subtitle": "production", "chatSettles": false,
             "offers": { "approve": { "label": "Ship" }, "deny": { "label": "Hold" } },
             "evidence": {
                 "kind": "generic",
@@ -300,7 +285,6 @@ pub fn inbox_scene(s: &mut ui::Ui) {
             }
         }
     });
-    s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(question).expect("question item") });
     s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(standalone).expect("standalone item") });
     s.page = ui::Page::Inbox;
 }
@@ -349,69 +333,36 @@ pub fn schedules_scene(s: &mut ui::Ui) {
 /// domo looking at a file before it answers.
 pub fn browsing(s: &mut ui::Ui) {
     s.load_fixture();
-    s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(serde_json::json!({
-        "seq": 6, "at": 0, "kind": "user", "body": "Where do we retry failed tasks?", "data": null, "origin": null, "resolved": false
-    })).expect("user item") });
+    s.apply(protocol::ServerEvent::Feed {
+        item: serde_json::from_value(serde_json::json!({
+            "seq": 6, "at": 0, "kind": "user", "body": "Where do we retry failed tasks?", "data": null, "origin": null, "resolved": false
+        }))
+        .expect("user item"),
+    });
     s.apply(protocol::ServerEvent::Activity { label: Some("Reading app/daemon/src/app/tasks.ts".into()) });
 }
 
-/// A screenshot, a missing screenshot and a log attached to the fixture's receipt.
+/// A screenshot, a missing screenshot, and a log attached to both domo's chat reply and the completed task.
 pub fn with_artifacts(s: &mut ui::Ui) {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-    let artifacts = serde_json::json!([
+    let artifacts: Vec<protocol::Artifact> = serde_json::from_value(serde_json::json!([
         { "label": "ui: shot.png", "path": fixtures.join("shot.png") },
         { "label": "ui: settings.png", "path": fixtures.join("missing.png") },
         { "label": "checks.log", "path": fixtures.join("checks.log") },
-    ]);
+    ]))
+    .expect("artifacts decode");
     let mut snapshot: protocol::StateSnapshot = serde_json::from_str(ui::FIXTURE).expect("fixture decodes");
-    for item in snapshot.feed.iter_mut().chain(snapshot.open_decisions.iter_mut().flatten()) {
-        if item.kind == protocol::FeedKind::Decision && item.data["evidence"]["kind"] == "receipt" {
-            item.data["evidence"]["receipt"]["artifacts"] = artifacts.clone();
-        }
+    if let Some(msg) = snapshot.feed.iter_mut().find(|i| i.kind == protocol::FeedKind::Domo) {
+        msg.artifacts = artifacts.clone();
+    }
+    if let Some(task) = snapshot.tasks.iter_mut().find(|t| t.status == protocol::TaskStatus::Completed) {
+        task.artifacts = artifacts;
     }
     s.load(snapshot);
     s.conn = ui::Conn::Up;
 }
 
-/// The fixture with its receipt touching more files and a check that printed something, on its card and its task.
-pub fn busier_receipt(s: &mut ui::Ui) {
-    let mut snapshot: protocol::StateSnapshot = serde_json::from_str(ui::FIXTURE).expect("fixture decodes");
-    let busier = |r: &mut serde_json::Value| {
-        r["diff"] = serde_json::json!({ "changed": 4, "added": 58, "removed": 9, "files": [
-            { "path": "daemon/src/app/feed.ts", "added": 31, "removed": 7 },
-            { "path": "daemon/test/feed.test.ts", "added": 27, "removed": 0 },
-            { "path": "docs/feed-latency.png", "added": null, "removed": null },
-            { "path": "README.md", "added": 0, "removed": 2 },
-        ] });
-        r["checks"][0]["summary"] =
-            "bun test v1.3.12\n\ndaemon/test/feed.test.ts:\n✓ pages older history [4.1ms]\n✓ keeps the cursor across reloads [2.0ms]\n\n 2 pass\n 0 fail".into();
-    };
-    for item in snapshot.feed.iter_mut().chain(snapshot.open_decisions.iter_mut().flatten()).filter(|i| i.kind == protocol::FeedKind::Decision && i.data["evidence"]["kind"] == "receipt") {
-        busier(&mut item.data["evidence"]["receipt"]);
-    }
-    for task in snapshot.tasks.iter_mut().filter(|t| !t.receipt.is_null()) {
-        busier(&mut task.receipt);
-    }
-    s.load(snapshot);
-    s.conn = ui::Conn::Up;
-}
-
-/// [`busier_receipt`] with the touched files and the check's output unfolded.
-fn receipt_unfolded(s: &mut ui::Ui) {
-    busier_receipt(s);
-    let task = s
-        .model
-        .feed
-        .iter()
-        .filter_map(protocol::FeedItem::decision)
-        .find_map(|d| matches!(d.evidence, protocol::DecisionEvidence::Receipt { .. }).then_some(d.task_id).flatten())
-        .expect("the fixture has a receipt");
-    s.unfolded.insert(format!("diff:{task}"));
-    s.unfolded.insert(format!("checks:{task}"));
-    s.unfolded.insert(format!("log:{task}:0"));
-}
-
-fn receipt_image(s: &mut ui::Ui) {
+fn task_artifacts(s: &mut ui::Ui) {
     with_artifacts(s);
     s.images.wait();
 }
@@ -429,7 +380,7 @@ fn settings_at(s: &mut ui::Ui, category: settings::Category) {
     s.settings_open = Some(category);
 }
 
-/// The Agents page over the same reply, with named teammates: one running, others idle, and verifier running checks.
+/// The Agents page over the same reply, with named teammates: one running, others idle.
 pub fn agents_scene(s: &mut ui::Ui) {
     live_tasks(s);
     s.settings.loaded(serde_json::from_str(SETTINGS_FIXTURE).expect("settings fixture decodes"));
@@ -469,41 +420,17 @@ fn agents_codex(s: &mut ui::Ui) {
     });
 }
 
-/// Codex's approvals: a command asking for the network and a write outside the worktree, and a patch that moves a file.
-fn codex_approvals(s: &mut ui::Ui) {
-    s.load_fixture();
-    let call = |seq: u64, tool: &str, args: serde_json::Value| {
-        let item = serde_json::json!({
-            "seq": seq, "at": 1794992400000u64, "kind": "decision", "body": tool, "resolved": false,
-            "data": {
-                "id": format!("call:c{seq}"), "kind": "call", "tag": "Approval", "tone": "attention",
-                "subject": "Clean build", "agent": "codex-1", "repo": "app", "subtitle": "app · codex-1",
-                "offers": { "approve": { "label": "Allow" }, "deny": { "label": "Deny" } }, "chatSettles": false,
-                "evidence": { "kind": "call", "callKind": "harness", "tool": tool, "args": args }
-            }
-        });
-        protocol::ServerEvent::Feed { item: serde_json::from_value(item).expect("a decision item") }
-    };
-    s.apply(call(10, "bash", serde_json::json!({
-        "command": "bun install",
-        "cwd": "/Users/me/.domo-workspaces/app/task-f20c258b",
-        "permissions": { "network": { "enabled": true }, "fileSystem": { "write": ["/Users/me/.bun/install/cache"] } }
-    })));
-    s.apply(call(11, "patch", serde_json::json!({ "paths": ["src/build.rs"], "moves": [{ "from": "src/old.rs", "to": "src/new.rs" }], "sha256": "ab12" })));
-}
-
-/// An edited draft that domod refused: errors under their fields, one in the banner.
+/// An edited draft that domod refused: errors under their fields, one in the banner, one on Agents.
 fn settings_errors(s: &mut ui::Ui) {
-    settings_at(s, settings::Category::Repositories);
+    settings_at(s, settings::Category::Computer);
     let Some(d) = s.settings.draft.as_mut() else { return };
-    let site = d.repos[1].id;
-    if let Some(e) = d.field(settings::FieldRef::RepoBase(site)) {
-        e.replace_text("trunk");
+    if let Some(e) = d.field(settings::FieldRef::WorkspacesDir) {
+        e.replace_text("/Users/me/.domo/bad");
     }
     let errors = vec![
-        protocol::SettingsError { path: "repos.site.base".into(), message: "no branch trunk in this repo".into() },
-        protocol::SettingsError { path: "repos.app.checks.1.artifacts.0".into(), message: "a path inside the repo".into() },
-        protocol::SettingsError { path: "telegram.chatId".into(), message: "not editable here".into() },
+        protocol::SettingsError { path: "workspacesDir".into(), message: "must be outside ~/.domo".into() },
+        protocol::SettingsError { path: "teammates.0.name".into(), message: "reserved name".into() },
+        protocol::SettingsError { path: "rollover.maxTokens".into(), message: "not editable here".into() },
     ];
     let (fields, banner) = settings::place(&errors, &d.wire_paths());
     s.settings.errors = fields;

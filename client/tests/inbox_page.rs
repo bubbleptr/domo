@@ -1,4 +1,4 @@
-//! The Inbox page: an email-like queue of unresolved approvals, questions, receipts, standalone decisions,
+//! The Inbox page: an email-like queue of unresolved questions, standalone decisions,
 //! and undismissed failure alerts, synced with Chat and Tasks.
 
 mod common;
@@ -23,12 +23,10 @@ fn reveal(rt: &mut rune::Runtime<Ui>, key: &str) {
 #[test]
 fn sidebar_counts_open_decisions_and_undismissed_failures_and_inbox_renders_them_all() {
     let (mut rt, api) = runtime_with(domo::inbox_scene);
-    // 4 open decisions (call:b1, receipt, call:q1, custom:deploy-1) + 1 dead task alert (task:dead0001).
-    assert!(texts_in(&rt, "page-inbox").iter().any(|t| t == "5"), "{:?}", texts_in(&rt, "page-inbox"));
+    // 2 open decisions (call:q1, custom:deploy-1) + 1 dead task alert (task:dead0001).
+    assert!(texts_in(&rt, "page-inbox").iter().any(|t| t == "3"), "{:?}", texts_in(&rt, "page-inbox"));
 
     for key in [
-        "inbox-decision:call:b1",
-        "inbox-decision:receipt:task:c57a3762:2349f56f2595",
         "inbox-decision:call:q1",
         "inbox-decision:custom:deploy-1",
         "inbox-dead:task:dead0001",
@@ -54,10 +52,10 @@ fn sidebar_counts_open_decisions_and_undismissed_failures_and_inbox_renders_them
 
     // Question replies inline from Inbox, show errors on failure, and keep the draft for retry.
     reveal(&mut rt, "reply-input:call:q1");
-    rt.state.replies.insert("call:q1".into(), rune::TextEdit::new("Markdown"));
+    rt.state.replies.insert("call:q1".into(), rune::TextEdit::new("Yes, delete build/"));
     settle(&mut rt);
     click(&mut rt, "reply:call:q1");
-    let reply_body = json!({ "outcome": "reply", "text": "Markdown" });
+    let reply_body = json!({ "outcome": "reply", "text": "Yes, delete build/" });
     api.assert_decisions(&[
         ("custom:deploy-1", json!({ "outcome": "approve" })),
         ("call:q1", reply_body.clone()),
@@ -76,12 +74,17 @@ fn sidebar_counts_open_decisions_and_undismissed_failures_and_inbox_renders_them
     api.answer(&mut rt, Ok((200, json!({ "status": "answered" }))));
     resolve(&mut rt, seq_q1);
     assert!(rt.find("inbox-decision:call:q1").is_none());
-    assert!(texts_in(&rt, "page-inbox").iter().any(|t| t == "3"), "{:?}", texts_in(&rt, "page-inbox"));
+    assert!(texts_in(&rt, "page-inbox").iter().any(|t| t == "1"), "{:?}", texts_in(&rt, "page-inbox"));
 }
 
 #[test]
 fn dead_alerts_link_to_tasks_and_dismiss_persistently() {
     let (mut rt, _) = runtime_with(domo::inbox_scene);
+    let dead_texts = texts_in(&rt, "inbox-dead:task:dead0001");
+    assert!(dead_texts.iter().any(|t| t == "Failed three times in a row and stopped."));
+    assert!(dead_texts.iter().any(|t| t == "Last run failed: exit code 1"));
+    assert!(!dead_texts.iter().any(|t| t.contains("domo/")), "no git branch copy in {dead_texts:?}");
+
     reveal(&mut rt, "inbox-task:task:dead0001");
     click(&mut rt, "inbox-task:task:dead0001");
     assert_eq!(rt.state.page, Page::Tasks);
@@ -92,7 +95,7 @@ fn dead_alerts_link_to_tasks_and_dismiss_persistently() {
     click(&mut rt, "inbox-dismiss:task:dead0001");
     assert!(rt.find("inbox-dead:task:dead0001").is_none());
     assert!(domo::prefs::dismissed(&rt.state.prefs).contains("task:dead0001"));
-    assert!(texts_in(&rt, "page-inbox").iter().any(|t| t == "4"));
+    assert!(texts_in(&rt, "page-inbox").iter().any(|t| t == "2"));
 }
 
 #[test]
@@ -104,21 +107,21 @@ fn view_in_chat_jumps_to_feed_item_while_older_open_decisions_still_render() {
             }],
             "openDecisions": [
                 {
-                    "seq": 12, "at": 500, "kind": "decision", "body": "Old approval", "origin": null, "resolved": false,
+                    "seq": 12, "at": 500, "kind": "decision", "body": "Old question", "origin": null, "resolved": false,
                     "data": {
-                        "id": "call:old", "kind": "call", "tag": "Approval", "tone": "attention",
-                        "subject": "Old task", "agent": "coder-1", "taskId": "task:old1", "repo": "app",
+                        "id": "call:old", "kind": "call", "tag": "Question", "tone": "active",
+                        "subject": "Old task", "agent": "coder-1", "taskId": "task:old1",
                         "offers": { "approve": { "label": "Allow" }, "deny": { "label": "Deny" } }, "chatSettles": false,
-                        "evidence": { "kind": "call", "callKind": "approval", "tool": "bash", "args": { "command": "ls" } }
+                        "evidence": { "kind": "generic", "summary": "Proceed with old task?" }
                     }
                 },
                 {
-                    "seq": 301, "at": 1100, "kind": "decision", "body": "New approval", "origin": null, "resolved": false,
+                    "seq": 301, "at": 1100, "kind": "decision", "body": "New question", "origin": null, "resolved": false,
                     "data": {
-                        "id": "call:new", "kind": "call", "tag": "Approval", "tone": "attention",
-                        "subject": "New task", "agent": "coder-2", "taskId": "task:new1", "repo": "app",
+                        "id": "call:new", "kind": "call", "tag": "Question", "tone": "active",
+                        "subject": "New task", "agent": "coder-2", "taskId": "task:new1",
                         "offers": { "approve": { "label": "Allow" }, "deny": { "label": "Deny" } }, "chatSettles": false,
-                        "evidence": { "kind": "call", "callKind": "approval", "tool": "bash", "args": { "command": "pwd" } }
+                        "evidence": { "kind": "generic", "summary": "Proceed with new task?" }
                     }
                 }
             ],
@@ -128,12 +131,12 @@ fn view_in_chat_jumps_to_feed_item_while_older_open_decisions_still_render() {
         s.load(snap);
         s.apply(ServerEvent::Feed {
             item: serde_json::from_value(serde_json::json!({
-                "seq": 301, "at": 1100, "kind": "decision", "body": "New approval", "origin": null, "resolved": false,
+                "seq": 301, "at": 1100, "kind": "decision", "body": "New question", "origin": null, "resolved": false,
                 "data": {
-                    "id": "call:new", "kind": "call", "tag": "Approval", "tone": "attention",
-                    "subject": "New task", "agent": "coder-2", "taskId": "task:new1", "repo": "app",
+                    "id": "call:new", "kind": "call", "tag": "Question", "tone": "active",
+                    "subject": "New task", "agent": "coder-2", "taskId": "task:new1",
                     "offers": { "approve": { "label": "Allow" }, "deny": { "label": "Deny" } }, "chatSettles": false,
-                    "evidence": { "kind": "call", "callKind": "approval", "tool": "bash", "args": { "command": "pwd" } }
+                    "evidence": { "kind": "generic", "summary": "Proceed with new task?" }
                 }
             })).unwrap(),
         });
@@ -167,7 +170,7 @@ fn empty_inbox_renders_inbox_zero_in_both_themes() {
             s.page = Page::Inbox;
         }, dark);
         assert!(rt.find("inbox-empty").is_some(), "dark={dark}");
-        assert!(texts(&rt).iter().any(|t| t.contains("All caught up")), "dark={dark}");
+        assert!(texts(&rt).iter().any(|t| t == "All caught up. Questions and alerts will land here."), "dark={dark}");
 
         let (paper, _) = runtime_themed(|s| {
             s.conn = domo::ui::Conn::Up;
@@ -176,5 +179,6 @@ fn empty_inbox_renders_inbox_zero_in_both_themes() {
         }, dark);
         assert!(paper.find("inbox-empty-editorial").is_some(), "paper dark={dark}");
         assert!(paper.find("inbox-empty").is_some(), "paper dark={dark}");
+        assert!(texts(&paper).iter().any(|t| t == "Questions and alerts will land here."), "paper dark={dark}");
     }
 }

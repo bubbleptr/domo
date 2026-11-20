@@ -141,9 +141,9 @@ impl Model {
         }
     }
 
-    /// Whether any task is running or verifying: work a domod restart would stop.
+    /// Whether any task is actively running or waiting on the user: work a domod restart would stop.
     pub fn tasks_running(&self) -> bool {
-        self.tasks.iter().any(|t| matches!(t.status, TaskStatus::Active | TaskStatus::AwaitingUser | TaskStatus::Verifying))
+        self.tasks.iter().any(|t| matches!(t.status, TaskStatus::Active | TaskStatus::AwaitingUser))
     }
 }
 
@@ -160,7 +160,7 @@ mod tests {
     }
 
     fn task(id: &str, status: &str) -> TaskView {
-        serde_json::from_value(serde_json::json!({ "id": id, "repo": "app", "title": id, "status": status })).unwrap()
+        serde_json::from_value(serde_json::json!({ "id": id, "title": id, "status": status })).unwrap()
     }
 
     fn seqs(m: &Model) -> Vec<u64> {
@@ -241,11 +241,13 @@ mod tests {
     fn tasks_are_replaced_and_only_live_ones_count_as_running() {
         let mut m = Model::default();
         assert!(!m.tasks_running());
-        m.apply(ServerEvent::Tasks { tasks: vec![task("a", "awaiting_user"), task("d", "merged")] });
+        m.apply(ServerEvent::Tasks { tasks: vec![task("a", "awaiting_user"), task("d", "completed")] });
         assert!(m.tasks_running());
-        m.apply(ServerEvent::Tasks { tasks: vec![task("c", "verifying")] });
+        m.apply(ServerEvent::Tasks { tasks: vec![task("c", "active")] });
         assert!(m.tasks_running());
-        m.apply(ServerEvent::Tasks { tasks: vec![task("d", "ready_to_merge")] });
+        m.apply(ServerEvent::Tasks { tasks: vec![task("l", "verifying")] });
+        assert!(m.tasks_running());
+        m.apply(ServerEvent::Tasks { tasks: vec![task("d", "completed"), task("q", "queued"), task("x", "closed"), task("z", "dead")] });
         assert!(!m.tasks_running());
     }
 

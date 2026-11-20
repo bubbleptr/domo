@@ -1,6 +1,6 @@
 //! The Agents page: Domo, editable named teammates (with optional descriptions and per-teammate harnesses),
-//! shared Codex connection settings, and the independent Verifier. Each kitchen agent exposes a domain-agnostic inbox
-//! (`idle`, 0–1 `running`, any `queued`).
+//! and shared Codex connection settings. Each teammate exposes a domain-agnostic inbox (`idle`, 0–1 `running`,
+//! any `queued`).
 
 mod common;
 
@@ -36,53 +36,49 @@ fn tm_id(rt: &rune::Runtime<Ui>, index: usize) -> u64 {
 }
 
 #[test]
-fn agents_holds_each_role_and_teammates_but_no_key_fields_and_not_the_classifier() {
-    let (rt, _) = opened();
-    for key in ["role:domo", "role:teammates", "role:verifier", "add-teammate"] {
+fn agents_holds_domo_and_teammates_but_no_verifier_classifier_or_keys() {
+    let (mut rt, _) = opened();
+    for key in ["role:domo", "role:teammates", "add-teammate"] {
         assert!(rt.find(key).is_some(), "{key}");
     }
+    assert!(rt.find("role:verifier").is_none());
+    assert!(rt.find("slot:verifier").is_none());
+    assert!(rt.find("role:classifier").is_none());
     assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates.len(), 2);
     assert!(rt.find(&format!("teammate:{}", tm_id(&rt, 0))).is_some());
     assert!(rt.find(&format!("teammate:{}", tm_id(&rt, 1))).is_some());
-    assert!(rt.find("role:classifier").is_none());
     assert!(!rt.elements().iter().any(|e| e.path.contains("key-value") || e.path.contains("keyEnv")), "keys belong elsewhere");
+
+    rt.update(|s, _| s.theme = domo::design::ThemePreset::WarmPaper);
+    common::settle(&mut rt);
+    let atelier = texts_in(&rt, "agents-atelier");
+    assert!(atelier.iter().any(|t| t == "The Atelier"));
+    assert!(atelier.iter().any(|t| t.contains("persistent workspace")));
+    assert!(!atelier.iter().any(|t| t.to_ascii_lowercase().contains("verifier")));
 }
 
 #[test]
-fn each_agent_slot_shows_idle_running_or_queued_only_and_verifier_owns_verifying_runs() {
+fn each_agent_slot_shows_idle_running_or_queued_only() {
     let (mut rt, _) = opened();
-    // Fixture has ready_to_merge (coder-1) and awaiting_user (coder-2): coding-specific states must not clutter agent inboxes.
+    // Fixture has completed (coder-1) and awaiting_user (coder-2): non-active states keep agent inboxes Idle.
     assert!(texts_in(&rt, "slot:coder-1").iter().any(|t| t == "Idle"), "{:?}", texts_in(&rt, "slot:coder-1"));
     assert!(texts_in(&rt, "slot:coder-2").iter().any(|t| t == "Idle"), "{:?}", texts_in(&rt, "slot:coder-2"));
-    assert!(texts_in(&rt, "slot:verifier").iter().any(|t| t == "Idle"), "{:?}", texts_in(&rt, "slot:verifier"));
 
     let mut tasks: Vec<TaskView> = rt.state.model.tasks.clone();
-    // Task 0 actively running on coder-1; Task 1 verifying on verifier (even though its worker is coder-2).
     tasks[0].status = TaskStatus::Active;
-    tasks[0].pulse.as_mut().unwrap().doing = Some("Editing src/lib.rs".into());
-    tasks[0].pulse.as_mut().unwrap().run_started_at = Some(0.0);
-    tasks[0].pulse.as_mut().unwrap().running_on = Some("coder-1".into());
+    tasks[0].pulse = Some(serde_json::from_value(json!({
+        "runs": 1, "runStartedAt": 0.0, "doing": "Editing src/lib.rs", "lastError": null, "runningOn": "coder-1"
+    })).unwrap());
 
-    tasks[1].status = TaskStatus::Verifying;
-    tasks[1].pulse.as_mut().unwrap().doing = Some("Running the checks".into());
-    tasks[1].pulse.as_mut().unwrap().run_started_at = Some(0.0);
-    tasks[1].pulse.as_mut().unwrap().running_on = Some("verifier".into());
-
-    // Add a queued task pinned on coder-1, an in_review task on coder-2 (must stay hidden from slot), and an unassigned queued task.
     let extra: Vec<TaskView> = serde_json::from_value(json!([
         {
-            "id": "task:qpin01", "repo": "app", "title": "Fix migration order", "status": "queued",
-            "branch": "domo/qpin01", "worker": "coder-1", "createdAt": 1.0, "updatedAt": 1.0,
-            "pulse": { "runs": 0, "commits": 0, "runStartedAt": null, "doing": null, "lastError": null, "queuedOn": "coder-1" }
+            "id": "task:qpin01", "title": "Fix migration order", "status": "queued",
+            "worker": "coder-1", "createdAt": 1.0, "updatedAt": 1.0,
+            "pulse": { "runs": 0, "runStartedAt": null, "doing": null, "lastError": null, "queuedOn": "coder-1" }
         },
         {
-            "id": "task:pr99", "repo": "app", "title": "PR under review", "status": "in_review",
-            "branch": "domo/pr99", "worker": "coder-2", "prUrl": "https://github.com/org/app/pull/99",
-            "createdAt": 1.0, "updatedAt": 1.0
-        },
-        {
-            "id": "task:qfree1", "repo": "app", "title": "Unassigned docs tweak", "status": "queued",
-            "branch": "domo/qfree1", "worker": null, "createdAt": 1.0, "updatedAt": 1.0
+            "id": "task:qfree1", "title": "Unassigned docs tweak", "status": "queued",
+            "worker": null, "createdAt": 1.0, "updatedAt": 1.0
         }
     ]))
     .unwrap();
@@ -97,14 +93,8 @@ fn each_agent_slot_shows_idle_running_or_queued_only_and_verifier_owns_verifying
     assert!(c1.iter().any(|t| t == "Fix migration order"), "{c1:?}");
     assert!(c1.iter().any(|t| t == "queued"), "{c1:?}");
 
-    let ver = texts_in(&rt, "slot:verifier");
-    assert!(ver.iter().any(|t| t == "Clean build"), "{ver:?}");
-    assert!(ver.iter().any(|t| t == "running"), "{ver:?}");
-    assert!(ver.iter().any(|t| t.contains("Running the checks")), "{ver:?}");
-
     let c2 = texts_in(&rt, "slot:coder-2");
-    assert!(c2.iter().any(|t| t == "Idle"), "verifying/in_review must not show under coder-2: {c2:?}");
-    assert!(!c2.iter().any(|t| t == "Clean build" || t == "PR under review"), "{c2:?}");
+    assert!(c2.iter().any(|t| t == "Idle"), "{c2:?}");
 
     assert!(texts_in(&rt, "pool-queued").iter().any(|t| t == "Unassigned docs tweak"));
 }
@@ -154,11 +144,20 @@ fn adding_removing_and_editing_teammates_with_descriptions_saves_from_header() {
     common::settle(&mut rt);
     assert!(rt.find("slot:alice").is_some(), "slot follows edited teammate name");
 
-    // Duplicate name caught locally before sending.
+    // Duplicate and invalid names caught locally before sending.
     rt.update(move |s, _| s.settings.field(FieldRef::TeammateName(id3)).replace_text("Alice"));
     common::settle(&mut rt);
     click(&mut rt, "agents-save");
-    assert_eq!(api.calls.lock().unwrap().len(), 1, "local validation blocks save");
+    assert_eq!(api.calls.lock().unwrap().len(), 1, "local validation blocks duplicate save");
+    assert!(rt.find(&format!("error:teammate:{id3}:name")).is_some());
+
+    rt.update(move |s, _| {
+        s.settings.errors.clear();
+        s.settings.field(FieldRef::TeammateName(id3)).replace_text("-bad");
+    });
+    common::settle(&mut rt);
+    click(&mut rt, "agents-save");
+    assert_eq!(api.calls.lock().unwrap().len(), 1, "local validation blocks invalid TEAMMATE_NAME");
     assert!(rt.find(&format!("error:teammate:{id3}:name")).is_some());
 
     // Fix name and save.
