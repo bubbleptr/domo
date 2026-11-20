@@ -174,18 +174,119 @@ test("the workspaces directory moves only with no open task, and only on a resta
   expect(w.d.ctx.config.workspacesDir).toBe(w.config.workspacesDir);
 });
 
-test("the coder runtime and Codex settings apply at once; a save that leaves them out keeps them", async () => {
-  const w = await world({ config: { models: { ...models, verifier: { provider: "deepseek", modelId: "deepseek-flash" } } } });
-  const c = { ...editable(w.config), coderRuntime: "codex" as const, codex: { model: "gpt-5.6-luna", auth: "apiKey" as const, apiKeyEnv: "CODEX_KEY", effort: "high" as const } };
-  expect(w.d.settings.save(c)).toEqual({ errors: [], restartRequired: false });
-  expect(w.d.ctx.config.coderRuntime).toBe("codex");
+test("teammate descriptions and per-teammate Pi/Codex model changes apply at once; roster or runtime swaps wait for a restart", async () => {
+  const nextAlice = new Scripted([{ text: "alice next" }]);
+  const built: { name: string; modelId: string }[] = [];
+  const w = await world({
+    config: {
+      models,
+      teammates: [
+        { name: "alice", description: "Backend", runtime: "pi", model: model("deepseek-v4-pro") },
+        { name: "bob", description: "Codex helper", runtime: "codex", codex: { model: "gpt-5.5-codex", effort: "high" } },
+      ],
+    },
+    domo: [{}, {}],
+    rebuild: (c) => {
+      const alice = c.teammates.find((t) => t.name === "alice")!;
+      built.push({ name: alice.name, modelId: alice.model!.modelId });
+      return { runtimes: { domo: new Scripted(), coder: () => nextAlice, verifier: new Scripted() } };
+    },
+  });
+
+  // Changing description alone applies in memory without rebuilding runtimes and shows in dispatch_task.
+  w.d.send("before edit");
+  await w.settle();
+  const workerDesc = (runIdx: number) =>
+    (w.runtimes.domo.runs[runIdx]!.input.tools.find((t) => t.name === "dispatch_task")!.schema as {
+      properties: { worker: { description: string } };
+    }).properties.worker.description;
+  expect(workerDesc(0)).toContain("alice (pi — Backend)");
+  expect(workerDesc(0)).toContain("bob (codex — Codex helper)");
+
+  const descOnly: EditableConfig = {
+    repos: structuredClone(w.config.repos),
+    teammates: [
+      { name: "alice", description: "SQLite & migrations", runtime: "pi", model: model("deepseek-v4-pro") },
+      { name: "bob", description: "Codex helper", runtime: "codex", codex: { model: "gpt-5.5-codex", effort: "high" } },
+    ],
+    models: structuredClone(w.config.models),
+  };
+  expect(w.d.settings.save(descOnly)).toEqual({ errors: [], restartRequired: false });
+  expect(built).toEqual([]);
+  w.d.send("after edit");
+  await w.settle();
+  expect(workerDesc(1)).toContain("alice (pi — SQLite & migrations)");
+
+  // Swapping a Pi teammate's model or Codex teammate's model/effort/shared auth applies at once.
+  const hotModelSwap: EditableConfig = {
+    repos: structuredClone(w.config.repos),
+    teammates: [
+      { name: "alice", description: "SQLite & migrations", runtime: "pi", model: model("deepseek-flash") },
+      { name: "bob", description: "Codex helper", runtime: "codex", codex: { model: "gpt-5.5", effort: "max" } },
+    ],
+    models: structuredClone(w.config.models),
+    codex: { model: "gpt-5.6-luna", auth: "apiKey", apiKeyEnv: "CODEX_KEY", effort: "high" },
+  };
+  expect(w.d.settings.save(hotModelSwap)).toEqual({ errors: [], restartRequired: false });
+  expect(built).toEqual([{ name: "alice", modelId: "deepseek-flash" }]);
+  expect(w.d.ctx.config.teammates[1]!.codex).toEqual({ model: "gpt-5.5", effort: "max" });
   expect(w.d.ctx.config.codex).toEqual({ model: "gpt-5.6-luna", auth: "apiKey", apiKeyEnv: "CODEX_KEY", effort: "high" });
-
-  expect(w.d.settings.save(editable(w.config))).toEqual({ errors: [], restartRequired: false });
-  expect(w.d.ctx.config.coderRuntime).toBe("codex");
-
-  // The Codex key is read at its next app-server start, so it needs no restart, even beside a role naming no key.
   expect(w.d.settings.setKey("CODEX_KEY", "sk-1")).toEqual({ restartRequired: false });
+
+  // Topology changes (adding/removing/renaming teammates or changing a teammate's runtime) wait for restart.
+  for (const mutate of [
+    (c: EditableConfig) => {
+      c.teammates!.push({ name: "carol", runtime: "pi", model: model("deepseek-flash") });
+    },
+    (c: EditableConfig) => {
+      c.teammates![0]!.name = "alicia";
+    },
+    (c: EditableConfig) => {
+      c.teammates![0]!.runtime = "codex";
+      delete c.teammates![0]!.model;
+    },
+  ]) {
+    const topo = structuredClone(hotModelSwap);
+    mutate(topo);
+    expect(w.d.settings.save(topo)).toEqual({ errors: [], restartRequired: true });
+    expect(w.d.ctx.config.teammates.map((t) => `${t.name}:${t.runtime}`)).toEqual(["alice:pi", "bob:codex"]);
+  }
+});
+
+test("inUse refuses removing, renaming, or switching runtime of a teammate with an open task", async () => {
+  const w = await world({
+    config: {
+      models,
+      teammates: [
+        { name: "alice", runtime: "pi", model: model("deepseek-v4-pro") },
+        { name: "bob", runtime: "pi", model: model("deepseek-v4-pro") },
+      ],
+    },
+    domo: [{ calls: [{ tool: "dispatch_task", callId: "d1", args: { repo: "app", title: "work", instruction: "x", worker: "alice" } }] }],
+  });
+  w.d.send("start");
+  await w.d.domo.step.worker();
+
+  const removed: EditableConfig = {
+    repos: structuredClone(w.config.repos),
+    teammates: [{ name: "bob", runtime: "pi", model: model("deepseek-v4-pro") }],
+    models: structuredClone(w.config.models),
+  };
+  const r1 = w.d.settings.save(removed);
+  expect(r1.errors.map((e) => e.path)).toEqual(["teammates"]);
+  expect(r1.errors[0]!.message).toContain("alice");
+
+  const switched: EditableConfig = {
+    repos: structuredClone(w.config.repos),
+    teammates: [
+      { name: "alice", runtime: "codex" },
+      { name: "bob", runtime: "pi", model: model("deepseek-v4-pro") },
+    ],
+    models: structuredClone(w.config.models),
+  };
+  const r2 = w.d.settings.save(switched);
+  expect(r2.errors.map((e) => e.path)).toEqual(["teammates.0.runtime"]);
+  expect(r2.errors[0]!.message).toContain("alice");
 });
 
 test("a Codex key leaves domod's environment as soon as Settings points Codex at it, so the kitchen's commands never inherit it", async () => {

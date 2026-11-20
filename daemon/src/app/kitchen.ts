@@ -32,8 +32,6 @@ import {
 import {
   VERIFIER_INBOX,
   candidateKey,
-  codexInbox,
-  coderInbox,
   errorText,
   mergeKey,
   sessionTainted,
@@ -104,15 +102,40 @@ function whileOpen(ctx: Ctx, agentName: string, inner: AgentRuntime): AgentRunti
 }
 
 /**
- * The coder pools, pi's (`coder-i`) then Codex's (`codex-i`): each coder its own inbox, so tasks in different coders
- * run side by side (spec §4.2). New tasks go to the pool of `coderRuntime`; a task stays with the coder it started on.
+ * Legacy workers (`coder-i` / `codex-i` or retired teammate names) absent from `teammates` that still own open
+ * non-queued or `closePending` tasks after an upgrade/restart, so they can finish draining and clean up worktrees.
  */
-export function coderSpecs(ctx: Ctx, runtimes: { pi: (i: number) => AgentRuntime; codex: (i: number) => AgentRuntime }): AgentSpec[] {
-  const n = Array.from({ length: ctx.config.coders }, (_, i) => i + 1);
-  return [...n.map((i) => coderSpec(ctx, coderInbox(i), runtimes.pi(i), "pi")), ...n.map((i) => coderSpec(ctx, codexInbox(i), runtimes.codex(i), "codex"))];
+export function legacyDrainWorkers(
+  ledger: Ctx["ledger"],
+  teammates: readonly { name: string }[],
+): { name: string; runtime: CoderRuntime }[] {
+  const active = new Set(teammates.map((t) => t.name));
+  const seen = new Set<string>();
+  const out: { name: string; runtime: CoderRuntime }[] = [];
+  for (const t of ledger.list({ includeClosed: true })) {
+    if (!t.worker || active.has(t.worker) || seen.has(t.worker)) continue;
+    if (!((isOpen(t) && t.status !== "queued") || t.closePending)) continue;
+    seen.add(t.worker);
+    out.push({ name: t.worker, runtime: /^codex-\d+$/.test(t.worker) ? "codex" : "pi" });
+  }
+  return out;
 }
 
-function coderSpec(ctx: Ctx, name: string, runtime: AgentRuntime, pool: CoderRuntime): AgentSpec {
+/**
+ * Kitchen teammates from `config.teammates` plus any drain-only legacy workers still holding active/closing tasks:
+ * each worker owns its own inbox and runs one task at a time on its configured runtime (`pi` or `codex`).
+ */
+export function coderSpecs(
+  ctx: Ctx,
+  runtimes: { pi: (name: string) => AgentRuntime; codex: (name: string) => AgentRuntime },
+  extra: readonly { name: string; runtime: CoderRuntime; description?: string }[] = [],
+): AgentSpec[] {
+  return [...ctx.config.teammates, ...extra].map((tm) =>
+    coderSpec(ctx, tm.name, tm.runtime === "codex" ? runtimes.codex(tm.name) : runtimes.pi(tm.name), tm.runtime, tm.description),
+  );
+}
+
+function coderSpec(ctx: Ctx, name: string, runtime: AgentRuntime, pool: CoderRuntime, description?: string): AgentSpec {
   const commit: ToolDef = {
     name: "commit",
     description: "Stage everything in the worktree and commit it on the task's branch.",
@@ -184,7 +207,7 @@ function coderSpec(ctx: Ctx, name: string, runtime: AgentRuntime, pool: CoderRun
   const codex = pool === "codex";
   return {
     name,
-    description: "Implements a task in its own worktree.",
+    description: description?.trim() || "Implements a task in its own worktree.",
     inbox: name,
     runtime: whileOpen(ctx, name, withRepoInstructions(ctx, withAttachments(ctx, runtime), { files: codex ? ["CLAUDE.md"] : ["AGENTS.md", "CLAUDE.md"] })),
     debounceMs: ctx.config.debounceMs.coder,

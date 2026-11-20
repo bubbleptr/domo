@@ -1,9 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { configKeyNames, loadConfig } from "../src/config.ts";
 import { serve } from "../src/transport/server.ts";
 import type { SettingsView } from "../src/app/settings.ts";
-import { cleanup, world } from "./support.ts";
+import { cleanup, gitRepo, world } from "./support.ts";
 
 afterEach(cleanup);
 
@@ -188,4 +189,97 @@ test("repo delivery defaults to local, validates values, and preserves existing 
   } finally {
     server.stop(true);
   }
+});
+
+test("teammates validate per field, trim optional descriptions, expose keys, and derive from legacy configs", async () => {
+  const { w, server, put, view, models } = await setup();
+  try {
+    // Legacy config without `teammates` derives coder-1..coder-2 in view().
+    const derived = await view();
+    expect(derived.config.teammates).toEqual([
+      { name: "coder-1", runtime: "pi", model: models.coder },
+      { name: "coder-2", runtime: "pi", model: models.coder },
+    ]);
+
+    // Saving named mixed Pi + Codex teammates trims descriptions and drops blank ones.
+    const next = {
+      repos: {},
+      teammates: [
+        { name: " alice ", description: "  Backend APIs  ", runtime: "pi", model: { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "ALICE_KEY" } },
+        { name: "bob", description: "   ", runtime: "codex", codex: { model: "gpt-5.5-codex", effort: "xhigh" } },
+      ],
+      models: { domo: models.domo, verifier: models.verifier },
+    };
+    const saved = await put("/settings", next);
+    expect(saved.status).toBe(200);
+    const reloaded = await view();
+    expect(reloaded.config.teammates).toEqual([
+      { name: "alice", description: "Backend APIs", runtime: "pi", model: { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "ALICE_KEY" } },
+      { name: "bob", runtime: "codex", codex: { effort: "xhigh", model: "gpt-5.5-codex" } },
+    ]);
+    expect(reloaded.config.coders).toBe(2);
+    expect(reloaded.keys.ALICE_KEY).toBe("missing");
+
+    // Validation catches empty/overlong lists, bad/reserved/duplicate names, bad runtime, missing Pi model, bad Codex effort.
+    const empty = await put("/settings", { repos: {}, teammates: [], models: { domo: models.domo, verifier: models.verifier } });
+    expect(empty.status).toBe(400);
+    expect(((await empty.json()) as { errors: { path: string }[] }).errors.map((e) => e.path)).toEqual(["teammates"]);
+
+    const invalid = await put("/settings", {
+      repos: {},
+      teammates: [
+        { name: "", runtime: "pi" },
+        { name: "Domo", runtime: "pi", model: { provider: "deepseek", modelId: "no-model" } },
+        { name: "alice", runtime: "codex", codex: { effort: "ultra" } },
+        { name: "ALICE", runtime: "claude" },
+      ],
+      models: { domo: models.domo, verifier: models.verifier },
+    });
+    expect(invalid.status).toBe(400);
+    const paths = ((await invalid.json()) as { errors: { path: string; message: string }[] }).errors.map((e) => e.path).sort();
+    expect(paths).toEqual([
+      "teammates.0.model",
+      "teammates.0.name",
+      "teammates.1.model.modelId",
+      "teammates.1.name",
+      "teammates.2.codex.effort",
+      "teammates.3.name",
+      "teammates.3.runtime",
+    ]);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("configKeyNames collects keys from all Pi teammates, core roles, Telegram, and optional Codex API key", async () => {
+  const w = await world({});
+  const repoPath = await gitRepo(join(w.home, "key-repo"));
+  const home = join(w.home, "key-home");
+  mkdirSync(home, { recursive: true });
+  writeFileSync(
+    join(home, "config.json"),
+    JSON.stringify({
+      repos: { app: { path: repoPath, base: "main", checks: [] } },
+      teammates: [
+        { name: "alice", runtime: "pi", model: { provider: "anthropic", modelId: "claude-sonnet-5-5", apiKeyEnv: "ALICE_TEAMMATE_KEY" } },
+        { name: "bob", runtime: "pi", model: { provider: "openai", modelId: "gpt-5.2", apiKeyEnv: "BOB_TEAMMATE_KEY" } },
+        { name: "carol", runtime: "codex", codex: { effort: "high" } },
+      ],
+      models: {
+        domo: { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "DOMO_KEY" },
+        verifier: { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "VERIFIER_KEY" },
+        classifier: { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "CLASSIFIER_KEY" },
+      },
+      telegram: { tokenEnv: "TG_BOT_TOKEN", chatId: "1" },
+      codex: { auth: "apiKey", apiKeyEnv: "CODEX_API_KEY" },
+    }),
+  );
+  const loaded = loadConfig(home);
+  expect(configKeyNames(loaded).sort()).toEqual(
+    ["ALICE_TEAMMATE_KEY", "BOB_TEAMMATE_KEY", "CLASSIFIER_KEY", "CODEX_API_KEY", "DOMO_KEY", "TG_BOT_TOKEN", "VERIFIER_KEY"].sort(),
+  );
+  loaded.codex.auth = "chatgpt";
+  expect(configKeyNames(loaded).sort()).toEqual(
+    ["ALICE_TEAMMATE_KEY", "BOB_TEAMMATE_KEY", "CLASSIFIER_KEY", "DOMO_KEY", "TG_BOT_TOKEN", "VERIFIER_KEY"].sort(),
+  );
 });

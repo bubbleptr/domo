@@ -1,18 +1,38 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
-import { CODEX_EFFORTS, DEFAULTS, MERGE_METHODS, withRepoDefaults, workspacesDirOf, workspacesProblem, type CodexConfig, type CoderRuntime, type ModelConfig, type RepoConfig } from "../config.ts";
+import {
+  CODEX_EFFORTS,
+  DEFAULTS,
+  MAX_TEAMMATES,
+  MERGE_METHODS,
+  RESERVED_TEAMMATE_NAMES,
+  TEAMMATE_NAME,
+  deriveTeammates,
+  withRepoDefaults,
+  workspacesDirOf,
+  workspacesProblem,
+  type CodexConfig,
+  type CoderRuntime,
+  type ModelConfig,
+  type RepoConfig,
+  type TeammateCodexConfig,
+  type TeammateConfig,
+} from "../config.ts";
 
 /** What the settings screen edits; everything else in config.json is kept as it is. */
 export type EditableConfig = {
   repos: Record<string, RepoConfig>;
-  coders: number;
-  models: { domo: ModelConfig; coder: ModelConfig; verifier: ModelConfig; classifier?: ModelConfig | null };
+  /** Configured kitchen teammates; preferred over legacy `coders`/`coderRuntime`/`models.coder`. */
+  teammates?: TeammateConfig[];
+  /** Legacy mirror of `teammates.length`. */
+  coders?: number;
+  models: { domo: ModelConfig; coder?: ModelConfig | null; verifier: ModelConfig; classifier?: ModelConfig | null };
   /** As config.json gives it (absolute or `~/…`); the view fills in the default. Absent on a save keeps the file's. */
   workspacesDir?: string;
-  /** New tasks' coder runtime; the view fills in `pi`. Absent on a save keeps the file's. */
+  /** Legacy mirror of `teammates[0]?.runtime`; the view fills in `pi`. Absent on a save keeps the file's. */
   coderRuntime?: CoderRuntime;
-  /** The view fills in `auth` and `apiKeyEnv`. Absent on a save keeps the file's. */
+  /** Shared Codex CLI settings (`auth`, `apiKeyEnv`, `bin`) and fallback model/effort. */
   codex?: Partial<CodexConfig>;
 };
 
@@ -61,12 +81,41 @@ function writeAtomic(path: string, content: string, mode?: number): void {
   renameSync(tmp, path);
 }
 
-/** `c` with what a client may send for "unset" left out: a null `coderRuntime` or `codex`, null Codex fields, an empty model or binary. */
+/** `c` with what a client may send for "unset" left out: null/blank optional fields on teammates, `coderRuntime`, or `codex`. */
 function withoutBlanks(c: EditableConfig): EditableConfig {
-  const { coderRuntime, codex, ...rest } = c;
+  const { coderRuntime, codex, teammates, ...rest } = c;
   const blank = (k: string, v: unknown) => v == null || ((k === "model" || k === "bin") && v === "");
+  const cleanModel = (m: ModelConfig | null | undefined): ModelConfig | undefined => {
+    if (m == null) return undefined;
+    return {
+      provider: m.provider,
+      modelId: m.modelId,
+      ...(m.apiKeyEnv == null || m.apiKeyEnv === "" ? {} : { apiKeyEnv: m.apiKeyEnv }),
+    };
+  };
+  const cleanTeammate = (tm: TeammateConfig): TeammateConfig => {
+    const desc =
+      tm.description == null || (typeof tm.description === "string" && tm.description.trim() === "")
+        ? undefined
+        : typeof tm.description === "string"
+          ? tm.description.trim()
+          : tm.description;
+    const model = cleanModel(tm.model);
+    const tmCodex =
+      tm.codex == null
+        ? undefined
+        : (Object.fromEntries(Object.entries(tm.codex).filter(([k, v]) => v != null && !(k === "model" && v === ""))) as TeammateCodexConfig);
+    return {
+      name: typeof tm.name === "string" ? tm.name.trim() : tm.name,
+      ...(desc !== undefined ? { description: desc } : {}),
+      runtime: tm.runtime,
+      ...(model ? { model } : {}),
+      ...(tmCodex && Object.keys(tmCodex).length > 0 ? { codex: tmCodex } : {}),
+    };
+  };
   return {
     ...rest,
+    ...(teammates == null ? {} : { teammates: Array.isArray(teammates) ? teammates.map(cleanTeammate) : teammates }),
     ...(coderRuntime == null ? {} : { coderRuntime }),
     ...(codex == null ? {} : { codex: Object.fromEntries(Object.entries(codex).filter(([k, v]) => !blank(k, v))) }),
   };
@@ -77,12 +126,55 @@ export function validate(sent: EditableConfig, home: string): SettingsError[] {
   const c = withoutBlanks(sent);
   const errors: SettingsError[] = [];
   const err = (path: string, message: string) => errors.push({ path, message });
+  const providers = new Set(getBuiltinProviders() as string[]);
+  const validateModel = (m: ModelConfig, prefix: string) => {
+    if (!providers.has(m.provider)) err(`${prefix}.provider`, `unknown provider ${m.provider}`);
+    else if (!getBuiltinModels(m.provider as never).some((x) => x.id === m.modelId)) err(`${prefix}.modelId`, `${m.provider} has no model ${m.modelId}`);
+    if (m.apiKeyEnv !== undefined && m.apiKeyEnv !== "" && !ENV_NAME.test(m.apiKeyEnv)) err(`${prefix}.apiKeyEnv`, "a variable name");
+  };
+
   if (c.workspacesDir !== undefined) {
     const w = c.workspacesDir;
     const problem = isAbsolute(w) || w.startsWith("~/") ? workspacesProblem(home, workspacesDirOf(home, w)) : "an absolute path";
     if (problem) err("workspacesDir", problem);
   }
-  if (!Number.isInteger(c.coders) || c.coders < 1 || c.coders > 8) err("coders", "between 1 and 8");
+
+  if (c.teammates !== undefined) {
+    if (!Array.isArray(c.teammates) || c.teammates.length < 1 || c.teammates.length > MAX_TEAMMATES) {
+      err("teammates", `between 1 and ${MAX_TEAMMATES}`);
+    } else {
+      const seenNames = new Set<string>();
+      c.teammates.forEach((tm, i) => {
+        const at = `teammates.${i}`;
+        const name = typeof tm?.name === "string" ? tm.name.trim() : "";
+        if (!name) err(`${at}.name`, "required");
+        else if (!TEAMMATE_NAME.test(name)) err(`${at}.name`, "a plain word: letters, digits, . _ -");
+        else if (RESERVED_TEAMMATE_NAMES.has(name.toLowerCase())) err(`${at}.name`, "reserved name");
+        else if (seenNames.has(name.toLowerCase())) err(`${at}.name`, "already used by another teammate");
+        if (name) seenNames.add(name.toLowerCase());
+        if (tm?.description !== undefined && typeof tm.description !== "string") err(`${at}.description`, "a string");
+        if (tm?.runtime !== "pi" && tm?.runtime !== "codex") {
+          err(`${at}.runtime`, "pi or codex");
+        } else if (tm.runtime === "pi") {
+          if (!tm.model) err(`${at}.model`, "required");
+          else validateModel(tm.model, `${at}.model`);
+        } else if (tm.codex !== undefined) {
+          if (tm.codex.model !== undefined && (typeof tm.codex.model !== "string" || tm.codex.model.trim() === "")) {
+            err(`${at}.codex.model`, "a model name");
+          }
+          if (tm.codex.effort !== undefined && !(CODEX_EFFORTS as readonly unknown[]).includes(tm.codex.effort)) {
+            err(`${at}.codex.effort`, CODEX_EFFORTS.join(", "));
+          }
+        }
+      });
+    }
+  } else {
+    if (!Number.isInteger(c.coders) || (c.coders as number) < 1 || (c.coders as number) > MAX_TEAMMATES) {
+      err("coders", `between 1 and ${MAX_TEAMMATES}`);
+    }
+    if (c.coderRuntime !== undefined && c.coderRuntime !== "pi" && c.coderRuntime !== "codex") err("coderRuntime", "pi or codex");
+  }
+
   for (const [name, r] of Object.entries(c.repos ?? {})) {
     const at = `repos.${name}`;
     if (!/^[\w.-]+$/.test(name)) err(at, "a plain word: letters, digits, . _ -");
@@ -105,7 +197,6 @@ export function validate(sent: EditableConfig, home: string): SettingsError[] {
       });
     });
   }
-  if (c.coderRuntime !== undefined && c.coderRuntime !== "pi" && c.coderRuntime !== "codex") err("coderRuntime", "pi or codex");
   if (c.codex !== undefined) {
     const x = c.codex;
     if (x.auth !== undefined && x.auth !== "chatgpt" && x.auth !== "apiKey") err("codex.auth", "chatgpt or apiKey");
@@ -114,16 +205,14 @@ export function validate(sent: EditableConfig, home: string): SettingsError[] {
     if (x.model !== undefined && (typeof x.model !== "string" || x.model.trim() === "")) err("codex.model", "a model name");
     if (x.bin !== undefined && (typeof x.bin !== "string" || !isAbsolute(x.bin))) err("codex.bin", "an absolute path");
   }
-  const providers = new Set(getBuiltinProviders() as string[]);
   for (const role of ROLES) {
     const m = c.models?.[role];
     if (m == null) {
-      if (role !== "classifier") err(`models.${role}`, "required");
+      const needCoder = role === "coder" && c.teammates === undefined && (c.coderRuntime ?? DEFAULTS.coderRuntime) === "pi";
+      if (role === "domo" || role === "verifier" || needCoder) err(`models.${role}`, "required");
       continue;
     }
-    if (!providers.has(m.provider)) err(`models.${role}.provider`, `unknown provider ${m.provider}`);
-    else if (!getBuiltinModels(m.provider as never).some((x) => x.id === m.modelId)) err(`models.${role}.modelId`, `${m.provider} has no model ${m.modelId}`);
-    if (m.apiKeyEnv !== undefined && m.apiKeyEnv !== "" && !ENV_NAME.test(m.apiKeyEnv)) err(`models.${role}.apiKeyEnv`, "a variable name");
+    validateModel(m, `models.${role}`);
   }
   return errors;
 }
@@ -139,19 +228,30 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
 
   return {
     view(): SettingsView {
-      const r = raw() as Partial<EditableConfig>;
+      const r = raw() as Partial<EditableConfig> & { codex?: Partial<CodexConfig> };
       const codex = { ...DEFAULTS.codex, ...r.codex };
+      const teammates = deriveTeammates(r);
+      const firstPiModel = teammates.find((tm) => tm.runtime === "pi")?.model;
+      const rawModels = (r.models ?? {}) as EditableConfig["models"];
+      const models: EditableConfig["models"] = {
+        ...rawModels,
+        ...(rawModels.coder == null && firstPiModel ? { coder: firstPiModel } : {}),
+      };
       const config: EditableConfig = {
         repos: Object.fromEntries(Object.entries(r.repos ?? {}).map(([n, x]) => [n, withRepoDefaults(x)])),
-        coders: r.coders ?? 2,
-        models: r.models ?? ({} as EditableConfig["models"]),
+        teammates,
+        coders: teammates.length,
+        models,
         workspacesDir: r.workspacesDir ?? workspacesDirOf(home, undefined),
-        coderRuntime: r.coderRuntime ?? DEFAULTS.coderRuntime,
+        coderRuntime: teammates[0]?.runtime ?? r.coderRuntime ?? DEFAULTS.coderRuntime,
         codex,
       };
       const saved = readEnvFile(envFile);
-      const codexKey = codex.auth === "apiKey" ? [codex.apiKeyEnv] : [];
-      const names = new Set([...saved.keys(), ...Object.values(config.models ?? {}).flatMap((m) => (m?.apiKeyEnv ? [m.apiKeyEnv] : [])), ...codexKey]);
+      const hasCodex = teammates.some((tm) => tm.runtime === "codex");
+      const codexKey = codex.auth === "apiKey" && (hasCodex || r.codex?.auth === "apiKey") ? [codex.apiKeyEnv] : [];
+      const teammateKeys = teammates.flatMap((tm) => (tm.runtime === "pi" && tm.model?.apiKeyEnv ? [tm.model.apiKeyEnv] : []));
+      const modelKeys = Object.values(config.models ?? {}).flatMap((m) => (m?.apiKeyEnv ? [m.apiKeyEnv] : []));
+      const names = new Set([...saved.keys(), ...modelKeys, ...teammateKeys, ...codexKey]);
       const keys = Object.fromEntries([...names].sort().map((n): [string, KeyStatus] => [n, saved.has(n) ? "saved" : keysAtStart.has(n) ? "environment" : "missing"]));
       return { config, keys, providers: catalog() };
     },
@@ -163,6 +263,7 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
       if (errors.length) return errors;
       const models = { ...c.models };
       if (models.classifier == null) delete models.classifier;
+      if (models.coder == null) delete models.coder;
       mkdirSync(home, { recursive: true });
       const prev = raw();
       const prevRepos = (prev.repos ?? {}) as EditableConfig["repos"];
@@ -176,10 +277,46 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
       );
       const kept = {
         ...(c.workspacesDir === undefined ? {} : { workspacesDir: c.workspacesDir }),
-        ...(c.coderRuntime === undefined ? {} : { coderRuntime: c.coderRuntime }),
         ...(c.codex === undefined ? {} : { codex: c.codex }),
       };
-      writeAtomic(configFile, `${JSON.stringify({ ...prev, repos, coders: c.coders, models, ...kept }, null, 2)}\n`);
+      if (c.teammates !== undefined) {
+        const baseCodex = { ...DEFAULTS.codex, ...(prev.codex as Partial<CodexConfig> | undefined), ...c.codex };
+        const teammates = c.teammates.map((tm): TeammateConfig => {
+          const name = tm.name.trim();
+          const description = typeof tm.description === "string" ? tm.description.trim() : "";
+          if (tm.runtime === "codex") {
+            const effort = tm.codex?.effort ?? baseCodex.effort;
+            const model = tm.codex?.model;
+            return {
+              name,
+              ...(description ? { description } : {}),
+              runtime: "codex",
+              codex: { ...(model ? { model } : {}), effort },
+            };
+          }
+          return {
+            name,
+            ...(description ? { description } : {}),
+            runtime: "pi",
+            ...(tm.model ? { model: tm.model } : {}),
+          };
+        });
+        const firstPiModel = teammates.find((tm) => tm.runtime === "pi")?.model;
+        if (firstPiModel) models.coder = firstPiModel;
+        else delete models.coder;
+        const coderRuntime = teammates[0]?.runtime ?? DEFAULTS.coderRuntime;
+        writeAtomic(
+          configFile,
+          `${JSON.stringify({ ...prev, repos, teammates, coders: teammates.length, coderRuntime, models, ...kept }, null, 2)}\n`,
+        );
+        return [];
+      }
+      const { teammates: _dropped, ...prevRest } = prev;
+      const legacyKept = {
+        ...kept,
+        ...(c.coderRuntime === undefined ? {} : { coderRuntime: c.coderRuntime }),
+      };
+      writeAtomic(configFile, `${JSON.stringify({ ...prevRest, repos, coders: c.coders, models, ...legacyKept }, null, 2)}\n`);
       return [];
     },
 

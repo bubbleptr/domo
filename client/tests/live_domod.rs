@@ -124,11 +124,12 @@ fn settings_round_trip_through_a_real_domod() {
     common::click(&mut rt, "settings-cat:repositories");
     let app = rt.state.settings.draft.as_ref().unwrap().repos.iter().find(|r| r.name.text == "app").expect("the app repo").id;
 
-    rt.update(|s, _| s.settings.draft.as_mut().unwrap().coders = 3);
+    rt.update(|s, _| s.add_teammate());
     common::settle(&mut rt);
     common::click(&mut rt, "settings-save");
     pump(&mut rt, &|s| s.settings.notice.is_some(), "the save");
     assert_eq!(config()["coders"], 3);
+    assert_eq!(config()["teammates"].as_array().unwrap().len(), 3);
     assert_eq!(config()["rollover"]["maxMessages"], 50, "fields the page doesn't edit stay");
     assert!(!rt.state.settings.dirty());
 

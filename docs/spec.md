@@ -68,7 +68,7 @@ flowchart LR
 
 | 维度 | 前厅 `domo`（System 1） | 后厨 `coder`（System 2） | 后厨 `verifier`（验收门神） |
 | :--- | :--- | :--- | :--- |
-| **Runtime 档位** | 第一档 `KernelRuntime`（`@aoa-dev/sdk/pi`） | 第一档 + `@aoa-dev/sdk/tools/coding`（`coder-1..N`，默认），或第二档 `HarnessRuntime`：Codex（`codex-1..N`，`coderRuntime: "codex"`）；dsh / Claude Code 未接 | 第一档 + 只读工具 + 只读 git 规则 |
+| **Runtime 档位** | 第一档 `KernelRuntime`（`@aoa-dev/sdk/pi`） | 由命名 `teammates` 花名册（默认 `coder-1..N`）分别选择：第一档 `pi` + `@aoa-dev/sdk/tools/coding`，或第二档 `HarnessRuntime`：Codex（本机 `codex app-server`）；dsh / Claude Code 未接 | 第一档 + 只读工具 + 只读 git 规则 |
 | **工作目录** | 无 `workdir`（按需只读浏览信息） | `session.prepare` 按任务所属 `repo` 切独立 `git worktree` | `session.prepare` 检出被验分支 detached HEAD |
 | **防抖 `debounceMs`** | 桌面输入 `0–200ms`，IM 输入 `800–1200ms` | `500–1000ms`（收拢短时间连续追补） | `500ms` |
 | **对外 `channel`** | 挂载 `RouterChannel`，`rate` 不限交互回复 | `undefined`（仅供内部记录） | `undefined` |
@@ -109,7 +109,7 @@ TaskRecord ≜ {
   repo      : RepoName,                             -- 映射到本机绝对路径、base 分支与交付模式（local | pr）
   title     : str,
   origin    : Origin,                               -- 发起该任务时的用户渠道，供异步回传定位
-  worker    : str?,                                 -- 负责它的 coder；queued 时为 null
+  worker    : str?,                                 -- 分配或锁定的 teammate 名字；未指定且全忙排队时为 null
   sessionId : SessionId?,                           -- coder.read.sessionFor(id)
   branch    : str,                                  -- 如 "domo/8f3a1c2b"
   prUrl     : str?,                                 -- PR 模式下已创建的 GitHub PR 链接
@@ -152,7 +152,7 @@ TaskRecord ≜ {
 
 | 工具名 | 参数 | 行为 |
 | :--- | :--- | :--- |
-| `dispatch_task` | `{ repo, title, instruction }` | 校验 `repo` 存在 → 生成 `taskId` 写入 `TaskLedger`（全忙时暂存 `queued`，有空闲 coder 时即分配 `worker` 并调用 `coder.append`）→ 返回 `{ taskId, branch }`。 |
+| `dispatch_task` | `{ repo, title, instruction, worker? }` | 校验 `repo` 与可选 `worker` 存在 → 生成 `taskId` 写入 `TaskLedger`（忙碌或全忙时暂存 `queued`，有匹配空闲 teammate 时即分配 `worker` 并调用其 `append`）→ 返回 `{ taskId, branch }`。 |
 | `append_task` | `{ taskId, instruction, interrupt? }` | 校验任务未归档 → 若 `interrupt: true` 先中断 `coder` 在该 Session 上的在途 Run → 调用 `coder.append`（`thread: taskId`，启用 `refuseWhileAwaitingApproval: true` 防误触审批）。 |
 | `inspect_tasks` | `{ taskId?, includeClosed? }` | 聚合 `TaskLedger` 与 `coder.read.sessions()`、`pending()`、`openDecisions`、最近一次 `runs()` 及分支提交数，供 `domo` 回答「现在做到哪了」。 |
 | `list_decisions` | `{}` | 列出当前挂起的未决决策卡（`id`、`kind`、`tag`、`subject`、`offers`、`chatSettles`），供 `domo` 识别用户在对话里指代的是哪张卡片。 |

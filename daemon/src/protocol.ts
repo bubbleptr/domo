@@ -60,6 +60,10 @@ export type TaskPulse = {
   doing: string | null;
   /** Why the last run failed, if it did; an interrupt is not a failure. */
   lastError: string | null;
+  /** Which kitchen agent (`alice`, `verifier`, …) currently has a run in flight for this task, if any. */
+  runningOn?: string | null;
+  /** Which kitchen agent's inbox currently holds a ready queued turn for this task, if not running. */
+  queuedOn?: string | null;
 };
 
 export type TaskView = Pick<TaskRecord, "id" | "repo" | "title" | "status" | "branch" | "receipt" | "worker" | "createdAt" | "updatedAt"> & {

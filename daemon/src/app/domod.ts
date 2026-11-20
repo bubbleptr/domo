@@ -17,7 +17,7 @@ import { replyFallback } from "./reply.ts";
 import { settings } from "./settings.ts";
 import { DOMO_INBOX, DEFAULT_APPROVAL_HOLD_MS, type Ctx } from "./context.ts";
 import { domoTools } from "./domo-tools.ts";
-import { coderSpecs, verifierSpec } from "./kitchen.ts";
+import { coderSpecs, legacyDrainWorkers, verifierSpec } from "./kitchen.ts";
 import { Sync } from "./sync.ts";
 import { appendTo, finish } from "./tasks.ts";
 
@@ -28,10 +28,10 @@ import type { CodexStatus } from "../codex/status.ts";
 
 export type { Runtimes };
 
-/** What domod runs Codex coders with; it owns them, and stops them with itself. */
+/** What domod runs Codex teammates with; it owns them, and stops them with itself. */
 export type CodexParts = {
-  /** The runtime of `codex-i` for domod's whole life; it reads the current Codex settings at every run. */
-  runtime: (i: number) => HarnessRuntime;
+  /** The runtime of a Codex teammate for domod's whole life; it reads the current teammate & Codex settings at every run. */
+  runtime: (name: string) => HarnessRuntime;
   /** `GET /codex`. */
   status: { get(): Promise<CodexStatus>; invalidate(): void };
   /** Settings changed what Codex runs with (a save, or its key): the status is stale, and a key it now names must leave the environment. */
@@ -98,7 +98,15 @@ export function createDomod(o: DomodOptions) {
   const host = createHost({ store: o.store, clock, log });
   const memory = o.memory ?? dirMemory(join(o.config.home, "memory"));
 
-  const models = liveModels({ runtimes: o.runtimes, ...(o.classify ? { classify: o.classify } : {}) }, o.config.coders);
+  const legacy = legacyDrainWorkers(ledger, o.config.teammates);
+  const piNames = [
+    ...o.config.teammates.filter((t) => t.runtime === "pi").map((t) => t.name),
+    ...legacy.filter((w) => w.runtime === "pi").map((w) => w.name),
+  ];
+  const models = liveModels(
+    { runtimes: o.runtimes, ...(o.classify ? { classify: o.classify } : {}) },
+    piNames,
+  );
   const github = o.github ?? ghCli();
   const ctx = {
     host,
@@ -134,7 +142,7 @@ export function createDomod(o: DomodOptions) {
     debounceMs: o.config.debounceMs.domo,
   });
   const codex = o.codex ?? NO_CODEX;
-  ctx.coders = coderSpecs(ctx, { pi: models.runtimes.coder, codex: codex.runtime }).map((spec) => host.agent(spec));
+  ctx.coders = coderSpecs(ctx, { pi: models.runtimes.coder, codex: codex.runtime }, legacy).map((spec) => host.agent(spec));
   ctx.verifier = host.agent(verifierSpec(ctx, models.runtimes.verifier));
   const sync = new Sync(ctx, canvas, o.prPollIntervalMs);
   ctx.deferPrPoll = (id) => sync.deferPrPoll(id);

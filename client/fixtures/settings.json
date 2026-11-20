@@ -32,6 +32,26 @@
         ]
       }
     },
+    "teammates": [
+      {
+        "name": "coder-1",
+        "runtime": "pi",
+        "model": {
+          "provider": "anthropic",
+          "modelId": "claude-sonnet-5-5",
+          "apiKeyEnv": "ANTHROPIC_API_KEY"
+        }
+      },
+      {
+        "name": "coder-2",
+        "runtime": "pi",
+        "model": {
+          "provider": "anthropic",
+          "modelId": "claude-sonnet-5-5",
+          "apiKeyEnv": "ANTHROPIC_API_KEY"
+        }
+      }
+    ],
     "coders": 2,
     "workspacesDir": "/Users/me/.domo-workspaces",
     "models": {

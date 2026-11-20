@@ -77,7 +77,7 @@ test("an open task's pulse counts runs and commits, names the step in flight and
   await w.d.sync();
 
   const view = () => w.d.state().tasks.find((t) => t.id === task!.id)!;
-  expect(view().pulse).toEqual({ runs: 1, commits: 1, runStartedAt: null, doing: null, lastError: null });
+  expect(view().pulse).toEqual({ runs: 1, commits: 1, runStartedAt: null, doing: null, lastError: null, queuedOn: "verifier" });
 
   const checking = published(w, (t) => t.id === task!.id && t.pulse?.doing != null);
   const verifying = w.d.verifier.step.worker();
@@ -85,12 +85,14 @@ test("an open task's pulse counts runs and commits, names the step in flight and
   expect(mid.pulse!.doing).toMatch(/check/i);
   expect(mid.pulse!.runStartedAt).toBe(w.clock.now());
   expect(mid.pulse!.runs).toBe(2);
+  expect(mid.pulse!.runningOn).toBe("verifier");
+  expect(mid.pulse!.queuedOn).toBeUndefined();
 
   writeFileSync(gate, "");
   await verifying;
   await w.settle();
   expect(view().status).toBe("ready_to_merge");
-  expect(view().pulse).toMatchObject({ runs: 2, commits: 1, runStartedAt: null, doing: null });
+  expect(view().pulse).toEqual({ runs: 2, commits: 1, runStartedAt: null, doing: null, lastError: null });
 });
 
 test("a failed run shows as the task's last error until a run gets through", async () => {
@@ -224,4 +226,51 @@ test("external read tool labels identify GitHub actions without leaking URLs", (
   const webLabel = toolLabel("fetch_url", { url: "https://example.com/secret?token=abc" });
   expect(webLabel).toBe("Reading a web page");
   expect(webLabel).not.toContain("example.com");
+});
+
+test("pulse reports runningOn during a teammate run and queuedOn for pending/pinned teammate turns", async () => {
+  let releaseA = () => {};
+  const gateA = new Promise<void>((r) => (releaseA = r));
+  const w = await world({
+    config: {
+      teammates: [{ name: "alice", description: "Backend", runtime: "pi", model: { provider: "x", modelId: "x" } }],
+    },
+    domo: [
+      { calls: [{ tool: "dispatch_task", callId: "d1", args: { repo: "app", title: "first", instruction: "one", worker: "alice" } }] },
+      { calls: [{ tool: "dispatch_task", callId: "d2", args: { repo: "app", title: "second", instruction: "two", worker: "alice" } }] },
+    ],
+    coders: [[{ gate: gateA, ...implement("feature.txt", "a") }, implement("feature.txt", "b")]],
+    verifier: [verifyScript(), verifyScript()],
+  });
+  const viewByTitle = (title: string) => w.d.state().tasks.find((t) => t.title === title)!;
+
+  w.d.send("go 1");
+  await w.d.domo.step.worker();
+  await w.d.sync();
+  // Assigned to alice's inbox, not started running yet -> queuedOn: "alice".
+  expect(viewByTitle("first").status).toBe("active");
+  expect(viewByTitle("first").pulse?.queuedOn).toBe("alice");
+  expect(viewByTitle("first").pulse?.runningOn).toBeUndefined();
+
+  const runningA = w.d.coders[0]!.step.worker();
+  await w.runtimes.coders[0]!.started(1);
+  await w.d.sync();
+  expect(viewByTitle("first").pulse?.runningOn).toBe("alice");
+  expect(viewByTitle("first").pulse?.queuedOn).toBeUndefined();
+
+  w.d.send("go 2");
+  await w.d.domo.step.worker();
+  await w.d.sync();
+  // Pinned to busy alice -> queued with queuedOn: "alice".
+  expect(viewByTitle("second").status).toBe("queued");
+  expect(viewByTitle("second").pulse?.queuedOn).toBe("alice");
+  expect(viewByTitle("second").pulse?.runningOn).toBeUndefined();
+
+  releaseA();
+  await runningA;
+  await w.settle();
+  expect(viewByTitle("first").status).toBe("ready_to_merge");
+  expect(viewByTitle("first").pulse?.runningOn).toBeUndefined();
+  expect(viewByTitle("first").pulse?.queuedOn).toBeUndefined();
+  expect(viewByTitle("second").status).toBe("ready_to_merge");
 });

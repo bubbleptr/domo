@@ -77,7 +77,11 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             ("codex-approvals", codex_approvals),
             ("agents-select", |s| {
                 agents_scene(s);
-                s.model_pickers[1].step(rune_kit::ComboboxEvent::Toggle { current: None });
+                if let Some(d) = s.settings.draft.as_mut()
+                    && let Some(tm) = d.teammates.first_mut()
+                {
+                    tm.model_picker.step(rune_kit::ComboboxEvent::Toggle { current: None });
+                }
             }),
             ("design-system", design_system),
             ("paper-chat", paper_chat),
@@ -227,10 +231,10 @@ pub fn live_tasks(s: &mut ui::Ui) {
     let at_work = serde_json::json!([
         { "id": "task:9b1c04aa", "repo": "app", "title": "Speed up the feed query", "status": "active", "branch": "domo/9b1c04aa", "receipt": null,
           "worker": "coder-1", "createdAt": now - 600_000.0, "updatedAt": now - 30_000.0,
-          "pulse": { "runs": 3, "commits": 2, "runStartedAt": now - 150_000.0, "doing": "Editing daemon/src/infra/feed.ts", "lastError": null } },
+          "pulse": { "runs": 3, "commits": 2, "runStartedAt": now - 150_000.0, "doing": "Editing daemon/src/infra/feed.ts", "lastError": null, "runningOn": "coder-1" } },
         { "id": "task:3f2e7d10", "repo": "app", "title": "Retry the Telegram poll", "status": "verifying", "branch": "domo/3f2e7d10", "receipt": null,
           "worker": "coder-2", "createdAt": now - 900_000.0, "updatedAt": now - 40_000.0,
-          "pulse": { "runs": 4, "commits": 1, "runStartedAt": now - 40_000.0, "doing": "Running the checks", "lastError": "provider returned 429: rate limited" } },
+          "pulse": { "runs": 4, "commits": 1, "runStartedAt": now - 40_000.0, "doing": "Running the checks", "lastError": "provider returned 429: rate limited", "runningOn": "verifier" } },
     ]);
     tasks.extend(serde_json::from_value::<Vec<protocol::TaskView>>(at_work).expect("tasks at work"));
     s.apply(protocol::ServerEvent::Tasks { tasks });
@@ -369,21 +373,35 @@ fn settings_at(s: &mut ui::Ui, category: settings::Category) {
     s.settings_open = Some(category);
 }
 
-/// The Agents page over the same reply, with the pool busy: [`live_tasks`] on three coders.
+/// The Agents page over the same reply, with named teammates: one running, others idle, and verifier running checks.
 pub fn agents_scene(s: &mut ui::Ui) {
     live_tasks(s);
     s.settings.loaded(serde_json::from_str(SETTINGS_FIXTURE).expect("settings fixture decodes"));
+    let providers = s.settings.providers.clone();
     if let Some(d) = s.settings.draft.as_mut() {
-        d.coders = 3;
+        if let Some(t1) = d.teammates.get_mut(0) {
+            t1.description.replace_text("Backend & SQLite");
+        }
+        if let Some(t2) = d.teammates.get_mut(1) {
+            t2.description.replace_text("Daemon & queues");
+        }
+        d.add_teammate(&providers);
+        if let Some(t3) = d.teammates.get_mut(2) {
+            t3.name.replace_text("ui-dev");
+            t3.description.replace_text("Rune desktop client");
+        }
     }
     s.page = ui::Page::Agents;
 }
 
-/// Agents with the coder on Codex, signed in with an API key not yet in the Vault, and a task still on a Pi coder.
+/// Agents with a mixed Pi + Codex roster, signed in with an API key not yet in the Vault.
 fn agents_codex(s: &mut ui::Ui) {
     agents_scene(s);
     if let Some(d) = s.settings.draft.as_mut() {
-        d.coder_runtime = protocol::CoderRuntime::Codex;
+        if let Some(t2) = d.teammates.get_mut(1) {
+            t2.runtime = protocol::CoderRuntime::Codex;
+            t2.codex_model = Some("gpt-5.5-codex".into());
+        }
         d.codex.auth = protocol::CodexAuth::ApiKey;
     }
     s.settings.codex = settings::CodexCheck::Done(protocol::CodexStatus {

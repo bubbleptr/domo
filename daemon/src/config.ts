@@ -45,8 +45,31 @@ export function withRepoDefaults(r: RepoConfig): RepoConfig {
   };
 }
 
-/** Which runtime new tasks' coders run on: pi with domo's coding tools, or a local `codex app-server`. */
+/** Which runtime a teammate runs on: pi with domo's coding tools, or a local `codex app-server`. */
 export type CoderRuntime = "pi" | "codex";
+
+export const MAX_TEAMMATES = 8;
+export const TEAMMATE_NAME = /^[\w.-]+$/;
+export const RESERVED_TEAMMATE_NAMES = new Set(["domo", "verifier"]);
+
+export type TeammateCodexConfig = {
+  /** Unset: `codex.model` or Codex's own default. */
+  model?: string;
+  /** Unset: `codex.effort` (default `"high"`). */
+  effort?: CodexEffort;
+};
+
+export type TeammateConfig = {
+  /** Unique inbox and worker name (e.g. `alice`, `codex-1`). */
+  name: string;
+  /** Optional specialty or routing hint shown to domo when dispatching tasks. */
+  description?: string;
+  runtime: CoderRuntime;
+  /** Required when `runtime` is `"pi"`. */
+  model?: ModelConfig;
+  /** Per-teammate overrides when `runtime` is `"codex"`. */
+  codex?: TeammateCodexConfig;
+};
 
 /**
  * How hard Codex's model reasons. Every model Codex lists supports these; `ultra` (automatic task delegation) is left
@@ -75,7 +98,9 @@ export type DomoConfig = {
    */
   workspacesDir: string;
   repos: Record<string, RepoConfig>;
-  /** How many coders run tasks side by side; one inbox runs one task at a time. */
+  /** Configured kitchen teammates; each owns one inbox and runs one task at a time. */
+  teammates: TeammateConfig[];
+  /** Legacy mirror of `teammates.length`, kept for older clients and config compatibility. */
   coders: number;
   debounceMs: { domo: number; coder: number; verifier: number };
   rollover: {
@@ -90,7 +115,7 @@ export type DomoConfig = {
    * `classifier` is optional: a model that judges the kitchen's medium-risk calls (shell commands). Without it every
    * such call, `bun test` included, becomes an approval card.
    */
-  models: { domo: ModelConfig; coder: ModelConfig; verifier: ModelConfig; classifier?: ModelConfig };
+  models: { domo: ModelConfig; coder?: ModelConfig; verifier: ModelConfig; classifier?: ModelConfig };
   telegram?: { tokenEnv: string; chatId: string };
   coderRuntime: CoderRuntime;
   codex: CodexConfig;
@@ -124,6 +149,69 @@ export const within = (dir: string, p: string) => {
 export const workspacesProblem = (home: string, ws: string) =>
   within(resolve(home), ws) || within(ws, resolve(home)) ? "must be outside domo's home" : null;
 
+const cleanModel = (m: ModelConfig | null | undefined): ModelConfig | undefined => {
+  if (!m) return undefined;
+  const apiKeyEnv = typeof m.apiKeyEnv === "string" && m.apiKeyEnv.trim() !== "" ? m.apiKeyEnv.trim() : undefined;
+  return { provider: m.provider, modelId: m.modelId, ...(apiKeyEnv ? { apiKeyEnv } : {}) };
+};
+
+/**
+ * Resolves the teammate roster from `teammates`, or derives it from the legacy `coders` + `coderRuntime` +
+ * `models.coder` + `codex` fields when `teammates` is absent.
+ */
+export function deriveTeammates(raw: {
+  teammates?: readonly TeammateConfig[];
+  coders?: number;
+  coderRuntime?: CoderRuntime;
+  models?: { coder?: ModelConfig | null };
+  codex?: Partial<CodexConfig>;
+}): TeammateConfig[] {
+  const baseCodex = { ...DEFAULTS.codex, ...raw.codex };
+  const baseCodexModel = typeof baseCodex.model === "string" && baseCodex.model.trim() !== "" ? baseCodex.model.trim() : undefined;
+  if (Array.isArray(raw.teammates)) {
+    return raw.teammates.map((tm) => {
+      const name = typeof tm?.name === "string" ? tm.name.trim() : "";
+      const description = typeof tm?.description === "string" ? tm.description.trim() : "";
+      const runtime: CoderRuntime = tm?.runtime ?? DEFAULTS.coderRuntime;
+      if (runtime === "codex") {
+        const model = typeof tm?.codex?.model === "string" && tm.codex.model.trim() !== "" ? tm.codex.model.trim() : undefined;
+        const effort = tm?.codex?.effort ?? baseCodex.effort;
+        return {
+          name,
+          ...(description ? { description } : {}),
+          runtime,
+          codex: { ...(model ? { model } : {}), effort },
+        };
+      }
+      const model = cleanModel(tm?.model);
+      return {
+        name,
+        ...(description ? { description } : {}),
+        runtime,
+        ...(model ? { model } : {}),
+      };
+    });
+  }
+  const count = Number.isInteger(raw.coders) ? Math.max(0, raw.coders!) : DEFAULTS.coders;
+  const runtime: CoderRuntime = raw.coderRuntime ?? DEFAULTS.coderRuntime;
+  const legacyModel = cleanModel(raw.models?.coder);
+  return Array.from({ length: count }, (_, i) => {
+    const n = i + 1;
+    if (runtime === "codex") {
+      return {
+        name: `codex-${n}`,
+        runtime: "codex",
+        codex: { ...(baseCodexModel ? { model: baseCodexModel } : {}), effort: baseCodex.effort },
+      };
+    }
+    return {
+      name: `coder-${n}`,
+      runtime: "pi",
+      ...(legacyModel ? { model: { ...legacyModel } } : {}),
+    };
+  });
+}
+
 /**
  * Why domod can't run its agents yet, or null when it can: a first run has no config.json, or one whose models the
  * Settings page has not filled in. domod then serves only what the app needs to reach Settings.
@@ -131,8 +219,25 @@ export const workspacesProblem = (home: string, ws: string) =>
 export function needsSetup(home = defaultHome()): string | null {
   const file = join(home, "config.json");
   if (!existsSync(file)) return `No config at ${file}`;
-  const models = (JSON.parse(readFileSync(file, "utf8")) as { models?: Partial<DomoConfig["models"]> }).models;
-  const missing = (["domo", "coder", "verifier"] as const).filter((r) => !models?.[r]);
+  const raw = JSON.parse(readFileSync(file, "utf8")) as {
+    teammates?: Partial<TeammateConfig>[];
+    coderRuntime?: CoderRuntime;
+    models?: Partial<DomoConfig["models"]>;
+  };
+  const missing: string[] = [];
+  for (const r of ["domo", "verifier"] as const) {
+    if (!raw.models?.[r]) missing.push(r);
+  }
+  if (Array.isArray(raw.teammates)) {
+    if (raw.teammates.length === 0) return `${file} has no teammates`;
+    for (const tm of raw.teammates) {
+      if ((tm.runtime ?? "pi") === "pi" && (!tm.model?.provider || !tm.model?.modelId)) {
+        missing.push(tm.name?.trim() || "teammate");
+      }
+    }
+  } else if ((raw.coderRuntime ?? DEFAULTS.coderRuntime) === "pi" && !raw.models?.coder) {
+    missing.push("coder");
+  }
   return missing.length ? `${file} has no model for ${missing.join(", ")}` : null;
 }
 
@@ -140,8 +245,10 @@ export function needsSetup(home = defaultHome()): string | null {
 export function loadConfig(home = defaultHome()): DomoConfig {
   const file = join(home, "config.json");
   if (!existsSync(file)) throw new Error(`No config at ${file}; see docs/config.md.`);
-  const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<DomoConfig> & { models?: DomoConfig["models"] };
-  if (!raw.models) throw new Error(`${file} needs "models" (domo, coder, verifier).`);
+  const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<DomoConfig> & {
+    models?: Partial<DomoConfig["models"]>;
+  };
+  if (!raw.models?.domo || !raw.models?.verifier) throw new Error(`${file} needs "models" (domo, verifier).`);
   const repos: Record<string, RepoConfig> = {};
   for (const [name, r] of Object.entries(raw.repos ?? {})) {
     if (!/^[\w.-]+$/.test(name)) throw new Error(`Repo name ${JSON.stringify(name)} must be a plain word.`);
@@ -156,18 +263,57 @@ export function loadConfig(home = defaultHome()): DomoConfig {
   const workspacesDir = workspacesDirOf(home, raw.workspacesDir);
   const wsProblem = workspacesProblem(home, workspacesDir);
   if (wsProblem) throw new Error(`${file}: workspacesDir ${workspacesDir} ${wsProblem}.`);
+  const teammates = deriveTeammates(raw);
+  if (teammates.length < 1 || teammates.length > MAX_TEAMMATES) {
+    throw new Error(`${file}: teammates must have between 1 and ${MAX_TEAMMATES} entries.`);
+  }
+  const seenNames = new Set<string>();
+  for (const tm of teammates) {
+    if (!TEAMMATE_NAME.test(tm.name) || RESERVED_TEAMMATE_NAMES.has(tm.name.toLowerCase())) {
+      throw new Error(`${file}: invalid teammate name ${JSON.stringify(tm.name)}.`);
+    }
+    const lower = tm.name.toLowerCase();
+    if (seenNames.has(lower)) throw new Error(`${file}: duplicate teammate name ${JSON.stringify(tm.name)}.`);
+    seenNames.add(lower);
+    if (tm.runtime !== "pi" && tm.runtime !== "codex") {
+      throw new Error(`${file}: teammate ${tm.name} has invalid runtime ${JSON.stringify(tm.runtime)}.`);
+    }
+    if (tm.runtime === "pi" && (!tm.model?.provider || !tm.model?.modelId)) {
+      throw new Error(`${file}: teammate ${tm.name} needs a model for pi runtime.`);
+    }
+  }
+  const firstPiModel = teammates.find((tm) => tm.runtime === "pi")?.model ?? raw.models.coder;
+  const models: DomoConfig["models"] = {
+    domo: raw.models.domo,
+    verifier: raw.models.verifier,
+    ...(firstPiModel ? { coder: firstPiModel } : {}),
+    ...(raw.models.classifier ? { classifier: raw.models.classifier } : {}),
+  };
   return {
     home,
     workspacesDir,
     repos,
-    coders: raw.coders ?? DEFAULTS.coders,
+    teammates,
+    coders: teammates.length,
     debounceMs: { ...DEFAULTS.debounceMs, ...raw.debounceMs },
     rollover: { ...DEFAULTS.rollover, ...raw.rollover },
-    models: raw.models,
+    models,
     ...(raw.telegram ? { telegram: raw.telegram } : {}),
-    coderRuntime: raw.coderRuntime ?? DEFAULTS.coderRuntime,
+    coderRuntime: teammates[0]?.runtime ?? raw.coderRuntime ?? DEFAULTS.coderRuntime,
     codex: { ...DEFAULTS.codex, ...raw.codex },
   };
+}
+
+/** Unique env variable names referenced for API keys and tokens across models, Pi teammates, Telegram, and Codex. */
+export function configKeyNames(c: DomoConfig): string[] {
+  const codex = c.codex.auth === "apiKey" ? c.codex.apiKeyEnv : null;
+  const names = [
+    ...Object.values(c.models).map((m) => m?.apiKeyEnv),
+    ...c.teammates.map((t) => (t.runtime === "pi" ? t.model?.apiKeyEnv : undefined)),
+    c.telegram?.tokenEnv,
+    codex,
+  ].filter((n): n is string => typeof n === "string" && n.trim() !== "");
+  return [...new Set(names)];
 }
 
 /**

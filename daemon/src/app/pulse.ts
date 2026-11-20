@@ -1,8 +1,8 @@
-import type { Agent, RunActivity, RunRecord } from "@aoa-dev/sdk";
+import type { Agent, Event, RunActivity, RunRecord } from "@aoa-dev/sdk";
 import { isOpen, type TaskRecord } from "../domain/task.ts";
 import { commitsAhead, repoBaseRef } from "../infra/git.ts";
 import { taskView, type TaskPulse, type TaskView } from "../protocol.ts";
-import { verifyThread, type Ctx } from "./context.ts";
+import { VERIFIER_INBOX, verifyThread, type Ctx } from "./context.ts";
 
 const clip = (s: string, max: number) => (s.length > max ? `…${s.slice(-(max - 1))}` : s);
 const str = (v: unknown, max = 60) => (typeof v === "string" && v.trim() !== "" ? clip(v.trim(), max) : null);
@@ -108,12 +108,42 @@ export class Pulse {
     return [coder?.read.sessionFor(t.id), this.ctx.verifier.read.sessionFor(verifyThread(t.id))].filter((s): s is string => typeof s === "string");
   }
 
-  private runs(): RunRecord[] {
+  private runs(): { agentName: string; run: RunRecord }[] {
     const agents: Agent[] = [...this.ctx.coders, this.ctx.verifier];
     const open = this.ctx.ledger.list();
     if (open.length === 0) return [];
     const since = Math.min(...open.map((t) => t.createdAt));
-    return agents.flatMap((a) => a.read.runs({ since }));
+    return agents.flatMap((a) => a.read.runs({ since }).map((run) => ({ agentName: a.name, run })));
+  }
+
+  /** Threads with a ready (non-paused) pending batch in each kitchen agent's inbox. */
+  private readyPendingByAgent(): Map<string, Set<string>> {
+    const out = new Map<string, Set<string>>();
+    for (const a of [...this.ctx.coders, this.ctx.verifier]) {
+      const pending = a.read.events({ status: "pending" });
+      if (pending.length === 0) continue;
+      const sessions = new Map(a.read.sessions().map((s) => [s.id, s]));
+      const byThread = new Map<string, Event[]>();
+      for (const e of pending) {
+        const thread = e.thread ?? (e.resume ? a.read.threads(e.resume)[0] : undefined);
+        if (!thread) continue;
+        let list = byThread.get(thread);
+        if (!list) byThread.set(thread, (list = []));
+        list.push(e);
+      }
+      const ready = new Set<string>();
+      for (const [thread, evs] of byThread) {
+        const sid = a.read.sessionFor(thread);
+        const sess = sid ? sessions.get(sid) : undefined;
+        const answered =
+          sess?.status === "paused" &&
+          sess.pending !== null &&
+          evs.some((e) => e.source === "approval_answer" && (e.payload as { callId?: unknown } | null)?.callId === sess.pending);
+        if (!sess || sess.status !== "paused" || answered) ready.add(thread);
+      }
+      if (ready.size > 0) out.set(a.name, ready);
+    }
+    return out;
   }
 
   /** What makes a task's commit count stale: its ended runs and finished commits. */
@@ -139,19 +169,23 @@ export class Pulse {
         this.baseAhead.delete(t.id);
       }
       const sessions = this.sessions(t);
-      const at = this.countKey(sessions, runs.filter((r) => sessions.includes(r.sessionId)));
+      const at = this.countKey(
+        sessions,
+        runs.filter((x) => sessions.includes(x.run.sessionId)).map((x) => x.run),
+      );
       if (this.counted.get(t.id)?.at === at) continue;
       const n = repo && t.status !== "queued" ? await commitsAhead(repo.path, await repoBaseRef(repo), t.branch).catch(() => null) : null;
       this.counted.set(t.id, { at, n });
     }
     // A stopped run never ends its tool call.
-    const live = new Set(this.runs().filter((r) => r.endedAt === null).map((r) => r.id));
+    const live = new Set(this.runs().filter((x) => x.run.endedAt === null).map((x) => x.run.id));
     for (const id of this.doing.keys()) if (!live.has(id)) this.doing.delete(id);
   }
 
   /** The task list as clients see it: the last 50 tasks, open ones with their pulse. Reads the store, never git. */
   views(): TaskView[] {
     const runs = this.runs();
+    const readyPending = this.readyPendingByAgent();
     return this.ctx.ledger
       .list({ includeClosed: true })
       .slice(-50)
@@ -159,18 +193,34 @@ export class Pulse {
         const view = taskView(t);
         if (!isOpen(t)) return view;
         const sessions = this.sessions(t);
-        const mine = runs.filter((r) => sessions.includes(r.sessionId));
-        const live = mine.find((r) => r.endedAt === null);
+        const mine = runs.filter((x) => sessions.includes(x.run.sessionId));
+        const live = mine.find((x) => x.run.endedAt === null);
         // Runs come per agent, coders' before the verifier's: the latest is found by time.
-        const last = mine.filter((r) => r.endedAt !== null).sort((a, b) => a.endedAt! - b.endedAt! || a.startedAt - b.startedAt).at(-1);
+        const last = mine
+          .map((x) => x.run)
+          .filter((r) => r.endedAt !== null)
+          .sort((a, b) => a.endedAt! - b.endedAt! || a.startedAt - b.startedAt)
+          .at(-1);
         const ahead = t.status === "ready_to_merge" ? (this.baseAhead.get(t.id) ?? 0) : 0;
+        const runningOn = live?.agentName ?? null;
+        const queuedOn = runningOn
+          ? null
+          : t.status === "queued"
+            ? t.worker
+            : t.worker !== null && readyPending.get(t.worker)?.has(t.id)
+              ? t.worker
+              : readyPending.get(VERIFIER_INBOX)?.has(verifyThread(t.id))
+                ? VERIFIER_INBOX
+                : null;
         const pulse: TaskPulse = {
           runs: mine.length,
           commits: this.counted.get(t.id)?.n ?? null,
           ...(ahead > 0 ? { baseAhead: ahead } : {}),
-          runStartedAt: live?.startedAt ?? null,
-          doing: live ? (this.doing.get(live.id)?.label ?? null) : null,
+          runStartedAt: live?.run.startedAt ?? null,
+          doing: live ? (this.doing.get(live.run.id)?.label ?? null) : null,
           lastError: last?.error && !stopped(last.error) ? (last.error.length > 200 ? `${last.error.slice(0, 199)}…` : last.error) : null,
+          ...(runningOn ? { runningOn } : {}),
+          ...(queuedOn ? { queuedOn } : {}),
         };
         return { ...view, pulse };
       });

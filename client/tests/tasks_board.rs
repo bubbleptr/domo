@@ -72,7 +72,9 @@ fn a_folded_card_shows_its_summary_and_opens_to_its_actions() {
         rt.find("stop:task:9b1c04aa").is_some(),
         "opened, Stop is there"
     );
-    assert!(common::texts(&rt).iter().any(|t| t == "3 runs · 2 commits"));
+    let expanded_texts = common::texts(&rt);
+    assert!(expanded_texts.iter().any(|t| t == "3 runs · 2 commits"));
+    assert!(expanded_texts.iter().any(|t| t == "app · domo/9b1c04aa · coder-1"), "{expanded_texts:?}");
 
     click(&mut rt, "expand:task:9b1c04aa");
     assert!(
@@ -250,4 +252,28 @@ fn a_wide_window_centers_the_board_at_its_max_width() {
     assert!(board[2] <= domo::design::layout::BOARD_MAX_W + 0.5, "board {board:?} wider than its max");
     let (left, right) = (board[0] - page[0], page[0] + page[2] - (board[0] + board[2]));
     assert!((left - right).abs() < 1.0, "board {board:?} not centered in {page:?}");
+}
+
+#[test]
+fn an_active_task_with_a_queued_inbox_turn_shows_queued_on_the_board() {
+    let (rt, _) = runtime_with(|s| {
+        s.load_fixture();
+        s.page = Page::Tasks;
+        let queued_active: domo::protocol::TaskView = serde_json::from_value(serde_json::json!({
+            "id": "task:inboxq1",
+            "repo": "app",
+            "title": "Rework the schema",
+            "status": "active",
+            "branch": "domo/inboxq1",
+            "worker": "alice",
+            "createdAt": 1.0,
+            "updatedAt": 1.0,
+            "pulse": { "runs": 1, "commits": 1, "runStartedAt": null, "doing": null, "lastError": null, "queuedOn": "alice" }
+        }))
+        .unwrap();
+        s.apply(domo::protocol::ServerEvent::Tasks { tasks: vec![queued_active] });
+    });
+    assert_eq!(column_of(&rt, "task:inboxq1"), "in-progress");
+    let texts = common::texts(&rt);
+    assert!(texts.iter().any(|t| t == "Queued"), "{texts:?}");
 }

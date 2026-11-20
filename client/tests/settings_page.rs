@@ -232,7 +232,7 @@ fn typing_into_a_repo_name_keeps_focus_across_keystrokes() {
 #[test]
 fn errors_below_the_fold_are_announced_at_the_top() {
     let (mut rt, api) = opened_at(Category::Repositories);
-    rt.update(|s, _| s.settings.draft.as_mut().unwrap().coders = 3);
+    rt.update(|s, _| s.add_teammate());
     common::settle(&mut rt);
     click(&mut rt, "settings-save");
     api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "repos.app.path", "message": "an absolute path to a git checkout" }] }))));
@@ -253,7 +253,7 @@ fn save_anthropic_key(rt: &mut Runtime<Ui>) {
 fn a_saved_draft_becomes_the_baseline_and_says_how_to_apply_it() {
     let (mut rt, api) = opened_at(Category::Repositories);
     rt.update(|s, _| s.apply(domo::protocol::ServerEvent::Tasks { tasks: vec![] }));
-    rt.update(|s, _| s.settings.draft.as_mut().unwrap().coders = 3);
+    rt.update(|s, _| s.add_teammate());
     common::settle(&mut rt);
     click(&mut rt, "settings-save");
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
@@ -265,7 +265,7 @@ fn a_saved_draft_becomes_the_baseline_and_says_how_to_apply_it() {
 #[test]
 fn a_change_domod_applied_at_once_says_saved_and_asks_for_no_restart() {
     let (mut rt, api) = opened_at(Category::Vault);
-    rt.update(|s, _| s.settings.draft.as_mut().unwrap().coders = 3);
+    rt.update(|s, _| s.add_teammate());
     common::settle(&mut rt);
     click(&mut rt, "settings-save");
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": false }))));
@@ -283,7 +283,7 @@ fn a_change_domod_applied_at_once_says_saved_and_asks_for_no_restart() {
 fn a_restart_while_tasks_run_waits_for_the_user() {
     let (mut rt, api) = opened_at(Category::Repositories);
     assert!(rt.state.model.tasks_running(), "the fixture has work in flight");
-    rt.update(|s, _| s.settings.draft.as_mut().unwrap().coders = 3);
+    rt.update(|s, _| s.add_teammate());
     common::settle(&mut rt);
     click(&mut rt, "settings-save");
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
@@ -293,7 +293,7 @@ fn a_restart_while_tasks_run_waits_for_the_user() {
 #[test]
 fn a_restart_still_owed_stays_offered_after_a_change_that_applied_at_once() {
     let (mut rt, api) = opened_at(Category::Vault);
-    rt.update(|s, _| s.settings.draft.as_mut().unwrap().coders = 3);
+    rt.update(|s, _| s.add_teammate());
     common::settle(&mut rt);
     click(&mut rt, "settings-save");
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
