@@ -6,11 +6,12 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{Recorder, click, press, render, runtime_with};
-use domo::protocol::{DecisionOutcome, Request};
+use common::{Recorder, assert_button, click, press, render, runtime_with};
+use domo::protocol::{Request, StateSnapshot};
 use domo::ui::Ui;
 use rune::render::write_png;
 use rune::{Key, Runtime};
+use serde_json::json;
 
 const RECEIPT_ID: &str = "receipt:task:c57a3762:2349f56f2595";
 
@@ -55,13 +56,64 @@ fn a9_the_fixture_renders_its_cards_and_their_buttons_reach_domod() {
 
     click(&mut rt, "approve:call:b1");
     click(&mut rt, &approve_receipt);
-    assert_eq!(
-        api.wire(),
-        [
-            ("/decisions/call:b1".to_owned(), serde_json::json!({ "outcome": "approve" })),
-            (format!("/decisions/{RECEIPT_ID}"), serde_json::json!({ "outcome": "approve" })),
-        ]
-    );
+    api.assert_decisions(&[("call:b1", json!({ "outcome": "approve" }))]);
+    api.answer(&mut rt, Ok((200, json!({ "status": "answered" }))));
+    assert_button(&rt, "approve:call:b1", "Working…", false);
+    common::resolve(&mut rt, 4);
+    assert!(rt.find("card:4").is_none());
+    click(&mut rt, &approve_receipt);
+    api.assert_decisions(&[("call:b1", json!({ "outcome": "approve" })), (RECEIPT_ID, json!({ "outcome": "approve" }))]);
+}
+
+#[test]
+fn opening_a_pr_disables_its_actions_until_resolved_and_allows_retry_after_a_refusal() {
+    let (mut rt, api) = runtime_with(|s| {
+        s.load_fixture();
+        s.model.feed.iter_mut().find(|i| i.seq == 2).unwrap().data["offers"]["approve"]["label"] = json!("Open PR");
+    });
+    let approve = format!("approve:{RECEIPT_ID}");
+    click(&mut rt, &approve);
+    assert_button(&rt, &approve, "Opening PR…", false);
+    assert_button(&rt, &format!("deny:{RECEIPT_ID}"), "Discard", false);
+    assert_button(&rt, &format!("reply:{RECEIPT_ID}"), "Send back…", false);
+    click(&mut rt, &approve);
+    api.assert_decisions(&[(RECEIPT_ID, json!({"outcome": "approve"}))]);
+
+    api.answer(&mut rt, Ok((409, json!({"error": "Branch moved"}))));
+    assert!(common::texts(&rt).iter().any(|t| t == "Branch moved"));
+    assert_button(&rt, &approve, "Open PR", true);
+    click(&mut rt, &approve);
+    api.assert_decisions(&[(RECEIPT_ID, json!({"outcome": "approve"})), (RECEIPT_ID, json!({"outcome": "approve"}))]);
+    // A reconnect can deliver the resolved card before the POST callback.
+    rt.update(|s, _| {
+        let mut snapshot: StateSnapshot = serde_json::from_str(domo::ui::FIXTURE).unwrap();
+        snapshot.feed.iter_mut().find(|i| i.seq == 2).unwrap().resolved = true;
+        s.load(snapshot);
+    });
+    common::settle(&mut rt);
+    assert!(rt.find("card:2").is_none());
+    click(&mut rt, "deny:call:b1");
+    api.answer(&mut rt, Err("late response from the PR request".into()));
+    assert_button(&rt, "deny:call:b1", "Working…", false);
+    assert!(rt.find("error").is_none());
+}
+
+#[test]
+fn a_reconnect_that_misses_an_old_cards_resolution_releases_the_confirmed_decision() {
+    let (mut rt, api) = fixture_runtime();
+    click(&mut rt, "approve:call:b1");
+    api.answer(&mut rt, Ok((200, json!({ "status": "answered" }))));
+    assert_button(&rt, "approve:call:b1", "Working…", false);
+    rt.update(|s, _| {
+        let mut snapshot: StateSnapshot = serde_json::from_str(domo::ui::FIXTURE).unwrap();
+        snapshot.feed = (100..300).map(|seq| serde_json::from_value(json!({ "seq": seq, "kind": "notice" })).unwrap()).collect();
+        s.page = domo::ui::Page::Tasks;
+        s.load(snapshot);
+    });
+    common::settle(&mut rt);
+    assert!(rt.state.model.feed.iter().find(|f| f.seq == 4).unwrap().resolved);
+    click(&mut rt, "expand:task:c57a3762");
+    assert_button(&rt, "task-approve:task:c57a3762", "Deliver", true);
 }
 
 #[test]
@@ -74,11 +126,19 @@ fn send_back_opens_a_note_that_goes_out_with_rework() {
     assert_eq!(domo::ui::reply_placeholder(true), "What should change? Or just tell domo.");
     rt.state.replies.get_mut(RECEIPT_ID).expect("a reply field").replace_text("cover the empty case");
     click(&mut rt, &format!("send-reply:{RECEIPT_ID}"));
-    assert_eq!(
-        *api.posts.lock().unwrap(),
-        [Request::Decide { id: RECEIPT_ID.into(), outcome: DecisionOutcome::Reply, text: Some("cover the empty case".into()) }]
-    );
-    assert!(rt.find(&approve_key).is_some(), "until domod resolves the card, its buttons come back");
+    let send = format!("send-reply:{RECEIPT_ID}");
+    let body = json!({ "outcome": "reply", "text": "cover the empty case" });
+    api.assert_decisions(&[(RECEIPT_ID, body.clone())]);
+    assert_button(&rt, &send, "Working…", false);
+    assert_button(&rt, &format!("cancel-reply:{RECEIPT_ID}"), "Cancel", false);
+    api.answer(&mut rt, Err("Connection lost".into()));
+    assert!(common::texts(&rt).iter().any(|t| t == "Connection lost"));
+    assert_button(&rt, &send, "Send back", true);
+    click(&mut rt, &send);
+    api.assert_decisions(&[(RECEIPT_ID, body.clone()), (RECEIPT_ID, body)]);
+    common::resolve(&mut rt, 2);
+    assert!(rt.find(&send).is_none());
+    assert!(!rt.state.replies.contains_key(RECEIPT_ID));
 }
 
 #[test]
@@ -118,7 +178,7 @@ fn generic_decision_card_renders_rows_artifacts_custom_labels_and_settles_with_n
     assert_eq!(domo::ui::reply_placeholder(false), "What should change?");
     click(&mut rt, "cancel-reply:custom:deploy-1");
     click(&mut rt, "approve:custom:deploy-1");
-    assert_eq!(api.wire(), [("/decisions/custom:deploy-1".to_owned(), serde_json::json!({ "outcome": "approve" }))]);
+    api.assert_decisions(&[("custom:deploy-1", json!({ "outcome": "approve" }))]);
 }
 
 #[test]
@@ -317,9 +377,11 @@ fn stale_base_shows_commits_ahead_and_in_review_task_offers_open_pr_link() {
     let shown = common::texts(&rt);
     assert!(shown.iter().any(|t| t == "In review"), "Tasks shows in review in {shown:?}");
     click(&mut rt, "expand:task:pr420000");
-    assert!(rt.find("pr:task:pr420000").is_some(), "Open PR button present");
+    assert_button(&rt, "pr:task:pr420000", "View PR", true);
     click(&mut rt, "pr:task:pr420000");
     assert_eq!(rt.take_url_requests(), ["https://github.com/org/app/pull/42"]);
+    click(&mut rt, "tasks-view/segment1");
+    assert_button(&rt, "pr:task:pr420000", "View PR", true);
 }
 
 #[test]

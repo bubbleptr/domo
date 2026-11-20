@@ -94,6 +94,8 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 3. 辅助/添加操作（`Add repo`、`Add check`、`Open in Finder`、`Open log`）：`ButtonVariant::Outline`。
 4. 低危/破坏性次操作（`Discard`、`Remove`）：`ButtonVariant::GhostMuted`；在途强制中断（Tasks 页 `Stop` / `Discard`）使用 `ButtonVariant::Danger`。
 
+Chat 和 Tasks 共享决策卡的提交状态。点击后立即禁用决策按钮，所选按钮显示 `Working…`，创建 PR 时显示 `Opening PR…`。结算期间仍可切换页面和发送消息。失败时在当前 Chat 或 Tasks 页显示错误，保留回复草稿供重试。已有 PR 的任务链接使用 `View PR`。
+
 ---
 
 ## 6. 无头视觉自验与后厨 `coder` 护栏

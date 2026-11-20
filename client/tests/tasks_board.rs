@@ -99,13 +99,12 @@ fn an_opened_card_answers_its_open_decision_with_the_decision_s_own_labels() {
         Some("Deny")
     );
     click(&mut rt, "task-approve:task:f20c258b");
-    assert_eq!(
-        api.wire(),
-        [(
-            "/decisions/call:b1".to_owned(),
-            serde_json::json!({ "outcome": "approve" })
-        )]
-    );
+    api.assert_decisions(&[("call:b1", serde_json::json!({ "outcome": "approve" }))]);
+    common::assert_button(&rt, "task-approve:task:f20c258b", "Working…", false);
+    common::assert_button(&rt, "task-deny:task:f20c258b", "Deny", false);
+    api.answer(&mut rt, Err("Connection lost".into()));
+    assert!(common::texts(&rt).iter().any(|t| t == "Connection lost"));
+    common::assert_button(&rt, "task-approve:task:f20c258b", "Allow", true);
 
     // The receipt's Send back… needs words: it opens the reply on the card in Chat.
     click(&mut rt, "expand:task:c57a3762");

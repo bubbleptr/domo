@@ -32,7 +32,10 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
                 // Three columns until the page is too narrow for them; the first frame, unmeasured, assumes they fit.
                 let fits = cx.layout_with("tasks-scroll", |r| r[2] >= board_min_w()).unwrap_or(true);
                 let board = fits && s.tasks_view == TasksView::Board;
-                ("Tasks", tasks(s, &t, board), fits.then(|| tasks_view_picker(s, k)))
+                let page = col().w_full().h_full()
+                    .child(tasks(s, &t, board).shrink().min_h(0.0))
+                    .children(ui::error_line(s, &t));
+                ("Tasks", page, fits.then(|| tasks_view_picker(s, k)))
             }
             Page::Agents => ("Agents", agents(s, &t, &mut layer), Some(save_button(s, k, "agents-save"))),
         }
@@ -264,7 +267,7 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
     }
     if let Some(url) = tv.pr_url.clone() {
         actions.push(
-            Button::new("Open PR")
+            Button::new("View PR")
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .on_press_tx(move |s: &mut Ui, tx: &mut Tx| s.follow_link(&url, tx))
@@ -506,11 +509,11 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
         );
     }
     if let Some((seq, d)) = &decision {
-        actions.extend(decision_actions(*seq, d, &tv.id, k));
+        actions.extend(decision_actions(s, *seq, d, &tv.id, k));
     }
     if let Some(url) = tv.pr_url.clone() {
         actions.push(
-            Button::new("Open PR")
+            Button::new("View PR")
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .on_press_tx(move |s: &mut Ui, tx: &mut Tx| s.follow_link(&url, tx))
@@ -550,16 +553,16 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
 }
 
 /// The open decision's own answers, labelled as it labels them. A reply needs words, so it opens on the card in Chat.
-fn decision_actions(seq: u64, d: &DecisionCard, task_id: &str, k: &Kit) -> Vec<El> {
+fn decision_actions(s: &Ui, seq: u64, d: &DecisionCard, task_id: &str, k: &Kit) -> Vec<El> {
     let mut out = Vec::new();
     let three_way = d.offers.approve.is_some() && d.offers.deny.is_some() && d.offers.reply.is_some();
     if let Some(deny) = &d.offers.deny {
         let id = d.id.clone();
         out.push(
-            Button::new(deny.label.clone())
+            s.decision_button(&id, DecisionOutcome::Deny, &deny.label)
                 .variant(if three_way { ButtonVariant::GhostMuted } else { ButtonVariant::Neutral })
                 .control_size(ControlSize::Small)
-                .on_press(move |s: &mut Ui| s.decide(&id, DecisionOutcome::Deny, None))
+                .on_press(move |s: &mut Ui| s.decide(seq, &id, DecisionOutcome::Deny, None))
                 .build(k)
                 .key(format!("task-deny:{task_id}")),
         );
@@ -567,9 +570,9 @@ fn decision_actions(seq: u64, d: &DecisionCard, task_id: &str, k: &Kit) -> Vec<E
     if let Some(reply) = &d.offers.reply {
         let id = d.id.clone();
         let only = d.offers.approve.is_none() && d.offers.deny.is_none();
-        let label = if only { "Answer in Chat".to_owned() } else { reply.label.clone() };
+        let label = if only { "Answer in Chat" } else { &reply.label };
         out.push(
-            Button::new(label)
+            s.decision_button(&id, DecisionOutcome::Reply, label)
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
@@ -586,10 +589,10 @@ fn decision_actions(seq: u64, d: &DecisionCard, task_id: &str, k: &Kit) -> Vec<E
     if let Some(approve) = &d.offers.approve {
         let id = d.id.clone();
         out.push(
-            Button::new(approve.label.clone())
+            s.decision_button(&id, DecisionOutcome::Approve, &approve.label)
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
-                .on_press(move |s: &mut Ui| s.decide(&id, DecisionOutcome::Approve, None))
+                .on_press(move |s: &mut Ui| s.decide(seq, &id, DecisionOutcome::Approve, None))
                 .build(k)
                 .key(format!("task-approve:{task_id}")),
         );

@@ -47,6 +47,13 @@ pub enum Conn {
     Down,
 }
 
+struct PendingDecision {
+    id: String,
+    seq: u64,
+    outcome: DecisionOutcome,
+    confirmed: bool,
+}
+
 pub struct Ui {
     pub model: Model,
     pub conn: Conn,
@@ -62,6 +69,7 @@ pub struct Ui {
     /// The decision whose inline reply field is open, and any typed replies by decision id.
     pub reply_open: Option<String>,
     pub replies: HashMap<String, TextEdit>,
+    pending: Option<PendingDecision>,
     /// Unfolded parts of receipts: `log:<taskId>:<check>` and `diff:<taskId>`.
     pub unfolded: HashSet<String>,
     /// The last request domod refused or that couldn't reach it.
@@ -130,6 +138,7 @@ impl Ui {
             drop_over: false,
             reply_open: None,
             replies: HashMap::new(),
+            pending: None,
             unfolded: HashSet::new(),
             error: None,
             daemon: None,
@@ -185,11 +194,13 @@ impl Ui {
             _ => self.settings.setup = setup,
         }
         self.model.load(snapshot);
+        self.sync_pending_decision();
         self.sync_images();
     }
 
     pub fn apply(&mut self, ev: ServerEvent) {
         self.model.apply(ev);
+        self.sync_pending_decision();
         self.sync_images();
     }
 
@@ -341,20 +352,63 @@ impl Ui {
         self.api.call("GET", &format!("/feed?before={before}&limit={EARLIER_BATCH}"), None, Box::new(reply));
     }
 
-    pub(crate) fn decide(&mut self, id: &str, outcome: DecisionOutcome, text: Option<String>) {
-        self.post(Request::Decide { id: id.to_owned(), outcome, text });
+    fn sync_pending_decision(&mut self) {
+        let Some(pending) = &self.pending else { return };
+        let Ok(i) = self.model.feed.binary_search_by_key(&pending.seq, |item| item.seq) else { return };
+        // A reconnect can miss the resolved event for a card older than /state's feed.
+        // The synchronous POST confirms that domod already settled it.
+        if pending.confirmed && self.model.feed.len() - i > crate::model::SNAPSHOT_FEED {
+            self.model.feed[i].resolved = true;
+        }
+        if self.model.feed[i].resolved {
+            self.replies.remove(&pending.id);
+            if self.reply_open.as_ref() == Some(&pending.id) {
+                self.reply_open = None;
+            }
+            self.pending = None;
+        }
     }
 
-    fn submit_reply(&mut self, id: &str, optional: bool) {
+    pub(crate) fn decision_button(&self, id: &str, outcome: DecisionOutcome, label: &str) -> Button {
+        let working = self.pending.as_ref().is_some_and(|p| p.id == id && p.outcome == outcome);
+        let label = match (working, outcome, label) {
+            (true, DecisionOutcome::Approve, "Open PR") => "Opening PR…",
+            (true, _, _) => "Working…",
+            _ => label,
+        };
+        Button::new(label).disabled(self.pending.is_some())
+    }
+
+    pub(crate) fn decide(&mut self, seq: u64, id: &str, outcome: DecisionOutcome, text: Option<String>) {
+        if self.pending.is_some() {
+            return;
+        }
+        let req = Request::Decide { id: id.to_owned(), outcome, text };
+        self.pending = Some(PendingDecision { id: id.to_owned(), seq, outcome, confirmed: false });
+        self.error = None;
+        self.api.call("POST", &req.path(), Some(req.body()), Box::new(move |s, answer, _| {
+            // The event stream may already have resolved this card and moved on to another.
+            let Some(pending) = s.pending.as_mut().filter(|p| p.seq == seq) else { return };
+            let error = match answer {
+                Ok((200..=299, _)) => {
+                    pending.confirmed = true;
+                    s.sync_pending_decision();
+                    return;
+                }
+                Ok((status, body)) => body["error"].as_str().map_or_else(|| format!("HTTP {status}"), str::to_owned),
+                Err(e) => e,
+            };
+            s.pending = None;
+            s.error = Some(error);
+        }));
+    }
+
+    fn submit_reply(&mut self, seq: u64, id: &str, optional: bool) {
         let text = self.replies.get(id).map(|e| e.text.trim().to_owned()).unwrap_or_default();
         if !optional && text.is_empty() {
             return;
         }
-        self.replies.remove(id);
-        if self.reply_open.as_deref() == Some(id) {
-            self.reply_open = None;
-        }
-        self.decide(id, DecisionOutcome::Reply, (!text.is_empty()).then_some(text));
+        self.decide(seq, id, DecisionOutcome::Reply, (!text.is_empty()).then_some(text));
     }
 
     pub(crate) fn discard_task(&mut self, task_id: &str) {
@@ -427,13 +481,17 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     root = root.child(
         col().key("viewport").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream),
     );
-    if let Some(err) = &s.error {
-        root = root.child(
-            row().key("error").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).py(space::XS)
-                .child(text(err.clone()).font(k.ty.small).color(t.tone(Tone::Danger).fg).wrap()),
-        );
+    if let Some(error) = error_line(s, t) {
+        root = root.child(error);
     }
     root.child(composer(s, t, scale, cx))
+}
+
+pub(crate) fn error_line(s: &Ui, t: &Theme) -> Option<El> {
+    s.error.as_ref().map(|err| {
+        row().key("error").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).py(space::XS)
+            .child(text(err.clone()).font(t.kit.ty.small).color(t.tone(Tone::Danger).fg).wrap())
+    })
 }
 
 /// The composer: one rounded bar with + (pick files) on the left and send on the right; once the text needs more than
@@ -919,16 +977,17 @@ pub fn reply_placeholder(chat_settles: bool) -> &'static str {
     if chat_settles { "What should change? Or just tell domo." } else { "What should change?" }
 }
 
-fn reply_input(s: &Ui, k: &rune_kit::Kit, id: &str, optional: bool, placeholder: &str) -> El {
+fn reply_input(s: &Ui, k: &rune_kit::Kit, seq: u64, id: &str, optional: bool, placeholder: &str) -> El {
     let field_id = id.to_owned();
     let submit_id = id.to_owned();
     let edit = s.replies.get(id).cloned().unwrap_or_else(|| TextEdit::new(""));
     TextInput::new(&edit)
+        .disabled(s.pending.as_ref().is_some_and(|p| p.id == id))
         .label("Reply")
         .placeholder(placeholder)
         .width(None)
         .on_edit(edit_access(move |s: &mut Ui| s.replies.entry(field_id.clone()).or_insert_with(|| TextEdit::new(""))))
-        .on_submit(move |s: &mut Ui, _| s.submit_reply(&submit_id, optional))
+        .on_submit(move |s: &mut Ui, _| s.submit_reply(seq, &submit_id, optional))
         .build(k)
         .key(format!("reply-input:{id}"))
 }
@@ -992,6 +1051,7 @@ fn decision(s: &Ui, item: &FeedItem, d: &DecisionCard, t: &Theme, scale: f32) ->
     };
 
     let id = d.id.clone();
+    let seq = item.seq;
     let placeholder = reply_placeholder(d.chat_settles);
     let offers = &d.offers;
     let reply_only = offers.reply.is_some() && offers.approve.is_none() && offers.deny.is_none();
@@ -1001,11 +1061,11 @@ fn decision(s: &Ui, item: &FeedItem, d: &DecisionCard, t: &Theme, scale: f32) ->
         let send_id = id.clone();
         let optional = reply_offer.optional;
         row().w_full().gap(space::SM).center_y()
-            .child(reply_input(s, k, &id, optional, placeholder).grow(1.0).min_w(0.0))
+            .child(reply_input(s, k, seq, &id, optional, placeholder).grow(1.0).min_w(0.0))
             .child(
-                Button::new(reply_offer.label.clone())
+                s.decision_button(&id, DecisionOutcome::Reply, &reply_offer.label)
                     .variant(ButtonVariant::Contrast)
-                    .on_press(move |s: &mut Ui| s.submit_reply(&send_id, optional))
+                    .on_press(move |s: &mut Ui| s.submit_reply(seq, &send_id, optional))
                     .build(k)
                     .key(format!("reply:{id}")),
             )
@@ -1015,19 +1075,20 @@ fn decision(s: &Ui, item: &FeedItem, d: &DecisionCard, t: &Theme, scale: f32) ->
         let optional = reply_offer.optional;
         let submit_label = reply_offer.submit_label.as_deref().unwrap_or(&reply_offer.label);
         let send_id = id.clone();
-        children.push(reply_input(s, k, &id, optional, placeholder));
+        children.push(reply_input(s, k, seq, &id, optional, placeholder));
         row().w_full().gap(space::SM).justify_end()
             .child(
                 Button::new("Cancel")
+                    .disabled(s.pending.is_some())
                     .variant(ButtonVariant::Neutral)
                     .on_press(move |s: &mut Ui| s.reply_open = None)
                     .build(k)
                     .key(format!("cancel-reply:{id}")),
             )
             .child(
-                Button::new(submit_label.to_owned())
+                s.decision_button(&id, DecisionOutcome::Reply, submit_label)
                     .variant(ButtonVariant::Contrast)
-                    .on_press(move |s: &mut Ui| s.submit_reply(&send_id, optional))
+                    .on_press(move |s: &mut Ui| s.submit_reply(seq, &send_id, optional))
                     .build(k)
                     .key(format!("send-reply:{id}")),
             )
@@ -1039,9 +1100,9 @@ fn decision(s: &Ui, item: &FeedItem, d: &DecisionCard, t: &Theme, scale: f32) ->
             let did = id.clone();
             let variant = if three_way { ButtonVariant::GhostMuted } else { ButtonVariant::Neutral };
             bar = bar.child(
-                Button::new(deny.label.clone())
+                s.decision_button(&id, DecisionOutcome::Deny, &deny.label)
                     .variant(variant)
-                    .on_press(move |s: &mut Ui| s.decide(&did, DecisionOutcome::Deny, None))
+                    .on_press(move |s: &mut Ui| s.decide(seq, &did, DecisionOutcome::Deny, None))
                     .build(k)
                     .key(format!("deny:{id}")),
             );
@@ -1052,7 +1113,7 @@ fn decision(s: &Ui, item: &FeedItem, d: &DecisionCard, t: &Theme, scale: f32) ->
         if let Some(reply_offer) = &offers.reply {
             let rid = id.clone();
             bar = bar.child(
-                Button::new(reply_offer.label.clone())
+                s.decision_button(&id, DecisionOutcome::Reply, &reply_offer.label)
                     .variant(ButtonVariant::Neutral)
                     .on_press(move |s: &mut Ui| {
                         s.replies.entry(rid.clone()).or_insert_with(|| TextEdit::new("")).focused = true;
@@ -1065,9 +1126,9 @@ fn decision(s: &Ui, item: &FeedItem, d: &DecisionCard, t: &Theme, scale: f32) ->
         if let Some(approve) = &offers.approve {
             let aid = id.clone();
             bar = bar.child(
-                Button::new(approve.label.clone())
+                s.decision_button(&id, DecisionOutcome::Approve, &approve.label)
                     .variant(ButtonVariant::Contrast)
-                    .on_press(move |s: &mut Ui| s.decide(&aid, DecisionOutcome::Approve, None))
+                    .on_press(move |s: &mut Ui| s.decide(seq, &aid, DecisionOutcome::Approve, None))
                     .build(k)
                     .key(format!("approve:{id}")),
             );
