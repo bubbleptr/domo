@@ -13,7 +13,7 @@ use crate::attachments::Staging;
 use crate::design::{self, Theme, Tone, icons, layout, space};
 use crate::images::{self, Images};
 use crate::link::Link;
-use crate::markdown::{LinkTarget, link_target};
+use crate::markdown::{LinkTarget, link_target, split_links};
 use crate::model::{Model, Older};
 pub use crate::prefs::TasksView;
 use crate::protocol::{
@@ -680,7 +680,8 @@ fn feed_item(s: &Ui, item: &FeedItem, t: &Theme, scale: f32) -> El {
             bubble_row(true, content, t)
         }
         FeedKind::Domo => bubble_row(false, markdown_text(&item.body, &item.seq.to_string(), t.kit.c.text_base, t), t),
-        // Notices, unknown kinds and cards whose data didn't decode: one small centred line.
+        FeedKind::Notice => notice_line(&item.body, t),
+        // Unknown kinds and cards whose data didn't decode.
         _ => muted_line(&item.body, t),
     }
     .key(key)
@@ -688,6 +689,20 @@ fn feed_item(s: &Ui, item: &FeedItem, t: &Theme, scale: f32) -> El {
 
 fn muted_line(body: &str, t: &Theme) -> El {
     row().w_full().justify_center().child(text(body.to_owned()).font(t.kit.ty.small).color(t.kit.c.text_muted).wrap())
+}
+
+fn notice_line(body: &str, t: &Theme) -> El {
+    let accent = t.kit.c.text_accent;
+    let mut line = text(body.to_owned()).font(t.kit.ty.small).color(t.kit.c.text_muted)
+        .align(rune::Align::Center).wrap_anywhere().shrink();
+    let mut spans = Vec::new();
+    for range in split_links(body) {
+        spans.push(rune::Span::new(range.start, range.end).color(accent).underline(accent));
+        let url = &body[range.clone()];
+        line = line.link(rune::Link::new(range, url));
+    }
+    row().w_full().justify_center().child(line.spans(spans).on_link(Ui::follow_link)
+        .selectable(true).selection_color(t.kit.selection()))
 }
 
 /// Model-written Markdown: paragraphs, lists, links, and code blocks with a copy button keyed `copy:<at>:<n>`. Code

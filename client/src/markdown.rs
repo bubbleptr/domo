@@ -1,7 +1,59 @@
 //! Where a link in a message leads. Messages are written by models, so a link only opens a web page (the system's
 //! browser, through `Tx::open_url`) or reveals an existing local file in Finder; it never runs anything.
 
+use std::ops::Range;
 use std::path::PathBuf;
+
+/// Byte ranges for Rune's inline links. The original notice, including punctuation and newlines,
+/// stays in one text element so a selection can cross any number of links.
+pub(crate) fn split_links(body: &str) -> Vec<Range<usize>> {
+    let mut links = Vec::new();
+    let mut cursor = 0;
+    while let Some(offset) = body[cursor..].find("http") {
+        let start = cursor + offset;
+        cursor = start + "http".len();
+        let Some(tail) = body[cursor..].strip_prefix("://").or_else(|| body[cursor..].strip_prefix("s://")) else {
+            continue;
+        };
+        if body[..start].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let end = tail.find(|c: char| c.is_whitespace() || r#""'`<>，。；：！？、（）【】《》“”‘’"#.contains(c)).unwrap_or(tail.len());
+        let address = trim_notice_url(&tail[..end]);
+        let address_start = body.len() - tail.len();
+        if !address.is_empty() {
+            links.push(start..address_start + address.len());
+        }
+        cursor = address_start + end;
+    }
+    links
+}
+
+/// Punctuation inside the address counts again as soon as another URL character follows it.
+fn trim_notice_url(address: &str) -> &str {
+    let mut parens = 0isize;
+    let mut brackets = 0isize;
+    let mut end = 0;
+    for (offset, c) in address.char_indices() {
+        match c {
+            '(' => parens += 1,
+            ')' => parens -= 1,
+            '[' => brackets += 1,
+            ']' => brackets -= 1,
+            _ => {}
+        }
+        let trailing = match c {
+            ')' => parens < 0,
+            ']' => brackets < 0,
+            '.' | ',' | ';' | ':' | '!' | '?' | '…' | '}' => true,
+            _ => false,
+        };
+        if !trailing {
+            end = offset + c.len_utf8();
+        }
+    }
+    &address[..end]
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkTarget {
@@ -69,6 +121,41 @@ mod tests {
 
     fn file(p: &str) -> LinkTarget {
         LinkTarget::File(PathBuf::from(p))
+    }
+
+    fn urls(body: &str) -> Vec<&str> {
+        split_links(body).into_iter().map(|r| &body[r]).collect()
+    }
+
+    #[test]
+    fn notice_urls_stop_at_quotes_and_angle_brackets() {
+        let url = "https://github.com/bubbleptr/domo/pull/65";
+        assert_eq!(urls(&format!(r#"Review "{url}"."#)), [url]);
+        assert_eq!(urls("<https://example.com>"), ["https://example.com"]);
+        for delimiter in ['"', '\'', '`', '<', '>', '，', '。', '！'] {
+            assert_eq!(urls(&format!("{url}{delimiter}正文")), [url]);
+        }
+    }
+
+    #[test]
+    fn notice_urls_keep_paired_parentheses_and_ipv6_brackets() {
+        for url in ["https://en.wikipedia.org/wiki/Rust_(programming_language)", "http://[::1]", "https://x.test/(a)"] {
+            assert_eq!(urls(url), [url]);
+        }
+        assert_eq!(urls("(see https://x.test/a)"), ["https://x.test/a"]);
+        assert_eq!(urls("见 (https://x.test/(路径)).…"), ["https://x.test/(路径)"]);
+        assert_eq!(urls("[http://[::1].]"), ["http://[::1]"]);
+    }
+
+    #[test]
+    fn notices_link_only_explicit_web_urls_and_leave_punctuation_in_the_text() {
+        assert!(urls("plain text, www.example.com javascript:alert(1) file:///tmp/log").is_empty());
+        assert_eq!(urls("https://a.test starts here"), ["https://a.test"]);
+        assert_eq!(urls("ends at http://b.test"), ["http://b.test"]);
+        assert_eq!(urls("详情：https://a.test/路径，见下文。\n(http://b.test?q=1). 完成"), ["https://a.test/路径", "http://b.test?q=1"]);
+        assert_eq!(urls("https://a.test.,;:!?)]}"), ["https://a.test"]);
+        let long = format!("https://a.test/{}", "x".repeat(100_000));
+        assert_eq!(split_links(&long), [0..long.len()]);
     }
 
     #[test]
