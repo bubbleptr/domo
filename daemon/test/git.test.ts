@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { changedPaths, landMerge, MergeConflict, sh, workingTree } from "../src/infra/git.ts";
+import { changedPaths, landMerge, MergeConflict, sh, shHead, workingTree } from "../src/infra/git.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -186,4 +186,12 @@ test("a base that moved on still takes the commit when it merges cleanly; a conf
   expect(err).toBeInstanceOf(MergeConflict);
   expect(await git("rev-parse", "main")).toBe(base);
   expect(await git("status", "--porcelain")).toBe("");
+});
+
+test("shHead stops reading at the limit and ends a command that would write forever", async () => {
+  const r = await shHead(["sh", "-c", "yes"], tmpdir(), 1000);
+  expect(r.truncated).toBe(true);
+  expect(r.out.length).toBe(1000);
+  const small = await shHead(["sh", "-c", "printf 'hi'; exit 3"], tmpdir(), 1000);
+  expect(small).toMatchObject({ code: 3, out: "hi", truncated: false });
 });

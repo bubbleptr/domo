@@ -23,6 +23,7 @@ import {
   repoBaseRef,
   revParse,
   sh,
+  shHead,
   untracked,
   workingTree,
   changedPaths,
@@ -260,15 +261,18 @@ const MAX_GIT_OUTPUT = 60_000;
 
 /** A repo-relative path for git, refused when it is absolute, leaves the repo, or would read as an option. */
 function repoPath(raw: string): string {
-  const p = posix.normalize(raw.replaceAll("\\", "/"));
+  const p = posix.normalize(raw);
   if (!raw || isAbsolute(raw) || p.startsWith("/") || p === ".." || p.startsWith("../") || p.startsWith("-") || p.startsWith("~")) {
     throw new Error(`${raw} is not a path inside the repo.`);
   }
   return p;
 }
 
-function bounded(text: string): { text: string; truncated?: true } {
-  return text.length > MAX_GIT_OUTPUT ? { text: text.slice(0, MAX_GIT_OUTPUT), truncated: true } : { text };
+/** Git's stdout up to MAX_GIT_OUTPUT, the command killed once past it; `truncated` only when something was cut. */
+async function gitHead(args: string[], cwd: string, failure: string) {
+  const r = await shHead(["git", ...args], cwd, MAX_GIT_OUTPUT);
+  if (r.code !== 0) throw new Error(failure.replace("$err", () => r.err.trim()));
+  return r.truncated ? { text: r.out, truncated: true as const } : { text: r.out };
 }
 
 /** The verifier: reads the candidate, runs the repo's checks, and issues the receipt (spec §2). */
@@ -368,12 +372,12 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       const a = raw as { path?: string };
       const path = a.path === undefined ? undefined : repoPath(a.path);
       const { repo, commit, base } = await revisions(c.sessionId);
-      const r = await sh(
-        ["git", "diff", "--no-color", "--no-ext-diff", "--no-textconv", `${base}...${commit}`, "--", ...(path ? [`:(literal)${path}`] : [])],
+      const diff = await gitHead(
+        ["diff", "--no-color", "--no-ext-diff", "--no-textconv", `${base}...${commit}`, "--", ...(path ? [`:(literal)${path}`] : [])],
         repo.path,
+        "git diff failed: $err",
       );
-      if (r.code !== 0) throw new Error(`git diff failed: ${r.err.trim()}`);
-      return { base, commit, ...bounded(r.out) };
+      return { base, commit, ...diff };
     },
   };
 
@@ -391,9 +395,8 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       const path = repoPath(a.path);
       const { repo, commit, base } = await revisions(c.sessionId);
       const at = a.rev === "base" ? base : commit;
-      const r = await sh(["git", "cat-file", "blob", `${at}:${path}`], repo.path);
-      if (r.code !== 0) throw new Error(`${path} is not a file at the ${a.rev} (${at.slice(0, 12)}).`);
-      return { rev: a.rev, commit: at, path, ...bounded(r.out) };
+      const blob = await gitHead(["cat-file", "blob", `${at}:${path}`], repo.path, `${path} is not a file at the ${a.rev} (${at.slice(0, 12)}).`);
+      return { rev: a.rev, commit: at, path, ...blob };
     },
   };
 

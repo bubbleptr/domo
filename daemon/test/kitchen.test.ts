@@ -443,3 +443,35 @@ test("git_diff and git_show refuse paths that leave the repo or read as options,
   }
   expect(w.d.ctx.decisions.open({ kind: "call" })).toHaveLength(0);
 });
+
+test("git_show and git_diff keep a backslash in a file name as it is, not as a directory separator", async () => {
+  const w = await world({
+    domo: [dispatch],
+    coders: [
+      [
+        {
+          calls: [
+            { tool: "write", callId: "w1", args: { path: "a\\b.txt", content: "back\n" } },
+            { tool: "write", callId: "w2", args: { path: "a/b.txt", content: "slash\n" } },
+            { tool: "commit", callId: "c", args: { message: "feature" } },
+            { tool: "submit_for_review", callId: "s", args: { summary: "feature" } },
+          ],
+        },
+      ],
+    ],
+    verifier: [
+      {
+        calls: [
+          { tool: "git_show", callId: "s", args: { rev: "candidate", path: "a\\b.txt" } },
+          { tool: "git_diff", callId: "d", args: { path: "a\\b.txt" } },
+        ],
+      },
+    ],
+  });
+  w.d.send("go");
+  await w.settle();
+  const [shown, diff] = w.runtimes.verifier.runs[0]!.results as { status: string; output?: { text: string } }[];
+  expect(shown!.output!.text).toBe("back\n");
+  expect(diff!.output!.text).toContain("+back");
+  expect(diff!.output!.text).not.toContain("+slash");
+});
