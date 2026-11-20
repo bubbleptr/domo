@@ -56,8 +56,9 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[]): ToolDef[] {
     {
       name: "dispatch_task",
       description:
-        "Hand a fully agreed piece of coding work to the kitchen: a coder gets its own worktree and branch in the repo. " +
-        "Only once the user's intent is complete; one task per independent piece of work. Returns { taskId, branch }.",
+        "Hand a fully agreed piece of coding work to the kitchen: a coder gets its own worktree and branch in the repo, " +
+        "or queues automatically until a coder is free if all coders are busy. Only once the user's intent is complete; " +
+        "one task per independent piece of work. Returns { taskId, branch }.",
       // A getter: the repo list changes when Settings adds one, and each run reads the schema afresh.
       get schema() {
         return obj(
@@ -82,7 +83,7 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[]): ToolDef[] {
     {
       name: "append_task",
       description:
-        "Pass more words to a running task's coder: a constraint, a correction, a change of direction. With interrupt: true " +
+        "Pass more words to a queued or running task's coder: a constraint, a correction, a change of direction. With interrupt: true " +
         "the coder's current run is stopped and restarts with this instruction in the same worktree.",
       schema: obj(
         {

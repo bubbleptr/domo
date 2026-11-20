@@ -146,6 +146,8 @@ export async function world(o: {
   githubList?: GitHubListPort;
   /** Override for PR polling interval in tests. */
   prPollIntervalMs?: number;
+  /** Override for approval sticky hold duration in tests. */
+  approvalHoldMs?: number;
   /** Where the temp home goes; the system temp dir when unset. */
   root?: string;
 }) {
@@ -209,6 +211,7 @@ export async function world(o: {
     ...(o.githubList ? { githubList: o.githubList } : {}),
     ...(o.github ? { github: o.github } : {}),
     ...(o.prPollIntervalMs !== undefined ? { prPollIntervalMs: o.prPollIntervalMs } : {}),
+    ...(o.approvalHoldMs !== undefined ? { approvalHoldMs: o.approvalHoldMs } : {}),
     memory: dirMemory(join(config.home, "memory")),
     runtimes: { domo, coder: (i) => coders[i - 1]!, verifier },
     codex: o.codexParts?.(config) ?? {
@@ -229,8 +232,10 @@ export async function world(o: {
       let runs = 0;
       for (const a of [d.domo, ...d.coders, d.verifier]) runs += (await a.step.worker()).runs;
       const delivered = (await d.domo.step.dispatcher()).delivered;
+      const queuedBefore = d.ctx.ledger.list().filter((t) => t.status === "queued").length;
       await d.sync();
-      if (runs === 0 && delivered === 0) return;
+      const queuedAfter = d.ctx.ledger.list().filter((t) => t.status === "queued").length;
+      if (runs === 0 && delivered === 0 && queuedBefore === queuedAfter) return;
     }
     throw new Error("did not settle");
   }

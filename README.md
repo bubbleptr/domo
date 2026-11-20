@@ -13,7 +13,7 @@ bun run domod
 cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo test` 含 A9，`-- --snap out.png --scene fixture` 不连 domod 渲染夹具
 ```
 
-`scripts/build-app.sh` 打包成 `~/Applications/Domo.app`，打开时自己拉起 domod。窗口左栏是 Chat · Tasks · Agents，底部的 Settings（或 ⌘,）在当前页上打开设置对话框；Chat 里 Enter 发送、Shift+Enter 换行（Settings → General 可改成 ⌘↵ 发送、Enter 换行），往上翻会一页 50 条地拉更早的记录；截图可以直接粘贴，文件可以拖进窗口（单个最大 20 MB，存在 `~/.domo/uploads/`）。Agents 选 domo、coder、verifier 各用哪个模型和 coder 并发数，并显示每个 coder 正在做哪个任务；设置对话框分 General（唤起快捷键、发送键）、Computer（`workspacesDir` 与 domod 状态、日志）、Repositories（仓库和检查）、Permissions（classifier）、Vault（所有 key）。两处编辑同一份草稿，多数改动保存即生效，不打断正在跑的任务，改 coder 数、`workspacesDir` 这类才需要重启 domod。key 写进 `~/.domo/env`（0600），Vault 只显示「已保存 / 来自环境 / 缺失」，不回显值。⌃⌥⌘D 从任意应用唤起窗口并聚焦输入框，在 Domo 里再按一次隐藏窗口；General 里可改键或关掉。这两项和侧栏的收起与宽度存在本机 `~/Library/Application Support/dev.domo.app/prefs.json`，不进 domod 的配置。
+`scripts/build-app.sh` 打包成 `~/Applications/Domo.app`，打开时自己拉起 domod。窗口左栏是 Chat · Inbox · Tasks · Agents（Inbox 像邮件收件箱一样收拢所有待处理的审批、提问、验证回执和失败提醒，Tasks 按生命周期分 `Queued · In progress · Review · Done` 四列），底部的 Settings（或 ⌘,）在当前页上打开设置对话框；Chat 里 Enter 发送、Shift+Enter 换行（Settings → General 可改成 ⌘↵ 发送、Enter 换行），往上翻会一页 50 条地拉更早的记录；截图可以直接粘贴，文件可以拖进窗口（单个最大 20 MB，存在 `~/.domo/uploads/`）。Agents 选 domo、coder、verifier 各用哪个模型和 coder 并发数，并显示每个 coder 正在做哪个任务；设置对话框分 General（唤起快捷键、发送键）、Computer（`workspacesDir` 与 domod 状态、日志）、Repositories（仓库和检查）、Permissions（classifier）、Vault（所有 key）。两处编辑同一份草稿，多数改动保存即生效，不打断正在跑的任务，改 coder 数、`workspacesDir` 这类才需要重启 domod。key 写进 `~/.domo/env`（0600），Vault 只显示「已保存 / 来自环境 / 缺失」，不回显值。⌃⌥⌘D 从任意应用唤起窗口并聚焦输入框，在 Domo 里再按一次隐藏窗口；General 里可改键或关掉。这两项和侧栏的收起与宽度存在本机 `~/Library/Application Support/dev.domo.app/prefs.json`，不进 domod 的配置。
 
 开机常驻（macOS LaunchAgent，登录时启动、退出自动拉起，日志在 `~/.domo/domod.log`）：
 
@@ -68,7 +68,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 
 ## 和规范不同的地方
 
-- 后厨是两组 coder，各 `coders` 个（默认 2）：pi 的 `coder-1..N` 和 Codex 的 `codex-1..N`，每个一个 inbox：SDK 的一个 inbox 同一时间只跑一个 run，要并行就得多个 agent；一个 inbox 也只能是一种 runtime，所以 pi 和 Codex 各一组。新任务只派给 `coderRuntime` 那一组里任务最少的，任务记着自己在哪个 coder 上。切换 runtime 后旧组的任务照样跑完，那段时间最多有 2N 个 run 同时跑。
+- 后厨是两组 coder，各 `coders` 个（默认 2）：pi 的 `coder-1..N` 和 Codex 的 `codex-1..N`，每个一个 inbox：SDK 的一个 inbox 同一时间只跑一个 run，要并行就得多个 agent；一个 inbox 也只能是一种 runtime，所以 pi 和 Codex 各一组。派单时如果 `coderRuntime` 池里有空闲 coder 就立刻开跑，全忙时任务先停在应用层的 `queued` 队列（`worker = null`），等任一 coder 空出来再动态领取；如果某位 coder 停在工具权限审批上，该 coder 会保留 2 分钟粘性窗口，避免排队中的新任务趁审批瞬间抢跑，用户批准后能立刻续上原任务（`ask_user` 提问不占保留窗口）。任务记着自己在哪个 coder 上，切换 runtime 后旧组的任务照样跑完，那段时间最多有 2N 个 run 同时跑。
 - verifier 不能自己宣布通过：`issue_receipt` 只有在 `run_checks`（配置的命令 + 合并预检）和 `check_command` 记下的检查全部通过时才接受 `verified`。任务已有 PR 时，重新验证通过的修复会自动推到该 PR。推送成功后，前厅收到报告并提醒你去 PR 上 review / 合并，不会再弹一张回执卡。
 - `delivery: "pr"` 的仓库默认开启 `autoOpenPr`。任务还没有 PR 时，可信修复验证通过后会自动开 PR，前厅会发来链接，等你在 GitHub 上 review / 合并。修复不可信、仓库设了 `autoOpenPr: false` 或自动开 PR 失败时，仍会显示 `Open PR` 回执卡，等你批准。
 - verifier 用只读的 `git_diff`（候选相对 base 的改动，可限定路径）和 `git_show`（某文件在 base 或候选提交的内容）看改动，不弹审批卡、不记进回执；输出超过 6 万字符截断。`check_command` 只用来记回执上的验证证明。

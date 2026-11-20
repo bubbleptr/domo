@@ -37,7 +37,7 @@ export type VerificationReceipt = {
   summary: string;
 };
 
-export type TaskStatus = "active" | "verifying" | "awaiting_user" | "ready_to_merge" | "in_review" | "merged" | "closed" | "dead";
+export type TaskStatus = "queued" | "active" | "verifying" | "awaiting_user" | "ready_to_merge" | "in_review" | "merged" | "closed" | "dead";
 
 export type TaskId = `task:${string}`;
 
@@ -46,8 +46,8 @@ export type TaskRecord = {
   repo: string;
   title: string;
   origin: Origin;
-  /** Which coder of the pool serves the task. */
-  worker: string;
+  /** Which coder of the pool serves the task; null while queued. */
+  worker: string | null;
   /** Whether the instruction that opened it came from the user alone; reports inherit it. */
   trusted: boolean;
   sessionId: string | null;
@@ -62,7 +62,7 @@ export type TaskRecord = {
 };
 
 /** Statuses a task can still be worked on in. */
-export const OPEN_STATUSES: readonly TaskStatus[] = ["active", "verifying", "awaiting_user", "ready_to_merge", "in_review"];
+export const OPEN_STATUSES: readonly TaskStatus[] = ["queued", "active", "verifying", "awaiting_user", "ready_to_merge", "in_review"];
 
 export const isOpen = (t: TaskRecord) => OPEN_STATUSES.includes(t.status);
 

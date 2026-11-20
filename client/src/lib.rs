@@ -49,6 +49,11 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 s.page = ui::Page::Tasks;
                 s.unfolded.insert("expand:task:f20c258b".into());
             }),
+            ("inbox", inbox_scene),
+            ("inbox-empty", |s| {
+                s.conn = ui::Conn::Up;
+                s.page = ui::Page::Inbox;
+            }),
             ("browsing", browsing),
             ("settings", settings_scene),
             ("settings-computer", |s| settings_at(s, settings::Category::Computer)),
@@ -89,6 +94,15 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             }),
             ("paper-agents", |s| {
                 agents_scene(s);
+                s.theme = design::ThemePreset::WarmPaper;
+            }),
+            ("paper-inbox", |s| {
+                inbox_scene(s);
+                s.theme = design::ThemePreset::WarmPaper;
+            }),
+            ("paper-inbox-empty", |s| {
+                s.conn = ui::Conn::Up;
+                s.page = ui::Page::Inbox;
                 s.theme = design::ThemePreset::WarmPaper;
             }),
             ("paper-gallery", paper_gallery),
@@ -222,12 +236,14 @@ pub fn live_tasks(s: &mut ui::Ui) {
     s.apply(protocol::ServerEvent::Tasks { tasks });
 }
 
-/// [`live_tasks`] plus one for each column's other kinds: in review, failed, merged.
+/// [`live_tasks`] plus one for each column's other kinds: queued, in review, failed, merged.
 pub fn board_tasks(s: &mut ui::Ui) {
     live_tasks(s);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64);
     let mut tasks = s.model.tasks.clone();
     let more = serde_json::json!([
+        { "id": "task:queue001", "repo": "app", "title": "Add dark mode toggle", "status": "queued", "branch": "domo/queue001",
+          "worker": null, "createdAt": now - 10_000.0, "updatedAt": now - 10_000.0 },
         { "id": "task:pr420000", "repo": "app", "title": "Cache the repo list", "status": "in_review", "branch": "domo/pr420000",
           "prUrl": "https://github.com/org/app/pull/42", "worker": "coder-2", "updatedAt": now - 300_000.0, "pulse": { "runs": 2, "commits": 1 } },
         { "id": "task:dead0001", "repo": "app", "title": "Rename the feed table", "status": "dead", "branch": "domo/dead0001",
@@ -237,6 +253,37 @@ pub fn board_tasks(s: &mut ui::Ui) {
     ]);
     tasks.extend(serde_json::from_value::<Vec<protocol::TaskView>>(more).expect("board tasks"));
     s.apply(protocol::ServerEvent::Tasks { tasks });
+}
+
+/// Inbox filled with every attention kind: an approval, a receipt, a question, a standalone decision, and a failed alert.
+pub fn inbox_scene(s: &mut ui::Ui) {
+    board_tasks(s);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64);
+    let question = serde_json::json!({
+        "seq": 6, "at": now - 60_000.0, "kind": "decision", "body": "Should the feature file be **Markdown** or plain text?", "origin": null, "resolved": false,
+        "data": {
+            "id": "call:q1", "kind": "call", "tag": "Question", "tone": "active", "subject": "Speed up the feed query",
+            "agent": "coder-1", "taskId": "task:9b1c04aa", "repo": "app", "subtitle": "app · coder-1",
+            "offers": { "reply": { "label": "Send" } }, "chatSettles": true,
+            "evidence": { "kind": "generic", "summary": "Should the feature file be **Markdown** or plain text?" }
+        }
+    });
+    let standalone = serde_json::json!({
+        "seq": 7, "at": now - 30_000.0, "kind": "decision", "body": "Ship release v2.4?", "origin": null, "resolved": false,
+        "data": {
+            "id": "custom:deploy-1", "kind": "release", "tag": "Release", "tone": "active",
+            "subject": "Ship v2.4", "agent": "domo", "taskId": null, "repo": null, "subtitle": "app · production", "chatSettles": false,
+            "offers": { "approve": { "label": "Ship" }, "deny": { "label": "Hold" } },
+            "evidence": {
+                "kind": "generic",
+                "summary": "All canary metrics are **green**.",
+                "rows": [{ "label": "Version", "value": "v2.4.0", "mono": true }]
+            }
+        }
+    });
+    s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(question).expect("question item") });
+    s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(standalone).expect("standalone item") });
+    s.page = ui::Page::Inbox;
 }
 
 /// domo looking at a file before it answers.
@@ -257,7 +304,7 @@ pub fn with_artifacts(s: &mut ui::Ui) {
         { "label": "checks.log", "path": fixtures.join("checks.log") },
     ]);
     let mut snapshot: protocol::StateSnapshot = serde_json::from_str(ui::FIXTURE).expect("fixture decodes");
-    for item in &mut snapshot.feed {
+    for item in snapshot.feed.iter_mut().chain(snapshot.open_decisions.iter_mut().flatten()) {
         if item.kind == protocol::FeedKind::Decision && item.data["evidence"]["kind"] == "receipt" {
             item.data["evidence"]["receipt"]["artifacts"] = artifacts.clone();
         }
@@ -279,7 +326,7 @@ pub fn busier_receipt(s: &mut ui::Ui) {
         r["checks"][0]["summary"] =
             "bun test v1.3.12\n\ndaemon/test/feed.test.ts:\n✓ pages older history [4.1ms]\n✓ keeps the cursor across reloads [2.0ms]\n\n 2 pass\n 0 fail".into();
     };
-    for item in snapshot.feed.iter_mut().filter(|i| i.kind == protocol::FeedKind::Decision && i.data["evidence"]["kind"] == "receipt") {
+    for item in snapshot.feed.iter_mut().chain(snapshot.open_decisions.iter_mut().flatten()).filter(|i| i.kind == protocol::FeedKind::Decision && i.data["evidence"]["kind"] == "receipt") {
         busier(&mut item.data["evidence"]["receipt"]);
     }
     for task in snapshot.tasks.iter_mut().filter(|t| !t.receipt.is_null()) {

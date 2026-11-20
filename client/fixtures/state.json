@@ -148,6 +148,114 @@
       "resolved": false
     }
   ],
+  "openDecisions": [
+    {
+      "seq": 3,
+      "at": 1794992400000,
+      "kind": "decision",
+      "body": "Clean build: bash rm -rf build",
+      "data": {
+        "id": "call:b1",
+        "kind": "call",
+        "tag": "Approval",
+        "tone": "attention",
+        "subject": "Clean build",
+        "agent": "coder-2",
+        "taskId": "task:f20c258b",
+        "repo": "app",
+        "subtitle": "app · coder-2",
+        "offers": {
+          "approve": {
+            "label": "Allow"
+          },
+          "deny": {
+            "label": "Deny"
+          }
+        },
+        "chatSettles": false,
+        "evidence": {
+          "kind": "call",
+          "callKind": "approval",
+          "tool": "bash",
+          "args": {
+            "command": "rm -rf build"
+          }
+        }
+      },
+      "origin": {
+        "channel": "desktop"
+      },
+      "resolved": false
+    },
+    {
+      "seq": 5,
+      "at": 1794992400000,
+      "kind": "decision",
+      "body": "Add feature file: feature.txt exists",
+      "data": {
+        "id": "receipt:task:c57a3762:2349f56f2595",
+        "kind": "receipt",
+        "tag": "Verified",
+        "tone": "pass",
+        "subject": "Add feature file",
+        "agent": "verifier",
+        "taskId": "task:c57a3762",
+        "repo": "app",
+        "subtitle": "app · domo/c57a3762 · 2349f56",
+        "offers": {
+          "approve": {
+            "label": "Deliver"
+          },
+          "deny": {
+            "label": "Discard"
+          },
+          "reply": {
+            "label": "Send back…",
+            "submitLabel": "Send back",
+            "optional": true
+          }
+        },
+        "chatSettles": true,
+        "evidence": {
+          "kind": "receipt",
+          "branch": "domo/c57a3762",
+          "receipt": {
+            "commit": "2349f56f25957d71cf41aaff5b437cf94bb59faf",
+            "cleanMerge": true,
+            "base": "main",
+            "baseCommit": "1111111111111111111111111111111111111111",
+            "diff": {
+              "changed": 1,
+              "added": 1,
+              "removed": 0,
+              "files": [
+                {
+                  "path": "feature.txt",
+                  "added": 1,
+                  "removed": 0
+                }
+              ]
+            },
+            "checks": [
+              {
+                "name": "has feature",
+                "passed": true,
+                "summary": "exit 0",
+                "durationMs": 2
+              }
+            ],
+            "artifacts": [],
+            "verdict": "verified",
+            "summary": "feature.txt exists"
+          }
+        }
+      },
+      "origin": {
+        "channel": "desktop"
+      },
+      "resolved": false
+    }
+  ],
   "tasks": [
     {
       "id": "task:c57a3762",

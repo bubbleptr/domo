@@ -254,7 +254,11 @@ test("the client fixtures have the shape domod sends (UPDATE_FIXTURES=1 rewrites
       const live = state.feed.find((i) => i.kind === "decision" && i.data?.evidence.kind === evKind);
       const fixed = fixture.feed.find((i) => i.kind === "decision" && i.data?.evidence.kind === evKind);
       expect(shape(fixed)).toEqual(shape(live));
+      expect(shape(fixture.openDecisions?.find((i) => i.data?.evidence.kind === evKind))).toEqual(
+        shape(state.openDecisions?.find((i) => i.data?.evidence.kind === evKind)),
+      );
     }
+    expect(shape(fixture.openDecisions)).toEqual(shape(state.openDecisions));
     const withReceipt = (s: StateSnapshot) => s.tasks.find((t) => t.receipt !== null);
     expect(shape(withReceipt(fixture))).toEqual(shape(withReceipt(state)));
   } finally {

@@ -148,7 +148,7 @@ const toTask = (r: TaskRow): TaskRecord => ({
   repo: r.repo,
   title: r.title,
   origin: JSON.parse(r.origin) as Origin,
-  worker: r.worker,
+  worker: r.worker || null,
   trusted: r.trusted === 1,
   sessionId: r.session_id,
   branch: r.branch,
@@ -174,7 +174,7 @@ export class TaskLedger {
         `INSERT INTO domo_tasks (id, repo, title, origin, worker, trusted, branch, status, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(t.id, t.repo, t.title, JSON.stringify(t.origin), t.worker, t.trusted ? 1 : 0, t.branch, t.status, at, at);
+      .run(t.id, t.repo, t.title, JSON.stringify(t.origin), t.worker ?? "", t.trusted ? 1 : 0, t.branch, t.status, at, at);
     return this.get(t.id)!;
   }
 
@@ -188,16 +188,17 @@ export class TaskLedger {
     return o.includeClosed ? all : all.filter((t) => !["merged", "closed", "dead"].includes(t.status));
   }
 
-  update(id: string, patch: Partial<Pick<TaskRecord, "status" | "receipt" | "sessionId" | "prUrl" | "closePending" | "trusted">>): TaskRecord {
+  update(id: string, patch: Partial<Pick<TaskRecord, "status" | "worker" | "receipt" | "sessionId" | "prUrl" | "closePending" | "trusted">>): TaskRecord {
     const cur = this.get(id);
     if (!cur) throw new Error(`No task ${id}.`);
     const next = { ...cur, ...patch };
     this.db
       .query(
-        "UPDATE domo_tasks SET status = ?, receipt = ?, session_id = ?, pr_url = ?, close_pending = ?, trusted = ?, updated_at = ? WHERE id = ?",
+        "UPDATE domo_tasks SET status = ?, worker = ?, receipt = ?, session_id = ?, pr_url = ?, close_pending = ?, trusted = ?, updated_at = ? WHERE id = ?",
       )
       .run(
         next.status,
+        next.worker ?? "",
         next.receipt === null ? null : JSON.stringify(next.receipt),
         next.sessionId,
         next.prUrl,

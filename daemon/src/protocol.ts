@@ -70,6 +70,8 @@ export type TaskView = Pick<TaskRecord, "id" | "repo" | "title" | "status" | "br
 
 export type StateSnapshot = {
   feed: FeedItem[];
+  /** Unresolved decisions regardless of feed window age, for the Inbox view. */
+  openDecisions?: FeedItem[];
   tasks: TaskView[];
   typing: string;
   /** What domo is looking at before it answers, while it does. */

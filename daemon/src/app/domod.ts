@@ -15,7 +15,7 @@ import { Canvas } from "./canvas.ts";
 import { Decisions } from "./decisions.ts";
 import { replyFallback } from "./reply.ts";
 import { settings } from "./settings.ts";
-import { DOMO_INBOX, type Ctx } from "./context.ts";
+import { DOMO_INBOX, DEFAULT_APPROVAL_HOLD_MS, type Ctx } from "./context.ts";
 import { domoTools } from "./domo-tools.ts";
 import { coderSpecs, verifierSpec } from "./kitchen.ts";
 import { Sync } from "./sync.ts";
@@ -74,6 +74,8 @@ export type DomodOptions = {
   githubList?: GitHubListPort;
   /** Minimum interval between `gh pr view` polls per `in_review` task. */
   prPollIntervalMs?: number;
+  /** How long a pending tool approval keeps a coder reserved before queued tasks may claim it. */
+  approvalHoldMs?: number;
 };
 
 /** How often the sync pass runs without a store change, for idle rollover and retried closes. */
@@ -114,6 +116,7 @@ export function createDomod(o: DomodOptions) {
     decisions,
     memory,
     log,
+    approvalHoldMs: o.approvalHoldMs ?? DEFAULT_APPROVAL_HOLD_MS,
     ...(models.classify ? { classify: models.classify } : {}),
   } as Ctx;
   const canvas = new Canvas(ctx);
@@ -226,7 +229,13 @@ export function createDomod(o: DomodOptions) {
     },
 
     state(): StateSnapshot {
-      return { feed: feed.recent(200), tasks: sync.tasks(), typing, ...(sync.activity !== null ? { activity: sync.activity } : {}) };
+      return {
+        feed: feed.recent(200),
+        openDecisions: feed.open("decision").map(({ key: _, ...item }) => item),
+        tasks: sync.tasks(),
+        typing,
+        ...(sync.activity !== null ? { activity: sync.activity } : {}),
+      };
     },
 
     /** `GET /feed`: older history, a page at a time. */

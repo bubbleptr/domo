@@ -56,9 +56,9 @@ impl Images {
     /// Starts decoding every image of an open decision card not decoding yet.
     pub fn sync(&mut self, model: &Model) {
         let paths: Vec<String> = model
-            .feed
-            .iter()
-            .filter(|item| !item.resolved)
+            .open_decisions()
+            .into_iter()
+            .chain(model.feed.iter().filter(|item| !item.resolved))
             .filter_map(|item| item.decision())
             .flat_map(|card| match card.evidence {
                 DecisionEvidence::Receipt { receipt, .. } => receipt.artifacts,
@@ -69,6 +69,9 @@ impl Images {
             .filter(|p| is_image(p) && !self.by_path.contains_key(p))
             .collect();
         for path in paths {
+            if self.by_path.contains_key(&path) {
+                continue;
+            }
             // The size only applies to SVG, which isn't an artifact type; raster files decode at their own size.
             let image = self.cache().file(&path, 220.0, 2.0);
             self.by_path.insert(path, image);

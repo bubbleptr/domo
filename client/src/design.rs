@@ -36,10 +36,10 @@ pub mod space {
 /// Shared layout metrics across Chat, Tasks, Agents, Settings, and thumbnails.
 pub mod layout {
     pub const PAGE_MAX_W: f32 = 720.0;
-    /// The narrowest a Tasks board column gets; a page that can't fit three falls back to the list.
-    pub const COLUMN_MIN_W: f32 = 196.0;
-    /// The Tasks board's width cap: three columns need more room than [`PAGE_MAX_W`].
-    pub const BOARD_MAX_W: f32 = 1080.0;
+    /// The narrowest a Tasks board column gets; a page that can't fit four falls back to the list.
+    pub const COLUMN_MIN_W: f32 = 146.0;
+    /// The Tasks board's width cap: four columns need more room than [`PAGE_MAX_W`].
+    pub const BOARD_MAX_W: f32 = 1280.0;
     pub const BUBBLE_MAX_W: f32 = 540.0;
     pub const CARD_MIN_W: f32 = 300.0;
     pub const CARD_MAX_W: f32 = 480.0;
@@ -89,6 +89,11 @@ pub mod icons {
         name: "domo-chat",
         view: 16.0,
         body: r#"<path d="M3 4.5C3 3.67 3.67 3 4.5 3H11.5C12.33 3 13 3.67 13 4.5V9.5C13 10.33 12.33 11 11.5 11H7L4.5 13V11H4.5C3.67 11 3 10.33 3 9.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#,
+    };
+    pub static INBOX: Icon = Icon {
+        name: "domo-inbox",
+        view: 16.0,
+        body: r#"<path d="M2.5 9.5L4.2 3.8C4.35 3.32 4.8 3 5.3 3H10.7C11.2 3 11.65 3.32 11.8 3.8L13.5 9.5V12C13.5 12.55 13.05 13 12.5 13H3.5C2.95 13 2.5 12.55 2.5 12V9.5Z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/><path d="M2.5 9.5H5.5L6.5 11H9.5L10.5 9.5H13.5" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" fill="none"/>"#,
     };
     pub static TASKS: Icon = Icon {
         name: "domo-tasks",
@@ -945,10 +950,15 @@ fn ticket_badge(tone: Tone, t: &Theme) -> Option<&'static rune::Icon> {
     }
 }
 
-/// Three-section conversational ledger card: Header (title + semantic pill + optional metadata),
-/// crisp Body, and a hairline-separated light-grey Footer for actions. Sizes adaptively between
-/// `CARD_MIN_W` and `CARD_MAX_W`.
-pub fn ticket_card(tone: Tone, tag: &str, title: &str, mono_sub: &str, t: &Theme, body: impl IntoIterator<Item = El>, footer: El) -> El {
+struct TicketHeader<'a> {
+    tone: Tone,
+    tag: &'a str,
+    title: &'a str,
+    mono_sub: &'a str,
+}
+
+fn build_ticket_card(head: TicketHeader<'_>, t: &Theme, body: impl IntoIterator<Item = El>, footer: El, wide: bool) -> El {
+    let TicketHeader { tone, tag, title, mono_sub } = head;
     let c = &t.kit.c;
     let r = t.kit.radius.lg;
     let inner_r = (r - 0.5).max(0.0);
@@ -986,12 +996,15 @@ pub fn ticket_card(tone: Tone, tag: &str, title: &str, mono_sub: &str, t: &Theme
         .corners([0.0, 0.0, inner_r, inner_r])
         .child(footer);
 
-    col()
+    let card = col()
         .role("group")
-        .label(title.to_owned())
-        .shrink()
-        .min_w(layout::CARD_MIN_W)
-        .max_w(layout::CARD_MAX_W)
+        .label(title.to_owned());
+    let sized = if wide {
+        card.w_full()
+    } else {
+        card.shrink().min_w(layout::CARD_MIN_W).max_w(layout::CARD_MAX_W)
+    };
+    sized
         .radius(r)
         .fill(t.card_bg)
         .border(0.5, c.border_base)
@@ -1000,6 +1013,18 @@ pub fn ticket_card(tone: Tone, tag: &str, title: &str, mono_sub: &str, t: &Theme
         .child(header)
         .child(body)
         .child(footer)
+}
+
+/// Three-section conversational ledger card: Header (title + semantic pill + optional metadata),
+/// crisp Body, and a hairline-separated light-grey Footer for actions. Sizes adaptively between
+/// `CARD_MIN_W` and `CARD_MAX_W`.
+pub fn ticket_card(tone: Tone, tag: &str, title: &str, mono_sub: &str, t: &Theme, body: impl IntoIterator<Item = El>, footer: El) -> El {
+    build_ticket_card(TicketHeader { tone, tag, title, mono_sub }, t, body, footer, false)
+}
+
+/// Full-width ledger card for the Inbox view (`PAGE_MAX_W` column).
+pub fn wide_ticket_card(tone: Tone, tag: &str, title: &str, mono_sub: &str, t: &Theme, body: impl IntoIterator<Item = El>, footer: El) -> El {
+    build_ticket_card(TicketHeader { tone, tag, title, mono_sub }, t, body, footer, true)
 }
 
 /// Recessed monospace container for commands, tool arguments, and unfolded check logs.

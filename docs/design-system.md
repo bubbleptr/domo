@@ -59,10 +59,10 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 | `Tone` | 语义 | Chat 凭据卡 | Tasks 状态胶囊 | 系统 / Vault 状态 |
 | :--- | :--- | :--- | :--- | :--- |
 | `Tone::Pass` | 客观通过 / 已就绪 | `Verified` 回执、`✓` 检查项 | `ready to merge`（带绿点） | `Running`、`Saved`、Codex `Ready` |
-| `Tone::Attention` | 阻塞等待人类确认 | `Approval` 高危命令卡 | `waiting on you`（带琥珀点） | `Setup`、`Missing`、`restart_pending`、Codex `Not logged in` / `Not found` |
-| `Tone::Active` | 后台运行 / 交互追问 | `Question` 提问卡 | `running` / `verifying`（带蓝点） | — |
+| `Tone::Attention` | 阻塞等待人类确认 | `Approval` 高危命令卡 | `needs approval`（带琥珀点） | `Setup`、`Missing`、`restart_pending`、Codex `Not logged in` / `Not found` |
+| `Tone::Active` | 后台运行 / 交互追问 | `Question` 提问卡 | `running` / `verifying` / `in review`（带蓝点） | — |
 | `Tone::Danger` | 失败 / 拒绝 / 异常 | `Rejected` 回执、`✗` 检查项 | `failed` | `Not running`、`domod` 断连提示、表单报错、Codex `Error` |
-| `Tone::Muted` | 已归档 / 空闲 / 只读 | 已消解的单行留痕 | `merged`、`closed`、`unknown` | `Connecting`、`From environment`、`Idle` |
+| `Tone::Muted` | 已归档 / 空闲 / 只读 / 排队 | 已消解的单行留痕 | `queued`、`merged`、`closed`、`unknown` | `Connecting`、`From environment`、`Idle` |
 
 ---
 
@@ -70,7 +70,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 
 ### 5.1 空间与版心（`design::space` · `design::layout`）
 - **4pt 间距阶梯**：`XXS (2)` · `XS (4)` · `SM (8)` · `MD (12)` · `LG (16)` · `XL (20)` · `XXL (24)`。
-- **统一版心**：Chat、Agents 页面与 Tasks 列表视图内容列统一 `layout::PAGE_MAX_W = 720.0`；Tasks 看板铺满面板宽度（见 `board_column`）；Settings 对话框 `760 × 600`。
+- **统一版心**：Chat、Inbox、Agents 页面与 Tasks 列表视图内容列统一 `layout::PAGE_MAX_W = 720.0`；Tasks 看板最宽 `layout::BOARD_MAX_W = 1280.0`（见 `board_column`）；Settings 对话框 `760 × 600`。
 - **Chat 双侧对话泳道**：
   - 用户气泡居右、Domo 气泡居左（上限 `BUBBLE_MAX_W = 540.0`）。
   - Chat 中的凭据卡（`Approval` / `Question` / `Verified` / `Rejected`）及已消解留痕行统一通过 `design::left_lane` 落在左侧 Domo 对话泳道中，卡片按内容自适应宽度（`CARD_MIN_W = 300.0` .. `CARD_MAX_W = 480.0`），短命令保持紧凑、长路径与多文件回执在 `480pt` 处折行，不再横跨切入右侧用户泳道（Agents / Settings 页与 Tasks 列表视图则继续使用铺满 `720pt` 版心的 `surface_card`）。
@@ -79,9 +79,9 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 基础表单控件直接使用 `rune-kit`（`Button`、`TextInput`、`Select`、`Combobox`、`Switch`、`SegmentedControl`、`Toast`、`Sidebar`、`SplitView`、`Toolbar`），Domo 专属布局与凭据一律使用 `design.rs` 导出原语：
 
 - **`design::surface_card(t)`**：标准卡片容器（`layer_01`、`0.5pt` `border_base`、`radius.lg`），用于 Tasks / Agents / Settings / 画廊（铺满所属列宽）。
-- **`design::board_column(key, title, count, t, cards)`**：Tasks 看板的一列（`bg_deep` 下沉泳道 + 大写列名 + 计数），三列 `Needs you` / `Running` / `Done` 等宽，单列不窄于 `layout::COLUMN_MIN_W = 196.0`；页面放不下三列时 Tasks 自动退回列表视图。看板卡片默认折叠（标题、两行摘要、状态行），展开后才有回执与操作按钮。
+- **`design::board_column(key, title, count, t, cards)`**：Tasks 看板的一列（`bg_deep` 下沉泳道 + 大写列名 + 计数），按工作生命周期分四列 `Queued` / `In progress` / `Review` / `Done` 等宽，单列不窄于 `layout::COLUMN_MIN_W = 146.0`；页面放不下四列时 Tasks 自动退回列表视图。看板卡片默认折叠（标题、两行摘要、状态行），展开后才有回执与操作按钮。
 - **`design::left_lane(child)`**：将 Domo 侧凭据卡或已消解留痕置入 Chat 左侧对话泳道，保证视觉上与用户右栏清楚分区。
-- **`design::ticket_card(tone, tag, title, mono_sub, t, body, footer)`**：三段式账本凭据卡（Header 含标题 + 右侧语义 `status_pill` + 等宽元信息行；纯白/高提亮 `card_bg` 的 Body；上方带 `0.5pt` 分割线且底色为浅灰 `card_footer_bg` 的 Footer 按钮区，去掉了左侧彩色竖条），在 `CARD_MIN_W`–`CARD_MAX_W` 之间随内容自适应伸缩。
+- **`design::ticket_card(tone, tag, title, mono_sub, t, body, footer)`** / **`design::wide_ticket_card(...)`**：三段式账本凭据卡（Header 含标题 + 右侧语义 `status_pill` + 等宽元信息行；纯白/高提亮 `card_bg` 的 Body；上方带 `0.5pt` 分割线且底色为浅灰 `card_footer_bg` 的 Footer 按钮区，去掉了左侧彩色竖条）；`ticket_card` 在 Chat 左侧泳道按 `CARD_MIN_W`–`CARD_MAX_W` 自适应伸缩，`wide_ticket_card` 铺满 `Inbox` 页的 `720pt` 内容列。
 - **`design::status_pill(label, tone, dot, t)`**：五级语义胶囊，内置 `role("status")` 与 `label` 供无障碍与无头测试读取。
 - **`design::code_well(t)`**：内凹等宽代码块（`code_bg` + `0.5pt` `code_border`），用于 `Approval` 命令与折叠展开的 check 日志。
 - **`design::section_head(title, desc, t)`**：卡片标题 + 自动折行副标题。
@@ -94,7 +94,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 3. 辅助/添加操作（`Add repo`、`Add check`、`Open in Finder`、`Open log`）：`ButtonVariant::Outline`。
 4. 低危/破坏性次操作（`Discard`、`Remove`）：`ButtonVariant::GhostMuted`；在途强制中断（Tasks 页 `Stop` / `Discard`）使用 `ButtonVariant::Danger`。
 
-Chat 和 Tasks 共享决策卡的提交状态。点击后立即禁用决策按钮，所选按钮显示 `Working…`，创建 PR 时显示 `Opening PR…`。结算期间仍可切换页面和发送消息。失败时在当前 Chat 或 Tasks 页显示错误，保留回复草稿供重试。已有 PR 的任务链接使用 `View PR`。
+Chat、Inbox 和 Tasks 共享决策卡的提交状态。点击后立即禁用决策按钮，所选按钮显示 `Working…`，创建 PR 时显示 `Opening PR…`。结算期间仍可切换页面和发送消息。失败时在当前 Chat、Inbox 或 Tasks 页显示错误，保留回复草稿供重试。已有 PR 的任务链接使用 `View PR`。
 
 ---
 

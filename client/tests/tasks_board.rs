@@ -1,5 +1,5 @@
-//! The Tasks page as a board: Needs you, Running and Done, each card folded to its title, a two-line summary and
-//! its status until opened.
+//! The Tasks page as a four-column lifecycle board: Queued, In progress, Review and Done, each card folded to its
+//! title, a two-line summary and its status until opened.
 
 mod common;
 
@@ -18,7 +18,7 @@ fn column_of(rt: &Runtime<Ui>, task: &str) -> &'static str {
     let (card, _) = rt
         .presented(&format!("task:{task}"))
         .unwrap_or_else(|| panic!("task:{task} is drawn"));
-    ["needs-you", "running", "done"]
+    ["queued", "in-progress", "review", "done"]
         .into_iter()
         .find(|c| {
             rt.presented(&format!("column:{c}"))
@@ -28,16 +28,17 @@ fn column_of(rt: &Runtime<Ui>, task: &str) -> &'static str {
 }
 
 #[test]
-fn each_task_sits_in_the_column_of_who_moves_it_next() {
+fn each_task_sits_in_its_lifecycle_column() {
     let (mut rt, _) = runtime_with(board);
     for (task, column) in [
-        ("task:f20c258b", "needs-you"), // awaiting_user
-        ("task:c57a3762", "needs-you"), // ready_to_merge
-        ("task:dead0001", "needs-you"), // dead, not yet dismissed
-        ("task:9b1c04aa", "running"),   // active
-        ("task:3f2e7d10", "running"),   // verifying
-        ("task:pr420000", "running"),   // in_review
-        ("task:merged01", "done"),
+        ("task:queue001", "queued"),      // queued
+        ("task:f20c258b", "in-progress"), // awaiting_user
+        ("task:9b1c04aa", "in-progress"), // active
+        ("task:3f2e7d10", "in-progress"), // verifying
+        ("task:c57a3762", "review"),      // ready_to_merge
+        ("task:pr420000", "review"),      // in_review
+        ("task:dead0001", "done"),        // dead
+        ("task:merged01", "done"),        // merged
     ] {
         assert_eq!(column_of(&rt, task), column, "{task}");
     }
@@ -125,15 +126,18 @@ fn an_opened_card_answers_its_open_decision_with_the_decision_s_own_labels() {
 }
 
 #[test]
-fn a_dismissed_failure_moves_to_done_and_stays_there() {
-    let (mut rt, _) = runtime_with(board);
-    click(&mut rt, "expand:task:dead0001");
-    click(&mut rt, "dismiss:task:dead0001");
-    assert_eq!(column_of(&rt, "task:dead0001"), "done");
-    assert!(
-        domo::prefs::dismissed(&rt.state.prefs).contains("task:dead0001"),
-        "kept in prefs"
-    );
+fn a_queued_task_sits_in_queued_and_offers_discard_when_opened() {
+    let (mut rt, api) = runtime_with(board);
+    assert_eq!(column_of(&rt, "task:queue001"), "queued");
+    click(&mut rt, "expand:task:queue001");
+    let label = rt
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some("stop:task:queue001"))
+        .and_then(|e| e.label.clone());
+    assert_eq!(label.as_deref(), Some("Discard"));
+    click(&mut rt, "stop:task:queue001");
+    assert_eq!(api.wire(), [("/tasks/task:queue001/discard".to_owned(), serde_json::json!({}))]);
 }
 
 #[test]
@@ -156,7 +160,7 @@ fn done_shows_the_ten_newest_until_asked_for_all() {
             .iter()
             .filter(|e| {
                 e.key.as_deref().is_some_and(|k| {
-                    k.starts_with("expand:task:old") || k == "expand:task:merged01"
+                    k.starts_with("expand:task:old") || k == "expand:task:merged01" || k == "expand:task:dead0001"
                 })
             })
             .count()
@@ -165,14 +169,14 @@ fn done_shows_the_ten_newest_until_asked_for_all() {
     rt.update(|_, tx| tx.scroll_into_view("done-all"));
     common::settle(&mut rt);
     click(&mut rt, "done-all");
-    assert_eq!(done(&rt), 13);
+    assert_eq!(done(&rt), 14);
 }
 
 #[test]
 fn list_view_is_the_cards_unfolded_and_the_choice_is_remembered() {
     let (mut rt, _) = runtime_with(board);
     click(&mut rt, "tasks-view/segment1");
-    assert!(rt.find("column:running").is_none(), "no board");
+    assert!(rt.find("column:in-progress").is_none(), "no board");
     assert!(
         rt.find("stop:task:9b1c04aa").is_some(),
         "the list's cards hold their actions"
@@ -181,12 +185,12 @@ fn list_view_is_the_cards_unfolded_and_the_choice_is_remembered() {
 }
 
 #[test]
-fn a_window_too_narrow_for_three_columns_shows_the_list() {
+fn a_window_too_narrow_for_four_columns_shows_the_list() {
     let (mut rt, _) = runtime_with(board);
     rt.set_viewport(domo::MIN_SIZE, common::SCALE);
     common::settle(&mut rt);
     assert!(
-        rt.find("column:running").is_none(),
+        rt.find("column:in-progress").is_none(),
         "no board at {:?}",
         domo::MIN_SIZE
     );
@@ -226,14 +230,14 @@ fn an_opened_card_shows_the_whole_call_it_would_allow() {
 }
 
 #[test]
-fn a_verifier_waiting_on_an_approval_is_in_needs_you() {
+fn a_verifier_waiting_on_an_approval_stays_in_in_progress_with_needs_approval_status() {
     let (rt, _) = runtime_with(|s| {
         board(s);
         // domod keeps a verifier's task `verifying` while its card waits.
         approval(s, 41, "task:3f2e7d10", "rm -rf dist");
     });
-    assert_eq!(column_of(&rt, "task:3f2e7d10"), "needs-you");
-    assert!(common::texts(&rt).iter().any(|t| t == "Waiting on you"), "not still Verifying");
+    assert_eq!(column_of(&rt, "task:3f2e7d10"), "in-progress");
+    assert!(common::texts(&rt).iter().any(|t| t == "Needs approval"), "not still Verifying");
 }
 
 #[test]
