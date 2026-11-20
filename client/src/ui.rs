@@ -38,6 +38,7 @@ pub enum Page {
     Chat,
     Inbox,
     Tasks,
+    Schedules,
     Agents,
 }
 
@@ -111,6 +112,10 @@ pub struct Ui {
     pub dismissed: HashSet<String>,
     /// Done shows every task, not only the newest.
     pub done_all: bool,
+    /// Schedules whose cancel POST is currently in flight.
+    pub cancelling_schedules: HashSet<String>,
+    /// Last 15s bucket drawn while Schedules sits idle so relative `Next: in ...` labels stay fresh.
+    last_schedule_tick: Option<i64>,
 }
 
 pub struct Daemon {
@@ -165,6 +170,8 @@ impl Ui {
             tasks_view,
             dismissed,
             done_all: false,
+            cancelling_schedules: HashSet::new(),
+            last_schedule_tick: None,
         }
     }
 
@@ -198,12 +205,14 @@ impl Ui {
             _ => self.settings.setup = setup,
         }
         self.model.load(snapshot);
+        self.cancelling_schedules.retain(|id| self.model.schedules.iter().any(|sc| &sc.id == id));
         self.sync_pending_decision();
         self.sync_images();
     }
 
     pub fn apply(&mut self, ev: ServerEvent) {
         self.model.apply(ev);
+        self.cancelling_schedules.retain(|id| self.model.schedules.iter().any(|sc| &sc.id == id));
         self.sync_pending_decision();
         self.sync_images();
     }
@@ -429,6 +438,45 @@ impl Ui {
 
     pub(crate) fn continue_task(&mut self, task_id: &str) {
         self.post(Request::ContinueTask { task_id: task_id.to_owned() });
+    }
+
+    pub(crate) fn cancel_schedule(&mut self, id: &str) {
+        if !self.cancelling_schedules.insert(id.to_owned()) {
+            return;
+        }
+        let id = id.to_owned();
+        let req = Request::CancelSchedule { schedule_id: id.clone() };
+        self.error = None;
+        self.api.call("POST", &req.path(), Some(req.body()), Box::new(move |s, answer, _| {
+            s.cancelling_schedules.remove(&id);
+            match answer {
+                Ok((200..=299, _)) => s.model.schedules.retain(|sc| sc.id != id),
+                Ok((status, body)) => {
+                    s.error = Some(body["error"].as_str().map_or_else(|| format!("HTTP {status}"), str::to_owned));
+                }
+                Err(e) => s.error = Some(e),
+            }
+        }));
+    }
+
+    /// Keeps relative `Next: in ...` / `Last ran ...` labels fresh while the Schedules page sits idle.
+    pub fn poll_schedules(&mut self, tx: &mut Tx) -> bool {
+        self.poll_schedules_at(crate::shell::now_ms(), tx)
+    }
+
+    pub fn poll_schedules_at(&mut self, now_ms: f64, tx: &mut Tx) -> bool {
+        const STEP_MS: f64 = 15_000.0;
+        if self.page != Page::Schedules || self.model.schedules.is_empty() {
+            self.last_schedule_tick = None;
+            return false;
+        }
+        let bucket = (now_ms / STEP_MS).floor() as i64;
+        let rem_ms = (STEP_MS - now_ms.rem_euclid(STEP_MS)).ceil().clamp(1.0, STEP_MS) as u64 + 50;
+        tx.wake_after(std::time::Duration::from_millis(rem_ms));
+        match self.last_schedule_tick.replace(bucket) {
+            Some(prev) => prev != bucket,
+            None => false,
+        }
     }
 }
 

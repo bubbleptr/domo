@@ -13,7 +13,7 @@ bun run domod
 cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo test` 含 A9，`-- --snap out.png --scene fixture` 不连 domod 渲染夹具
 ```
 
-`scripts/build-app.sh` 打包成 `~/Applications/Domo.app`，打开时自己拉起 domod。窗口左栏是 Chat · Inbox · Tasks · Agents（Inbox 像邮件收件箱一样收拢所有待处理的审批、提问、验证回执和失败提醒，Tasks 按生命周期分 `Queued · In progress · Review · Done` 四列），底部的 Settings（或 ⌘,）在当前页上打开设置对话框；Chat 里 Enter 发送、Shift+Enter 换行（Settings → General 可改成 ⌘↵ 发送、Enter 换行），往上翻会一页 50 条地拉更早的记录；截图可以直接粘贴，文件可以拖进窗口（单个最大 20 MB，存在 `~/.domo/uploads/`）。Agents 选 domo、coder、verifier 各用哪个模型和 coder 并发数，并显示每个 coder 正在做哪个任务；设置对话框分 General（唤起快捷键、发送键）、Computer（`workspacesDir` 与 domod 状态、日志）、Repositories（仓库和检查）、Permissions（classifier）、Vault（所有 key）。两处编辑同一份草稿，多数改动保存即生效，不打断正在跑的任务，改 coder 数、`workspacesDir` 这类才需要重启 domod。key 写进 `~/.domo/env`（0600），Vault 只显示「已保存 / 来自环境 / 缺失」，不回显值。⌃⌥⌘D 从任意应用唤起窗口并聚焦输入框，在 Domo 里再按一次隐藏窗口；General 里可改键或关掉。这两项和侧栏的收起与宽度存在本机 `~/Library/Application Support/dev.domo.app/prefs.json`，不进 domod 的配置。
+`scripts/build-app.sh` 打包成 `~/Applications/Domo.app`，打开时自己拉起 domod。窗口左栏是 Chat · Inbox · Tasks · Schedules · Agents（Inbox 像邮件收件箱一样收拢所有待处理的审批、提问、验证回执和失败提醒，Tasks 按生命周期分 `Queued · In progress · Review · Done` 四列，Schedules 展示活跃的一次性提醒与周期日程并支持一键取消），底部的 Settings（或 ⌘,）在当前页上打开设置对话框；Chat 里 Enter 发送、Shift+Enter 换行（Settings → General 可改成 ⌘↵ 发送、Enter 换行），往上翻会一页 50 条地拉更早的记录；截图可以直接粘贴，文件可以拖进窗口（单个最大 20 MB，存在 `~/.domo/uploads/`）。Agents 选 domo、coder、verifier 各用哪个模型和 coder 并发数，并显示每个 coder 正在做哪个任务；设置对话框分 General（唤起快捷键、发送键）、Computer（`workspacesDir` 与 domod 状态、日志）、Repositories（仓库和检查）、Permissions（classifier）、Vault（所有 key）。两处编辑同一份草稿，多数改动保存即生效，不打断正在跑的任务，改 coder 数、`workspacesDir` 这类才需要重启 domod。key 写进 `~/.domo/env`（0600），Vault 只显示「已保存 / 来自环境 / 缺失」，不回显值。⌃⌥⌘D 从任意应用唤起窗口并聚焦输入框，在 Domo 里再按一次隐藏窗口；General 里可改键或关掉。这两项和侧栏的收起与宽度存在本机 `~/Library/Application Support/dev.domo.app/prefs.json`，不进 domod 的配置。
 
 开机常驻（macOS LaunchAgent，登录时启动、退出自动拉起，日志在 `~/.domo/domod.log`）：
 
@@ -90,6 +90,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - 换代时，domod 把结论、本 epoch 动过的任务和逐条精简的对话写进 `memory/notes/canvas-<k>.md`。`memory/index.md` 只索引最近 5 个 epoch，更早的交接文件保留在磁盘上，可沿 `Previous:` 逐代回查。新 epoch 的第一个事件带上最近 `rollover.carry` 条对话原文。
 - 前厅用 `gh_issues`、`gh_prs` 列出已配置仓库的 issue / PR 摘要，用 `gh_issue`、`gh_pr` 只读查看单条讨论（均限已配置仓库、最多 64 KiB），用 `fetch_url` 在可信用户消息批次里读取公网 HTTP(S) 文档（禁止内网/本机地址与凭据，最多 1 MiB，10 秒超时）。用户在场交互时主动读取这些外部信息不会永久染色画布 session；真正来自外部的不可信事件（webhook、PR 评论反馈、被染色后厨的汇报等）仍按批次隔离并跨层保持 `trusted = false`，不可信批次无法在聊天里结算或丢弃任务。
 - 前厅没有 `ask_user`：它会让画布 session 停下等答复，单流就卡住了。前厅用普通消息问。
+- 定时提醒与周期例行检查存储在应用层 `domo_schedules` 表中，由 `ScheduleRunner` 在到点后通过 `canvas.append` 投递进当前 `canvas:k`（不绑定单个 `SessionId`，也不会因换代 `closeSession` 被取消，支持本地时区 5 段 cron、休眠合批与防越权校验）；未显式指定渠道时，桌面聚焦回传桌面，否则回传 `last_active_origin`。客户端 `Schedules` 页展示活跃日程并支持一键取消。
 - `agent.abort(sessionId)` 是为 A8 加进 aoa SDK 的（bubbleptr/aoa#1）。
 - 丢弃（Tasks 页的 Stop、回执卡片的 Discard、`finish_task`）会先中断任务在途的 coder / verifier run，不等它跑完。SDK 中断后会把事件放回 inbox 重跑，没有丢弃事件的接口，所以后厨的 runtime 包了一层：任务已结束时这次 run 直接空跑结束，由同步循环关掉 session、删 worktree。
 - 后厨的 `bash` 是中风险：不配 `models.classifier` 时每条 shell 命令（包括 `bun test`）都会变成审批卡片。配上它由 `piClassifier` 先判一遍。coder 自测用 `run_repo_checks`：低风险、不弹卡片，在它的 worktree 里跑仓库配置的 `checks`，跑完删掉检查新生成的未跟踪文件；检查改动的已跟踪文件（格式化、快照）不回滚，只列给 coder。结果不进回执。

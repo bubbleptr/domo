@@ -54,6 +54,11 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 s.conn = ui::Conn::Up;
                 s.page = ui::Page::Inbox;
             }),
+            ("schedules", schedules_scene),
+            ("schedules-empty", |s| {
+                s.conn = ui::Conn::Up;
+                s.page = ui::Page::Schedules;
+            }),
             ("browsing", browsing),
             ("settings", settings_scene),
             ("settings-computer", |s| settings_at(s, settings::Category::Computer)),
@@ -109,6 +114,15 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 s.page = ui::Page::Inbox;
                 s.theme = design::ThemePreset::WarmPaper;
             }),
+            ("paper-schedules", |s| {
+                schedules_scene(s);
+                s.theme = design::ThemePreset::WarmPaper;
+            }),
+            ("paper-schedules-empty", |s| {
+                s.conn = ui::Conn::Up;
+                s.page = ui::Page::Schedules;
+                s.theme = design::ThemePreset::WarmPaper;
+            }),
             ("paper-gallery", paper_gallery),
         ],
         setup: Some(|s, waker| s.images.set_waker(waker)),
@@ -116,6 +130,7 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
         families: ("System Font, Inter", "ui-monospace"),
         min_size: Some(MIN_SIZE),
         on_key: Some(shell::on_key),
+        poll: Some(|s, _, tx| s.poll_schedules(tx)),
         ..rune::AppSpec::new("Domo", SIZE, offline, shell::view)
     }
 }
@@ -288,6 +303,47 @@ pub fn inbox_scene(s: &mut ui::Ui) {
     s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(question).expect("question item") });
     s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(standalone).expect("standalone item") });
     s.page = ui::Page::Inbox;
+}
+
+/// Upcoming one-shot reminders and recurring check-ins for the Schedules page.
+pub fn schedules_scene(s: &mut ui::Ui) {
+    s.load_fixture();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64);
+    let schedules: Vec<protocol::ScheduleView> = serde_json::from_value(serde_json::json!([
+        {
+            "id": "sched:1a2b3c4d",
+            "title": "Check staging deploy",
+            "prompt": "Remind me to verify the staging smoke tests after the migration finishes.",
+            "kind": "once",
+            "nextRunAt": now + 28.0 * 60_000.0,
+            "lastFiredAt": null,
+            "createdAt": now - 120_000.0
+        },
+        {
+            "id": "sched:5e6f7a8b",
+            "title": "Weekday morning brief",
+            "prompt": "Summarize open tasks, stalled runs, and PRs waiting on review.",
+            "kind": "cron",
+            "cadence": "Weekdays at 09:00",
+            "tz": "Asia/Shanghai",
+            "nextRunAt": now + 14.0 * 3_600_000.0,
+            "lastFiredAt": now - 10.0 * 3_600_000.0,
+            "createdAt": now - 3.0 * 86_400_000.0
+        },
+        {
+            "id": "sched:9c0d1e2f",
+            "title": "Watch CI backlog",
+            "prompt": "Notify only if any open PR has failing checks.",
+            "kind": "interval",
+            "cadence": "Every 2h",
+            "nextRunAt": now + 95.0 * 60_000.0,
+            "lastFiredAt": null,
+            "createdAt": now - 1_500_000.0
+        }
+    ]))
+    .expect("schedules scene");
+    s.apply(protocol::ServerEvent::Schedules { schedules });
+    s.page = ui::Page::Schedules;
 }
 
 /// domo looking at a file before it answers.
