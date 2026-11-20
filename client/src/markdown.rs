@@ -18,8 +18,8 @@ pub(crate) fn split_links(body: &str) -> Vec<Range<usize>> {
         if body[..start].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
             continue;
         }
-        let end = tail.find(|c: char| c.is_whitespace() || "，。；：！？、（）【】《》“”‘’".contains(c)).unwrap_or(tail.len());
-        let address = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
+        let end = tail.find(|c: char| c.is_whitespace() || r#""'`<>，。；：！？、（）【】《》“”‘’"#.contains(c)).unwrap_or(tail.len());
+        let address = trim_notice_url(&tail[..end]);
         let address_start = body.len() - tail.len();
         if !address.is_empty() {
             links.push(start..address_start + address.len());
@@ -27,6 +27,32 @@ pub(crate) fn split_links(body: &str) -> Vec<Range<usize>> {
         cursor = address_start + end;
     }
     links
+}
+
+/// Punctuation inside the address counts again as soon as another URL character follows it.
+fn trim_notice_url(address: &str) -> &str {
+    let mut parens = 0isize;
+    let mut brackets = 0isize;
+    let mut end = 0;
+    for (offset, c) in address.char_indices() {
+        match c {
+            '(' => parens += 1,
+            ')' => parens -= 1,
+            '[' => brackets += 1,
+            ']' => brackets -= 1,
+            _ => {}
+        }
+        let trailing = match c {
+            ')' => parens < 0,
+            ']' => brackets < 0,
+            '.' | ',' | ';' | ':' | '!' | '?' | '…' | '}' => true,
+            _ => false,
+        };
+        if !trailing {
+            end = offset + c.len_utf8();
+        }
+    }
+    &address[..end]
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,11 +123,32 @@ mod tests {
         LinkTarget::File(PathBuf::from(p))
     }
 
+    fn urls(body: &str) -> Vec<&str> {
+        split_links(body).into_iter().map(|r| &body[r]).collect()
+    }
+
+    #[test]
+    fn notice_urls_stop_at_quotes_and_angle_brackets() {
+        let url = "https://github.com/bubbleptr/domo/pull/65";
+        assert_eq!(urls(&format!(r#"Review "{url}"."#)), [url]);
+        assert_eq!(urls("<https://example.com>"), ["https://example.com"]);
+        for delimiter in ['"', '\'', '`', '<', '>', '，', '。', '！'] {
+            assert_eq!(urls(&format!("{url}{delimiter}正文")), [url]);
+        }
+    }
+
+    #[test]
+    fn notice_urls_keep_paired_parentheses_and_ipv6_brackets() {
+        for url in ["https://en.wikipedia.org/wiki/Rust_(programming_language)", "http://[::1]", "https://x.test/(a)"] {
+            assert_eq!(urls(url), [url]);
+        }
+        assert_eq!(urls("(see https://x.test/a)"), ["https://x.test/a"]);
+        assert_eq!(urls("见 (https://x.test/(路径)).…"), ["https://x.test/(路径)"]);
+        assert_eq!(urls("[http://[::1].]"), ["http://[::1]"]);
+    }
+
     #[test]
     fn notices_link_only_explicit_web_urls_and_leave_punctuation_in_the_text() {
-        fn urls(body: &str) -> Vec<&str> {
-            split_links(body).into_iter().map(|r| &body[r]).collect()
-        }
         assert!(urls("plain text, www.example.com javascript:alert(1) file:///tmp/log").is_empty());
         assert_eq!(urls("https://a.test starts here"), ["https://a.test"]);
         assert_eq!(urls("ends at http://b.test"), ["http://b.test"]);

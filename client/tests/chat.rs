@@ -148,8 +148,7 @@ fn a_drag_across_either_bubble_selects_its_text_to_copy() {
     assert_eq!(drag_copy(&mut rt, "the build passed on main").as_deref(), Some("the build passed on main"));
 }
 
-const NOTICE: &str = "Review **PR** at https://example.com/pull/65).";
-const PR_URL: &str = "https://example.com/pull/65";
+const NOTICE: &str = r#"Review "https://github.com/bubbleptr/domo/pull/65". See **docs** at <https://example.com>."#;
 
 fn notice_chat(s: &mut Ui) {
     let feed = serde_json::json!([{ "seq": 1, "kind": "notice", "body": NOTICE }]);
@@ -159,13 +158,16 @@ fn notice_chat(s: &mut Ui) {
 }
 
 #[test]
-fn a_notice_url_opens_in_the_browser() {
+fn quoted_and_bracketed_notice_urls_open_in_the_browser() {
     let (mut rt, _) = runtime_with(notice_chat);
-    let link = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(PR_URL)).expect("the notice URL");
-    assert_eq!(link.role, "link");
-    assert_eq!(link.label.as_deref(), Some(PR_URL));
-    click(&mut rt, PR_URL);
-    assert_eq!(rt.take_url_requests(), [PR_URL]);
+    let urls = ["https://github.com/bubbleptr/domo/pull/65", "https://example.com"];
+    for url in urls {
+        let link = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(url)).expect(url);
+        assert_eq!(link.role, "link");
+        assert_eq!(link.label.as_deref(), Some(url));
+        click(&mut rt, url);
+    }
+    assert_eq!(rt.take_url_requests(), urls);
 }
 
 #[test]
