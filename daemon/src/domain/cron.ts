@@ -65,10 +65,12 @@ type LocalParts = {
   minute: number;
   second: number;
   dow: number;
+  offsetMin: number;
 };
 
 function partsInTz(ms: number, tz: string): LocalParts {
-  const parts = getFormatter(tz).formatToParts(ms);
+  const wholeSecMs = Math.floor(ms / 1000) * 1000;
+  const parts = getFormatter(tz).formatToParts(wholeSecMs);
   let year = 0;
   let month = 0;
   let day = 0;
@@ -98,7 +100,9 @@ function partsInTz(ms: number, tz: string): LocalParts {
     }
   }
   const dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
-  return { year, month, day, hour, minute, second, dow };
+  const localAsUtc = Date.UTC(year, month - 1, day, hour, minute, second);
+  const offsetMin = Math.round((localAsUtc - wholeSecMs) / 60_000);
+  return { year, month, day, hour, minute, second, dow, offsetMin };
 }
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
@@ -106,12 +110,9 @@ const pad2 = (n: number) => String(n).padStart(2, "0");
 /** Formats epoch ms in `tz` as ISO-8601 with numeric offset (e.g. `2026-11-20T20:55:00+08:00`). */
 export function formatLocalIso(ms: number, tz: string): string {
   if (!isValidTimeZone(tz)) throw new Error(`Invalid timezone: ${tz}`);
-  const wholeSecMs = Math.floor(ms / 1000) * 1000;
-  const p = partsInTz(wholeSecMs, tz);
-  const localAsUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
-  const offsetMin = Math.round((localAsUtc - wholeSecMs) / 60_000);
-  const sign = offsetMin >= 0 ? "+" : "-";
-  const abs = Math.abs(offsetMin);
+  const p = partsInTz(ms, tz);
+  const sign = p.offsetMin >= 0 ? "+" : "-";
+  const abs = Math.abs(p.offsetMin);
   const oh = pad2(Math.floor(abs / 60));
   const om = pad2(abs % 60);
   return `${String(p.year).padStart(4, "0")}-${pad2(p.month)}-${pad2(p.day)}T${pad2(p.hour)}:${pad2(p.minute)}:${pad2(p.second)}${sign}${oh}:${om}`;
@@ -146,7 +147,7 @@ function parseField(
 ): { values: Set<number>; wildcard: boolean } {
   const trimmed = raw.trim();
   if (!trimmed) throw new Error("Empty cron field");
-  const wildcard = trimmed === "*";
+  const wildcard = trimmed === "*" || /^\*\/\d+$/.test(trimmed);
   const values = new Set<number>();
   const map = options.mapValue ?? ((n: number) => n);
 
@@ -211,6 +212,16 @@ export function parseCron(expr: string): ParsedCron {
   };
 }
 
+/** Pulls a fast-forward jump back by any DST spring-forward delta so non-:00 transitions aren't skipped. */
+function safeAdvance(candidate: number, proposedJump: number, currentOffsetMin: number, tz: string): number {
+  if (proposedJump <= 60_000) return candidate + 60_000;
+  const nextOffsetMin = partsInTz(candidate + proposedJump, tz).offsetMin;
+  if (nextOffsetMin <= currentOffsetMin) return candidate + proposedJump;
+  const shiftMs = (nextOffsetMin - currentOffsetMin) * 60_000;
+  const adjusted = proposedJump - shiftMs;
+  return candidate + (adjusted >= 60_000 ? adjusted : 60_000);
+}
+
 /**
  * Computes the next firing timestamp strictly after `afterMs` for a 5-field cron expression in `tz`.
  * Uses Vixie cron dom/dow OR semantics when both are restricted, and steps safely across DST changes.
@@ -227,25 +238,22 @@ export function nextCronRun(expr: string, tz: string, afterMs: number): number |
     const p = partsInTz(candidate, tz);
     const monthOk = spec.months.has(p.month);
     const dayOk =
-      spec.domWildcard && spec.dowWildcard
-        ? true
-        : spec.domWildcard
-          ? spec.dow.has(p.dow)
-          : spec.dowWildcard
-            ? spec.dom.has(p.day)
-            : spec.dom.has(p.day) || spec.dow.has(p.dow);
+      spec.domWildcard || spec.dowWildcard
+        ? spec.dom.has(p.day) && spec.dow.has(p.dow)
+        : spec.dom.has(p.day) || spec.dow.has(p.dow);
 
     if (!monthOk || !dayOk) {
       const jump =
         p.hour < 22
           ? Math.max(60_000, (22 - p.hour) * 3_600_000 - p.minute * 60_000)
           : Math.max(60_000, (60 - p.minute) * 60_000);
-      candidate += jump;
+      candidate = safeAdvance(candidate, jump, p.offsetMin, tz);
       continue;
     }
 
     if (!spec.hours.has(p.hour)) {
-      candidate += Math.max(60_000, (60 - p.minute) * 60_000);
+      const jump = Math.max(60_000, (60 - p.minute) * 60_000);
+      candidate = safeAdvance(candidate, jump, p.offsetMin, tz);
       continue;
     }
 

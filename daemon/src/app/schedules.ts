@@ -164,35 +164,43 @@ export class ScheduleRunner {
 
   pass(): number | null {
     const now = this.ctx.clock.now();
-    for (const s of this.ctx.schedules.due(now)) {
-      const due = s.nextRunAt!;
-      let nextRunAt: number | null = null;
-      if (s.spec.kind === "interval") {
-        nextRunAt = nextIntervalRun(s.spec.everyMs, s.spec.anchor, now);
-      } else if (s.spec.kind === "cron") {
-        nextRunAt = nextCronRun(s.spec.expr, s.spec.tz, now);
-      }
-      const tz = s.spec.kind === "cron" ? s.spec.tz : this.ctx.timeZone;
+    const busy =
+      this.ctx.domo.read.events({ status: "pending" }).length > 0 ||
+      this.ctx.domo.read.events({ status: "in_run" }).length > 0;
+    if (!busy) {
+      // Fire at most one due schedule per isolated batch so per-schedule origin routing never mixes across schedules.
+      const s = this.ctx.schedules.due(now)[0];
+      if (s) {
+        const due = s.nextRunAt!;
+        let nextRunAt: number | null = null;
+        if (s.spec.kind === "interval") {
+          nextRunAt = nextIntervalRun(s.spec.everyMs, s.spec.anchor, now);
+        } else if (s.spec.kind === "cron") {
+          nextRunAt = nextCronRun(s.spec.expr, s.spec.tz, now);
+        }
+        const tz = s.spec.kind === "cron" ? s.spec.tz : this.ctx.timeZone;
 
-      // Append first, then conditionally advance: crash recovery deduplicates via `dedupeKey`.
-      this.canvas.append({
-        source: "timer",
-        dedupeKey: `schedule:${s.id}:${due}`,
-        payload: {
-          type: "schedule",
-          scheduleId: s.id,
-          title: s.title,
-          prompt: s.prompt,
-          kind: s.spec.kind,
-          scheduledFor: formatLocalIso(due, tz),
-          firedAt: formatLocalIso(now, tz),
-          tz,
-          ...(s.origin ? { origin: s.origin } : {}),
-        },
-        trusted: true,
-      });
-      this.ctx.schedules.markFired(s.id, due, nextRunAt, now);
+        // Append first, then conditionally advance: crash recovery deduplicates via `dedupeKey`.
+        this.canvas.append({
+          source: "timer",
+          dedupeKey: `schedule:${s.id}:${due}`,
+          payload: {
+            type: "schedule",
+            scheduleId: s.id,
+            title: s.title,
+            prompt: s.prompt,
+            kind: s.spec.kind,
+            scheduledFor: formatLocalIso(due, tz),
+            firedAt: formatLocalIso(now, tz),
+            tz,
+            ...(s.origin ? { origin: s.origin } : {}),
+          },
+          trusted: true,
+        });
+        this.ctx.schedules.markFired(s.id, due, nextRunAt, now);
+      }
     }
-    return this.ctx.schedules.nextDue();
+    const next = this.ctx.schedules.nextDue();
+    return next !== null && next > now ? next : null;
   }
 }

@@ -25,6 +25,17 @@ test("nextCronRun obeys Vixie dom/dow OR semantics, leap years, and impossible d
   // 2026-12-15 is Tuesday (15th of month, not Friday) -> still matches via dom OR dow.
   expect(nextCronRun("0 9 15 * 5", "UTC", Date.UTC(2026, 11, 14, 10, 0))).toBe(Date.UTC(2026, 11, 15, 9, 0));
 
+  // Step wildcards (`*/1`, `*/2`) remain wildcards so dom/dow constraints AND cleanly with them.
+  const stepOne = parseCron("0 9 */1 * 1");
+  expect(stepOne.domWildcard).toBe(true);
+  expect(stepOne.dowWildcard).toBe(false);
+  // 2026-11-16 10:00 UTC is Monday -> next match is Monday 2026-11-23 09:00, not Tuesday 2026-11-17.
+  expect(nextCronRun("0 9 */1 * 1", "UTC", Date.UTC(2026, 10, 16, 10, 0))).toBe(Date.UTC(2026, 10, 23, 9, 0));
+  const stepTwo = parseCron("0 9 */2 * 1");
+  expect(stepTwo.domWildcard).toBe(true);
+  // 2026-11-15 UTC -> skips even Monday Nov 16, lands on odd Monday Nov 23 09:00.
+  expect(nextCronRun("0 9 */2 * 1", "UTC", Date.UTC(2026, 10, 15, 0, 0))).toBe(Date.UTC(2026, 10, 23, 9, 0));
+
   // Leap year Feb 29 resolves across 2026 -> 2028; Feb 31 never resolves.
   expect(nextCronRun("0 9 29 2 *", "UTC", Date.UTC(2026, 0, 1, 0, 0))).toBe(Date.UTC(2028, 1, 29, 9, 0));
   expect(nextCronRun("0 9 31 2 *", "UTC", Date.UTC(2026, 0, 1, 0, 0))).toBeNull();
@@ -53,6 +64,16 @@ test("nextCronRun and formatLocalIso handle timezones, half-hour offsets, and DS
   // 2026-11-01 in America/New_York falls back from EDT (-04:00) to EST (-05:00).
   const beforeFall = Date.UTC(2026, 10, 1, 5, 0); // 01:00 EDT
   expect(formatLocalIso(nextCronRun("0 9 * * *", "America/New_York", beforeFall)!, "America/New_York")).toBe("2026-11-01T09:00:00-05:00");
+
+  // Non-top-of-hour DST spring-forward: Pacific/Chatham (02:45 +12:45 -> 03:45 +13:45 on 2026-09-27).
+  const chathamMatch = nextCronRun("45 3 * * *", "Pacific/Chatham", Date.UTC(2026, 8, 26, 13, 15));
+  expect(chathamMatch).toBe(Date.UTC(2026, 8, 26, 14, 0));
+  expect(formatLocalIso(chathamMatch!, "Pacific/Chatham")).toBe("2026-09-27T03:45:00+13:45");
+
+  // Half-hour DST spring-forward: Australia/Lord_Howe (02:00 +10:30 -> 02:30 +11:00 on 2026-10-04).
+  const lordHoweMatch = nextCronRun("30 2 * * *", "Australia/Lord_Howe", Date.UTC(2026, 9, 3, 14, 40));
+  expect(lordHoweMatch).toBe(Date.UTC(2026, 9, 3, 15, 30));
+  expect(formatLocalIso(lordHoweMatch!, "Australia/Lord_Howe")).toBe("2026-10-04T02:30:00+11:00");
 });
 
 test("nextIntervalRun stays aligned to anchor and formatCadence renders readable summaries", () => {

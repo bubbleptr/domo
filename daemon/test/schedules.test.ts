@@ -381,3 +381,152 @@ test("guardrails reject intervals below 60s, past timestamps, unconfigured chann
   await w.settle();
   expect(w.runtimes.domo.runs[3]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("50") });
 });
+
+test("simultaneous due schedules run in isolated batches so channels do not overwrite each other", async () => {
+  const telegram = new RecordingAdapter("telegram");
+  const w = await world({
+    adapters: [telegram],
+    domo: [
+      {
+        calls: [
+          { tool: "create_schedule", callId: "d1", args: { title: "Desktop due", prompt: "Ping desktop", inMs: 10_000, channel: "desktop" } },
+          { tool: "create_schedule", callId: "t1", args: { title: "Telegram due", prompt: "Ping telegram", inMs: 10_000, channel: "telegram" } },
+          { tool: "notify", callId: "n1", args: { body: "Armed simultaneous pinned pair." } },
+        ],
+      },
+      {
+        calls: [
+          {
+            tool: "notify",
+            callId: "n2",
+            args: (input: RunInput) => ({ body: `${(input.events[0]!.payload as { title: string }).title} reply` }),
+          },
+        ],
+      },
+      {
+        calls: [
+          {
+            tool: "notify",
+            callId: "n3",
+            args: (input: RunInput) => ({ body: `${(input.events[0]!.payload as { title: string }).title} reply` }),
+          },
+        ],
+      },
+      {
+        calls: [
+          {
+            tool: "create_schedule",
+            callId: "a1",
+            args: () => ({ title: "Auto due", prompt: "Auto ping", at: new Date(w.clock.now() + 10_000).toISOString() }),
+          },
+          { tool: "notify", callId: "n4", args: { body: "Armed auto." } },
+        ],
+      },
+      {
+        calls: [
+          {
+            tool: "create_schedule",
+            callId: "t2",
+            // Same target timestamp as `Auto due`, created 1ms later so `created_at` orders `Auto due` first for replyFallback.
+            args: () => ({ title: "Tg pinned due", prompt: "Tg ping", at: new Date(w.clock.now() + 9_999).toISOString(), channel: "telegram" }),
+          },
+          { tool: "notify", callId: "n5", args: { body: "Armed telegram." } },
+        ],
+      },
+      { text: "Auto simultaneous reply" },
+      { calls: [{ tool: "notify", callId: "n6", args: { body: "Pinned telegram simultaneous reply" } }] },
+    ],
+  });
+
+  w.d.send("arm desktop and telegram at the same time", { channel: "telegram", replyTo: "42" });
+  await w.settle();
+  expect(w.d.state().schedules).toHaveLength(2);
+  expect(w.d.state().schedules![0]!.nextRunAt).toBe(w.d.state().schedules![1]!.nextRunAt);
+
+  w.clock.advance(10_000);
+  await w.settle();
+
+  expect(w.runtimes.domo.runs).toHaveLength(3);
+  expect(w.runtimes.domo.runs[1]!.input.events).toHaveLength(1);
+  expect(w.runtimes.domo.runs[2]!.input.events).toHaveLength(1);
+  const feedItems = w.d.ctx.feed.recent();
+  expect(feedItems.find((i) => i.body === "Desktop due reply")?.origin).toEqual({ channel: "desktop" });
+  expect(feedItems.find((i) => i.body === "Telegram due reply")?.origin).toEqual({ channel: "telegram", replyTo: "42" });
+  expect(telegram.sent.map((m) => m.text)).toEqual([
+    "Armed simultaneous pinned pair.",
+    "Telegram due reply",
+  ]);
+
+  // Now arm an `auto` + pinned `telegram` pair due at the exact same timestamp while desktop is focused.
+  w.d.send("arm auto", { channel: "telegram", replyTo: "42" });
+  await w.settle();
+  w.clock.advance(1);
+  w.d.send("arm telegram at the same timestamp", { channel: "telegram", replyTo: "42" });
+  await w.settle();
+  const secondPair = w.d.state().schedules!;
+  expect(secondPair).toHaveLength(2);
+  expect(secondPair[0]!.nextRunAt).toBe(secondPair[1]!.nextRunAt);
+
+  const detach = w.d.desktop.attach(true);
+  w.clock.advance(secondPair[0]!.nextRunAt - w.clock.now());
+  await w.settle();
+  detach();
+
+  expect(w.runtimes.domo.runs).toHaveLength(7);
+  expect(w.runtimes.domo.runs[5]!.input.events).toHaveLength(1);
+  expect(w.runtimes.domo.runs[6]!.input.events).toHaveLength(1);
+  const afterSecond = w.d.ctx.feed.recent();
+  expect(afterSecond.find((i) => i.body === "Auto simultaneous reply")?.origin).toEqual({ channel: "desktop" });
+  expect(afterSecond.find((i) => i.body === "Pinned telegram simultaneous reply")?.origin).toEqual({ channel: "telegram", replyTo: "42" });
+  expect(telegram.sent.map((m) => m.text)).toEqual([
+    "Armed simultaneous pinned pair.",
+    "Telegram due reply",
+    "Armed auto.",
+    "Armed telegram.",
+    "Pinned telegram simultaneous reply",
+  ]);
+});
+
+test("long-horizon (> 24.85d) schedules cap setTimer delays to 2^31 - 1 and fire accurately", async () => {
+  const MAX_TIMER_DELAY_MS = 2_147_483_647;
+  const THIRTY_DAYS_MS = 30 * 86_400_000;
+  const w = await world({
+    domo: [
+      {
+        calls: [
+          { tool: "create_schedule", callId: "long1", args: { title: "Month check", prompt: "Monthly reminder", inMs: THIRTY_DAYS_MS } },
+          { tool: "notify", callId: "n1", args: { body: "Armed for 30 days." } },
+        ],
+      },
+      { calls: [{ tool: "notify", callId: "n2", args: { body: "30-day reminder!" } }] },
+    ],
+  });
+
+  const delays: number[] = [];
+  const origSetTimer = w.clock.setTimer.bind(w.clock);
+  w.clock.setTimer = (ms, fn) => {
+    delays.push(ms);
+    return origSetTimer(ms, fn);
+  };
+
+  w.d.send("remind me in 30 days");
+  await w.settle();
+  expect(delays.every((d) => d <= MAX_TIMER_DELAY_MS)).toBe(true);
+  expect(delays).toContain(MAX_TIMER_DELAY_MS);
+  expect(w.d.state().schedules).toHaveLength(1);
+
+  // Advance to the capped timer wake-up: schedule is not due yet, and re-arms for the remaining delta.
+  delays.length = 0;
+  w.clock.advance(MAX_TIMER_DELAY_MS);
+  await w.settle();
+  expect(w.notified).not.toContain("30-day reminder!");
+  expect(w.d.state().schedules).toHaveLength(1);
+  expect(delays.every((d) => d <= MAX_TIMER_DELAY_MS)).toBe(true);
+  expect(delays).toContain(THIRTY_DAYS_MS - MAX_TIMER_DELAY_MS);
+
+  // Advance remaining time -> fires once cleanly.
+  w.clock.advance(THIRTY_DAYS_MS - MAX_TIMER_DELAY_MS);
+  await w.settle();
+  expect(w.notified).toContain("30-day reminder!");
+  expect(w.d.state().schedules).toEqual([]);
+});
