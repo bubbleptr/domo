@@ -10,7 +10,7 @@
 | `POST /uploads?name=<文件名>` | 文件原始字节 | `201 Attachment`；存进 `~/.domo/uploads/<id>/<name>`，名字只留最后一段、去掉控制字符。超过 20 MB 是 `413`，空文件或没给 `name` 是 `400` |
 | `GET /uploads/:id` | | 文件原始字节，`content-type` 是它的 `mime`，带 `x-content-type-options: nosniff`；不是图片的加 `content-disposition: attachment`。`id` 不是 16 位十六进制或不存在是 `404` |
 | `POST /send` | `{ text, attachments? }` | `202 { ok: true }`；`attachments` 是 `/uploads` 返回的 `id`，不认识的 id 是 `400`；带了附件时 `text` 可以为空 |
-| `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }` | `200` 和结果；`id` 是 `DecisionCard.id`（需做 URL 编码，或直接拼 path）。对已解决的卡片、未被 `offers` 提供的 outcome、缺少必填 `text` 的 `reply`，或无法满足的前提（如回执分支已移动、主仓未提交改动冲突、`base` 在其他 worktree 检出）返回 `409 { error }`；结构非法返回 `400`。若回执合入遇到 `base`（或 PR 模式下 `origin/<base>`）往前走导致冲突，任务自动退回 coder rebase 并返回 `{ status: "active", note }`；仓库设了 `delivery: "pr"` 时，首次批准推送分支、调用 `gh pr create` 记录 `prUrl` 并进入 `in_review` |
+| `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }` | `200` 和结果；`id` 是 `DecisionCard.id`（需做 URL 编码，或直接拼 path）。对正在结算或已解决的卡片、未被 `offers` 提供的 outcome、缺少必填 `text` 的 `reply`，或无法满足的前提（如回执分支已移动、主仓未提交改动冲突、`base` 在其他 worktree 检出）返回 `409 { error }`；结构非法返回 `400`。若回执合入遇到 `base`（或 PR 模式下 `origin/<base>`）往前走导致冲突，任务自动退回 coder rebase 并返回 `{ status: "active", note }`；仓库设了 `delivery: "pr"` 时，首次批准推送分支、调用 `gh pr create` 记录 `prUrl` 并进入 `in_review` |
 | `POST /tasks/:id/discard` | `{}` | `200 { status: "closed", busy }`；直接在 Tasks 页停止并丢弃任何未结束任务：中断在途 coder / verifier run、resolve 关联回执决策并安排清理 worktree，保留分支、丢掉 worktree 内未提交改动 |
 
 | `GET /settings` | | `SettingsView` |

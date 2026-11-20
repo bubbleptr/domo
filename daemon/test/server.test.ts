@@ -103,12 +103,16 @@ test("the socket is the user's alone, and the five endpoints drive the whole loo
       origin: { channel: "desktop" },
       handler: {
         reply: (_card, a) => {
+          if (a.text === "unavailable") throw new Error("Train unavailable");
           answeredWith = a.text;
           return { ok: true, cadence: a.text };
         },
       },
     });
     expect((await post("/decisions/custom:1", { outcome: "reply", text: "   " })).status).toBe(409);
+    const refused = await post("/decisions/custom:1", { outcome: "reply", text: "unavailable" });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: "Train unavailable" });
     const customRes = await post("/decisions/custom:1", { outcome: "reply", text: "nightly" });
     expect(customRes.status).toBe(200);
     expect(answeredWith).toBe("nightly");

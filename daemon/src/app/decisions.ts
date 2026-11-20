@@ -11,6 +11,7 @@ import type { FeedItem } from "../protocol.ts";
 export class Decisions {
   private readonly byKind = new Map<string, DecisionHandler>();
   private readonly byId = new Map<string, DecisionHandler>();
+  private readonly inFlight = new Set<string>();
 
   constructor(
     private readonly feed: Feed,
@@ -54,6 +55,7 @@ export class Decisions {
   }
 
   async settle(id: string, answer: DecisionAnswer, o: { via: string; fromChat?: boolean }): Promise<unknown> {
+    if (this.inFlight.has(id)) throw new AlreadyDecided(`Decision ${id} is already being settled.`);
     const item = this.get(id);
     if (!item) throw new Error(`No decision ${id}.`);
     if (item.resolved) throw new AlreadyDecided(`Decision ${id} is already settled.`);
@@ -72,11 +74,16 @@ export class Decisions {
     const fn = handler?.[answer.outcome] as ((card: DecisionCard, a: { text?: string; via: string }) => Promise<unknown> | unknown) | undefined;
     if (!fn) throw new Error(`No handler for decision ${id} (${card.kind}).`);
 
-    const result = await fn(
-      card,
-      answer.outcome === "reply" ? { text: answer.text, via: o.via } : { ...(answer.text !== undefined ? { text: answer.text } : {}), via: o.via },
-    );
-    this.resolve(id);
-    return result ?? { ok: true };
+    this.inFlight.add(id);
+    try {
+      const result = await fn(
+        card,
+        answer.outcome === "reply" ? { text: answer.text, via: o.via } : { ...(answer.text !== undefined ? { text: answer.text } : {}), via: o.via },
+      );
+      this.resolve(id);
+      return result ?? { ok: true };
+    } finally {
+      this.inFlight.delete(id);
+    }
   }
 }

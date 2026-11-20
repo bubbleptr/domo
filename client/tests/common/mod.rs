@@ -64,6 +64,13 @@ impl Recorder {
         self.posts.lock().unwrap().iter().map(|r| (r.path(), r.body())).collect()
     }
 
+    pub fn assert_decisions(&self, expected: &[(&str, Value)]) {
+        let expected: Vec<_> = expected.iter().map(|(id, body)| {
+            ("POST".to_owned(), format!("/decisions/{id}"), Some(body.clone()))
+        }).collect();
+        assert_eq!(*self.calls.lock().unwrap(), expected);
+    }
+
     /// Answers the oldest call still waiting, as domod would; history fetches (`/feed`) wait for [`Self::answer_history`].
     pub fn answer(&self, rt: &mut Runtime<Ui>, answer: Answer) {
         self.answer_where(rt, answer, |path| !path.starts_with("/feed"));
@@ -115,6 +122,17 @@ pub fn settle(rt: &mut Runtime<Ui>) {
     for _ in 0..90 {
         rt.frame(1.0 / 60.0);
     }
+}
+
+pub fn resolve(rt: &mut Runtime<Ui>, seq: u64) {
+    rt.update(move |s, _| s.apply(domo::protocol::ServerEvent::Resolved { seq }));
+    settle(rt);
+}
+
+pub fn assert_button(rt: &Runtime<Ui>, key: &str, label: &str, enabled: bool) {
+    let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).expect(key);
+    assert_eq!(button.label.as_deref(), Some(label), "{key}");
+    assert_eq!(button.focusable, enabled, "{key}");
 }
 
 /// Presses the element keyed `key` the way a pointer would, after checking it is on screen to be pressed.
