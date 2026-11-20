@@ -734,6 +734,77 @@ test("the GitHub adapter pages active threads and their replies, and tolerates m
   expect(await gh.viewPr("/repo", url)).toMatchObject({ author: view.author, reviews: view.reviews, threads: [] });
 });
 
+test.each(["available", "offline"] as const)("ghCli sends failed CheckRun feedback to the coder with check-runs API %s", async (api) => {
+  const { w, gh, task } = await reviewablePr();
+  const head = task.receipt!.commit;
+  const url = task.prUrl!;
+  const detailsUrl = "https://ci.example/checks/42";
+  const summary = "P2 at daemon/src/parser.ts:9\n" + "摘要。".repeat(600);
+  const check = { __typename: "CheckRun", name: "dureview", status: "COMPLETED", conclusion: "FAILURE", detailsUrl };
+  const view = { url, state: "OPEN", number: 42, headRefOid: head, mergeable: "MERGEABLE", statusCheckRollup: [
+    check, { ...check, name: "lint", conclusion: "CANCELLED" },
+    { __typename: "StatusContext", context: "preview", state: "ERROR", targetUrl: "https://ci.example/preview" },
+  ] };
+  const run = mock(async (args: string[], _cwd: string) => {
+    if (args[0] === "git") return { code: 0, out: "git@github.com:org/app.git\n", err: "" };
+    if (args[1] === "pr") return { code: 0, out: JSON.stringify(view), err: "" };
+    if (args[2] === "graphql") return { code: 1, out: "", err: "no threads" };
+    if (api === "offline") throw new Error("check-runs API offline");
+    const rest = { name: "dureview", conclusion: "failure", head_sha: head, details_url: detailsUrl, app: { id: 123 } };
+    const pages = [
+      { check_runs: [{ ...rest, app: { id: 22 }, details_url: "https://ci.example/other", output: { summary: "Other app" } }] },
+      { check_runs: [
+        { ...rest, output: { title: "Review findings", summary, text: "证".repeat(1365) + "据TAIL" } },
+        { ...rest, name: "lint", conclusion: "cancelled", output: { summary: "Runner cancelled" } },
+        { ...rest, name: "preview", output: { summary: "Not a status context" } },
+      ] },
+    ];
+    return { code: 0, out: JSON.stringify(pages), err: "" };
+  });
+  const log = mock((_line: string) => {});
+  gh.port.viewPr = ghCli(run, log).viewPr;
+  w.clock.advance(60_000);
+  await w.d.sync();
+  await w.settle();
+  const event = w.runtimes.coders[0]!.runs.at(-1)!.input.events.find(e => e.dedupeKey.startsWith("pr-watch:"));
+  expect(event?.trusted).toBe(true);
+  const feedback = (event!.payload as { text: string }).text;
+  for (const part of ["dureview: FAILURE", detailsUrl, "preview: ERROR", "https://ci.example/preview"]) {
+    expect(feedback).toContain(part);
+  }
+  if (api === "available") {
+    for (const part of ["Review findings", summary, "证".repeat(1365), "Runner cancelled"]) expect(feedback).toContain(part);
+    for (const part of ["据", "�", "TAIL", "Other app", "Not a status context"]) expect(feedback).not.toContain(part);
+    expect(log).not.toHaveBeenCalled();
+  } else {
+    expect(feedback).not.toContain(summary);
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0]![0]).toContain("check-runs");
+  }
+  expect(feedback).toContain("lint: CANCELLED");
+  const repo = w.config.repos.app!.path;
+  expect(run).toHaveBeenCalledWith(["git", "remote", "get-url", "origin"], repo);
+  const requests = run.mock.calls.filter(([args]) => args[1] === "api" && args[2] !== "graphql");
+  expect(requests).toEqual([[[
+    "gh", "api", "--method", "GET", "--hostname", "github.com", "--paginate", "--slurp",
+    `repos/org/app/commits/${head}/check-runs?per_page=100`,
+  ], repo]]);
+  expect(w.d.ctx.ledger.get(task.id)?.status).toBe("in_review");
+});
+
+test("ghCli skips the check-runs API for successful runs and failed StatusContexts", async () => {
+  const statusCheckRollup = [
+    { __typename: "CheckRun", name: "test", conclusion: "SUCCESS" },
+    { __typename: "StatusContext", context: "preview", state: "ERROR", targetUrl: "https://ci.example/preview" },
+  ];
+  const url = "https://github.com/org/app/pull/42";
+  const run = mock(async (args: string[], _cwd: string) => args[1] === "pr"
+    ? { code: 0, out: JSON.stringify({ url, number: 42, state: "OPEN", headRefOid: "a".repeat(40), statusCheckRollup }), err: "" }
+    : { code: 1, out: "", err: "no threads" });
+  expect((await ghCli(run).viewPr("/repo", url)).statusCheckRollup).toEqual(statusCheckRollup);
+  expect(run.mock.calls.map(([args]) => args.slice(0, 3))).toEqual([["gh", "pr", "view"], ["gh", "api", "graphql"]]);
+});
+
 test.each(["pi", "codex"] as const)("external inline feedback needs admission and explicit push on %s", async (runtime) => {
   const gh = fakeGitHub();
   const implementTurn = (id: string, file: string) => turn(id, async (fake, { threadId }) => {

@@ -1,13 +1,11 @@
 import type { AgentRuntime, PendingCall, ToolDef } from "@aoa-dev/sdk";
 import type { TaskRecord } from "../domain/task.ts";
-import type { PrComment, PrReview } from "../infra/github.ts";
+import { isFailedPrCheck, type PrComment, type PrReview } from "../infra/github.ts";
 import { head, isClean } from "../infra/git.ts";
 import { errorText, prWatchKey, taskOfSession, workerOf, type Ctx } from "./context.ts";
 import { appendTo, closePrTask } from "./tasks.ts";
 
 export const DEFAULT_PR_POLL_MS = 60_000;
-
-const FAILED_CONCLUSIONS = new Set(["FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED"]);
 
 type PrSeen = {
   conflictKey?: string;
@@ -223,14 +221,14 @@ export class PrWatch {
     }
 
     const failedChecks = pr.statusCheckRollup
+      .filter(isFailedPrCheck)
       .map((item) => ({
         label: (item.name || item.context || "check").trim(),
         verdict: (item.conclusion || item.state || "").toUpperCase(),
         url: item.detailsUrl || item.targetUrl || "",
         detail: [item.title, item.summary, ...(typeof item.output === "string" ? [item.output] :
           [item.output?.title, item.output?.summary, item.output?.text])].filter(Boolean).join("\n"),
-      }))
-      .filter((c) => FAILED_CONCLUSIONS.has(c.verdict));
+      }));
     if (failedChecks.length > 0) {
       const ciKey = `${head}:${failedChecks.map((c) => `${c.label}=${c.verdict}`).sort().join(",")}`;
       if (seen.ciKey !== ciKey) {
