@@ -12,7 +12,7 @@ use rune_kit::{
 use crate::design::{self, Theme, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
 use crate::protocol::{
-    CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus,
+    ApprovalKind, CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus,
     RepoDelivery, TaskPulse, TaskStatus, TaskView,
 };
 use crate::settings::{Category, CodexCheck, FieldRef, Load, MAX_TEAMMATES, ROLES, Surface, TeammateDraft};
@@ -401,6 +401,20 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
     if tv.updated_at > 0.0 {
         sub.push(ago(now, tv.updated_at));
     }
+    let admit = match tv.status {
+        TaskStatus::AwaitingUser | TaskStatus::Active | TaskStatus::Verifying => {
+            open_decision(s, &tv.id).and_then(|(_, d)| match d.evidence {
+                DecisionEvidence::Call { call_kind: ApprovalKind::Admit, args, .. } => Some(args),
+                _ => None,
+            })
+        }
+        _ => None,
+    };
+    let badge = if admit.is_some() {
+        design::status_pill(REVIEW_EXTERNAL_INPUT, Tone::Attention, true, t)
+    } else {
+        status_badge_for(tv, t)
+    };
     let mut card = design::surface_card(t)
         .gap(space::SM)
         .py(space::MD)
@@ -410,11 +424,14 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
                 .gap(space::SM)
                 .center_y()
                 .child(text(tv.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink())
-                .child(status_badge_for(tv, t)),
+                .child(badge),
         )
         .child(text(sub.join(" · ")).font(t.mono_small()).color(c.text_muted).truncate());
     if let Some(p) = tv.pulse.as_ref().filter(|_| is_open(tv.status)) {
         card = card.child(pulse(tv, p, t, now));
+    }
+    if let Some(args) = admit {
+        card = card.child(ui::admit_evidence(&args, t));
     }
     let mut actions: Vec<El> = Vec::new();
     if let Some(r) = tv.receipt() {
@@ -579,6 +596,8 @@ fn board_summary(s: &Ui, tv: &TaskView) -> Option<String> {
     p.and_then(|p| p.last_error.as_ref()).map(|e| format!("Last run failed: {e}"))
 }
 
+const REVIEW_EXTERNAL_INPUT: &str = "Review external input";
+
 /// The card's foot: how it stands, and since when, then its runs and commits.
 fn board_status(tv: &TaskView, open_dec: Option<&DecisionCard>, t: &Theme, now: f64) -> El {
     let k = &t.kit;
@@ -590,10 +609,10 @@ fn board_status(tv: &TaskView, open_dec: Option<&DecisionCard>, t: &Theme, now: 
         TaskStatus::Queued => ("Queued".into(), Tone::Muted),
         TaskStatus::Active | TaskStatus::Verifying | TaskStatus::AwaitingUser => {
             if let Some(d) = blocking {
-                if matches!(d.evidence, DecisionEvidence::Call { .. }) {
-                    ("Needs approval".into(), Tone::Attention)
-                } else {
-                    ("Waiting on reply".into(), Tone::Active)
+                match d.evidence {
+                    DecisionEvidence::Call { call_kind: ApprovalKind::Admit, .. } => (REVIEW_EXTERNAL_INPUT.into(), Tone::Attention),
+                    DecisionEvidence::Call { .. } => ("Needs approval".into(), Tone::Attention),
+                    _ => ("Waiting on reply".into(), Tone::Active),
                 }
             } else if tv.status == TaskStatus::AwaitingUser {
                 ("Needs approval".into(), Tone::Attention)
@@ -681,8 +700,8 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
         card = card.child(ui::receipt_body(s, &tv.id, r, stale, t));
     }
     // What Allow lets through, in full, as the card in Chat shows it.
-    if let Some((_, DecisionCard { evidence: DecisionEvidence::Call { tool, args, .. }, .. })) = &decision {
-        card = card.child(ui::call_evidence(tool, args, t));
+    if let Some((_, DecisionCard { evidence: DecisionEvidence::Call { call_kind, tool, args }, .. })) = &decision {
+        card = card.child(ui::call_evidence(*call_kind, tool, args, t));
     }
     card = card.child(board_status(tv, open_dec, t, now));
 

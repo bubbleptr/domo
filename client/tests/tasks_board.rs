@@ -13,6 +13,78 @@ fn board(s: &mut Ui) {
     s.page = Page::Tasks;
 }
 
+fn external_preview() -> String {
+    format!("Review this commit: {}", "abcdef".repeat(30))
+}
+
+fn pending_admit(s: &mut Ui) {
+    use domo::protocol::ServerEvent;
+    use serde_json::json;
+
+    let task = json!({ "id": "task:60", "repo": "app", "title": "Review feedback", "status": "awaiting_user" });
+    s.apply(ServerEvent::Tasks { tasks: vec![serde_json::from_value(task).unwrap()] });
+    let item = json!({
+        "seq": 1, "kind": "decision", "body": "Allow external input?",
+        "data": {
+            "id": "call:admit", "kind": "call", "tag": "Approval", "tone": "attention",
+            "subject": "Review feedback", "agent": "coder-1", "taskId": "task:60",
+            "offers": { "approve": { "label": "Allow" }, "deny": { "label": "Deny" } },
+            "chatSettles": false,
+            "evidence": { "kind": "call", "callKind": "admit", "tool": "admit",
+                "args": { "from": "webhook on pr-60", "preview": external_preview(), "events": ["event-1"] } }
+        }
+    });
+    s.apply(ServerEvent::Feed { item: serde_json::from_value(item).unwrap() });
+}
+
+fn assert_admit_preview(rt: &Runtime<Ui>, key: &str, width: f32) {
+    let card = rt.presented(key).expect("admit card is drawn").0;
+    assert!(card[0] >= 0.0 && card[0] + card[2] <= width + 1.0, "{key} at {card:?}");
+    let path = format!("{key}/");
+    let nodes: Vec<_> = rt.elements().into_iter().filter(|e| e.path.contains(&path)).collect();
+    let heights = ["External input · webhook on pr-60", &external_preview()].map(|line| {
+        let node = nodes.iter().find(|e| e.text.as_deref() == Some(line)).unwrap_or_else(|| panic!("{key} is missing {line}"));
+        let [x, _, w, h] = node.rect;
+        assert!(x >= card[0] && x + w <= card[0] + card[2] + 1.0, "{line} overflows {card:?}");
+        h
+    });
+    assert!(heights[1] > heights[0] * 1.5, "the long preview wraps in {key}");
+    assert!(nodes.iter().filter_map(|e| e.text.as_deref()).all(|s| !s.contains("\"events\"") && !s.contains("\"preview\"")));
+}
+
+#[test]
+fn narrow_decision_cards_show_readable_admit_evidence_in_both_themes() {
+    use domo::design::ThemePreset;
+
+    for (preset, dark) in [(ThemePreset::Monochrome, true), (ThemePreset::WarmPaper, false)] {
+        let (mut rt, _) = common::runtime_themed(pending_admit, dark);
+        rt.update(move |s, _| s.theme = preset);
+        rt.set_viewport(domo::MIN_SIZE, common::SCALE);
+        common::settle(&mut rt);
+        assert_admit_preview(&rt, "card:1", domo::MIN_SIZE.0);
+
+        rt.update(|s, _| s.page = Page::Inbox);
+        common::settle(&mut rt);
+        assert_admit_preview(&rt, "inbox-decision:call:admit", domo::MIN_SIZE.0);
+
+        rt.update(|s, _| s.page = Page::Tasks);
+        common::settle(&mut rt);
+        assert_admit_preview(&rt, "task:task:60", domo::MIN_SIZE.0);
+        assert!(common::texts(&rt).iter().any(|t| t == "Review external input"));
+    }
+}
+
+#[test]
+fn board_identifies_pending_external_input_and_expands_its_preview() {
+    let (mut rt, _) = runtime_with(|s| {
+        pending_admit(s);
+        s.page = Page::Tasks;
+    });
+    assert!(common::texts(&rt).iter().any(|t| t == "Review external input"));
+    click(&mut rt, "expand:task:60");
+    assert_admit_preview(&rt, "task:task:60", domo::SIZE.0);
+}
+
 /// The column whose rect holds the card's left edge.
 fn column_of(rt: &Runtime<Ui>, task: &str) -> &'static str {
     let (card, _) = rt

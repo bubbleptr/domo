@@ -17,7 +17,7 @@ use crate::markdown::{LinkTarget, link_target, split_links};
 use crate::model::{Model, Older};
 pub use crate::prefs::TasksView;
 use crate::protocol::{
-    Artifact, Attachment, DecisionCard, DecisionEvidence, DecisionOutcome, DecisionTone, FeedItem, FeedKind, FeedPage, Request,
+    ApprovalKind, Artifact, Attachment, DecisionCard, DecisionEvidence, DecisionOutcome, DecisionTone, FeedItem, FeedKind, FeedPage, Request,
     ServerEvent, StateSnapshot, TaskStatus, VerificationReceipt,
 };
 
@@ -753,7 +753,25 @@ fn resolved_line(verb: &str, body: &str, t: &Theme) -> El {
     )
 }
 
-pub(crate) fn call_evidence(tool: &str, args: &Value, t: &Theme) -> El {
+pub(crate) fn admit_evidence(args: &Value, t: &Theme) -> El {
+    let k = &t.kit;
+    let title = match args["from"].as_str().filter(|source| !source.is_empty()) {
+        Some(source) => format!("External input · {source}"),
+        None => "External input".to_owned(),
+    };
+    let mut evidence = design::code_well(t)
+        .child(text(title).font(k.ty.small_medium).color(k.c.text_muted).wrap_anywhere());
+    if let Some(preview) = args["preview"].as_str().filter(|p| !p.is_empty()) {
+        evidence = evidence.child(text(preview.to_owned()).font(k.ty.body).color(k.c.text_base)
+            .wrap_anywhere().selectable(true).selection_color(k.selection()));
+    }
+    evidence
+}
+
+pub(crate) fn call_evidence(call_kind: ApprovalKind, tool: &str, args: &Value, t: &Theme) -> El {
+    if call_kind == ApprovalKind::Admit {
+        return admit_evidence(args, t);
+    }
     let k = &t.kit;
     let mono = |s: String| text(s).font(k.ty.mono).color(k.c.text_base).wrap().wrap_anywhere();
     let muted = |s: String| text(s).font(t.mono_small()).color(k.c.text_muted).wrap().wrap_anywhere();
@@ -1061,7 +1079,7 @@ pub(crate) fn decision_card(
     let scope_id = d.task_id.as_deref().unwrap_or(&d.id);
 
     let mut children: Vec<El> = match &d.evidence {
-        DecisionEvidence::Call { tool, args, .. } => vec![call_evidence(tool, args, t)],
+        DecisionEvidence::Call { call_kind, tool, args } => vec![call_evidence(*call_kind, tool, args, t)],
         DecisionEvidence::Receipt { receipt, .. } => {
             let mut v = vec![receipt_body(s, scope_id, receipt, false, t)];
             if !receipt.summary.is_empty() {
