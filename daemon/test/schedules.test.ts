@@ -614,3 +614,43 @@ test("mixed debounce batch with a user message preserves pinned schedule deliver
   expect(telegram.sent.map((m) => m.text)).toContain("Combined reply across channels");
   expect(w.notified).toContain("Combined reply across channels");
 });
+
+test("silent recurring schedule runs still roll over canvas epochs without polluting handoff notes", async () => {
+  const w = await world({
+    config: { rollover: { maxMessages: 2, idleMs: 300_000, carry: 5 } },
+    domo: [
+      {
+        calls: [
+          { tool: "create_schedule", callId: "s1", args: { title: "Silent check", prompt: "Inspect status quietly", everyMs: 60_000 } },
+          { tool: "notify", callId: "n1", args: { body: "Silent check armed." } },
+        ],
+      },
+      // Two silent check-in runs on canvas:2 (no notify).
+      {},
+      {},
+      // Follow-up user turn on canvas:3 + reply rolls canvas:3 -> canvas:4.
+      { calls: [{ tool: "notify", callId: "n2", args: { body: "All quiet." } }] },
+    ],
+  });
+
+  w.d.send("check every minute silently");
+  await w.settle();
+  expect(w.d.canvas.current()).toBe("canvas:2");
+  expect(await w.d.ctx.memory.exists("notes/canvas-1.md")).toBe(true);
+
+  w.clock.advance(60_000);
+  await w.settle();
+  expect(w.d.canvas.current()).toBe("canvas:2");
+
+  w.clock.advance(60_000);
+  await w.settle();
+  expect(w.d.canvas.current()).toBe("canvas:3");
+  expect(w.d.domo.read.sessions().find((s) => w.d.domo.read.threads(s.id)[0] === "canvas:2")!.status).toBe("closed");
+  expect(await w.d.ctx.memory.exists("notes/canvas-2.md")).toBe(false);
+
+  w.d.send("anything new?");
+  await w.settle();
+  expect(w.d.canvas.current()).toBe("canvas:4");
+  const note3 = await w.d.ctx.memory.read("notes/canvas-3.md");
+  expect(note3).toContain("Previous: notes/canvas-1.md");
+});
