@@ -1,6 +1,6 @@
 import { rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, posix, resolve } from "node:path";
 import type { AgentRuntime, AgentSpec, Rule, RunResult, ToolDef } from "@aoa-dev/sdk";
 import { codingRules, codingTools, outsideWorktree } from "@aoa-dev/sdk/tools/coding";
 import { DEFAULTS, codexHomeOf, within, type CheckConfig, type CoderRuntime } from "../config.ts";
@@ -255,6 +255,22 @@ function readPreflight(ctx: Ctx, taskId: string, commit: string, fallbackBase: s
   return typeof raw === "boolean" ? { cleanMerge: raw, base: fallbackBase } : raw;
 }
 
+/** The verifier's git_diff and git_show return at most this many characters; the rest is cut and flagged. */
+const MAX_GIT_OUTPUT = 60_000;
+
+/** A repo-relative path for git, refused when it is absolute, leaves the repo, or would read as an option. */
+function repoPath(raw: string): string {
+  const p = posix.normalize(raw.replaceAll("\\", "/"));
+  if (!raw || isAbsolute(raw) || p.startsWith("/") || p === ".." || p.startsWith("../") || p.startsWith("-") || p.startsWith("~")) {
+    throw new Error(`${raw} is not a path inside the repo.`);
+  }
+  return p;
+}
+
+function bounded(text: string): { text: string; truncated?: true } {
+  return text.length > MAX_GIT_OUTPUT ? { text: text.slice(0, MAX_GIT_OUTPUT), truncated: true } : { text };
+}
+
 /** The verifier: reads the candidate, runs the repo's checks, and issues the receipt (spec §2). */
 export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
   const readOnly = codingTools().filter((t) => ["read", "grep", "find", "ls"].includes(t.name));
@@ -325,6 +341,57 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
       // Back to the candidate, whatever the command did to the worktree.
       await sh(["git", "checkout", "--quiet", "--force", "--detach", commit], c.workdir);
       return result;
+    },
+  };
+
+  /** The candidate and the base commit it is compared with: run_checks' preflight base, else the repo's base ref as it is locally. */
+  async function revisions(sessionId: string) {
+    const { task, repo } = requireTask(ctx, VERIFIER_INBOX, sessionId);
+    const commit = ctx.kv.get<string>(candidateKey(task.id));
+    if (!commit) throw new Error("Nothing to verify.");
+    const fallback = await repoBaseRef(repo);
+    const base = readPreflight(ctx, task.id, commit, fallback)?.baseCommit ?? (await revParse(repo.path, fallback));
+    return { repo, commit, base };
+  }
+
+  // Reading only, so no card: diffs and blobs straight from the object store, without textconv or external drivers.
+  const gitDiff: ToolDef = {
+    name: "git_diff",
+    description:
+      "Show the candidate's change: git diff from where it left the base to the candidate commit, optionally for one " +
+      "repo-relative path. Read-only and not recorded on the receipt; long output is cut (truncated: true).",
+    schema: obj({ path: { type: "string", description: "A file or directory relative to the repo root." } }, []),
+    risk: "low",
+    idempotent: true,
+    async execute(raw, c) {
+      const a = raw as { path?: string };
+      const path = a.path === undefined ? undefined : repoPath(a.path);
+      const { repo, commit, base } = await revisions(c.sessionId);
+      const r = await sh(
+        ["git", "diff", "--no-color", "--no-ext-diff", "--no-textconv", `${base}...${commit}`, "--", ...(path ? [`:(literal)${path}`] : [])],
+        repo.path,
+      );
+      if (r.code !== 0) throw new Error(`git diff failed: ${r.err.trim()}`);
+      return { base, commit, ...bounded(r.out) };
+    },
+  };
+
+  const gitShow: ToolDef = {
+    name: "git_show",
+    description:
+      "Read one file as it is at the base (rev: base) or at the candidate commit (rev: candidate), by its repo-relative " +
+      "path. Read-only and not recorded on the receipt; long output is cut (truncated: true).",
+    schema: obj({ rev: { type: "string", enum: ["base", "candidate"] }, path: { type: "string" } }, ["rev", "path"]),
+    risk: "low",
+    idempotent: true,
+    async execute(raw, c) {
+      const a = raw as { rev: "base" | "candidate"; path: string };
+      const path = repoPath(a.path);
+      const { repo, commit, base } = await revisions(c.sessionId);
+      const at = a.rev === "base" ? base : commit;
+      const r = await sh(["git", "cat-file", "blob", `${at}:${path}`], repo.path);
+      if (r.code !== 0) throw new Error(`${path} does not exist at the ${a.rev} (${at.slice(0, 12)}).`);
+      return { rev: a.rev, commit: at, path, ...bounded(r.out) };
     },
   };
 
@@ -464,7 +531,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
     inbox: VERIFIER_INBOX,
     runtime: whileOpen(ctx, VERIFIER_INBOX, withRepoInstructions(ctx, runtime, { files: ["AGENTS.md", "CLAUDE.md"] })),
     debounceMs: ctx.config.debounceMs.verifier,
-    tools: (builtins) => [...builtins.filter((t) => t.name !== "ask_user"), ...readOnly, runChecks, checkCommand, issue],
+    tools: (builtins) => [...builtins.filter((t) => t.name !== "ask_user"), ...readOnly, gitDiff, gitShow, runChecks, checkCommand, issue],
     policy: { rules: [protectHome(ctx.config.home, ctx.config.workspacesDir), outsideWorktree], ...(ctx.classify ? { classify: ctx.classify } : {}) },
     session: {
       async prepare(s) {
@@ -497,6 +564,7 @@ Never run git commit or git add yourself: the repository's .git is outside your 
 Your sandbox can write only inside the worktree and has no network. When the task needs more, ask for additional permissions on the command that needs them: filesystem write access to the specific path, or network access. The user decides; a plain escalation without additional permissions is refused.
 Put any question for the user through the ask_user tool, and only when you cannot proceed without them.`;
 
-export const VERIFIER_PROMPT = `You verify one candidate commit. Call run_checks, read the change if needed, optionally add check_command proofs (e.g. the new test fails on the base), then issue_receipt.
+export const VERIFIER_PROMPT = `You verify one candidate commit. Call run_checks, read the change if needed with git_diff (and git_show for a file at the base or the candidate), optionally add check_command proofs (e.g. the new test fails on the base), then issue_receipt.
+check_command is only for proofs that go on the receipt: never use it to look at the change, and never write files outside the worktree.
 If run_checks returned no checks (the repo configures none), you must record at least one with check_command, e.g. the repo's tests or build.
 You cannot mark a commit verified unless every check passed and it merges cleanly; summarize what was proved in one or two sentences.`;

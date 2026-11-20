@@ -354,3 +354,92 @@ test("run_repo_checks removes exactly the files the checks made, odd names inclu
 test("the Codex coder's instructions name none of pi's coding tools, which Codex does not have", () => {
   for (const { name } of codingTools()) expect(CODEX_CODER_PROMPT).not.toMatch(new RegExp(`\\b${name} (tool|command)s?\\b|\\(${name}\\)|\\bbash\\b`));
 });
+
+test("the verifier reads the change and the base with git_diff and git_show, without a card or a receipt entry", async () => {
+  const w = await world({
+    domo: [dispatch],
+    coders: [
+      [
+        {
+          calls: [
+            { tool: "write", callId: "w1", args: { path: "feature.txt", content: "done\n" } },
+            { tool: "edit", callId: "e", args: { path: "README.md", edits: [{ oldText: "# repo", newText: "# app" }] } },
+            { tool: "commit", callId: "c", args: { message: "feature" } },
+            { tool: "submit_for_review", callId: "s", args: { summary: "feature" } },
+          ],
+        },
+      ],
+    ],
+    verifier: [
+      {
+        calls: [
+          { tool: "git_diff", callId: "d" },
+          { tool: "git_diff", callId: "dp", args: { path: "README.md" } },
+          { tool: "git_show", callId: "sb", args: { rev: "base", path: "README.md" } },
+          { tool: "git_show", callId: "sc", args: { rev: "candidate", path: "README.md" } },
+          { tool: "git_show", callId: "sn", args: { rev: "base", path: "feature.txt" } },
+          { tool: "run_checks", callId: "r" },
+          { tool: "issue_receipt", callId: "i", args: { verdict: "verified", summary: "ok" } },
+        ],
+      },
+    ],
+  });
+  w.d.send("go");
+  await w.settle();
+  const [diff, onlyReadme, base, candidate, missing] = w.runtimes.verifier.runs[0]!.results as { status: string; output?: { text: string } }[];
+  expect(diff!.status).toBe("ok");
+  expect(diff!.output!.text).toContain("+done");
+  expect(diff!.output!.text).toContain("+# app");
+  expect(onlyReadme!.output!.text).toContain("+# app");
+  expect(onlyReadme!.output!.text).not.toContain("feature.txt");
+  expect(base!.output!.text).toBe("# repo\n");
+  expect(candidate!.output!.text).toBe("# app\n");
+  // A file the base does not have is an error, not an empty file.
+  expect(missing!.status).toBe("error");
+
+  expect(w.d.ctx.decisions.open({ kind: "call" })).toHaveLength(0);
+  const [task] = w.d.ctx.ledger.list();
+  expect(task!.status).toBe("ready_to_merge");
+  expect(task!.receipt!.checks.map((c) => c.name)).toEqual(["has feature"]);
+});
+
+test("git_diff and git_show refuse paths that leave the repo or read as options, and cut long output", async () => {
+  const big = Array.from({ length: 20_000 }, (_, i) => `line ${i}`).join("\n");
+  const bad = ["../secret", "/etc/passwd", "-p", "a/../../b", "~/x"];
+  const w = await world({
+    domo: [dispatch],
+    coders: [
+      [
+        {
+          calls: [
+            { tool: "write", callId: "w1", args: { path: "feature.txt", content: "done\n" } },
+            { tool: "write", callId: "w2", args: { path: "big.txt", content: big } },
+            { tool: "commit", callId: "c", args: { message: "feature" } },
+            { tool: "submit_for_review", callId: "s", args: { summary: "feature" } },
+          ],
+        },
+      ],
+    ],
+    verifier: [
+      {
+        calls: [
+          ...bad.map((path, n) => ({ tool: "git_diff", callId: `d${n}`, args: { path } })),
+          ...bad.map((path, n) => ({ tool: "git_show", callId: `s${n}`, args: { rev: "candidate", path } })),
+          { tool: "git_diff", callId: "big", args: { path: "big.txt" } },
+          { tool: "git_show", callId: "bigshow", args: { rev: "candidate", path: "big.txt" } },
+        ],
+      },
+    ],
+  });
+  w.d.send("go");
+  await w.settle();
+  const results = w.runtimes.verifier.runs[0]!.results as { status: string; output?: { text: string; truncated?: boolean } }[];
+  expect(results).toHaveLength(bad.length * 2 + 2);
+  for (const r of results.slice(0, bad.length * 2)) expect(r.status).toBe("error");
+  for (const r of results.slice(bad.length * 2)) {
+    expect(r.status).toBe("ok");
+    expect(r.output!.truncated).toBe(true);
+    expect(r.output!.text.length).toBeLessThan(big.length);
+  }
+  expect(w.d.ctx.decisions.open({ kind: "call" })).toHaveLength(0);
+});
