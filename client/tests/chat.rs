@@ -557,3 +557,40 @@ fn a_codex_approval_lists_the_permissions_it_asks_for_and_a_patch_its_files() {
     assert!(!shown.iter().any(|t| t == "src/old.rs"), "a moved file shows once, as its move");
     assert!(!shown.iter().any(|t| t.contains("sha256") || t.contains("\"permissions\"") || t.contains("\"type\"")), "no raw JSON");
 }
+
+fn said(seq: u64, kind: &str) -> serde_json::Value {
+    serde_json::json!({ "seq": seq, "at": 0, "kind": kind, "body": format!("message {seq}"), "data": null, "origin": null, "resolved": false })
+}
+
+/// domo, domo, user: the two replies from domo form one run.
+fn a_run_of_replies(s: &mut Ui) {
+    let feed = vec![said(1, "domo"), said(2, "domo"), said(3, "user")];
+    s.load(serde_json::from_value(serde_json::json!({ "feed": feed, "tasks": [], "typing": "" })).unwrap());
+    s.conn = domo::ui::Conn::Up;
+}
+
+/// Consecutive bubbles from one sender sit close, and the corners where they meet on the sender's side tighten,
+/// so the run reads as one turn; a change of sender keeps the full gap and round corners.
+#[test]
+fn consecutive_bubbles_from_one_sender_join_at_the_seam() {
+    let (mut rt, _) = runtime_with(a_run_of_replies);
+    let rect = |rt: &Runtime<Ui>, seq: u64| rt.presented(&format!("item:{seq}")).unwrap_or_else(|| panic!("item:{seq} is drawn")).0;
+    let [left, y1, width, h1] = rect(&rt, 1);
+    let [_, y2, _, h2] = rect(&rt, 2);
+    let [_, y3, _, _] = rect(&rt, 3);
+    let joined = y2 - (y1 + h1);
+    let apart = y3 - (y2 + h2);
+    assert!(joined < apart, "the run sits closer ({joined}) than a change of sender ({apart})");
+
+    let (w, _, px) = render(&mut rt);
+    let at = |x: f32, y: f32| { let i = ((y * SCALE) as usize * w as usize + (x * SCALE) as usize) * 4; [px[i], px[i + 1], px[i + 2]] };
+    let differs = |a: [u8; 3], b: [u8; 3]| (0..3).map(|c| a[c].abs_diff(b[c]) as u32).sum::<u32>() > 6;
+    let page = at(left + width - 2.0, y1 + h1 - 2.0);
+    let fill = at(left + 30.0, y1 + h1 / 2.0);
+    assert!(differs(fill, page), "the bubble shows against the page");
+    // 2 pt in from the seam corner: inside a tight corner, outside a round one.
+    assert!(differs(at(left + 2.0, y1 + h1 - 2.0), page), "the seam corner of the first reply is tight");
+    assert!(differs(at(left + 2.0, y2 + 2.0), page), "the seam corner of the second reply is tight");
+    assert!(!differs(at(left + 2.0, y1 + 2.0), page), "the run's outer corner stays round");
+    snap(&mut rt, "chat-bubble-run.png");
+}

@@ -471,11 +471,20 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
             ),
         );
     }
-    for item in &s.model.feed[start..] {
-        stream = stream.child(feed_item(s, item, t, scale));
+    let shown = &s.model.feed[start..];
+    let typing = !s.model.typing.is_empty();
+    // Who sent each bubble in the stream, domo's typing last, so a run from one sender joins at its seams.
+    let senders: Vec<Option<bool>> = shown.iter().map(bubble_sender).chain(typing.then_some(Some(false))).collect();
+    let run = |i: usize| Run {
+        after: i > 0 && senders[i].is_some() && senders[i - 1] == senders[i],
+        before: senders.get(i + 1).is_some_and(|&next| senders[i].is_some() && next == senders[i]),
+    };
+    for (i, item) in shown.iter().enumerate() {
+        stream = stream.child(feed_item(s, item, run(i), t, scale));
     }
-    if !s.model.typing.is_empty() {
-        stream = stream.child(bubble_row(false, markdown_text(&s.model.typing, "typing", c.text_muted, t), t).key("typing").opacity(0.6));
+    if typing {
+        let i = shown.len();
+        stream = stream.child(bubble_row(false, run(i), markdown_text(&s.model.typing, "typing", c.text_muted, t), t).key("typing").opacity(0.6));
     }
     if let Some(label) = &s.model.activity {
         // Where domo's reply will appear, until it does.
@@ -663,7 +672,19 @@ fn size_label(bytes: u64) -> String {
     }
 }
 
-fn feed_item(s: &Ui, item: &FeedItem, t: &Theme, scale: f32) -> El {
+/// Which side a feed item's bubble is on — `Some(true)` for the user's — or `None` for anything drawn as no bubble.
+fn bubble_sender(item: &FeedItem) -> Option<bool> {
+    if item.decision().is_some() {
+        return None;
+    }
+    match item.kind {
+        FeedKind::User => Some(true),
+        FeedKind::Domo => Some(false),
+        _ => None,
+    }
+}
+
+fn feed_item(s: &Ui, item: &FeedItem, run: Run, t: &Theme, scale: f32) -> El {
     let key = format!("item:{}", item.seq);
     if let Some(card) = item.decision() {
         if item.resolved {
@@ -681,9 +702,9 @@ fn feed_item(s: &Ui, item: &FeedItem, t: &Theme, scale: f32) -> El {
             if !item.attachments.is_empty() {
                 content = content.child(attachments_view(s, item, t, scale));
             }
-            bubble_row(true, content, t)
+            bubble_row(true, run, content, t)
         }
-        FeedKind::Domo => bubble_row(false, markdown_text(&item.body, &item.seq.to_string(), t.kit.c.text_base, t), t),
+        FeedKind::Domo => bubble_row(false, run, markdown_text(&item.body, &item.seq.to_string(), t.kit.c.text_base, t), t),
         FeedKind::Notice => notice_line(&item.body, t),
         // Unknown kinds and cards whose data didn't decode.
         _ => muted_line(&item.body, t),
@@ -739,13 +760,32 @@ fn markdown_text(src: &str, at: &str, color: Color, t: &Theme) -> El {
         .render(&style)
 }
 
+/// Where a bubble sits in a run of consecutive bubbles from one sender.
+#[derive(Clone, Copy)]
+struct Run {
+    /// The bubble above is from the same sender.
+    after: bool,
+    /// The bubble below is from the same sender.
+    before: bool,
+}
+
 /// A bubble on its side of the stream: the user's on the right in monochrome ink, domo's on the left.
-fn bubble_row(mine: bool, content: El, t: &Theme) -> El {
+/// Within a run from one sender the bubbles sit close and tighten the corners where they meet on the sender's side.
+fn bubble_row(mine: bool, run: Run, content: El, t: &Theme) -> El {
     let (fill, border) = if mine { (t.user_bubble, t.user_bubble_border) } else { (t.domo_bubble, t.domo_bubble_border) };
+    let (round, tight) = (t.kit.radius.xl, t.kit.radius.xs);
+    let top = if run.after { tight } else { round };
+    let bottom = if run.before { tight } else { round };
+    // Top-left, top-right, bottom-right, bottom-left.
+    let corners = if mine { [round, top, bottom, round] } else { [top, round, round, bottom] };
     let bubble = col().max_w(layout::BUBBLE_MAX_W).shrink().px(space::MD).py(space::SM)
-        .radius(t.kit.radius.xl).fill(fill).border(0.5, border)
+        .corners(corners).fill(fill).border(0.5, border)
         .child(content.shrink());
-    let r = row().w_full();
+    let mut r = row().w_full();
+    if run.after {
+        // The stream's gap, less what keeps the run's bubbles apart.
+        r = r.mt(space::XS - space::MD);
+    }
     if mine { r.justify_end() } else { r.justify_start() }.child(bubble)
 }
 
