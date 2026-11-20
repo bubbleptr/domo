@@ -17,10 +17,13 @@ const model = { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "DEE
 const config: DomoConfig = {
   home,
   workspacesDir,
-  teammates: [{ name: "coder-1", description: "General coder", runtime: "pi", model }],
-  coders: 1,
+  teammates: [
+    { name: "coder-1", description: "General coder", runtime: "pi", model },
+    { name: "coder-2", description: "Build cleanup", runtime: "pi", model },
+  ],
+  coders: 2,
   debounceMs: { domo: 0, coder: 0 },
-  rollover: { ...DEFAULTS.rollover },
+  rollover: { ...DEFAULTS.rollover, maxMessages: 50 },
   models: { domo: model, coder: model },
   coderRuntime: "pi",
   codex: { ...DEFAULTS.codex },
@@ -35,19 +38,23 @@ const d = createDomod({
   runtimes: {
     domo: new Scripted([
       {
-        reasoning: "Planning task",
+        reasoning: "Planning tasks",
+        text: "On it.",
         calls: [
-          { tool: "dispatch_task", callId: "d1", args: { title: "Clean build", instruction: "clean build artifacts" } },
+          { tool: "dispatch_task", callId: "d1", args: { title: "Clean build", instruction: "clean build artifacts", worker: "coder-1" } },
+          { tool: "dispatch_task", callId: "d2", args: { title: "Check dist", instruction: "check dist artifacts", worker: "coder-2" } },
           { tool: "notify", callId: "n1", args: { body: "On it." } },
         ],
       },
       { calls: [{ tool: "notify", callId: "n2", args: { body: "Finished cleaning the build." } }] },
     ]),
-    coder: () =>
-      new Scripted([
-        { calls: [{ tool: "ask_user", callId: "q1", args: { question: "Remove dist/ too?" } }] },
-        { calls: [{ tool: "complete_task", callId: "ct1", args: { summary: "Cleaned build outputs." } }] },
-      ]),
+    coder: (name) => {
+      const id = name === "coder-1" ? "1" : "2";
+      return new Scripted([
+        { calls: [{ tool: "ask_user", callId: `q${id}`, args: { question: name === "coder-1" ? "Remove dist/ too?" : "Remove build/ cache too?" } }] },
+        { calls: [{ tool: "complete_task", callId: `ct${id}`, args: { summary: `Cleaned outputs on ${name}.` } }] },
+      ]);
+    },
   },
 });
 
