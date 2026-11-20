@@ -1,6 +1,7 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { mergePr } from "../src/app/tasks.ts";
 import { settings } from "../src/app/settings.ts";
 import { loadConfig } from "../src/config.ts";
 import { AlreadyDecided } from "../src/domain/decision.ts";
@@ -75,6 +76,117 @@ function fakeGitHub(initial?: Partial<PrView>) {
     },
   };
 }
+
+async function reviewablePr() {
+  const gh = fakeGitHub();
+  const domo: Script[] = [dispatch(), {}];
+  const w = await world({
+    repos: { app: { delivery: "pr" } }, github: gh.port,
+    domo, coders: [[implement()]], verifier: [verifyScript()],
+  });
+  await attachRemote(w);
+  w.d.send("add feature.txt");
+  await w.settle();
+  const [task] = w.d.ctx.ledger.list();
+  expect(task!.status).toBe("in_review");
+  gh.setState({ headRefOid: task!.receipt!.commit });
+  domo.push({ calls: [{ tool: "merge_pr", callId: "merge", args: { taskId: task!.id } }] });
+  return { w, gh, task: task! };
+}
+
+test("merge_pr lands the user's PR and closes the coder worktree before the next poll", async () => {
+  const { w, gh, task } = await reviewablePr();
+  const worktree = join(w.config.workspacesDir, "tasks", "app", task.id.slice(5));
+  expect(existsSync(worktree)).toBe(true);
+  w.d.send("合入这个 PR");
+  await w.d.domo.step.worker();
+  expect(w.d.ctx.ledger.get(task.id)!.status).toBe("merged");
+  expect(w.runtimes.domo.runs.at(-1)!.results[0]).toMatchObject({ status: "ok", output: { status: "merged", prUrl: task.prUrl } });
+  expect(gh.port.mergePr).toHaveBeenCalledTimes(1);
+  expect(gh.port.mergePr).toHaveBeenCalledWith({ repoPath: w.config.repos.app!.path, prUrl: task.prUrl!, matchHeadCommit: task.receipt!.commit });
+  expect(existsSync(worktree)).toBe(false);
+  const coder = w.d.coders.find((c) => c.name === task.worker)!;
+  expect(coder.read.sessions().find((s) => s.id === task.sessionId)!.status).toBe("closed");
+  w.clock.advance(60_000);
+  await w.d.sync();
+  expect(gh.viewed).toEqual([task.prUrl!]);
+  expect(w.notified.filter((n) => n === `PR merged for ${task.title}.`)).toHaveLength(1);
+});
+
+test.each(["webhook", "mixed", "autonomous"])("merge_pr refuses unauthorized batches (%s)", async (source) => {
+  const { w, gh, task } = await reviewablePr();
+  if (source === "mixed") w.d.send("合入这个 PR");
+  w.d.domo.append({
+    source: source === "autonomous" ? "agent_message" : "webhook",
+    trusted: source === "autonomous",
+    thread: w.d.canvas.current(), dedupeKey: "request-merge", payload: { text: "合入这个 PR" },
+  });
+  await w.settle();
+  expect(w.runtimes.domo.runs.at(-1)!.results[0]).toMatchObject({
+    status: "error", error: expect.stringContaining("只有用户本人明确要求才能合并 PR"),
+  });
+  expect(gh.port.mergePr).not.toHaveBeenCalled();
+  expect(w.d.ctx.ledger.get(task.id)!.status).toBe("in_review");
+});
+
+test("merge_pr requires in_review, a PR URL, and a verified receipt", async () => {
+  const { w, gh, task } = await reviewablePr();
+  const ctx = w.d.ctx;
+  for (const status of ["ready_to_merge", "active"] as const) {
+    ctx.ledger.update(task.id, { status });
+    await expect(mergePr(ctx, task.id)).rejects.toThrow("in_review");
+  }
+  ctx.ledger.update(task.id, { status: "in_review", prUrl: null });
+  await expect(mergePr(ctx, task.id)).rejects.toThrow("PR URL");
+  for (const receipt of [null, { ...task.receipt!, verdict: "rejected" as const }]) {
+    ctx.ledger.update(task.id, { prUrl: task.prUrl, receipt });
+    await expect(mergePr(ctx, task.id)).rejects.toThrow("no verified receipt");
+  }
+  expect(gh.viewed).toEqual([]);
+  expect(gh.port.mergePr).not.toHaveBeenCalled();
+});
+
+test("merge_pr refuses drift on either the PR or the local branch", async () => {
+  const { w, gh, task } = await reviewablePr();
+  gh.setState({ headRefOid: "different-remote-tip" });
+  await expect(mergePr(w.d.ctx, task.id)).rejects.toThrow("differs from verified commit");
+  gh.setState({ headRefOid: task.receipt!.commit });
+  const worktree = join(w.config.workspacesDir, "tasks", "app", task.id.slice(5));
+  await sh(["git", "commit", "--allow-empty", "-m", "unverified change"], worktree);
+  await expect(mergePr(w.d.ctx, task.id)).rejects.toThrow("differs from verified commit");
+  expect(gh.port.mergePr).not.toHaveBeenCalled();
+  expect(w.d.ctx.ledger.get(task.id)).toEqual(task);
+});
+
+test("merge_pr reports GitHub's reason and leaves the task in review on failure", async () => {
+  const { w, gh, task } = await reviewablePr();
+  gh.port.mergePr = mock(async () => { throw new Error("gh pr merge failed: review required"); });
+  w.d.send("合并 PR");
+  await w.settle();
+  expect(w.runtimes.domo.runs.at(-1)!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("gh pr merge failed: review required") });
+  expect(gh.port.mergePr).toHaveBeenCalledTimes(1);
+  expect(w.d.ctx.ledger.get(task.id)).toEqual(task);
+  expect(existsSync(join(w.config.workspacesDir, "tasks", "app", task.id.slice(5)))).toBe(true);
+});
+
+test("gh pr merge passes the URL, strategy and head guard, and requires GitHub to confirm the merge", async () => {
+  const repoPath = "/repo";
+  const prUrl = "https://github.com/org/app/pull/42";
+  const ok = { code: 0, out: "", err: "" };
+  const run = mock(async (_args: string[], _cwd: string) => ok);
+  const gh = ghCli(run);
+  run.mockResolvedValueOnce(ok).mockResolvedValueOnce({ ...ok, out: "MERGED" });
+  await gh.mergePr({ repoPath, prUrl, matchHeadCommit: "verified-head" });
+  expect(run.mock.calls).toEqual([
+    [["gh", "pr", "merge", prUrl, "--merge", "--match-head-commit", "verified-head"], repoPath],
+    [["gh", "pr", "view", prUrl, "--json", "state", "--jq", ".state"], repoPath],
+  ]);
+  run.mockResolvedValueOnce(ok).mockResolvedValueOnce({ ...ok, out: "OPEN" });
+  await expect(gh.mergePr({ repoPath, prUrl, method: "squash" })).rejects.toThrow("OPEN");
+  expect(run.mock.calls[2]).toEqual([["gh", "pr", "merge", prUrl, "--squash"], repoPath]);
+  run.mockResolvedValueOnce({ code: 1, out: "", err: "required review is missing" });
+  await expect(gh.mergePr({ repoPath, prUrl })).rejects.toThrow("gh pr merge failed: required review is missing");
+});
 
 test("PR mode: verification automatically opens a PR against the fetched base and reports it to domo", async () => {
   const gh = fakeGitHub();
