@@ -236,3 +236,15 @@ fn a_verifier_waiting_on_an_approval_is_in_needs_you() {
     assert_eq!(column_of(&rt, "task:3f2e7d10"), "needs-you");
     assert!(common::texts(&rt).iter().any(|t| t == "Waiting on you"), "not still Verifying");
 }
+
+#[test]
+fn a_wide_window_centers_the_board_at_its_max_width() {
+    let (mut rt, _) = runtime_with(board);
+    rt.set_viewport((2400.0, 900.0), common::SCALE);
+    common::settle(&mut rt);
+    let (board, _) = rt.presented("tasks-board").expect("the board is drawn");
+    let (page, _) = rt.presented("tasks-scroll").expect("the page is drawn");
+    assert!(board[2] <= domo::design::layout::BOARD_MAX_W + 0.5, "board {board:?} wider than its max");
+    let (left, right) = (board[0] - page[0], page[0] + page[2] - (board[0] + board[2]));
+    assert!((left - right).abs() < 1.0, "board {board:?} not centered in {page:?}");
+}

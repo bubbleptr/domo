@@ -38,6 +38,8 @@ pub mod layout {
     pub const PAGE_MAX_W: f32 = 720.0;
     /// The narrowest a Tasks board column gets; a page that can't fit three falls back to the list.
     pub const COLUMN_MIN_W: f32 = 196.0;
+    /// The Tasks board's width cap: three columns need more room than [`PAGE_MAX_W`].
+    pub const BOARD_MAX_W: f32 = 1080.0;
     pub const BUBBLE_MAX_W: f32 = 540.0;
     pub const CARD_MIN_W: f32 = 300.0;
     pub const CARD_MAX_W: f32 = 480.0;

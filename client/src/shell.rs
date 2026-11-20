@@ -199,7 +199,7 @@ fn tasks(s: &Ui, t: &Theme, board: bool) -> El {
             .w_full()
             .h_full()
             .scroll(ScrollSpec { stick_bottom: false })
-            .child(tasks_board(s, t, now).px(space::XXL).py(space::XL));
+            .child(col().w_full().px(space::XXL).py(space::XL).items_center().child(tasks_board(s, t, now).max_w(layout::BOARD_MAX_W)));
     }
     // Open tasks first, newest first within each group.
     let mut order: Vec<&TaskView> = s.model.tasks.iter().collect();
