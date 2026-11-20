@@ -7,6 +7,7 @@ import { errorText, taskOfSession, type Ctx } from "./context.ts";
 import { closeTaskSessions } from "./tasks.ts";
 import { DEFAULT_PR_POLL_MS, PrWatch } from "./pr-watch.ts";
 import { Pulse, toolLabel } from "./pulse.ts";
+import { flushDuePendingReceipts } from "./pending-receipts.ts";
 
 function cardBody(p: PendingCall, title: string | null): string {
   const args = (p.args ?? {}) as Record<string, unknown>;
@@ -47,6 +48,7 @@ export class Sync {
   private lastTasks = "";
   private readonly pulse: Pulse;
   private readonly prWatch: PrWatch;
+  private receiptTimer: (() => void) | null = null;
   /** domo's step in flight, as the status line shows it. */
   activity: string | null = null;
   /** How many passes have run; a pass that wakes itself would show here. */
@@ -68,6 +70,11 @@ export class Sync {
 
   deferPrPoll(taskId: string): void {
     this.prWatch.defer(taskId);
+  }
+
+  stop(): void {
+    this.receiptTimer?.();
+    this.receiptTimer = null;
   }
 
   /** domo's activity: a tool call names what it does until domo speaks or starts something else. */
@@ -189,6 +196,12 @@ export class Sync {
     }
     for (const task of ctx.ledger.list({ includeClosed: true }).filter((t) => t.closePending)) await closeTaskSessions(ctx, task);
     await this.prWatch.poll();
+    const nextReceiptDue = await flushDuePendingReceipts(ctx);
+    this.receiptTimer?.();
+    this.receiptTimer =
+      nextReceiptDue === null
+        ? null
+        : ctx.clock.setTimer(Math.max(0, nextReceiptDue - ctx.clock.now()), () => void this.pass());
     await this.canvas.maybeRoll();
 
     // A run that ended without a word, or was stopped mid-call, leaves no step in flight.

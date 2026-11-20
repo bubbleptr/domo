@@ -225,7 +225,10 @@ test("A5: the canvas rolls over with a handoff in memory, and the new epoch take
   const payload = reportRun.input.events[0]!.payload as { type: string; recent?: { text: string }[] };
   expect(payload.type).toBe("task_report");
   expect(payload.recent!.map((r) => r.text)).toContain("add feature.txt to app");
-  expect(w.d.ctx.feed.recent().at(-1)!.body).toBe("task done, receipt is up");
+  const tail = w.d.ctx.feed.recent().slice(-2);
+  expect(tail.map((i) => i.kind)).toEqual(["domo", "decision"]);
+  expect(tail[0]!.body).toBe("task done, receipt is up");
+  expect(tail[1]!.data?.taskId).toBe(task!.id);
 });
 
 test("A6: replies go back where the user wrote from, once each", async () => {

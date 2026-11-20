@@ -5,7 +5,21 @@ mod common;
 
 use common::{click, render, runtime_themed, texts};
 use domo::design::{layout, space};
+use domo::protocol::DecisionCard;
 use domo::ui::Ui;
+use rune::Runtime;
+
+fn card_key(rt: &Runtime<Ui>, pred: impl Fn(&DecisionCard) -> bool) -> String {
+    let seq = rt
+        .state
+        .model
+        .feed
+        .iter()
+        .find(|i| i.decision().is_some_and(|d| pred(&d)))
+        .expect("matching decision card in feed")
+        .seq;
+    format!("card:{seq}")
+}
 
 #[test]
 fn design_system_gallery_renders_all_showcase_sections_in_dark_and_light() {
@@ -65,8 +79,8 @@ fn chat_cards_sit_in_left_conversational_lane_and_adapt_to_content() {
     let lane_left = stream[0] + space::MD;
     let lane_right = stream[0] + stream[2] - space::MD;
 
-    let receipt = rt.presented("card:2").expect("receipt card is drawn").0;
-    let approval = rt.presented("card:4").expect("short approval card is drawn").0;
+    let receipt = rt.presented(&card_key(&rt, |d| d.kind == "receipt")).expect("receipt card is drawn").0;
+    let approval = rt.presented(&card_key(&rt, |d| d.id == "call:b1")).expect("short approval card is drawn").0;
 
     for (name, card) in [("receipt", receipt), ("short approval", approval)] {
         assert!((card[0] - lane_left).abs() < 1.5, "{name} sits on left lane: card={card:?} stream={stream:?}");
@@ -118,7 +132,9 @@ fn warm_paper_gallery_welcome_and_fixture_render_and_stay_interactive() {
         let (mut chat_rt, api) = runtime_themed(domo::paper_chat, dark);
         let stream = chat_rt.presented("stream").expect("paper stream is drawn").0;
         let lane_left = stream[0] + space::MD;
-        for card_key in ["card:2", "card:4"] {
+        let receipt_key = card_key(&chat_rt, |d| d.kind == "receipt");
+        let approval_key = card_key(&chat_rt, |d| d.id == "call:b1");
+        for card_key in [&receipt_key, &approval_key] {
             let card = chat_rt.presented(card_key).expect("paper card is drawn").0;
             assert!((card[0] - lane_left).abs() < 1.5, "dark={dark} {card_key} sits on left lane: {card:?}");
             assert!(

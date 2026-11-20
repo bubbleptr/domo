@@ -167,7 +167,15 @@ fn show_receipt_on_a_task_brings_its_card_into_view_in_chat() {
     click(&mut rt, "receipt:task:c57a3762");
     common::settle(&mut rt);
     assert_eq!(rt.state.page, domo::ui::Page::Chat);
-    let (rect, _) = rt.presented("item:2").expect("the receipt card is drawn");
+    let receipt_seq = rt
+        .state
+        .model
+        .feed
+        .iter()
+        .find(|i| i.decision().is_some_and(|d| d.task_id.as_deref() == Some("task:c57a3762")))
+        .expect("receipt item")
+        .seq;
+    let (rect, _) = rt.presented(&format!("item:{receipt_seq}")).expect("the receipt card is drawn");
     let viewport = rt.presented("viewport").expect("the chat viewport").0;
     assert!(rect[1] >= viewport[1] - 1.0 && rect[1] < viewport[1] + viewport[3], "the card's top is on screen: {rect:?} in {viewport:?}");
 }
@@ -176,17 +184,25 @@ fn show_receipt_on_a_task_brings_its_card_into_view_in_chat() {
 fn show_receipt_reaches_a_card_older_than_the_chat_draws() {
     let (mut rt, _) = runtime_with(|s| {
         domo::busy(s);
-        // 250 later messages push the receipt card (seq 2) out of the newest 200.
+        // 250 later messages push the receipt card out of the newest 200.
         for seq in 100..350u64 {
             let item = serde_json::json!({ "seq": seq, "at": 0, "kind": "user", "body": format!("message {seq}"), "data": null, "origin": null, "resolved": false });
             s.apply(domo::protocol::ServerEvent::Feed { item: serde_json::from_value(item).unwrap() });
         }
         s.page = domo::ui::Page::Tasks;
     });
+    let receipt_seq = rt
+        .state
+        .model
+        .feed
+        .iter()
+        .find(|i| i.decision().is_some_and(|d| d.task_id.as_deref() == Some("task:c57a3762")))
+        .expect("receipt item")
+        .seq;
     click(&mut rt, "expand:task:c57a3762");
     click(&mut rt, "receipt:task:c57a3762");
     common::settle(&mut rt);
-    let (rect, _) = rt.presented("item:2").expect("the receipt card is drawn");
+    let (rect, _) = rt.presented(&format!("item:{receipt_seq}")).expect("the receipt card is drawn");
     let viewport = rt.presented("viewport").expect("the chat viewport").0;
     assert!(rect[1] >= viewport[1] - 1.0 && rect[1] < viewport[1] + viewport[3], "the card's top is on screen: {rect:?} in {viewport:?}");
 }

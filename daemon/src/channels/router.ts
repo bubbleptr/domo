@@ -31,6 +31,7 @@ export class RouterChannel implements Channel {
     private readonly feed: Feed,
     private readonly kv: Kv,
     adapters: Adapter[],
+    private readonly onDelivered?: (m: OutMsg) => Promise<void> | void,
   ) {
     for (const a of adapters) this.adapters.set(a.channel, a);
   }
@@ -45,6 +46,7 @@ export class RouterChannel implements Channel {
     const item = this.feed.add(`out:${m.id}`, "domo", m.body, { origin }) ?? this.feed.byKey(`out:${m.id}`)!;
     // Delivered again after a failure: the feed already has it, the adapter must take the repeat (I-OUT-2).
     await this.adapterFor(origin).message(item.body, origin);
+    await this.onDelivered?.(m);
   }
 
   /** Puts a decision card in the feed and in front of the user where the work came from; once per key. */

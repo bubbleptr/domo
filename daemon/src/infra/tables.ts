@@ -240,4 +240,10 @@ export class Kv {
   delete(key: string): void {
     this.db.query("DELETE FROM domo_kv WHERE key = ?").run(key);
   }
+  prefix<T>(prefix: string): { key: string; value: T }[] {
+    return this.db
+      .query<{ key: string; value: string }, [number, string]>("SELECT key, value FROM domo_kv WHERE substr(key, 1, ?) = ? ORDER BY key")
+      .all(prefix.length, prefix)
+      .map((r) => ({ key: r.key, value: JSON.parse(r.value) as T }));
+  }
 }

@@ -43,6 +43,7 @@ import {
 import { Canvas } from "./canvas.ts";
 import { withAttachments } from "./attachments.ts";
 import { withRepoInstructions } from "./repo-instructions.ts";
+import { clearPendingReceipt, stagePendingReceipt } from "./pending-receipts.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false });
 
@@ -397,6 +398,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
           }
           if (!pushRetry) {
             ctx.ledger.update(task.id, { status: "in_review", receipt });
+            clearPendingReceipt(ctx, task.id);
             ctx.decisions.resolveWhere((d) => d.kind === "receipt" && d.taskId === task.id);
             ctx.deferPrPoll?.(task.id);
             ctx.feed.add(`pr-push:${task.id}:${commit}`, "notice", `Pushed fix for ${task.title} to ${task.prUrl}.`);
@@ -417,9 +419,14 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
         const summary = pushRetry ? `${a.summary}\n\n${pushRetry}` : a.summary;
         const decisionId = receiptDecisionId(task.id, commit);
         const approveLabel = task.prUrl ? "Push PR" : repo.delivery === "pr" ? "Open PR" : "Deliver";
+        const reportKey = `report:${task.id}:${commit}:${c.callId}`;
         ctx.ledger.update(task.id, { status: "ready_to_merge", receipt });
+        clearPendingReceipt(ctx, task.id);
         ctx.decisions.resolveWhere((c) => c.kind === "receipt" && c.taskId === task.id);
-        await ctx.decisions.raise({
+        stagePendingReceipt(ctx, {
+          taskId: task.id,
+          reportKey,
+          queuedAt: ctx.clock.now(),
           card: {
             id: decisionId,
             kind: "receipt",
@@ -439,7 +446,7 @@ export function verifierSpec(ctx: Ctx, runtime: AgentRuntime): AgentSpec {
         });
         canvas.append({
           source: "agent_message",
-          dedupeKey: `report:${task.id}:${commit}:${c.callId}`,
+          dedupeKey: reportKey,
           payload: { type: "task_report", taskId: task.id, decisionId, title: task.title, repo: task.repo, verdict: "verified", summary, origin: task.origin },
           trusted,
         });

@@ -6,6 +6,7 @@ import { appendTo, dispatch, dispatchId, finish, inspect } from "./tasks.ts";
 import { externalTools } from "./external.ts";
 import { browseTools } from "./browse.ts";
 import { forwarded, readAttachment } from "./attachments.ts";
+import { linkMessageReceipts } from "./pending-receipts.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false });
 const str = (description: string) => ({ type: "string", description });
@@ -32,8 +33,17 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[]): ToolDef[] {
         : {
             ...t,
             async execute(args, c) {
+              const b = batch(c.sessionId);
+              const msgKey = `msg:${c.sessionId}:${c.callId}`;
               // The same key the kernel gives the message, so the router finds this origin when it delivers.
-              ctx.kv.set(msgOriginKey(`msg:${c.sessionId}:${c.callId}`), originFor(batch(c.sessionId)));
+              ctx.kv.set(msgOriginKey(msgKey), originFor(b));
+              const links = b.flatMap((e) => {
+                const p = e.payload as { type?: unknown; taskId?: unknown; pushed?: unknown } | null;
+                return p?.type === "task_report" && !p.pushed && typeof p.taskId === "string"
+                  ? [{ taskId: p.taskId, reportKey: e.dedupeKey }]
+                  : [];
+              });
+              if (links.length > 0) linkMessageReceipts(ctx, msgKey, links);
               return t.execute(args, c);
             },
           },

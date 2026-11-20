@@ -69,8 +69,11 @@ test("the socket is the user's alone, and the five endpoints drive the whole loo
 
     const state = (await (await call("/state")).json()) as StateSnapshot;
     expect(state.feed.map((i) => i.kind).sort()).toEqual(["decision", "decision", "domo", "domo", "user"]);
+    const verifiedMsg = state.feed.find((i) => i.kind === "domo" && i.body.includes("ready to merge"))!;
+    const receiptItem = state.feed.find((i) => i.kind === "decision" && i.data?.evidence.kind === "receipt")!;
+    expect(verifiedMsg.seq).toBeLessThan(receiptItem.seq);
     const callCard = state.feed.find((i) => i.kind === "decision" && i.data?.evidence.kind === "call")!.data as DecisionCard;
-    const receiptCard = state.feed.find((i) => i.kind === "decision" && i.data?.evidence.kind === "receipt")!.data as DecisionCard;
+    const receiptCard = receiptItem.data as DecisionCard;
 
     expect((await post("/send", {})).status).toBe(400);
     expect((await post(`/decisions/${encodeURIComponent(callCard.id)}`, { outcome: "deny", text: "not now" })).status).toBe(200);
