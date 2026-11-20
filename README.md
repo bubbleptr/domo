@@ -20,8 +20,8 @@ cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo
 - **Inbox**：统一收拢待回答的 `Question` 提问卡（以及历史/自定义决策卡）和连续失败的任务告警。
 - **Tasks**：按生命周期分 `Queued · In progress · Done` 三列看板（窗口较窄时自动退回列表视图）；展开卡片可查看所属 `worker`、运行次数、完整摘要、`artifacts` 截图与文件，以及 `Answer in Chat` / `Stop` / `Discard` / `Continue` 操作。
 - **Schedules**：展示活跃的一次性提醒与周期日程，支持一键取消。
-- **Agents**：配置 `domo` 与 1–8 位命名 `teammates`（名称、专长描述、`Pi` / `Codex` runtime 与对应模型/推理强度），并实时显示每个 teammate 正在运行或排队的任务。
-- **Settings**：分 `General`（唤起快捷键、发送键、主题 `Monochrome` / `Warm Paper`）、`Computer`（`workspacesDir` 与 `domod` 状态、日志、重启）和 `Vault`（所有 API Key）。两处编辑同一份草稿，多数改动保存即生效，不打断正在跑的任务；增删改名 teammate、切换 runtime 或移动 `workspacesDir` 等拓扑改动需要重启 `domod`。key 写进 `~/.domo/env`（`0600`），Vault 只显示「`Saved` / `From environment` / `Missing`」，不回显值。
+- **Agents**：配置 `domo` 与 1–8 位命名 `teammates`（名称支持中文与空格、保存后锁定不可改名、可选 `Open folder` 直达持久工作区 `agents/<workspace>/`、专长描述、`Pi` / `Codex` runtime 与对应模型/推理强度），并实时显示每个 teammate 正在运行或排队的任务。
+- **Settings**：分 `General`（唤起快捷键、发送键、主题 `Monochrome` / `Warm Paper`）、`Computer`（`workspacesDir` 与 `domod` 状态、日志、重启）和 `Vault`（所有 API Key）。两处编辑同一份草稿，多数改动保存即生效，不打断正在跑的任务；增删 teammate（删除保留磁盘工作区目录）、切换 runtime 或移动 `workspacesDir` 等拓扑改动需要重启 `domod`。key 写进 `~/.domo/env`（`0600`），Vault 只显示「`Saved` / `From environment` / `Missing`」，不回显值。
 - **快捷键与本机偏好**：`⌃⌥⌘D` 从任意应用唤起窗口并聚焦输入框，在 Domo 里再按一次隐藏窗口（`General` 里可改键或关掉）。唤起快捷键、发送键、主题、Tasks 视图、已忽略告警和侧栏收起与宽度存在本机 `~/Library/Application Support/dev.domo.app/prefs.json`，不进 `domod` 的配置。
 
 开机常驻（macOS LaunchAgent，登录时启动、退出自动拉起，日志在 `~/.domo/domod.log`）：

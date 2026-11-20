@@ -3,6 +3,7 @@
     "teammates": [
       {
         "name": "coder-1",
+        "workspace": "coder-1",
         "runtime": "pi",
         "model": {
           "provider": "anthropic",
@@ -12,6 +13,7 @@
       },
       {
         "name": "coder-2",
+        "workspace": "coder-2",
         "runtime": "pi",
         "model": {
           "provider": "anthropic",

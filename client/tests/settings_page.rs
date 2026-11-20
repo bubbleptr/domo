@@ -103,7 +103,7 @@ fn save_sends_the_whole_draft_and_shows_refusals_under_their_fields() {
 #[test]
 fn the_workspaces_folder_round_trips_and_its_refusal_shows_on_the_field() {
     let (mut rt, api) = opened_at(Category::Computer);
-    assert!(texts(&rt).iter().any(|t| t.contains("domo/") && t.contains("agents/<name>/")));
+    assert!(texts(&rt).iter().any(|t| t.contains("domo/") && t.contains("agents/<slug>-<hash>/")));
     let field = textbox(&rt, "workspacesDir");
     click(&mut rt, &field);
     press(&mut rt, Key::Command('a'));

@@ -132,20 +132,36 @@ fn adding_removing_and_editing_teammates_with_descriptions_saves_from_header() {
     click(&mut rt, "agents-save");
     assert_eq!(api.calls.lock().unwrap().len(), 1, "nothing changed, nothing to save");
 
+    let id1 = tm_id(&rt, 0);
+    // Existing saved teammate has locked name, shows its workspace path, and opens it directly.
+    assert!(
+        !rt.elements().iter().any(|e| e.role == "textbox" && e.path.contains(&format!("teammate:{id1}:name"))),
+        "saved teammate name is locked read-only"
+    );
+    assert!(rt.find(&format!("teammate:{id1}:workspace")).is_some());
+    click(&mut rt, &format!("open-teammate-workspace:{id1}"));
+    assert_eq!(api.opened.lock().unwrap().as_slice(), ["/Users/me/.domo-workspaces/agents/coder-1"]);
+
     click(&mut rt, "add-teammate");
     assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates.len(), 3);
-    let id1 = tm_id(&rt, 0);
     let id3 = tm_id(&rt, 2);
+    assert!(
+        rt.elements().iter().any(|e| e.role == "textbox" && e.path.contains(&format!("teammate:{id3}:name"))),
+        "newly added teammate has an editable name field"
+    );
+    assert!(rt.find(&format!("open-teammate-workspace:{id3}")).is_none(), "unsaved teammate has no workspace folder yet");
 
     rt.update(move |s, _| {
-        s.settings.field(FieldRef::TeammateName(id1)).replace_text("alice");
+        // Attempted edit on locked teammate 1 stays ignored; description stays editable.
+        s.settings.field(FieldRef::TeammateName(id1)).replace_text("renamed");
         s.settings.field(FieldRef::TeammateDescription(id1)).replace_text("Backend & SQLite");
     });
     common::settle(&mut rt);
-    assert!(rt.find("slot:alice").is_some(), "slot follows edited teammate name");
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates[0].name.text, "coder-1");
+    assert!(rt.find("slot:coder-1").is_some());
 
-    // Duplicate and invalid names caught locally before sending.
-    rt.update(move |s, _| s.settings.field(FieldRef::TeammateName(id3)).replace_text("Alice"));
+    // Duplicate and invalid names caught locally on the new teammate before sending.
+    rt.update(move |s, _| s.settings.field(FieldRef::TeammateName(id3)).replace_text("CODER-1"));
     common::settle(&mut rt);
     click(&mut rt, "agents-save");
     assert_eq!(api.calls.lock().unwrap().len(), 1, "local validation blocks duplicate save");
@@ -153,16 +169,16 @@ fn adding_removing_and_editing_teammates_with_descriptions_saves_from_header() {
 
     rt.update(move |s, _| {
         s.settings.errors.clear();
-        s.settings.field(FieldRef::TeammateName(id3)).replace_text("-bad");
+        s.settings.field(FieldRef::TeammateName(id3)).replace_text("bad/name");
     });
     common::settle(&mut rt);
     click(&mut rt, "agents-save");
-    assert_eq!(api.calls.lock().unwrap().len(), 1, "local validation blocks invalid TEAMMATE_NAME");
+    assert_eq!(api.calls.lock().unwrap().len(), 1, "local validation blocks slash in name");
     assert!(rt.find(&format!("error:teammate:{id3}:name")).is_some());
 
-    // Fix name and save.
+    // Chinese + space name is valid and saves cleanly.
     rt.update(move |s, _| {
-        s.settings.field(FieldRef::TeammateName(id3)).replace_text("charlie");
+        s.settings.field(FieldRef::TeammateName(id3)).replace_text("前端 助手");
         s.settings.errors.clear();
     });
     common::settle(&mut rt);
@@ -171,18 +187,48 @@ fn adding_removing_and_editing_teammates_with_descriptions_saves_from_header() {
     assert_eq!((method.as_str(), path.as_str()), ("PUT", "/settings"));
     let body = body.unwrap();
     assert_eq!(body["coders"], 3);
-    assert_eq!(body["teammates"][0]["name"], "alice");
+    assert_eq!(body["teammates"][0]["name"], "coder-1");
     assert_eq!(body["teammates"][0]["description"], "Backend & SQLite");
-    assert_eq!(body["teammates"][2]["name"], "charlie");
+    assert_eq!(body["teammates"][2]["name"], "前端 助手");
 
     api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "teammates.0.description", "message": "too long" }] }))));
     assert!(rt.find(&format!("error:teammate:{id1}:description")).is_some());
+
+    // Successful save locks the new teammate immediately and accepts domod's generated workspace on reload.
+    click(&mut rt, "agents-save");
+    api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
+    assert!(rt.state.settings.draft.as_ref().unwrap().teammates.iter().all(|t| t.locked));
+    let mut reloaded = settings_fixture();
+    reloaded["config"]["coders"] = json!(3);
+    reloaded["config"]["teammates"].as_array_mut().unwrap().push(json!({
+        "name": "前端 助手",
+        "workspace": "agent-12345678",
+        "runtime": "pi",
+        "model": { "provider": "anthropic", "modelId": "claude-sonnet-5-5", "apiKeyEnv": "ANTHROPIC_API_KEY" }
+    }));
+    api.answer(&mut rt, Ok((200, reloaded)));
+    let id1 = tm_id(&rt, 0);
+    let id2 = tm_id(&rt, 1);
+    let id3 = tm_id(&rt, 2);
+    assert_eq!(
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(&format!("teammate:{id3}:workspace")))
+            .and_then(|e| e.text)
+            .as_deref(),
+        Some("agents/agent-12345678")
+    );
+    common::scroll_to(&mut rt, &format!("open-teammate-workspace:{id3}"));
+    click(&mut rt, &format!("open-teammate-workspace:{id3}"));
+    assert_eq!(
+        api.opened.lock().unwrap().last().map(String::as_str),
+        Some("/Users/me/.domo-workspaces/agents/agent-12345678")
+    );
 
     // Remove teammate 3 and test min/max bounds.
     common::scroll_to(&mut rt, &format!("remove-teammate:{id3}"));
     click(&mut rt, &format!("remove-teammate:{id3}"));
     assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates.len(), 2);
-    let id2 = tm_id(&rt, 1);
     click(&mut rt, &format!("remove-teammate:{id2}"));
     assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates.len(), 1);
     assert!(rt.find(&format!("remove-teammate:{id1}")).is_none(), "last teammate cannot be removed");

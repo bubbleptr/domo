@@ -35,7 +35,7 @@ Domo 是一个常驻的本地个人云电脑与编码/事务参谋：`daemon/`�
   - 前厅 `domo` 只有一个单流画布，不挂载 `ask_user`，不阻塞等答复，也不直接改业务代码。
   - 仅后厨 `ask_user` 生成 `Question` 决策卡（`chatSettles: true`）暂停任务等待用户答复；等待期间前厅单流保持畅通。若存在 `chatSettles: false` 卡片，`settle_decision` 仍绝不可由前厅模型代批。
 - **持久化工作区、一等产物与任务生命周期（A6 / A7 / A8）**：
-  - 每位 teammate 拥有跨任务持久化工作区 `<workspacesDir>/agents/<name>/`（`0700`），任务结束、失败或丢弃时**不得删除**该工作区目录；丢弃仅中止在途 run、清理排队事件、标记 `closed` 并关闭关联任务 Session。
+  - 每位 teammate 拥有跨任务持久化工作区 `<workspacesDir>/agents/<workspace>/`（`0700`；新建分配 `<slug>-<8位hex>`，旧配置兼容 `agents/<name>/`，名字保存后锁定），任务结束、失败、丢弃或移除队友时**不得删除**该工作区目录；丢弃仅中止在途 run、清理排队事件、标记 `closed` 并关闭关联任务 Session。
   - `complete_task` 必须将声明产物快照复制到 `~/.domo/artifacts/<taskHex>/`（校验存在、常规文件、`<= 20 MB`、不在自我保护禁区）并同步传至 `TaskView.artifacts` 与 `domo` 回复的 `FeedItem.artifacts`，防止后续任务覆盖历史交付。
   - `append_task` 既可向开放任务追补指令，也必须支持在原 Session 与原工作区续跑 `completed` / `dead` 任务；主动打断（`interrupt: true`）不得导致事件进入死信。
 

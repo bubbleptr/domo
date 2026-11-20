@@ -1,5 +1,5 @@
 import type { AgentRuntime, HarnessRuntime, KernelRuntime } from "@aoa-dev/sdk";
-import { deriveTeammates, loadConfig, workspacesDirOf, type DomoConfig } from "../config.ts";
+import { deriveTeammates, loadConfig, teammateWorkspaceName, workspacesDirOf, type DomoConfig } from "../config.ts";
 import { errorText, type Ctx } from "./context.ts";
 import type { EditableConfig, SettingsError, SettingsPort, settings } from "./settings.ts";
 
@@ -49,7 +49,8 @@ export function liveModels(initial: Models, piNames: string[]) {
   };
 }
 
-const topology = (c: DomoConfig) => c.teammates.map((t) => ({ name: t.name, runtime: t.runtime }));
+const topology = (c: DomoConfig) =>
+  c.teammates.map((t) => ({ name: t.name, runtime: t.runtime, workspace: teammateWorkspaceName(t) }));
 
 const piModels = (c: DomoConfig) => [
   c.models.domo,

@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Scripted, cleanup, implement, world } from "./support.ts";
 
@@ -19,13 +20,18 @@ test("hot-apply swaps models, descriptions, codex settings, and keys without res
     rebuild: () => ({ runtimes: { domo: nextDomo, coder: () => nextCoder } }),
   });
 
-  // 1. Model change with named apiKeyEnv applies live.
+  // 1. Model change with named apiKeyEnv applies live, keeping legacy workspace "coder-1".
   expect(
     w.d.settings.save({
       teammates: [{ name: "coder-1", description: "Updated specialty", runtime: "pi", model: dsPro }],
       models: { domo: dsPro },
     }),
   ).toEqual({ errors: [], restartRequired: false });
+  const savedAfterHot = JSON.parse(readFileSync(join(w.config.home, "config.json"), "utf8")) as {
+    teammates: { workspace?: string }[];
+  };
+  expect(savedAfterHot.teammates[0]!.workspace).toBe("coder-1");
+  expect(w.config.teammates[0]!.workspace).toBe("coder-1");
 
   expect(w.d.settings.setKey("DEEPSEEK_API_KEY", "sk-new")).toEqual({ restartRequired: false });
 

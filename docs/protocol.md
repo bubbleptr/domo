@@ -37,7 +37,8 @@ type TeammateCodexConfig = {
   effort?: "low" | "medium" | "high" | "xhigh" | "max";     // 不设就沿用 codex.effort（默认 high）
 };
 type TeammateConfig = {
-  name: string;                        // 唯一名与 inbox ID（/^[A-Za-z0-9][\w.-]*$/，不能是 domo）
+  name: string;                        // 唯一展示/派单名与 inbox ID（1..32 字符，支持中文与空格，禁 / \ 控制符及 domo，忽略大小写不重名）；保存后不可改名
+  workspace?: string;                  // 持久工作区目录名（agents/<workspace>/）：创建时生成 <slug>-<8位hex>；旧配置缺省回落为 name（非 ASCII 则加 hash）
   description?: string;                // 可选专长/派单说明；空白折算为未设，热生效给前厅 domo
   runtime: "pi" | "codex";             // 该 teammate 的底层 harness
   model?: ModelConfig;                 // runtime == "pi" 时必填
@@ -74,7 +75,7 @@ type SettingsView = {
 };
 ```
 
-校验错误的 `path` 指向字段，例如 `teammates`、`teammates.0.name`、`teammates.0.description`、`teammates.0.runtime`、`teammates.0.model.modelId`、`teammates.0.codex.effort`、`coders`、`models.domo.modelId`、`workspacesDir`、`coderRuntime`、`codex.auth`、`codex.effort`（`low` 到 `max` 之一）、`codex.apiKeyEnv`（要是变量名）、`codex.bin`（要是绝对路径）。
+校验错误的 `path` 指向字段，例如 `teammates`、`teammates.0.name`、`teammates.0.workspace`、`teammates.0.description`、`teammates.0.runtime`、`teammates.0.model.modelId`、`teammates.0.codex.effort`、`coders`、`models.domo.modelId`、`workspacesDir`、`coderRuntime`、`codex.auth`、`codex.effort`（`low` 到 `max` 之一）、`codex.apiKeyEnv`（要是变量名）、`codex.bin`（要是绝对路径）。
 
 `GET /codex` 在 `chatgpt` 登录下问 token broker（一个跑在用户自己 `~/.codex` 上的 app-server）：`account/read` 给登录状态和套餐，`model/list` 给模型。`apiKey` 登录下只看 key 有没有设（Settings → Vault 或 `domod` 启动时的环境），模型来自一个空 `CODEX_HOME` 的临时 app-server。找不到 `codex`、或它是 `#!/usr/bin/env node` 的脚本而 PATH 上没有 `node`，是 `not_found`；端点本身不会报错。
 

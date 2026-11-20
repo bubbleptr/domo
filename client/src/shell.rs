@@ -1009,7 +1009,7 @@ fn model_picker(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize, models: &[String
 
 const ROLE_TEXT: [(&str, &str); 2] = [
     ("Domo", "Talks with you and plans the work."),
-    ("Teammates", "Named kitchen agents, each running one task at a time in its own persistent workspace."),
+    ("Teammates", "Named kitchen agents, each with its own persistent workspace."),
 ];
 
 /// A role's card: what it does, and once settings load, its provider and model.
@@ -1322,35 +1322,99 @@ fn agent_inbox(s: &Ui, name: &str, key_slot: bool, show_name: bool, t: &Theme, n
     }
 }
 
-/// One named teammate card: name, optional description, harness/model pickers, and its live inbox strip.
+/// One named teammate card: immutable identity once saved (name + persistent workspace + Open folder),
+/// editable description, harness/model pickers, and its live inbox strip.
 fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can_remove: bool, key_slot: bool, now: f64) -> El {
     let k = &t.kit;
     let c = &k.c;
     let st = &s.settings;
     let id = tm.id;
 
-    let mut top = row()
+    let mut card = col()
+        .key(format!("teammate:{id}"))
         .w_full()
         .gap(space::SM)
-        .items_start()
-        .child(input(s, k, "Name", FieldRef::TeammateName(id), &format!("teammate:{id}:name"), Some(140.0), "alice"))
-        .child(input(
-            s,
-            k,
-            "Description",
-            FieldRef::TeammateDescription(id),
-            &format!("teammate:{id}:description"),
-            None,
-            "Specialty or routing note (optional)",
-        ));
-    if can_remove {
-        top = top.child(design::field_aligned(
-            Button::new("Remove")
-                .variant(ButtonVariant::GhostMuted)
-                .on_press(move |s: &mut Ui| s.remove_teammate(id))
-                .build(k)
-                .key(format!("remove-teammate:{id}")),
-        ));
+        .px(space::MD)
+        .py(space::MD)
+        .radius(k.radius.md)
+        .fill(c.bg_base)
+        .border(0.5, c.border_base);
+
+    let desc_input = input(
+        s,
+        k,
+        "Description",
+        FieldRef::TeammateDescription(id),
+        &format!("teammate:{id}:description"),
+        None,
+        "Specialty or routing note (optional)",
+    );
+
+    if tm.locked {
+        let mut identity = col()
+            .grow(1.0)
+            .shrink()
+            .min_w(0.0)
+            .gap(space::XXS)
+            .child(
+                text(tm.name.text.trim().to_owned())
+                    .font(k.ty.body_medium)
+                    .color(c.text_base)
+                    .truncate()
+                    .key(format!("teammate:{id}:name")),
+            );
+        if let Some(ws) = tm.workspace.as_deref() {
+            identity = identity.child(
+                text(format!("agents/{ws}"))
+                    .font(t.mono_small())
+                    .color(c.text_faint)
+                    .truncate()
+                    .key(format!("teammate:{id}:workspace")),
+            );
+        }
+        let mut actions = row().gap(space::XS).center_y();
+        if tm.workspace.is_some() {
+            actions = actions.child(
+                Button::new("Open folder")
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut Ui| s.open_teammate_workspace(id))
+                    .build(k)
+                    .key(format!("open-teammate-workspace:{id}")),
+            );
+        }
+        if can_remove {
+            actions = actions.child(
+                Button::new("Remove")
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut Ui| s.remove_teammate(id))
+                    .build(k)
+                    .key(format!("remove-teammate:{id}")),
+            );
+        }
+        card = card.child(row().w_full().gap(space::SM).center_y().child(identity).child(actions));
+        if let Some(errors) = field_errors(s, k, &format!("teammate:{id}:name")) {
+            card = card.child(errors);
+        }
+        card = card.child(desc_input);
+    } else {
+        let mut top = row()
+            .w_full()
+            .gap(space::SM)
+            .items_start()
+            .child(input(s, k, "Name", FieldRef::TeammateName(id), &format!("teammate:{id}:name"), Some(160.0), "alice / 前端"))
+            .child(desc_input);
+        if can_remove {
+            top = top.child(design::field_aligned(
+                Button::new("Remove")
+                    .variant(ButtonVariant::GhostMuted)
+                    .on_press(move |s: &mut Ui| s.remove_teammate(id))
+                    .build(k)
+                    .key(format!("remove-teammate:{id}")),
+            ));
+        }
+        card = card.child(top);
     }
 
     let runtime_picker = SegmentedControl::new(&["Pi", "Codex"], Some(usize::from(tm.runtime == CoderRuntime::Codex)))
@@ -1367,17 +1431,6 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
         .flex_wrap()
         .items_start()
         .child(segmented_field(s, k, "Runtime", 132.0, runtime_picker, &format!("teammate:{id}:runtime")));
-
-    let mut card = col()
-        .key(format!("teammate:{id}"))
-        .w_full()
-        .gap(space::SM)
-        .px(space::MD)
-        .py(space::MD)
-        .radius(k.radius.md)
-        .fill(c.bg_base)
-        .border(0.5, c.border_base)
-        .child(top);
 
     match tm.runtime {
         CoderRuntime::Pi => {
@@ -1475,7 +1528,7 @@ fn teammates_section(s: &Ui, t: &Theme, layer: &mut Vec<El>, now: f64) -> El {
         .center_y()
         .child(design::section_head(
             "Teammates",
-            "Named kitchen agents, each running one task at a time in its own persistent workspace.",
+            "Named kitchen agents, each with its own persistent workspace. Names lock after saving; removing a teammate keeps its folder on disk.",
             t,
         ));
     if let Some(d) = s.settings.draft.as_ref() {
@@ -1704,7 +1757,7 @@ fn workspaces(s: &Ui, t: &Theme) -> El {
     );
     design::surface_card(t)
         .key("workspaces")
-        .child(design::section_head("Workspaces", "Where the agents work, outside ~/.domo: domo/ for front-desk browsing, and agents/<name>/ as each teammate's persistent workspace. Changing it restarts domod, once no task is open.", t))
+        .child(design::section_head("Workspaces", "Where the agents work, outside ~/.domo: domo/ for front-desk browsing, and agents/<slug>-<hash>/ as each teammate's persistent workspace. Changing it restarts domod, once no task is open.", t))
         .child(row().w_full().gap(space::SM).items_start().child(field).child(open))
 }
 
@@ -1837,6 +1890,36 @@ impl Ui {
         if added_codex && self.settings.codex == CodexCheck::Idle {
             self.check_codex();
         }
+    }
+
+    pub fn open_teammate_workspace(&mut self, id: u64) {
+        let Some(ws) = self
+            .settings
+            .draft
+            .as_ref()
+            .and_then(|d| d.teammates.iter().find(|t| t.id == id))
+            .and_then(|t| t.workspace.as_deref())
+            .map(str::trim)
+            .filter(|ws| !ws.is_empty())
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let saved_dir = self
+            .settings
+            .baseline
+            .as_ref()
+            .and_then(|b| b.workspaces_dir.as_deref())
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned);
+        let fallback_dir = self.settings.get(FieldRef::WorkspacesDir).text.trim().to_owned();
+        let base = saved_dir.unwrap_or(fallback_dir);
+        if base.is_empty() {
+            return;
+        }
+        let path = std::path::PathBuf::from(expand_home(&base)).join("agents").join(ws);
+        self.api.open_path(&path.display().to_string());
     }
 
     pub fn remove_teammate(&mut self, id: u64) {

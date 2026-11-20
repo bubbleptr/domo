@@ -106,10 +106,14 @@ export function dispatch(
     const latest = ctx.ledger.get(a.id)!;
     return { taskId: latest.id, worker: latest.worker };
   }
-  if (requestedWorker && !ctx.config.teammates.some((t) => t.name === requestedWorker)) {
+  const resolvedWorker = requestedWorker
+    ? ctx.config.teammates.find((t) => t.name === requestedWorker) ??
+      ctx.config.teammates.find((t) => t.name.toLowerCase() === requestedWorker.toLowerCase())
+    : undefined;
+  if (requestedWorker && !resolvedWorker) {
     throw new Error(`No teammate ${requestedWorker}; known: ${ctx.config.teammates.map((t) => t.name).join(", ") || "none"}.`);
   }
-  const task = ctx.ledger.insert({ id: a.id, title: a.title, origin: a.origin, worker: requestedWorker ?? null, status: "queued" });
+  const task = ctx.ledger.insert({ id: a.id, title: a.title, origin: a.origin, worker: resolvedWorker?.name ?? null, status: "queued" });
   enqueueTaskEvent(ctx, a.id, initialEvent);
   scheduleQueued(ctx);
   const assigned = ctx.ledger.get(task.id)!;

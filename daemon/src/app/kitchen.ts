@@ -1,8 +1,7 @@
 import { chmodSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
 import type { AgentRuntime, AgentSpec, RunResult, ToolDef } from "@aoa-dev/sdk";
 import { codingTools } from "@aoa-dev/sdk/tools/coding";
-import type { CoderRuntime } from "../config.ts";
+import { teammateWorkspaceDir, type CoderRuntime } from "../config.ts";
 import { isOpen } from "../domain/task.ts";
 import { collectArtifacts, type ArtifactInput } from "./artifacts.ts";
 import { withAttachments } from "./attachments.ts";
@@ -62,19 +61,26 @@ export function legacyDrainWorkers(
 
 /**
  * Kitchen teammates from `config.teammates` plus any drain-only legacy workers still holding active/closing tasks:
- * each teammate owns one inbox and one persistent workspace (`<workspacesDir>/agents/<name>/`).
+ * each teammate owns one inbox and one persistent workspace (`<workspacesDir>/agents/<workspace>/`).
  */
 export function coderSpecs(
   ctx: Ctx,
   runtimes: { pi: (name: string) => AgentRuntime; codex: (name: string) => AgentRuntime },
-  extra: readonly { name: string; runtime: CoderRuntime; description?: string }[] = [],
+  extra: readonly { name: string; runtime: CoderRuntime; description?: string; workspace?: string }[] = [],
 ): AgentSpec[] {
   return [...ctx.config.teammates, ...extra].map((tm) =>
-    coderSpec(ctx, tm.name, tm.runtime === "codex" ? runtimes.codex(tm.name) : runtimes.pi(tm.name), tm.runtime, tm.description),
+    coderSpec(ctx, tm.name, tm.runtime === "codex" ? runtimes.codex(tm.name) : runtimes.pi(tm.name), tm.runtime, tm.description, tm.workspace),
   );
 }
 
-function coderSpec(ctx: Ctx, name: string, runtime: AgentRuntime, pool: CoderRuntime, description?: string): AgentSpec {
+function coderSpec(
+  ctx: Ctx,
+  name: string,
+  runtime: AgentRuntime,
+  pool: CoderRuntime,
+  description?: string,
+  workspace?: string,
+): AgentSpec {
   const canvas = new Canvas(ctx);
 
   const completeTask: ToolDef = {
@@ -160,7 +166,7 @@ function coderSpec(ctx: Ctx, name: string, runtime: AgentRuntime, pool: CoderRun
         const agent = ctx.coders.find((c) => c.name === name)!;
         const task = taskOfSession(ctx, agent, s.id);
         if (!task) throw new Error(`Session ${s.id} of ${name} serves no task.`);
-        const dir = join(ctx.config.workspacesDir, "agents", name);
+        const dir = teammateWorkspaceDir(ctx.config.workspacesDir, { name, workspace });
         mkdirSync(dir, { recursive: true, mode: 0o700 });
         chmodSync(dir, 0o700);
         ctx.ledger.update(task.id, { sessionId: s.id });
@@ -170,7 +176,7 @@ function coderSpec(ctx: Ctx, name: string, runtime: AgentRuntime, pool: CoderRun
   } satisfies AgentSpec;
 }
 
-export const CODER_PROMPT = `You operate in your own persistent workspace (<workspacesDir>/agents/<name>/) with full local and network access.
+export const CODER_PROMPT = `You operate in your own persistent workspace (your current working directory under <workspacesDir>/agents/) with full local and network access.
 - You may clone or work on repositories cleanly inside your workspace (or act directly on target paths requested by the user) without dirtying other tasks. Keep your workspace tidy across tasks.
 - Never touch ~/.domo, <workspacesDir>/domo, or .codex-home.
 - Verify your work before finishing, then call complete_task({ summary, artifacts }). Whenever visual or file output helps the user (UI previews, charts, generated files), produce PNG screenshots or output files and include them in artifacts.
@@ -179,7 +185,7 @@ export const CODER_PROMPT = `You operate in your own persistent workspace (<work
 /**
  * The Codex teammate's developer instructions: CODER_PROMPT without naming pi's coding tools, which Codex does not use.
  */
-export const CODEX_CODER_PROMPT = `You operate in your own persistent workspace (<workspacesDir>/agents/<name>/) with full local and network access.
+export const CODEX_CODER_PROMPT = `You operate in your own persistent workspace (your current working directory under <workspacesDir>/agents/) with full local and network access.
 - You may clone or work on repositories cleanly inside your workspace (or act directly on target paths requested by the user) without dirtying other tasks. Keep your workspace tidy across tasks.
 - Never touch ~/.domo, <workspacesDir>/domo, or .codex-home.
 - Verify your work before finishing, then call complete_task({ summary, artifacts }). Whenever visual or file output helps the user (UI previews, charts, generated files), produce PNG screenshots or output files and include them in artifacts.

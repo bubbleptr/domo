@@ -19,6 +19,7 @@ use crate::ui::Ui;
 
 pub const ROLES: [&str; 2] = Models::ROLES;
 pub const MAX_TEAMMATES: usize = 8;
+pub const MAX_TEAMMATE_NAME_LEN: usize = 32;
 
 pub struct RoleDraft {
     pub enabled: bool,
@@ -30,6 +31,8 @@ pub struct RoleDraft {
 pub struct TeammateDraft {
     pub id: u64,
     pub name: TextEdit,
+    pub workspace: Option<String>,
+    pub locked: bool,
     pub description: TextEdit,
     pub runtime: CoderRuntime,
     pub provider: String,
@@ -67,13 +70,16 @@ fn trimmed(e: &TextEdit) -> String {
     e.text.trim().to_owned()
 }
 
-/// Matches `TEAMMATE_NAME = /^[A-Za-z0-9][\w.-]*$/` in `daemon`.
+/// Matches `isValidTeammateName` in `daemon`: Unicode & spaces allowed, 1-32 chars, no slashes or control chars.
 fn is_valid_teammate_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > MAX_TEAMMATE_NAME_LEN {
         return false;
-    };
-    first.is_ascii_alphanumeric() && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    }
+    if name == "." || name == ".." {
+        return false;
+    }
+    !name.chars().any(|c| matches!(c, '/' | '\\' | '\u{2028}' | '\u{2029}') || c.is_control())
 }
 
 impl Draft {
@@ -104,6 +110,7 @@ impl Draft {
                 None => RoleDraft { enabled: true, provider: String::new(), model_id: String::new(), key_env: edit("") },
             })
             .collect();
+        let configured = c.models.domo.is_some();
         let fallback_pi = c.models.coder.as_ref();
         if let Some(list) = c.teammates.as_ref().filter(|l| !l.is_empty()) {
             for tm in list {
@@ -124,6 +131,8 @@ impl Draft {
                 d.teammates.push(TeammateDraft {
                     id,
                     name: edit(&tm.name),
+                    workspace: tm.workspace.clone(),
+                    locked: configured,
                     description: edit(tm.description.as_deref().unwrap_or("")),
                     runtime: tm.runtime,
                     provider: m.map(|x| x.provider.clone()).unwrap_or_default(),
@@ -142,6 +151,8 @@ impl Draft {
                 d.teammates.push(TeammateDraft {
                     id,
                     name: edit(&format!("{prefix}-{i}")),
+                    workspace: None,
+                    locked: configured,
                     description: edit(""),
                     runtime: c.coder_runtime,
                     provider: fallback_pi.map(|x| x.provider.clone()).unwrap_or_default(),
@@ -191,6 +202,7 @@ impl Draft {
                         let key_env = trimmed(&tm.key_env);
                         TeammateConfig {
                             name: trimmed(&tm.name),
+                            workspace: tm.workspace.clone(),
                             description,
                             runtime: CoderRuntime::Pi,
                             model: set.then(|| ModelConfig {
@@ -203,6 +215,7 @@ impl Draft {
                     }
                     CoderRuntime::Codex => TeammateConfig {
                         name: trimmed(&tm.name),
+                        workspace: tm.workspace.clone(),
                         description,
                         runtime: CoderRuntime::Codex,
                         model: None,
@@ -295,9 +308,9 @@ impl Draft {
             } else if !is_valid_teammate_name(&name) {
                 out.push((
                     format!("teammate:{}:name", tm.id),
-                    "must start with a letter or number (letters, digits, _, ., -)".to_owned(),
+                    "1-32 characters, no slashes or control characters".to_owned(),
                 ));
-            } else if seen_tm.insert(name.to_ascii_lowercase(), tm.id).is_some() {
+            } else if seen_tm.insert(name.to_lowercase(), tm.id).is_some() {
                 out.push((format!("teammate:{}:name", tm.id), "already used by another teammate".to_owned()));
             }
         }
@@ -332,11 +345,13 @@ impl Draft {
             }
         }
         let prefix = if runtime == CoderRuntime::Codex { "codex" } else { "coder" };
-        let existing: std::collections::HashSet<String> = self.teammates.iter().map(|t| trimmed(&t.name).to_ascii_lowercase()).collect();
-        let name = (1..).map(|n| format!("{prefix}-{n}")).find(|cand| !existing.contains(&cand.to_ascii_lowercase())).unwrap();
+        let existing: std::collections::HashSet<String> = self.teammates.iter().map(|t| trimmed(&t.name).to_lowercase()).collect();
+        let name = (1..).map(|n| format!("{prefix}-{n}")).find(|cand| !existing.contains(&cand.to_lowercase())).unwrap();
         self.teammates.push(TeammateDraft {
             id,
             name: edit(&name),
+            workspace: None,
+            locked: false,
             description: edit(""),
             runtime,
             provider,
@@ -372,7 +387,7 @@ impl Draft {
         }
         match f {
             FieldRef::WorkspacesDir => Some(&mut self.workspaces_dir),
-            FieldRef::TeammateName(id) => tm(self, id).map(|t| &mut t.name),
+            FieldRef::TeammateName(id) => tm(self, id).filter(|t| !t.locked).map(|t| &mut t.name),
             FieldRef::TeammateDescription(id) => tm(self, id).map(|t| &mut t.description),
         }
     }
@@ -580,12 +595,27 @@ impl Settings {
         self.providers.iter().find(|p| p.id == id)
     }
 
-    /// Takes in a `/settings` reply. A draft with unsaved edits is kept; otherwise it follows domod.
+    /// Takes in a `/settings` reply. A draft with unsaved edits is kept (still backfilling server-assigned workspaces);
+    /// otherwise it follows domod.
     pub fn loaded(&mut self, view: SettingsView) {
         let keep = self.draft.is_some() && self.dirty();
         self.providers = view.providers;
         self.keys = view.keys;
-        if !keep {
+        if keep {
+            if let Some(d) = self.draft.as_mut()
+                && let Some(loaded_ts) = view.config.teammates.as_ref()
+            {
+                let configured = view.config.models.domo.is_some();
+                for tm in &mut d.teammates {
+                    if let Some(server) = loaded_ts.iter().find(|l| l.name.trim() == tm.name.text.trim()) {
+                        tm.locked = configured;
+                        if tm.workspace.is_none() {
+                            tm.workspace = server.workspace.clone();
+                        }
+                    }
+                }
+            }
+        } else {
             self.draft = Some(Draft::from_config(&view.config));
         }
         self.baseline = Some(normalise(&view.config));
@@ -821,6 +851,11 @@ impl Ui {
             ui.settings.saving = false;
             if let Ok((200, body)) = &answer {
                 ui.settings.baseline = Some(sent);
+                if let Some(d) = ui.settings.draft.as_mut() {
+                    for tm in &mut d.teammates {
+                        tm.locked = true;
+                    }
+                }
                 ui.written("Saved", body, true);
                 if codex_changed {
                     // Off Codex, the status waits for the next pick of it.
@@ -1002,6 +1037,7 @@ mod tests {
         let d = Draft::from_config(&view.config);
         assert_eq!(d.coders, 2);
         assert_eq!(d.teammates.len(), 2);
+        assert!(d.teammates.iter().all(|t| !t.locked), "first-run teammates stay unlocked so user can name them before first save");
     }
 
     #[test]
@@ -1047,56 +1083,79 @@ mod tests {
 
     #[test]
     fn teammates_add_remove_description_and_local_errors() {
+        // Configured teammates lock their names and keep their workspace across to_config().
         let mut s = Settings::default();
         s.loaded(fixture());
         let providers = s.providers.clone();
-        let d = s.draft.as_mut().unwrap();
+        let mut d = s.draft.take().unwrap();
+        let configured_id = d.teammates[0].id;
+        assert!(d.teammates[0].locked);
+        assert_eq!(d.teammates[0].workspace.as_deref(), Some("coder-1"));
+        assert!(d.field(FieldRef::TeammateName(configured_id)).is_none(), "locked teammate names cannot be edited via field()");
+
         for _ in 0..10 {
             d.add_teammate(&providers);
         }
         assert_eq!(d.teammates.len(), MAX_TEAMMATES);
         let first_id = d.teammates[0].id;
         let second_id = d.teammates[1].id;
+        let added_a = d.teammates[2].id;
+        let added_b = d.teammates[3].id;
+        assert!(!d.teammates[2].locked);
+        assert_eq!(d.teammates[2].workspace, None);
         d.field(FieldRef::TeammateDescription(first_id)).unwrap().replace_text("  Backend specialist  ");
         d.field(FieldRef::TeammateDescription(second_id)).unwrap().replace_text("   ");
         let cfg = d.to_config();
         let ts = cfg.teammates.as_ref().unwrap();
+        assert_eq!(ts[0].workspace.as_deref(), Some("coder-1"));
         assert_eq!(ts[0].description.as_deref(), Some("Backend specialist"));
         assert_eq!(ts[1].description, None);
+        assert_eq!(ts[2].workspace, None);
 
-        while d.teammates.len() > 2 {
+        while d.teammates.len() > 4 {
             let last_id = d.teammates.last().unwrap().id;
             d.remove_teammate(last_id);
         }
-        assert_eq!(d.teammates.len(), 2);
+        assert_eq!(d.teammates.len(), 4);
 
-        // Local errors: only "domo" is reserved; "verifier" is allowed; TEAMMATE_NAME syntax is checked.
-        d.field(FieldRef::TeammateName(first_id)).unwrap().replace_text("DOMO");
-        d.field(FieldRef::TeammateName(second_id)).unwrap().replace_text("");
+        // Local errors: Unicode/Chinese/spaces allowed; "domo", empty, slashes, ".", "..", control chars, >32 chars,
+        // and case-insensitive duplicates rejected.
+        d.field(FieldRef::TeammateName(added_a)).unwrap().replace_text("DOMO");
+        d.field(FieldRef::TeammateName(added_b)).unwrap().replace_text("");
         assert_eq!(
             d.local_errors(),
             [
-                (format!("teammate:{first_id}:name"), "reserved name".to_owned()),
-                (format!("teammate:{second_id}:name"), "required".to_owned()),
+                (format!("teammate:{added_a}:name"), "reserved name".to_owned()),
+                (format!("teammate:{added_b}:name"), "required".to_owned()),
             ]
         );
-        d.field(FieldRef::TeammateName(first_id)).unwrap().replace_text("verifier");
-        d.field(FieldRef::TeammateName(second_id)).unwrap().replace_text("-bad/name");
+        d.field(FieldRef::TeammateName(added_a)).unwrap().replace_text("verifier");
+        d.field(FieldRef::TeammateName(added_b)).unwrap().replace_text("bad/name");
         assert_eq!(
             d.local_errors(),
             [(
-                format!("teammate:{second_id}:name"),
-                "must start with a letter or number (letters, digits, _, ., -)".to_owned()
+                format!("teammate:{added_b}:name"),
+                "1-32 characters, no slashes or control characters".to_owned()
             )]
         );
-        d.field(FieldRef::TeammateName(first_id)).unwrap().replace_text("Alice.1_a-b");
-        d.field(FieldRef::TeammateName(second_id)).unwrap().replace_text("alice.1_a-b");
+        for bad in [".", "..", "a\\b", "a\nb", &"长".repeat(33)] {
+            d.field(FieldRef::TeammateName(added_b)).unwrap().replace_text(bad);
+            assert!(!d.local_errors().is_empty(), "expected {bad:?} to fail local validation");
+        }
+        d.field(FieldRef::TeammateName(added_a)).unwrap().replace_text("前端助手");
+        d.field(FieldRef::TeammateName(added_b)).unwrap().replace_text("iOS 工程师");
+        assert_eq!(d.local_errors(), []);
+
+        d.field(FieldRef::TeammateName(added_a)).unwrap().replace_text("Alice.1_a-b");
+        d.field(FieldRef::TeammateName(added_b)).unwrap().replace_text("alice.1_a-b");
         assert_eq!(
             d.local_errors(),
-            [(format!("teammate:{second_id}:name"), "already used by another teammate".to_owned())]
+            [(format!("teammate:{added_b}:name"), "already used by another teammate".to_owned())]
         );
 
         // Never removes below 1.
+        d.remove_teammate(added_b);
+        d.remove_teammate(added_a);
         d.remove_teammate(first_id);
         assert_eq!(d.teammates.len(), 1);
         d.remove_teammate(second_id);
