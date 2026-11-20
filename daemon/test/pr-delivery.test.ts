@@ -1,9 +1,9 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { mergePr } from "../src/app/tasks.ts";
+import { mergePr, pickMergeMethod } from "../src/app/tasks.ts";
 import { settings } from "../src/app/settings.ts";
-import { loadConfig } from "../src/config.ts";
+import { loadConfig, type MergeMethod } from "../src/config.ts";
 import { AlreadyDecided } from "../src/domain/decision.ts";
 import { ghCli, type CreatePrInput, type GitHubPrPort, type PrView } from "../src/infra/github.ts";
 import { cleanup, implement, sh, verifyScript, world, type Script, type World } from "./support.ts";
@@ -66,6 +66,7 @@ function fakeGitHub(initial?: Partial<PrView>) {
       return structuredClone(prState);
     },
     mergePr: mock(async () => { prState.state = "MERGED"; }),
+    mergeMethods: mock(async (): Promise<MergeMethod[]> => ["squash"]),
   };
   return {
     port,
@@ -77,11 +78,11 @@ function fakeGitHub(initial?: Partial<PrView>) {
   };
 }
 
-async function reviewablePr() {
+async function reviewablePr(mergeMethod?: MergeMethod) {
   const gh = fakeGitHub();
   const domo: Script[] = [dispatch(), {}];
   const w = await world({
-    repos: { app: { delivery: "pr" } }, github: gh.port,
+    repos: { app: { delivery: "pr", mergeMethod } }, github: gh.port,
     domo, coders: [[implement()]], verifier: [verifyScript()],
   });
   await attachRemote(w);
@@ -94,8 +95,8 @@ async function reviewablePr() {
   return { w, gh, task: task! };
 }
 
-test("merge_pr lands the user's PR and closes the coder worktree before the next poll", async () => {
-  const { w, gh, task } = await reviewablePr();
+test.each([undefined, "squash"] as const)("merge_pr lands a squash-only PR and closes its worktree (configured: %s)", async (configured) => {
+  const { w, gh, task } = await reviewablePr(configured);
   const worktree = join(w.config.workspacesDir, "tasks", "app", task.id.slice(5));
   expect(existsSync(worktree)).toBe(true);
   w.d.send("合入这个 PR");
@@ -103,7 +104,8 @@ test("merge_pr lands the user's PR and closes the coder worktree before the next
   expect(w.d.ctx.ledger.get(task.id)!.status).toBe("merged");
   expect(w.runtimes.domo.runs.at(-1)!.results[0]).toMatchObject({ status: "ok", output: { status: "merged", prUrl: task.prUrl } });
   expect(gh.port.mergePr).toHaveBeenCalledTimes(1);
-  expect(gh.port.mergePr).toHaveBeenCalledWith({ repoPath: w.config.repos.app!.path, prUrl: task.prUrl!, matchHeadCommit: task.receipt!.commit });
+  expect(gh.port.mergeMethods).toHaveBeenCalledTimes(configured ? 0 : 1);
+  expect(gh.port.mergePr).toHaveBeenCalledWith({ repoPath: w.config.repos.app!.path, prUrl: task.prUrl!, method: "squash", matchHeadCommit: task.receipt!.commit });
   expect(existsSync(worktree)).toBe(false);
   const coder = w.d.coders.find((c) => c.name === task.worker)!;
   expect(coder.read.sessions().find((s) => s.id === task.sessionId)!.status).toBe("closed");
@@ -169,6 +171,33 @@ test("merge_pr reports GitHub's reason and leaves the task in review on failure"
   expect(existsSync(join(w.config.workspacesDir, "tasks", "app", task.id.slice(5)))).toBe(true);
 });
 
+test("merge methods prefer merge, then squash, then rebase and reject a disabled configuration", () => {
+  expect(pickMergeMethod("app", ["rebase", "squash", "merge"])).toBe("merge");
+  expect(pickMergeMethod("app", ["rebase", "squash"])).toBe("squash");
+  expect(pickMergeMethod("app", ["squash"])).toBe("squash");
+  expect(pickMergeMethod("app", ["rebase"])).toBe("rebase");
+  expect(pickMergeMethod("app", ["merge", "rebase"], "rebase")).toBe("rebase");
+  expect(() => pickMergeMethod("app", ["squash"], "merge")).toThrow("app: configured merge method merge is disabled (allowed: squash)");
+  expect(() => pickMergeMethod("app", [])).toThrow("app: 该仓库不允许任何合并方式");
+});
+
+test("a rejected configured method reports the allowed alternatives without retrying the merge", async () => {
+  const { w, gh, task } = await reviewablePr("rebase");
+  gh.port.mergePr = mock(async () => { throw new Error("rebase merges are disabled"); });
+  await expect(mergePr(w.d.ctx, task.id)).rejects.toThrow('app: rebase (allowed: ["squash"]): rebase merges are disabled');
+  expect(gh.port.mergePr).toHaveBeenCalledTimes(1);
+  expect(w.d.ctx.ledger.get(task.id)!.status).toBe("in_review");
+});
+
+test("gh repo view reads enabled merge methods and surfaces lookup errors", async () => {
+  const run = mock(async (_args: string[], _cwd: string) => ({ code: 0, out: '{"mergeCommitAllowed":false,"squashMergeAllowed":true,"rebaseMergeAllowed":false}', err: "" }));
+  const gh = ghCli(run);
+  expect(await gh.mergeMethods("/repo")).toEqual(["squash"]);
+  expect(run).toHaveBeenCalledWith(["gh", "repo", "view", "--json", "mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed"], "/repo");
+  run.mockResolvedValueOnce({ code: 1, out: "", err: "offline" });
+  await expect(gh.mergeMethods("/repo")).rejects.toThrow("offline");
+});
+
 test("gh pr merge passes the URL, strategy and head guard, and requires GitHub to confirm the merge", async () => {
   const repoPath = "/repo";
   const prUrl = "https://github.com/org/app/pull/42";
@@ -176,16 +205,16 @@ test("gh pr merge passes the URL, strategy and head guard, and requires GitHub t
   const run = mock(async (_args: string[], _cwd: string) => ok);
   const gh = ghCli(run);
   run.mockResolvedValueOnce(ok).mockResolvedValueOnce({ ...ok, out: "MERGED" });
-  await gh.mergePr({ repoPath, prUrl, matchHeadCommit: "verified-head" });
+  await gh.mergePr({ repoPath, prUrl, method: "merge", matchHeadCommit: "verified-head" });
   expect(run.mock.calls).toEqual([
     [["gh", "pr", "merge", prUrl, "--merge", "--match-head-commit", "verified-head"], repoPath],
     [["gh", "pr", "view", prUrl, "--json", "state", "--jq", ".state"], repoPath],
   ]);
   run.mockResolvedValueOnce(ok).mockResolvedValueOnce({ ...ok, out: "OPEN" });
-  await expect(gh.mergePr({ repoPath, prUrl, method: "squash" })).rejects.toThrow("OPEN");
-  expect(run.mock.calls[2]).toEqual([["gh", "pr", "merge", prUrl, "--squash"], repoPath]);
+  await expect(gh.mergePr({ repoPath, prUrl, method: "squash", matchHeadCommit: "verified-head" })).rejects.toThrow("OPEN");
+  expect(run.mock.calls[2]).toEqual([["gh", "pr", "merge", prUrl, "--squash", "--match-head-commit", "verified-head"], repoPath]);
   run.mockResolvedValueOnce({ code: 1, out: "", err: "required review is missing" });
-  await expect(gh.mergePr({ repoPath, prUrl })).rejects.toThrow("gh pr merge failed: required review is missing");
+  await expect(gh.mergePr({ repoPath, prUrl, method: "merge", matchHeadCommit: "verified-head" })).rejects.toThrow("gh pr merge failed: required review is missing");
 });
 
 test("PR mode: verification automatically opens a PR against the fetched base and reports it to domo", async () => {
@@ -580,4 +609,24 @@ test("autoOpenPr defaults on for PR delivery and settings preserves the opt-out 
   // @ts-expect-error A client may send the JSON string "false" in place of a boolean.
   config.repos.app!.autoOpenPr = "false";
   expect(file.save(config)).toEqual([{ path: "repos.app.autoOpenPr", message: "a boolean" }]);
+});
+
+test("settings round-trips the optional merge method and rejects invalid values", async () => {
+  const model = { provider: "deepseek", modelId: "deepseek-flash" };
+  const w = await world({ config: { models: { domo: model, coder: model, verifier: model } } });
+  const file = settings(w.config.home);
+  const config = file.view().config;
+  expect(config.repos.app!.mergeMethod).toBeUndefined();
+  expect(loadConfig(w.config.home).repos.app!.mergeMethod).toBeUndefined();
+  config.repos.app!.mergeMethod = "squash";
+  expect(file.save(config)).toEqual([]);
+  expect(file.view().config.repos.app!.mergeMethod).toBe("squash");
+  delete config.repos.app!.mergeMethod;
+  expect(file.save(config)).toEqual([]);
+  expect(loadConfig(w.config.home).repos.app!.mergeMethod).toBe("squash");
+  // @ts-expect-error Invalid JSON input can bypass the TypeScript type.
+  config.repos.app!.mergeMethod = "fast-forward";
+  expect(file.save(config)).toEqual([{ path: "repos.app.mergeMethod", message: "merge, squash, rebase" }]);
+  writeFileSync(join(w.config.home, "config.json"), JSON.stringify(config));
+  expect(() => loadConfig(w.config.home)).toThrow("repos.app.mergeMethod");
 });

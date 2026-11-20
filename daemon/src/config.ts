@@ -13,6 +13,8 @@ export type CheckConfig = {
 
 /** How a verified task's commits are delivered: merged locally into `base`, or pushed and opened as a GitHub PR. */
 export type RepoDelivery = "local" | "pr";
+export const MERGE_METHODS = ["merge", "squash", "rebase"] as const;
+export type MergeMethod = (typeof MERGE_METHODS)[number];
 
 export type RepoConfig = {
   /** Absolute path of the main checkout. */
@@ -23,6 +25,8 @@ export type RepoConfig = {
   delivery?: RepoDelivery;
   /** Open a PR automatically after trusted verification; defaults to true for PR delivery. */
   autoOpenPr?: boolean;
+  /** Omit to select from the methods enabled on GitHub. */
+  mergeMethod?: MergeMethod;
   /** What the verifier runs on every candidate commit, in the commit's worktree (shell commands). */
   checks: CheckConfig[];
 };
@@ -35,6 +39,7 @@ export function withRepoDefaults(r: RepoConfig): RepoConfig {
     path: r.path,
     base: r.base ?? "main",
     delivery: r.delivery ?? "local",
+    ...(r.mergeMethod !== undefined ? { mergeMethod: r.mergeMethod } : {}),
     ...(r.delivery === "pr" ? { autoOpenPr: r.autoOpenPr ?? true } : {}),
     checks: r.checks ?? [],
   };
@@ -142,6 +147,9 @@ export function loadConfig(home = defaultHome()): DomoConfig {
     if (!/^[\w.-]+$/.test(name)) throw new Error(`Repo name ${JSON.stringify(name)} must be a plain word.`);
     if (r.delivery === "pr" && r.autoOpenPr !== undefined && typeof r.autoOpenPr !== "boolean") {
       throw new Error(`${file}: repos.${name}.autoOpenPr must be a boolean.`);
+    }
+    if (r.mergeMethod !== undefined && !MERGE_METHODS.includes(r.mergeMethod)) {
+      throw new Error(`${file}: repos.${name}.mergeMethod must be one of ${MERGE_METHODS.join(", ")}.`);
     }
     repos[name] = withRepoDefaults({ ...r, path: resolve(r.path) });
   }

@@ -1,3 +1,4 @@
+import { MERGE_METHODS, type MergeMethod } from "../config.ts";
 import type { TaskRecord, VerificationReceipt } from "../domain/task.ts";
 import { sh } from "./git.ts";
 
@@ -54,7 +55,8 @@ export type CreatePrInput = {
 export type GitHubPrPort = {
   createPr(input: CreatePrInput): Promise<string>;
   viewPr(repoPath: string, prUrl: string): Promise<PrView>;
-  mergePr(input: { repoPath: string; prUrl: string; method?: "merge" | "squash" | "rebase"; matchHeadCommit?: string }): Promise<void>;
+  mergeMethods(repoPath: string): Promise<MergeMethod[]>;
+  mergePr(input: { repoPath: string; prUrl: string; method: MergeMethod; matchHeadCommit: string }): Promise<void>;
 };
 
 const readFields = {
@@ -155,9 +157,19 @@ export function ghCli(run = sh): GitHubPrPort {
       };
     },
 
-    async mergePr({ repoPath, prUrl, method = "merge", matchHeadCommit }) {
-      const args = ["gh", "pr", "merge", prUrl, `--${method}`];
-      if (matchHeadCommit !== undefined) args.push("--match-head-commit", matchHeadCommit);
+    async mergeMethods(repoPath) {
+      const fields = { merge: "mergeCommitAllowed", squash: "squashMergeAllowed", rebase: "rebaseMergeAllowed" };
+      const r = await run(["gh", "repo", "view", "--json", Object.values(fields).join(",")], repoPath);
+      if (r.code !== 0) throw new Error(`gh repo view failed for ${repoPath}: ${r.err.trim() || r.out.trim() || `exit ${r.code}`}`);
+      const flags = JSON.parse(r.out);
+      if (!MERGE_METHODS.every(method => typeof flags?.[fields[method]] === "boolean")) {
+        throw new Error(`gh repo view returned incomplete merge settings for ${repoPath}.`);
+      }
+      return MERGE_METHODS.filter(method => flags[fields[method]]);
+    },
+
+    async mergePr({ repoPath, prUrl, method, matchHeadCommit }) {
+      const args = ["gh", "pr", "merge", prUrl, `--${method}`, "--match-head-commit", matchHeadCommit];
       const r = await run(args, repoPath);
       if (r.code !== 0) throw new Error(`gh pr merge failed: ${r.err.trim() || r.out.trim() || `exit ${r.code}`}`);
       // A merge queue can accept the request while the PR is still open.

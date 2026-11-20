@@ -1,4 +1,5 @@
 import { AwaitingApproval, type Agent } from "@aoa-dev/sdk";
+import { MERGE_METHODS, type MergeMethod } from "../config.ts";
 import { branchOf, isOpen, type Origin, type TaskId, type TaskRecord } from "../domain/task.ts";
 import { commitsAhead, fetchBase, landMerge, MergeConflict, mergesCleanly, pushBranch, repoBaseRef, revParse } from "../infra/git.ts";
 import { formatPrBody } from "../infra/github.ts";
@@ -244,6 +245,13 @@ export async function closePrTask(ctx: Ctx, task: TaskRecord, status: "merged" |
   return done;
 }
 
+export function pickMergeMethod(repo: string, allowed: readonly MergeMethod[] | undefined, configured?: MergeMethod): MergeMethod {
+  if (configured && (!allowed || allowed.includes(configured))) return configured;
+  if (!allowed?.length) throw new Error(`${repo}: 该仓库不允许任何合并方式 (allowed: []).`);
+  if (configured) throw new Error(`${repo}: configured merge method ${configured} is disabled (allowed: ${allowed.join(", ")}).`);
+  return MERGE_METHODS.find(method => allowed.includes(method))!;
+}
+
 /** Lands the open PR at the commit covered by the task's verified receipt. */
 export async function mergePr(ctx: Ctx, taskId: string) {
   const task = requireOpen(ctx, taskId);
@@ -259,12 +267,22 @@ export async function mergePr(ctx: Ctx, taskId: string) {
   if (tip !== receipt.commit || pr.headRefOid !== receipt.commit) {
     throw new Error(`Branch ${task.branch} or PR head differs from verified commit ${receipt.commit.slice(0, 8)}; verify again first.`);
   }
+  const allowed = repo.mergeMethod ? undefined : await ctx.github.mergeMethods(repo.path).catch(err => {
+    throw new Error(`${task.repo}: could not read allowed merge methods: ${errorText(err)}`);
+  });
+  const method = pickMergeMethod(task.repo, allowed, repo.mergeMethod);
   // PR feedback can send the task back to the coder while the fetch and view are in flight.
   const current = ctx.ledger.get(taskId);
   if (current?.status !== "in_review" || current.prUrl !== prUrl || current.receipt?.verdict !== "verified" || current.receipt.commit !== receipt.commit) {
     throw new Error(`Task ${taskId} changed while checking the PR; inspect the task again.`);
   }
-  await ctx.github.mergePr({ repoPath: repo.path, prUrl, matchHeadCommit: receipt.commit });
+  try {
+    await ctx.github.mergePr({ repoPath: repo.path, prUrl, method, matchHeadCommit: receipt.commit });
+  } catch (err) {
+    // An explicit method skips discovery. On rejection, report GitHub's settings alongside its original error.
+    const methods = allowed ?? await ctx.github.mergeMethods(repo.path).catch(() => undefined);
+    throw new Error(`${task.repo}: ${method} (allowed: ${methods ? JSON.stringify(methods) : "unknown"}): ${errorText(err)}`);
+  }
   const done = await closePrTask(ctx, task, "merged", `pr-merged:${task.id}`, `PR merged for ${task.title}.`);
   return { status: "merged", prUrl, ...(done ? {} : { closePending: true }) };
 }
