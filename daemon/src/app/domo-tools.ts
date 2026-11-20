@@ -1,12 +1,12 @@
 import type { Event, ToolDef } from "@aoa-dev/sdk";
 import { LAST_ORIGIN, msgOriginKey } from "../channels/router.ts";
 import type { Origin } from "../domain/task.ts";
-import { batchOf, batchTrusted, originOf, type Ctx } from "./context.ts";
+import { batchOf, batchTrusted, errorText, originOf, type Ctx } from "./context.ts";
 import { appendTo, dispatch, dispatchId, finish, inspect } from "./tasks.ts";
 import { externalTools } from "./external.ts";
 import { browseTools } from "./browse.ts";
 import { forwarded, readAttachment } from "./attachments.ts";
-import { linkMessageReceipts } from "./pending-receipts.ts";
+import { findPendingReceipt, flushPendingReceipt, linkMessageReceipts, listPendingReceipts } from "./pending-receipts.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false });
 const str = (description: string) => ({ type: "string", description });
@@ -118,15 +118,17 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[]): ToolDef[] {
       risk: "low",
       idempotent: true,
       async execute() {
-        return ctx.decisions.open().map((d) => ({
-          id: d.data.id,
-          kind: d.data.kind,
-          tag: d.data.tag,
-          subject: d.data.subject,
-          agent: d.data.agent,
-          taskId: d.data.taskId,
-          offers: Object.keys(d.data.offers),
-          chatSettles: d.data.chatSettles,
+        const open = ctx.decisions.open().map((d) => d.data);
+        const seen = new Set(open.map((d) => d.id));
+        return [...open, ...listPendingReceipts(ctx).filter((d) => !seen.has(d.id))].map((d) => ({
+          id: d.id,
+          kind: d.kind,
+          tag: d.tag,
+          subject: d.subject,
+          agent: d.agent,
+          taskId: d.taskId,
+          offers: Object.keys(d.offers),
+          chatSettles: d.chatSettles,
         }));
       },
     },
@@ -151,6 +153,15 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[]): ToolDef[] {
         // Settling via chat requires the user's own trusted message in this batch, never untrusted events or model initiative alone.
         if (!b.some((e) => e.source === "user_message" && e.trusted) || !batchTrusted(b)) {
           throw new Error("Only the user can settle a decision: ask them, or let them use the buttons on the card.");
+        }
+        if (!ctx.decisions.get(a.decisionId)) {
+          const staged = findPendingReceipt(ctx, a.decisionId);
+          if (staged) {
+            await flushPendingReceipt(ctx, staged.taskId, staged.reportKey).catch((err) => {
+              if (!ctx.decisions.get(a.decisionId)) throw err;
+              ctx.log(`flush receipt (${staged.taskId}): ${errorText(err)}`);
+            });
+          }
         }
         return ctx.decisions.settle(
           a.decisionId,

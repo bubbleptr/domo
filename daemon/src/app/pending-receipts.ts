@@ -1,6 +1,6 @@
 import type { DecisionCard } from "../domain/decision.ts";
 import type { Origin, TaskId } from "../domain/task.ts";
-import type { Ctx } from "./context.ts";
+import { errorText, type Ctx } from "./context.ts";
 
 /** Maximum time a verified receipt waits for domo to speak before Sync raises it on its own. */
 export const RECEIPT_FLUSH_TIMEOUT_MS = 8_000;
@@ -37,6 +37,41 @@ export function linkMessageReceipts(ctx: Ctx, msgDedupeKey: string, links: MsgRe
   if (links.length > 0) ctx.kv.set(msgReceiptsKey(msgDedupeKey), links);
 }
 
+function isCurrentPending(ctx: Ctx, pending: PendingReceipt): boolean {
+  const task = ctx.ledger.get(pending.taskId);
+  return (
+    task !== null &&
+    task.status === "ready_to_merge" &&
+    pending.card.evidence.kind === "receipt" &&
+    task.receipt?.commit === pending.card.evidence.receipt.commit
+  );
+}
+
+/** Returns all currently valid staged receipt cards (so `list_decisions` sees them before delivery/timeout). */
+export function listPendingReceipts(ctx: Ctx): DecisionCard[] {
+  const cards: DecisionCard[] = [];
+  for (const { key, value: p } of ctx.kv.prefix<PendingReceipt>(PENDING_RECEIPT_PREFIX)) {
+    if (!isCurrentPending(ctx, p)) {
+      ctx.kv.delete(key);
+      continue;
+    }
+    cards.push(p.card);
+  }
+  return cards;
+}
+
+/** Finds a currently valid staged receipt by its `decisionId`. */
+export function findPendingReceipt(ctx: Ctx, decisionId: string): PendingReceipt | null {
+  for (const { key, value: p } of ctx.kv.prefix<PendingReceipt>(PENDING_RECEIPT_PREFIX)) {
+    if (!isCurrentPending(ctx, p)) {
+      ctx.kv.delete(key);
+      continue;
+    }
+    if (p.card.id === decisionId) return p;
+  }
+  return null;
+}
+
 /**
  * Raises a staged receipt card if it is still current and matches `expectedReportKey` (when given).
  * Deletes the KV entry before awaiting so concurrent delivery/sync callers cannot raise it twice.
@@ -47,27 +82,27 @@ export async function flushPendingReceipt(ctx: Ctx, taskId: string, expectedRepo
   if (!pending) return false;
   if (expectedReportKey !== undefined && pending.reportKey !== expectedReportKey) return false;
   ctx.kv.delete(key);
-  const task = ctx.ledger.get(taskId);
-  if (
-    !task ||
-    task.status !== "ready_to_merge" ||
-    pending.card.evidence.kind !== "receipt" ||
-    task.receipt?.commit !== pending.card.evidence.receipt.commit
-  ) {
-    return false;
-  }
+  if (!isCurrentPending(ctx, pending)) return false;
   await ctx.decisions.raise({ card: pending.card, body: pending.body, origin: pending.origin });
   return true;
 }
 
-/** Flushes any staged receipt cards linked to a domo message right after that message is delivered. */
+/**
+ * Flushes any staged receipt cards linked to a domo message right after that message is delivered.
+ * Isolates card-push failures per receipt so an adapter card error never causes the already-sent
+ * message to be retried as failed.
+ */
 export async function flushReceiptsForMessage(ctx: Ctx, msgDedupeKey: string): Promise<void> {
   const key = msgReceiptsKey(msgDedupeKey);
   const links = ctx.kv.get<MsgReceiptLink[]>(key);
   if (!links) return;
   ctx.kv.delete(key);
   for (const { taskId, reportKey } of links) {
-    await flushPendingReceipt(ctx, taskId, reportKey);
+    try {
+      await flushPendingReceipt(ctx, taskId, reportKey);
+    } catch (err) {
+      ctx.log(`flush receipt (${taskId}): ${errorText(err)}`);
+    }
   }
 }
 
@@ -91,25 +126,27 @@ export async function flushDuePendingReceipts(ctx: Ctx): Promise<number | null> 
 
   let nextDue: number | null = null;
   for (const { key, value: p } of entries) {
-    const task = ctx.ledger.get(p.taskId);
-    if (
-      !task ||
-      task.status !== "ready_to_merge" ||
-      p.card.evidence.kind !== "receipt" ||
-      task.receipt?.commit !== p.card.evidence.receipt.commit
-    ) {
+    if (!isCurrentPending(ctx, p)) {
       ctx.kv.delete(key);
       continue;
     }
     const dueAt = p.queuedAt + RECEIPT_FLUSH_TIMEOUT_MS;
     if (now >= dueAt) {
-      await flushPendingReceipt(ctx, p.taskId, p.reportKey);
+      try {
+        await flushPendingReceipt(ctx, p.taskId, p.reportKey);
+      } catch (err) {
+        ctx.log(`flush receipt (${p.taskId}): ${errorText(err)}`);
+      }
       continue;
     }
     const ev = domoEvents.find((e) => e.source === "agent_message" && e.dedupeKey === p.reportKey);
     const reportDoneOrFailed = !ev || ev.status === "done" || ev.status === "dead" || (ev.status === "pending" && ev.attempts > 0);
     if (reportDoneOrFailed && !awaitingDelivery.has(p.reportKey)) {
-      await flushPendingReceipt(ctx, p.taskId, p.reportKey);
+      try {
+        await flushPendingReceipt(ctx, p.taskId, p.reportKey);
+      } catch (err) {
+        ctx.log(`flush receipt (${p.taskId}): ${errorText(err)}`);
+      }
       continue;
     }
     nextDue = nextDue === null ? dueAt : Math.min(nextDue, dueAt);
