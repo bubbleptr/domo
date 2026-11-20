@@ -16,13 +16,12 @@ function overrides(argv: string[]): Record<string, unknown> {
   return out;
 }
 
-test("every deny path, the isolated home and the user's ~/.codex are denied in the domo profile", () => {
-  const fs = overrides(appServerArgv(config(["/Users/me/.domo"])))["permissions.domo.filesystem"] as Record<string, string>;
-  expect(fs).toMatchObject({
-    ":root": "read",
-    ":workspace_roots": "write",
-    ":tmpdir": "write",
+test("full write access is granted under domo profile while every deny path and codex home is denied", () => {
+  const fs = overrides(appServerArgv(config(["/Users/me/.domo", "/w/domo"])))["permissions.domo.filesystem"] as Record<string, string>;
+  expect(fs).toEqual({
+    ":root": "write",
     "/Users/me/.domo": "deny",
+    "/w/domo": "deny",
     "/w/.codex-home": "deny",
     [`${homedir()}/.codex`]: "deny",
   });
@@ -34,12 +33,14 @@ test("a deny path with quotes, backslashes or spaces survives TOML quoting intac
   expect(fs[odd]).toBe("deny");
 });
 
-test("the profile, approval policy, model and isolation flags are pinned", () => {
+test("the profile, network table, approval_policy=never, model and isolation flags are pinned", () => {
   const argv = appServerArgv(config([]));
   expect(argv.slice(0, 2)).toEqual(["codex", "app-server"]);
-  expect(overrides(argv)).toMatchObject({
+  expect(overrides(argv)).toEqual({
     default_permissions: "domo",
-    approval_policy: "on-request",
+    "permissions.domo.filesystem": expect.objectContaining({ ":root": "write" }),
+    "permissions.domo.network": { enabled: true },
+    approval_policy: "never",
     model: "gpt-5.6-luna",
     model_reasoning_effort: "high",
     mcp_servers: {},
@@ -47,7 +48,7 @@ test("the profile, approval policy, model and isolation flags are pinned", () =>
   });
   expect(overrides(argv)).not.toHaveProperty("sandbox_mode");
   const flags = argv.flatMap((a, i) => (a.startsWith("--") ? [`${a} ${argv[i + 1]}`] : []));
-  expect(flags).toEqual(expect.arrayContaining(["--disable apps", "--disable plugins", "--enable exec_permission_approvals"]));
+  expect(flags).toEqual(["--disable apps", "--disable plugins"]);
 });
 
 test("the user's own codex home is denied too when CODEX_HOME moves it", () => {

@@ -18,7 +18,6 @@ function config(codex: Partial<DomoConfig["codex"]>): DomoConfig {
   return {
     home: join(root, "home"),
     workspacesDir: join(root, "ws"),
-    repos: {},
     teammates: [
       { name: "codex-1", runtime: "codex", codex: { effort: "high" } },
       { name: "codex-2", runtime: "codex", codex: { model: "gpt-6-astra", effort: "max" } },
@@ -26,7 +25,7 @@ function config(codex: Partial<DomoConfig["codex"]>): DomoConfig {
     coders: 2,
     debounceMs: { ...DEFAULTS.debounceMs },
     rollover: { ...DEFAULTS.rollover },
-    models: { domo: m, coder: m, verifier: m },
+    models: { domo: m, coder: m },
     coderRuntime: "codex",
     codex: { ...DEFAULTS.codex, ...codex },
   };

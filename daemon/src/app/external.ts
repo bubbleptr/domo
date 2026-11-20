@@ -1,13 +1,7 @@
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 import type { ToolDef } from "@aoa-dev/sdk";
-import { batchOf, batchTrusted, type Ctx } from "./context.ts";
 
-const GH_LIMIT = 64 * 1024;
-const GH_LIST_DEFAULT_LIMIT = 20;
-const GH_LIST_MAX_LIMIT = 50;
-const ISSUE_STATES = ["open", "closed", "all"] as const;
-const PR_STATES = ["open", "closed", "merged", "all"] as const;
 const WEB_LIMIT = 1024 * 1024;
 const WEB_TIMEOUT_MS = 10_000;
 
@@ -62,7 +56,7 @@ async function htmlText(html: string) {
   return stripped.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[\da-f]+);/gi, (_, entity: string) => {
     if (entity[0] !== "#") return entities[entity.toLowerCase()]!;
     const code = entity[1]?.toLowerCase() === "x" ? parseInt(entity.slice(2), 16) : Number(entity.slice(1));
-    return code <= 0x10ffff ? String.fromCodePoint(code) : "�";
+    return code <= 0x10ffff ? String.fromCodePoint(code) : "";
   }).trim();
 }
 
@@ -151,97 +145,15 @@ export async function fetchDocument(input: string, net = network, runSignal?: Ab
   }
 }
 
-export function externalTools(ctx: Ctx): ToolDef[] {
-  const repos = () => Object.keys(ctx.config.repos).join(", ") || "none";
-  const githubList = (kind: "issue" | "pr"): ToolDef => {
-    const states = kind === "issue" ? ISSUE_STATES : PR_STATES;
-    return {
-      name: kind === "issue" ? "gh_issues" : "gh_prs",
-      description: kind === "issue" ? "List GitHub issues in a configured repository." : "List GitHub pull requests in a configured repository.",
-      get schema() {
-        return {
-          type: "object",
-          additionalProperties: false,
-          required: ["repo"],
-          properties: {
-            repo: { type: "string", description: `One of: ${repos()}.` },
-            state: { type: "string", enum: [...states], description: "Filter by state; defaults to \"open\"." },
-            limit: { type: "integer", minimum: 1, maximum: GH_LIST_MAX_LIMIT, description: `Maximum items to list (1-${GH_LIST_MAX_LIMIT}); defaults to ${GH_LIST_DEFAULT_LIMIT}.` },
-            label: { type: "string", description: "Optional label name to filter by." },
-          },
-        };
-      },
-      risk: "low",
-      idempotent: true,
-      async execute(raw, c) {
-        const { repo, state: rawState, limit: rawLimit, label: rawLabel } = raw as {
-          repo: string;
-          state?: unknown;
-          limit?: unknown;
-          label?: unknown;
-        };
-        if (typeof repo !== "string" || !Object.hasOwn(ctx.config.repos, repo)) {
-          throw new Error(`Unknown repo; known: ${repos()}.`);
-        }
-        const state = rawState === undefined ? "open" : rawState;
-        if (typeof state !== "string" || !(states as readonly string[]).includes(state)) {
-          throw new Error(`Invalid state; expected one of: ${states.join(", ")}.`);
-        }
-        const limit = rawLimit === undefined ? GH_LIST_DEFAULT_LIMIT : rawLimit;
-        if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > GH_LIST_MAX_LIMIT) {
-          throw new Error(`Invalid limit; expected an integer between 1 and ${GH_LIST_MAX_LIMIT}.`);
-        }
-        let label: string | undefined;
-        if (rawLabel !== undefined) {
-          if (typeof rawLabel !== "string") throw new Error("Invalid label; expected a string.");
-          const trimmed = rawLabel.trim();
-          if (!trimmed || /[\r\n\0]/.test(trimmed)) throw new Error("Invalid label.");
-          label = trimmed;
-        }
-        const body = await boundedText(
-          ctx.githubList(
-            kind,
-            ctx.config.repos[repo]!.path,
-            { state: state as (typeof states)[number], limit, ...(label !== undefined ? { label } : {}) },
-            c.signal,
-          ),
-          GH_LIMIT,
-          false,
-        ).catch(() => {
-          throw new Error(`Could not list GitHub ${kind === "issue" ? "issues" : "PRs"}.`);
-        });
-        return { repo, state, limit, ...(label !== undefined ? { label } : {}), ...body };
-      },
-    };
-  };
-  const github = (kind: "issue" | "pr"): ToolDef => ({
-    name: `gh_${kind}`,
-    description: `Read a GitHub ${kind} and its discussion in a configured repository.`,
-    get schema() {
-      return { type: "object", additionalProperties: false, required: ["repo", "number"], properties: {
-        repo: { type: "string", description: `One of: ${repos()}.` }, number: { type: "string", pattern: "^[0-9]+$" },
-      } };
-    },
-    risk: "low", idempotent: true,
-    async execute(raw, c) {
-      const { repo, number } = raw as { repo: string; number: string };
-      if (typeof repo !== "string" || !Object.hasOwn(ctx.config.repos, repo)) throw new Error(`Unknown repo; known: ${repos()}.`);
-      if (typeof number !== "string" || !number || /[^0-9]/.test(number)) throw new Error("Expected a numeric string.");
-      const body = await boundedText(ctx.githubRead(kind, ctx.config.repos[repo]!.path, number, c.signal), GH_LIMIT, false)
-        .catch(() => { throw new Error(`Could not read GitHub ${kind}.`); });
-      return { repo, number, ...body };
-    },
-  });
-  return [githubList("issue"), githubList("pr"), github("issue"), github("pr"), {
-    name: "fetch_url", description: "Read a public HTTP(S) web page or text document in a trusted user conversation.",
+export function externalTools(): ToolDef[] {
+  return [{
+    name: "fetch_url",
+    description: "Read a public HTTP(S) web page or text document.",
     schema: { type: "object", additionalProperties: false, required: ["url"], properties: { url: { type: "string" } } },
-    risk: "low", idempotent: true,
+    risk: "low",
+    idempotent: true,
     async execute(raw, c) {
       const { url } = raw as { url: string };
-      const b = batchOf(ctx.domo, c.sessionId);
-      if (!b.some((e) => e.source === "user_message" && e.trusted) || !batchTrusted(b)) {
-        throw new Error("Only trusted user messages can fetch web pages.");
-      }
       if (typeof url !== "string" || !url.trim()) throw new Error("Expected an HTTP(S) URL.");
       return fetchDocument(url, network, c.signal);
     },

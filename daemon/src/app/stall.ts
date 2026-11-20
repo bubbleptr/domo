@@ -1,7 +1,6 @@
-import type { Agent, RunRecord } from "@aoa-dev/sdk";
+import type { Agent, Event, RunRecord } from "@aoa-dev/sdk";
 import type { TaskRecord } from "../domain/task.ts";
-import { commitsAhead, head, isClean, repoBaseRef } from "../infra/git.ts";
-import { candidateKey, prWatchKey, sessionTainted, stallKey, verifyThread, workerOf, type Ctx } from "./context.ts";
+import { deadAckKey, stallKey, type Ctx } from "./context.ts";
 
 export const STALL_NUDGE_PREFIX = "stall-nudge:";
 
@@ -13,7 +12,6 @@ export type IdleState =
   | { kind: "retrying"; agent: Agent; thread: string }
   | {
       kind: "stalled";
-      stage: "active" | "verifying";
       agent: Agent;
       thread: string;
       sessionId: string | null;
@@ -24,35 +22,40 @@ export type IdleState =
 
 type StallState = { turnKey: string; nudgedRunId?: string; escalated?: boolean };
 
-/** True when any event on `sessionId` or `thread` reached `dead` (including `thread: null` approval answers). */
-export function hasDeadEvent(agent: Agent, thread: string, sessionId: string | null): boolean {
-  return (
-    (sessionId !== null && agent.read.events({ sessionId, status: "dead" }).length > 0) ||
-    agent.read.events({ thread, status: "dead" }).length > 0
-  );
+function allDeadEvents(agent: Agent, thread: string, sessionId: string | null): Event[] {
+  const bySession = sessionId !== null ? agent.read.events({ sessionId, status: "dead" }) : [];
+  const seen = new Set(bySession.map((e) => e.id));
+  const byThread = agent.read.events({ thread, status: "dead" }).filter((e) => !seen.has(e.id));
+  return [...bySession, ...byThread];
+}
+
+/** Dead events on this task that have not yet been acknowledged by resuming the task via `append_task`. */
+export function unackedDeadEvents(ctx: Ctx, agent: Agent, thread: string, sessionId: string | null, taskId: string): Event[] {
+  const acked = new Set(ctx.kv.get<string[]>(deadAckKey(taskId)) ?? []);
+  return allDeadEvents(agent, thread, sessionId).filter((e) => !acked.has(e.id));
+}
+
+/** Marks all currently dead events on `taskId` as acknowledged so resuming a dead task does not re-trigger `dead`. */
+export function ackDeadEvents(ctx: Ctx, agent: Agent, thread: string, sessionId: string | null, taskId: string): void {
+  const ids = allDeadEvents(agent, thread, sessionId).map((e) => e.id);
+  if (ids.length > 0) ctx.kv.set(deadAckKey(taskId), ids);
+}
+
+/** True when any unacknowledged event on `sessionId` or `thread` reached `dead`. */
+export function hasDeadEvent(ctx: Ctx, agent: Agent, thread: string, sessionId: string | null, taskId: string): boolean {
+  return unackedDeadEvents(ctx, agent, thread, sessionId, taskId).length > 0;
 }
 
 /**
- * Classifies an open `active` or `verifying` task when it is not running or waiting on a user decision:
+ * Classifies an open `active` task when it is not running or waiting on a user decision:
  * either waiting out an SDK failure retry delay (`retrying`), or stranded with no live/pending work (`stalled`).
  */
 export function taskIdleState(ctx: Ctx, task: TaskRecord): IdleState {
-  if (task.status !== "active" && task.status !== "verifying") return { kind: "none" };
-  let stage: "active" | "verifying";
-  let agent: Agent | undefined;
-  let thread: string;
-  if (task.status === "active") {
-    if (task.worker === null) return { kind: "none" };
-    stage = "active";
-    agent = ctx.coders.find((c) => c.name === task.worker);
-    thread = task.id;
-  } else {
-    stage = "verifying";
-    agent = ctx.verifier;
-    thread = verifyThread(task.id);
-  }
+  if (task.status !== "active" || task.worker === null) return { kind: "none" };
+  const agent = ctx.coders.find((c) => c.name === task.worker);
   if (!agent) return { kind: "none" };
 
+  const thread = task.id;
   const sessionId = agent.read.sessionFor(thread);
   const session = sessionId ? agent.read.session(sessionId) : null;
   if (session?.status === "paused" || session?.status === "closed") return { kind: "none" };
@@ -77,16 +80,12 @@ export function taskIdleState(ctx: Ctx, task: TaskRecord): IdleState {
     return retrying ? { kind: "retrying", agent, thread } : { kind: "none" };
   }
 
-  if (hasDeadEvent(agent, thread, sessionId)) {
-    return { kind: "none" };
-  }
+  if (hasDeadEvent(ctx, agent, thread, sessionId, task.id)) return { kind: "none" };
 
   const lastRun = runs.at(-1) ?? null;
   const lastEvent = events.at(-1) ?? null;
   const anchorEvent = events.findLast((e) => !e.dedupeKey.startsWith(STALL_NUDGE_PREFIX)) ?? null;
-  const pendingPrRework = stage === "active" && task.prUrl !== null && ctx.kv.get<{ pending?: unknown }>(prWatchKey(task.id))?.pending !== undefined;
   const canAutoNudge =
-    !pendingPrRework &&
     lastRun !== null &&
     lastRun.endedAt !== null &&
     lastRun.error === null &&
@@ -97,7 +96,6 @@ export function taskIdleState(ctx: Ctx, task: TaskRecord): IdleState {
 
   return {
     kind: "stalled",
-    stage,
     agent,
     thread,
     sessionId,
@@ -107,77 +105,42 @@ export function taskIdleState(ctx: Ctx, task: TaskRecord): IdleState {
   };
 }
 
-/** Builds a concrete continuation instruction based on the task's current stage and worktree state. */
-export async function buildContinuePrompt(
-  ctx: Ctx,
-  task: TaskRecord,
-  stage: "active" | "verifying",
-  sessionId: string | null,
-): Promise<string> {
-  if (stage === "verifying") {
+/** Builds a concrete continuation instruction for a stalled teammate run. */
+export function buildContinuePrompt(agent: Agent, sessionId: string | null): string {
+  if (!sessionId || agent.read.runs({ sessionId }).length === 0) {
     return (
-      "Your previous verification run ended without calling issue_receipt. " +
-      "Finish checking the candidate commit (run_checks and check_command if needed) and call issue_receipt with 'verified' or 'rejected'."
+      "Continue working on this task in your workspace and call complete_task with your summary and any artifacts " +
+      "— or call ask_user if you need clarification."
     );
-  }
-  const coder = workerOf(ctx, task);
-  if (!sessionId || coder.read.runs({ sessionId }).length === 0) {
-    return (
-      "Continue working on this task: inspect the repository, implement the requested changes, commit with the commit tool, " +
-      "run run_repo_checks, and call submit_for_review — or call ask_user if you need clarification."
-    );
-  }
-  const workdir = coder.read.session(sessionId)?.workdir ?? null;
-  const repo = ctx.config.repos[task.repo];
-  if (workdir && repo) {
-    const clean = await isClean(workdir).catch(() => true);
-    if (!clean) {
-      return (
-        "Your previous run ended without submitting the task. You have uncommitted changes in the worktree — " +
-        "finish them, commit with the commit tool, run run_repo_checks, and call submit_for_review. " +
-        "If you cannot proceed without the user, call ask_user."
-      );
-    }
-    const ahead = await repoBaseRef(repo)
-      .then((baseRef) => commitsAhead(workdir, baseRef))
-      .catch(() => 0);
-    const tip = await head(workdir).catch(() => null);
-    if (ahead > 0 && (!task.prUrl || tip !== task.receipt?.commit)) {
-      return (
-        "Your previous run ended without submitting the task. You have committed changes on the branch — " +
-        "run run_repo_checks and call submit_for_review to send them to the verifier. " +
-        "If you cannot proceed without the user, call ask_user."
-      );
-    }
   }
   return (
-    "Your previous run ended without calling submit_for_review or ask_user. " +
-    "Finish the task, commit your changes, run run_repo_checks, and call submit_for_review — " +
+    "Your previous run ended without calling complete_task or ask_user. " +
+    "Finish the task in your workspace and call complete_task with your summary and any output artifacts — " +
     "or call ask_user if you need clarification or cannot proceed."
   );
 }
 
-function escalateStall(ctx: Ctx, task: TaskRecord, stage: "active" | "verifying", turnKey: string, state: StallState): void {
+function escalateStall(ctx: Ctx, task: TaskRecord, turnKey: string, state: StallState): void {
   ctx.kv.set(stallKey(task.id), { ...state, escalated: true });
-  const body =
-    stage === "verifying"
-      ? `${task.title} paused during verification without issuing a receipt. Click Continue on Tasks or tell Domo what to do next.`
-      : `${task.title} paused without submitting for review. Click Continue on Tasks or tell Domo what to do next.`;
-  ctx.router.notice(`stall:${task.id}:${turnKey}`, "Domo · task needs follow-up", body);
+  ctx.router.notice(
+    `stall:${task.id}:${turnKey}`,
+    "Domo · task needs follow-up",
+    `${task.title} paused without completing the task. Click Continue on Tasks or tell Domo what to do next.`,
+  );
 }
 
 /**
  * Gives a silently stranded task at most one automatic nudge per latest non-nudge turn after `stallNudgeMs`.
  * If the nudged run also exits silently, escalates once to the user via notice without looping.
  */
-export async function reconcileStalled(ctx: Ctx): Promise<number | null> {
+export function reconcileStalled(ctx: Ctx): number | null {
   let earliestDue: number | null = null;
   const now = ctx.clock.now();
   for (const task of ctx.ledger.list()) {
     const idle = taskIdleState(ctx, task);
     if (idle.kind !== "stalled" || !idle.canAutoNudge || !idle.lastRun || !idle.anchorEventId) continue;
 
-    const turnKey = `${idle.stage}:${idle.anchorEventId}`;
+    const turnKey = `active:${idle.anchorEventId}`;
     const prev = ctx.kv.get<StallState>(stallKey(task.id));
     if (prev?.turnKey !== turnKey || !prev.nudgedRunId) {
       const due = idle.lastRun.endedAt! + ctx.stallNudgeMs;
@@ -185,50 +148,19 @@ export async function reconcileStalled(ctx: Ctx): Promise<number | null> {
         earliestDue = earliestDue === null ? due : Math.min(earliestDue, due);
         continue;
       }
-      if (idle.stage === "verifying" && !ctx.kv.get<string>(candidateKey(task.id))) {
-        escalateStall(ctx, task, idle.stage, turnKey, { turnKey, nudgedRunId: idle.lastRun.id });
-        continue;
-      }
-      const prompt = await buildContinuePrompt(ctx, task, idle.stage, idle.sessionId);
-      // Re-check live state after inspecting git in case discard, append, or PR watch moved the task meanwhile.
-      const fresh = ctx.ledger.get(task.id);
-      if (!fresh || fresh.status !== idle.stage) continue;
-      const freshIdle = taskIdleState(ctx, fresh);
-      if (
-        freshIdle.kind !== "stalled" ||
-        !freshIdle.canAutoNudge ||
-        freshIdle.anchorEventId !== idle.anchorEventId ||
-        freshIdle.lastRun?.id !== idle.lastRun.id
-      ) {
-        continue;
-      }
-
+      const prompt = buildContinuePrompt(idle.agent, idle.sessionId);
       const dedupeKey = `${STALL_NUDGE_PREFIX}${task.id}:${turnKey}`;
-      if (freshIdle.stage === "active") {
-        // Domo's fixed host reminder contains zero external text; session.tainted and task.trusted keep any taint intact.
-        freshIdle.agent.append({
-          source: "agent_message",
-          dedupeKey,
-          thread: task.id,
-          payload: { type: "instruction", text: prompt },
-          trusted: true,
-        });
-      } else {
-        const commit = ctx.kv.get<string>(candidateKey(task.id));
-        if (!commit) continue;
-        const trusted = !(freshIdle.sessionId && sessionTainted(ctx.verifier, freshIdle.sessionId)) && fresh.trusted;
-        ctx.verifier.append({
-          source: "agent_message",
-          dedupeKey,
-          thread: verifyThread(task.id),
-          payload: { type: "verify_nudge", taskId: task.id, commit, text: prompt },
-          trusted,
-        });
-      }
+      idle.agent.append({
+        source: "agent_message",
+        dedupeKey,
+        thread: task.id,
+        payload: { type: "instruction", text: prompt },
+        trusted: true,
+      });
       ctx.kv.set(stallKey(task.id), { turnKey, nudgedRunId: idle.lastRun.id });
-      ctx.log(`stall-nudge (${task.id}, ${freshIdle.stage}): nudged ${freshIdle.agent.name}`);
+      ctx.log(`stall-nudge (${task.id}): nudged ${idle.agent.name}`);
     } else if (!prev.escalated && idle.lastRun.id !== prev.nudgedRunId) {
-      escalateStall(ctx, task, idle.stage, turnKey, prev);
+      escalateStall(ctx, task, turnKey, prev);
     }
   }
   return earliestDue;

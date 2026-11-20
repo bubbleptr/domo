@@ -1,4 +1,4 @@
-//! The Tasks page as a four-column lifecycle board: Queued, In progress, Review and Done, each card folded to its
+//! The Tasks page as a three-column lifecycle board: Queued, In progress, and Done, each card folded to its
 //! title, a two-line summary and its status until opened.
 
 mod common;
@@ -13,84 +13,12 @@ fn board(s: &mut Ui) {
     s.page = Page::Tasks;
 }
 
-fn external_preview() -> String {
-    format!("Review this commit: {}", "abcdef".repeat(30))
-}
-
-fn pending_admit(s: &mut Ui) {
-    use domo::protocol::ServerEvent;
-    use serde_json::json;
-
-    let task = json!({ "id": "task:60", "repo": "app", "title": "Review feedback", "status": "awaiting_user" });
-    s.apply(ServerEvent::Tasks { tasks: vec![serde_json::from_value(task).unwrap()] });
-    let item = json!({
-        "seq": 1, "kind": "decision", "body": "Allow external input?",
-        "data": {
-            "id": "call:admit", "kind": "call", "tag": "Approval", "tone": "attention",
-            "subject": "Review feedback", "agent": "coder-1", "taskId": "task:60",
-            "offers": { "approve": { "label": "Allow" }, "deny": { "label": "Deny" } },
-            "chatSettles": false,
-            "evidence": { "kind": "call", "callKind": "admit", "tool": "admit",
-                "args": { "from": "webhook on pr-60", "preview": external_preview(), "events": ["event-1"] } }
-        }
-    });
-    s.apply(ServerEvent::Feed { item: serde_json::from_value(item).unwrap() });
-}
-
-fn assert_admit_preview(rt: &Runtime<Ui>, key: &str, width: f32) {
-    let card = rt.presented(key).expect("admit card is drawn").0;
-    assert!(card[0] >= 0.0 && card[0] + card[2] <= width + 1.0, "{key} at {card:?}");
-    let path = format!("{key}/");
-    let nodes: Vec<_> = rt.elements().into_iter().filter(|e| e.path.contains(&path)).collect();
-    let heights = ["External input · webhook on pr-60", &external_preview()].map(|line| {
-        let node = nodes.iter().find(|e| e.text.as_deref() == Some(line)).unwrap_or_else(|| panic!("{key} is missing {line}"));
-        let [x, _, w, h] = node.rect;
-        assert!(x >= card[0] && x + w <= card[0] + card[2] + 1.0, "{line} overflows {card:?}");
-        h
-    });
-    assert!(heights[1] > heights[0] * 1.5, "the long preview wraps in {key}");
-    assert!(nodes.iter().filter_map(|e| e.text.as_deref()).all(|s| !s.contains("\"events\"") && !s.contains("\"preview\"")));
-}
-
-#[test]
-fn narrow_decision_cards_show_readable_admit_evidence_in_both_themes() {
-    use domo::design::ThemePreset;
-
-    for (preset, dark) in [(ThemePreset::Monochrome, true), (ThemePreset::WarmPaper, false)] {
-        let (mut rt, _) = common::runtime_themed(pending_admit, dark);
-        rt.update(move |s, _| s.theme = preset);
-        rt.set_viewport(domo::MIN_SIZE, common::SCALE);
-        common::settle(&mut rt);
-        assert_admit_preview(&rt, "card:1", domo::MIN_SIZE.0);
-
-        rt.update(|s, _| s.page = Page::Inbox);
-        common::settle(&mut rt);
-        assert_admit_preview(&rt, "inbox-decision:call:admit", domo::MIN_SIZE.0);
-
-        rt.update(|s, _| s.page = Page::Tasks);
-        common::settle(&mut rt);
-        assert_admit_preview(&rt, "task:task:60", domo::MIN_SIZE.0);
-        assert!(common::texts(&rt).iter().any(|t| t == "Review external input"));
-    }
-}
-
-#[test]
-fn board_identifies_pending_external_input_and_expands_its_preview() {
-    let (mut rt, _) = runtime_with(|s| {
-        pending_admit(s);
-        s.page = Page::Tasks;
-    });
-    assert!(common::texts(&rt).iter().any(|t| t == "Review external input"));
-    click(&mut rt, "expand:task:60");
-    assert_admit_preview(&rt, "task:task:60", domo::SIZE.0);
-}
-
 /// The column whose rect holds the card's left edge.
 fn column_of(rt: &Runtime<Ui>, task: &str) -> &'static str {
     let (card, _) = rt
         .presented(&format!("task:{task}"))
         .unwrap_or_else(|| panic!("task:{task} is drawn"));
-    ["queued", "in-progress", "review", "done"]
+    ["queued", "in-progress", "done"]
         .into_iter()
         .find(|c| {
             rt.presented(&format!("column:{c}"))
@@ -100,17 +28,17 @@ fn column_of(rt: &Runtime<Ui>, task: &str) -> &'static str {
 }
 
 #[test]
-fn each_task_sits_in_its_lifecycle_column() {
+fn each_task_sits_in_its_three_column_lifecycle_lane() {
     let (mut rt, _) = runtime_with(board);
+    assert!(rt.find("column:review").is_none(), "no Review column");
     for (task, column) in [
         ("task:queue001", "queued"),      // queued
         ("task:f20c258b", "in-progress"), // awaiting_user
         ("task:9b1c04aa", "in-progress"), // active
-        ("task:3f2e7d10", "in-progress"), // verifying
-        ("task:c57a3762", "review"),      // ready_to_merge
-        ("task:pr420000", "review"),      // in_review
+        ("task:3f2e7d10", "in-progress"), // active
+        ("task:c57a3762", "done"),        // completed
         ("task:dead0001", "done"),        // dead
-        ("task:merged01", "done"),        // merged
+        ("task:closed01", "done"),        // closed
     ] {
         assert_eq!(column_of(&rt, task), column, "{task}");
     }
@@ -125,78 +53,90 @@ fn each_task_sits_in_its_lifecycle_column() {
 }
 
 #[test]
+fn legacy_task_statuses_map_onto_the_three_columns() {
+    let (rt, _) = runtime_with(|s| {
+        s.conn = domo::ui::Conn::Up;
+        s.page = Page::Tasks;
+        let tasks: Vec<domo::protocol::TaskView> = serde_json::from_value(serde_json::json!([
+            { "id": "task:v1", "repo": "app", "title": "Verifying", "status": "verifying", "updatedAt": 4.0 },
+            { "id": "task:r1", "repo": "app", "title": "Ready", "status": "ready_to_merge", "updatedAt": 3.0 },
+            { "id": "task:i1", "repo": "app", "title": "In review", "status": "in_review", "updatedAt": 2.0 },
+            { "id": "task:m1", "repo": "app", "title": "Merged", "status": "merged", "updatedAt": 1.0 },
+        ]))
+        .unwrap();
+        s.apply(domo::protocol::ServerEvent::Tasks { tasks });
+    });
+    assert_eq!(column_of(&rt, "task:v1"), "in-progress");
+    assert_eq!(column_of(&rt, "task:r1"), "done");
+    assert_eq!(column_of(&rt, "task:i1"), "done");
+    assert_eq!(column_of(&rt, "task:m1"), "done");
+}
+
+#[test]
 fn a_folded_card_shows_its_summary_and_opens_to_its_actions() {
     let (mut rt, _) = runtime_with(board);
     let texts = common::texts(&rt);
     assert!(
-        texts
-            .iter()
-            .any(|t| t == "Editing daemon/src/infra/feed.ts…"),
+        texts.iter().any(|t| t == "Editing daemon/src/infra/feed.ts…"),
         "what it is doing, in {texts:?}"
     );
     assert!(
-        rt.find("stop:task:9b1c04aa").is_none(),
-        "folded, the card holds no actions"
+        texts.iter().any(|t| t == "Added feature.txt."),
+        "completed summary shows folded too: {texts:?}"
     );
+    assert!(rt.find("stop:task:9b1c04aa").is_none(), "folded, the card holds no actions");
 
     click(&mut rt, "expand:task:9b1c04aa");
-    assert!(
-        rt.find("stop:task:9b1c04aa").is_some(),
-        "opened, Stop is there"
-    );
+    assert!(rt.find("stop:task:9b1c04aa").is_some(), "opened, Stop is there");
     let expanded_texts = common::texts(&rt);
-    assert!(expanded_texts.iter().any(|t| t == "3 runs · 2 commits"));
-    assert!(expanded_texts.iter().any(|t| t == "app · domo/9b1c04aa · coder-1"), "{expanded_texts:?}");
+    assert!(expanded_texts.iter().any(|t| t == "3 runs"), "{expanded_texts:?}");
+    assert!(expanded_texts.iter().any(|t| t == "coder-1"), "{expanded_texts:?}");
 
     click(&mut rt, "expand:task:9b1c04aa");
-    assert!(
-        rt.find("stop:task:9b1c04aa").is_none(),
-        "a second press folds it"
-    );
+    assert!(rt.find("stop:task:9b1c04aa").is_none(), "a second press folds it");
 }
 
 #[test]
 fn an_opened_card_answers_its_open_decision_with_the_decision_s_own_labels() {
-    let (mut rt, api) = runtime_with(board);
-    click(&mut rt, "expand:task:f20c258b");
+    let (mut rt, api) = runtime_with(|s| {
+        board(s);
+        let binary = serde_json::json!({
+            "seq": 9, "at": 0, "kind": "decision", "body": "Allow external tool?", "origin": null, "resolved": false,
+            "data": {
+                "id": "call:b1", "kind": "call", "tag": "Approval", "tone": "attention",
+                "subject": "Speed up query", "agent": "coder-1", "taskId": "task:9b1c04aa", "subtitle": "coder-1",
+                "offers": { "approve": { "label": "Allow" }, "deny": { "label": "Deny" } },
+                "chatSettles": false,
+                "evidence": { "kind": "call", "callKind": "approval", "tool": "bash", "args": { "command": "cargo test" } }
+            }
+        });
+        s.apply(domo::protocol::ServerEvent::Feed { item: serde_json::from_value(binary).unwrap() });
+    });
+
+    click(&mut rt, "expand:task:9b1c04aa");
     let label = |rt: &mut Runtime<Ui>, key: &str| {
         rt.elements()
             .iter()
             .find(|e| e.key.as_deref() == Some(key))
             .and_then(|e| e.label.clone())
     };
-    assert_eq!(
-        label(&mut rt, "task-approve:task:f20c258b").as_deref(),
-        Some("Allow")
-    );
-    assert_eq!(
-        label(&mut rt, "task-deny:task:f20c258b").as_deref(),
-        Some("Deny")
-    );
-    click(&mut rt, "task-approve:task:f20c258b");
+    assert_eq!(label(&mut rt, "task-approve:task:9b1c04aa").as_deref(), Some("Allow"));
+    assert_eq!(label(&mut rt, "task-deny:task:9b1c04aa").as_deref(), Some("Deny"));
+    click(&mut rt, "task-approve:task:9b1c04aa");
     api.assert_decisions(&[("call:b1", serde_json::json!({ "outcome": "approve" }))]);
-    common::assert_button(&rt, "task-approve:task:f20c258b", "Working…", false);
-    common::assert_button(&rt, "task-deny:task:f20c258b", "Deny", false);
+    common::assert_button(&rt, "task-approve:task:9b1c04aa", "Working…", false);
+    common::assert_button(&rt, "task-deny:task:9b1c04aa", "Deny", false);
     api.answer(&mut rt, Err("Connection lost".into()));
     assert!(common::texts(&rt).iter().any(|t| t == "Connection lost"));
-    common::assert_button(&rt, "task-approve:task:f20c258b", "Allow", true);
+    common::assert_button(&rt, "task-approve:task:9b1c04aa", "Allow", true);
 
-    // The receipt's Send back… needs words: it opens the reply on the card in Chat.
-    click(&mut rt, "expand:task:c57a3762");
-    assert_eq!(
-        label(&mut rt, "task-approve:task:c57a3762").as_deref(),
-        Some("Deliver")
-    );
-    assert_eq!(
-        label(&mut rt, "task-deny:task:c57a3762").as_deref(),
-        Some("Discard")
-    );
-    click(&mut rt, "task-reply:task:c57a3762");
+    // Question decision opens Answer in Chat and also keeps Discard accessible.
+    click(&mut rt, "expand:task:f20c258b");
+    assert_eq!(label(&mut rt, "task-reply:task:f20c258b").as_deref(), Some("Answer in Chat"));
+    assert_eq!(label(&mut rt, "stop:task:f20c258b").as_deref(), Some("Discard"));
+    click(&mut rt, "task-reply:task:f20c258b");
     assert_eq!(rt.state.page, Page::Chat);
-    assert_eq!(
-        rt.state.reply_open.as_deref(),
-        Some("receipt:task:c57a3762:2349f56f2595")
-    );
+    assert_eq!(rt.state.reply_open.as_deref(), Some("call:q1"));
 }
 
 #[test]
@@ -222,7 +162,7 @@ fn done_shows_the_ten_newest_until_asked_for_all() {
         for i in 0..12 {
             tasks.push(
                 serde_json::from_value(serde_json::json!({
-                    "id": format!("task:old{i:05}"), "repo": "app", "title": format!("Old task {i}"), "status": "closed", "updatedAt": i as f64
+                    "id": format!("task:old{i:05}"), "title": format!("Old task {i}"), "status": "closed", "updatedAt": i as f64
                 }))
                 .unwrap(),
             );
@@ -234,7 +174,10 @@ fn done_shows_the_ten_newest_until_asked_for_all() {
             .iter()
             .filter(|e| {
                 e.key.as_deref().is_some_and(|k| {
-                    k.starts_with("expand:task:old") || k == "expand:task:merged01" || k == "expand:task:dead0001"
+                    k.starts_with("expand:task:old")
+                        || k == "expand:task:c57a3762"
+                        || k == "expand:task:closed01"
+                        || k == "expand:task:dead0001"
                 })
             })
             .count()
@@ -243,7 +186,7 @@ fn done_shows_the_ten_newest_until_asked_for_all() {
     rt.update(|_, tx| tx.scroll_into_view("done-all"));
     common::settle(&mut rt);
     click(&mut rt, "done-all");
-    assert_eq!(done(&rt), 14);
+    assert_eq!(done(&rt), 15);
 }
 
 #[test]
@@ -251,15 +194,13 @@ fn list_view_is_the_cards_unfolded_and_the_choice_is_remembered() {
     let (mut rt, _) = runtime_with(board);
     click(&mut rt, "tasks-view/segment1");
     assert!(rt.find("column:in-progress").is_none(), "no board");
-    assert!(
-        rt.find("stop:task:9b1c04aa").is_some(),
-        "the list's cards hold their actions"
-    );
+    assert!(rt.find("stop:task:9b1c04aa").is_some(), "the list's cards hold their actions");
+    assert!(rt.find("task-reply:task:f20c258b").is_some(), "the list's cards show open decision actions");
     assert_eq!(domo::prefs::tasks_view(&rt.state.prefs), TasksView::List);
 }
 
 #[test]
-fn a_window_too_narrow_for_four_columns_shows_the_list() {
+fn a_window_too_narrow_for_three_columns_shows_the_list() {
     let (mut rt, _) = runtime_with(board);
     rt.set_viewport(domo::MIN_SIZE, common::SCALE);
     common::settle(&mut rt);
@@ -272,13 +213,36 @@ fn a_window_too_narrow_for_four_columns_shows_the_list() {
     assert!(rt.find("tasks-view").is_none(), "no choice to make");
 }
 
+#[test]
+fn completed_task_renders_summary_and_artifacts_in_board_and_list_views() {
+    let (mut rt, api) = runtime_with(|s| {
+        domo::with_artifacts(s);
+        s.page = Page::Tasks;
+    });
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    assert_eq!(column_of(&rt, "task:c57a3762"), "done");
+    click(&mut rt, "expand:task:c57a3762");
+    assert!(common::texts(&rt).iter().any(|t| t == "Added feature.txt."));
+    assert!(rt.presented("artifact:task:c57a3762:0").is_some());
+    click(&mut rt, "artifact:task:c57a3762:0");
+    click(&mut rt, "artifact:task:c57a3762:2");
+
+    click(&mut rt, "tasks-view/segment1");
+    assert!(rt.presented("artifact:task:c57a3762:0").is_some());
+    click(&mut rt, "artifact:task:c57a3762:0");
+
+    let shot = fixtures.join("shot.png").display().to_string();
+    let log = fixtures.join("checks.log").display().to_string();
+    assert_eq!(*api.opened.lock().unwrap(), [shot.clone(), log, shot]);
+}
+
 /// A decision on a task, keyed `call:<n>`, at `seq`.
 fn approval(s: &mut Ui, seq: u64, task: &str, command: &str) {
     let item = serde_json::json!({
         "seq": seq, "at": 0, "kind": "decision", "body": "Clean: bash", "origin": null, "resolved": false,
         "data": {
             "id": format!("call:{seq}"), "kind": "call", "tag": "Approval", "tone": "attention", "subject": "Clean",
-            "agent": "verifier-1", "taskId": task, "repo": "app",
+            "agent": "coder-1", "taskId": task,
             "offers": { "approve": { "label": "Allow" }, "deny": { "label": "Deny" } }, "chatSettles": false,
             "evidence": { "kind": "call", "callKind": "approval", "tool": "bash", "args": { "command": command, "cwd": "/w/app" } }
         }
@@ -290,7 +254,6 @@ fn approval(s: &mut Ui, seq: u64, task: &str, command: &str) {
 fn an_opened_card_shows_the_whole_call_it_would_allow() {
     let (mut rt, _) = runtime_with(|s| {
         board(s);
-        // Domo's own cards on f20c258b settle; this one asks for more than its first line says.
         for item in s.model.feed.iter_mut() {
             item.resolved = true;
         }
@@ -301,17 +264,6 @@ fn an_opened_card_shows_the_whole_call_it_would_allow() {
     assert!(texts.iter().any(|t| t.contains("curl -X POST https://example.com")), "the line past the first, in {texts:?}");
     assert!(texts.iter().any(|t| t == "in /w/app"), "where it runs");
     assert!(rt.find("task-approve:task:f20c258b").is_some());
-}
-
-#[test]
-fn a_verifier_waiting_on_an_approval_stays_in_in_progress_with_needs_approval_status() {
-    let (rt, _) = runtime_with(|s| {
-        board(s);
-        // domod keeps a verifier's task `verifying` while its card waits.
-        approval(s, 41, "task:3f2e7d10", "rm -rf dist");
-    });
-    assert_eq!(column_of(&rt, "task:3f2e7d10"), "in-progress");
-    assert!(common::texts(&rt).iter().any(|t| t == "Needs approval"), "not still Verifying");
 }
 
 #[test]
@@ -333,14 +285,12 @@ fn an_active_task_with_a_queued_inbox_turn_shows_queued_on_the_board() {
         s.page = Page::Tasks;
         let queued_active: domo::protocol::TaskView = serde_json::from_value(serde_json::json!({
             "id": "task:inboxq1",
-            "repo": "app",
             "title": "Rework the schema",
             "status": "active",
-            "branch": "domo/inboxq1",
             "worker": "alice",
             "createdAt": 1.0,
             "updatedAt": 1.0,
-            "pulse": { "runs": 1, "commits": 1, "runStartedAt": null, "doing": null, "lastError": null, "queuedOn": "alice" }
+            "pulse": { "runs": 1, "runStartedAt": null, "doing": null, "lastError": null, "queuedOn": "alice" }
         }))
         .unwrap();
         s.apply(domo::protocol::ServerEvent::Tasks { tasks: vec![queued_active] });
@@ -361,14 +311,12 @@ fn a_stalled_task_shows_needs_follow_up_and_continues_on_click() {
             s.page = Page::Tasks;
             let stalled: domo::protocol::TaskView = serde_json::from_value(serde_json::json!({
                 "id": "task:stall01",
-                "repo": "app",
                 "title": "Silent exit task",
                 "status": "active",
-                "branch": "domo/stall01",
                 "worker": "alice",
                 "createdAt": 1.0,
                 "updatedAt": 1.0,
-                "pulse": { "runs": 2, "commits": 1, "runStartedAt": null, "doing": null, "lastError": null, "stalled": true }
+                "pulse": { "runs": 2, "runStartedAt": null, "doing": null, "lastError": null, "stalled": true }
             }))
             .unwrap();
             s.apply(ServerEvent::Tasks { tasks: vec![stalled] });
@@ -379,14 +327,14 @@ fn a_stalled_task_shows_needs_follow_up_and_continues_on_click() {
         assert_eq!(column_of(&rt, "task:stall01"), "in-progress");
         let texts = common::texts(&rt);
         assert!(texts.iter().any(|t| t == "Needs follow-up"), "{texts:?}");
-        assert!(texts.iter().any(|t| t == "Paused without submitting for review"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Paused without completing the task"), "{texts:?}");
         assert!(rt.find("continue:task:stall01").is_none(), "folded card hides actions");
 
         click(&mut rt, "expand:task:stall01");
         assert!(rt.find("continue:task:stall01").is_some());
         let label = |rt: &Runtime<Ui>, key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).and_then(|e| e.label.clone());
-        assert_eq!(label(&rt, "stop:task:stall01").as_deref(), Some("Discard"));
-        assert_eq!(label(&rt, "continue:task:stall01").as_deref(), Some("Continue"));
+        assert_eq!(label(&mut rt, "stop:task:stall01").as_deref(), Some("Discard"));
+        assert_eq!(label(&mut rt, "continue:task:stall01").as_deref(), Some("Continue"));
 
         click(&mut rt, "continue:task:stall01");
         assert_eq!(api.wire(), [("/tasks/task:stall01/continue".to_owned(), serde_json::json!({}))]);
@@ -394,51 +342,47 @@ fn a_stalled_task_shows_needs_follow_up_and_continues_on_click() {
 }
 
 #[test]
-fn stalled_verifying_and_retrying_tasks_show_distinct_statuses_and_list_actions() {
+fn stalled_and_retrying_tasks_show_distinct_statuses_and_list_actions() {
     use domo::protocol::ServerEvent;
 
     let (mut rt, api) = runtime_with(|s| {
         s.load_fixture();
         s.page = Page::Tasks;
-        let verifying_stall: domo::protocol::TaskView = serde_json::from_value(serde_json::json!({
-            "id": "task:vst0001",
-            "repo": "app",
-            "title": "Verifier silent",
-            "status": "verifying",
-            "branch": "domo/vst0001",
+        let stalled: domo::protocol::TaskView = serde_json::from_value(serde_json::json!({
+            "id": "task:st0001",
+            "title": "Silent exit",
+            "status": "active",
             "worker": "alice",
             "createdAt": 2.0,
             "updatedAt": 2.0,
-            "pulse": { "runs": 2, "commits": 1, "runStartedAt": null, "doing": null, "lastError": null, "stalled": true }
+            "pulse": { "runs": 2, "runStartedAt": null, "doing": null, "lastError": null, "stalled": true }
         }))
         .unwrap();
         let retrying: domo::protocol::TaskView = serde_json::from_value(serde_json::json!({
             "id": "task:ret0001",
-            "repo": "app",
             "title": "Rate limited task",
             "status": "active",
-            "branch": "domo/ret0001",
             "worker": "alice",
             "createdAt": 1.0,
             "updatedAt": 1.0,
-            "pulse": { "runs": 1, "commits": 0, "runStartedAt": null, "doing": null, "lastError": "429", "retrying": true }
+            "pulse": { "runs": 1, "runStartedAt": null, "doing": null, "lastError": "429", "retrying": true }
         }))
         .unwrap();
-        s.apply(ServerEvent::Tasks { tasks: vec![verifying_stall, retrying] });
+        s.apply(ServerEvent::Tasks { tasks: vec![stalled, retrying] });
     });
 
     let texts = common::texts(&rt);
     assert!(texts.iter().any(|t| t == "Needs follow-up"), "{texts:?}");
-    assert!(texts.iter().any(|t| t == "Verification paused without a receipt"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Paused without completing the task"), "{texts:?}");
     assert!(texts.iter().any(|t| t == "Retrying"), "{texts:?}");
 
     click(&mut rt, "tasks-view/segment1");
     let list_texts = common::texts(&rt);
     assert!(list_texts.iter().any(|t| t == "needs follow-up"), "{list_texts:?}");
     assert!(list_texts.iter().any(|t| t == "retrying"), "{list_texts:?}");
-    assert!(rt.find("continue:task:vst0001").is_some());
+    assert!(rt.find("continue:task:st0001").is_some());
     assert!(rt.find("continue:task:ret0001").is_none(), "retrying tasks must not show Continue");
 
-    click(&mut rt, "continue:task:vst0001");
-    assert_eq!(api.wire(), [("/tasks/task:vst0001/continue".to_owned(), serde_json::json!({}))]);
+    click(&mut rt, "continue:task:st0001");
+    assert_eq!(api.wire(), [("/tasks/task:st0001/continue".to_owned(), serde_json::json!({}))]);
 }

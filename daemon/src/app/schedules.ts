@@ -80,7 +80,7 @@ function resolveOrigin(ctx: Ctx, channel: CreateScheduleInput["channel"], batchO
   if (channel === "desktop") return { channel: "desktop" };
   if (channel === "telegram") {
     if (!ctx.router.hasChannel("telegram")) throw new Error("Telegram is not configured.");
-    const replyTo = ctx.config.telegram?.chatId ?? (batchOrigin?.channel === "telegram" ? batchOrigin.replyTo : undefined);
+    const replyTo = batchOrigin?.channel === "telegram" ? batchOrigin.replyTo : undefined;
     return { channel: "telegram", ...(replyTo ? { replyTo } : {}) };
   }
   throw new Error(`Unsupported channel ${JSON.stringify(channel)}.`);

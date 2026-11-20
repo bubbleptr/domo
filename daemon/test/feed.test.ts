@@ -1,116 +1,139 @@
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { Feed } from "../src/infra/feed.ts";
-import { migrate } from "../src/infra/tables.ts";
+import { migrate, TaskLedger } from "../src/infra/tables.ts";
 
-function feedOf(n: number): Feed {
+let openDbs: Database[] = [];
+afterEach(() => {
+  for (const db of openDbs.splice(0)) db.close();
+});
+
+function freshDb() {
   const db = new Database(":memory:");
+  openDbs.push(db);
   migrate(db);
-  const feed = new Feed(db, () => 0);
-  for (let i = 1; i <= n; i++) feed.add(`k${i}`, i % 2 ? "user" : "domo", `message ${i}`);
-  return feed;
+  return db;
 }
 
-const seqs = (p: { feed: { seq: number }[] }) => p.feed.map((i) => i.seq);
+test("Feed stores items, omits empty artifacts, preserves non-empty artifacts, pages cleanly, and resolves once", () => {
+  const db = freshDb();
+  let t = 1_000;
+  const feed = new Feed(db, () => ++t);
 
-test("a page holds the items just before a seq, oldest first, and says whether older ones remain", () => {
-  const feed = feedOf(10);
-  expect(seqs(feed.page(8, 3))).toEqual([5, 6, 7]);
-  expect(feed.page(8, 3).more).toBe(true);
-  expect(seqs(feed.page(4, 3))).toEqual([1, 2, 3]);
-  expect(feed.page(4, 3).more).toBe(false);
-  expect(seqs(feed.page(3, 5))).toEqual([1, 2]);
-  expect(feed.page(1, 5)).toEqual({ feed: [], more: false });
+  const plain = feed.add("m1", "user", "hello", { origin: { channel: "desktop" } })!;
+  expect(plain.artifacts).toBeUndefined();
+  expect(feed.add("m1", "user", "duplicate")).toBeNull();
+
+  const withArt = feed.add("m2", "domo", "ready", {
+    origin: { channel: "desktop" },
+    artifacts: [{ label: "out.png", path: "/tmp/out.png" }],
+  })!;
+  expect(withArt.artifacts).toEqual([{ label: "out.png", path: "/tmp/out.png" }]);
+
+  feed.add("m3", "notice", "done");
+  const page1 = feed.page(null, 2);
+  expect(page1.feed.map((i) => i.body)).toEqual(["ready", "done"]);
+  expect(page1.more).toBe(true);
+  const page2 = feed.page(page1.feed[0]!.seq, 2);
+  expect(page2.feed.map((i) => i.body)).toEqual(["hello"]);
+  expect(page2.more).toBe(false);
+
+  expect(feed.resolve("m2")).toBe(true);
+  expect(feed.resolve("m2")).toBe(false);
+  expect(feed.byKey("m2")!.resolved).toBe(true);
 });
 
-test("without a seq a page is the newest items", () => {
-  const feed = feedOf(5);
-  expect(seqs(feed.page(null, 2))).toEqual([4, 5]);
-  expect(feed.page(null, 2).more).toBe(true);
-  expect(feedOf(0).page(null, 2)).toEqual({ feed: [], more: false });
-});
-
-test("a user's attachments are kept on their item, and items without any carry no field", () => {
+test("migrate upgrades legacy pre-refactor domo_tasks and domo_feed schemas without data loss or NOT NULL errors on new inserts", () => {
   const db = new Database(":memory:");
-  // The table as it was before attachments.
-  db.run(`CREATE TABLE domo_feed (seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, at INTEGER NOT NULL,
-    kind TEXT NOT NULL, body TEXT NOT NULL, data TEXT, origin TEXT, resolved INTEGER NOT NULL DEFAULT 0)`);
-  db.run("INSERT INTO domo_feed (key, at, kind, body) VALUES ('old', 0, 'user', 'from before')");
-  migrate(db);
-  migrate(db);
-  const feed = new Feed(db, () => 0);
-  const shot = { id: "0123456789abcdef", name: "shot.png", mime: "image/png", size: 3 };
-  feed.add("new", "user", "", { attachments: [shot] });
-  const [old, fresh] = feed.page(null, 10).feed;
-  expect(old).not.toHaveProperty("attachments");
-  expect(fresh!.attachments).toEqual([shot]);
-});
+  openDbs.push(db);
+  db.run(`
+    CREATE TABLE domo_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE domo_feed (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      key TEXT NOT NULL UNIQUE,
+      at INTEGER NOT NULL,
+      kind TEXT NOT NULL,
+      body TEXT NOT NULL,
+      data TEXT,
+      origin TEXT,
+      resolved INTEGER NOT NULL DEFAULT 0,
+      attachments TEXT
+    );
+    CREATE TABLE domo_tasks (
+      id TEXT PRIMARY KEY,
+      repo TEXT NOT NULL,
+      title TEXT NOT NULL,
+      origin TEXT NOT NULL,
+      worker TEXT,
+      trusted INTEGER NOT NULL,
+      branch TEXT NOT NULL,
+      session_id TEXT,
+      status TEXT NOT NULL,
+      receipt TEXT,
+      close_pending INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+  `);
 
-test("legacy approval, question, and receipt rows migrate idempotently to unified decision cards", () => {
-  const db = new Database(":memory:");
-  db.run(`CREATE TABLE domo_feed (seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, at INTEGER NOT NULL,
-    kind TEXT NOT NULL, body TEXT NOT NULL, data TEXT, origin TEXT, resolved INTEGER NOT NULL DEFAULT 0)`);
-  db.run(
-    "INSERT INTO domo_feed (key, at, kind, body, data) VALUES (?, 1, 'approval', ?, ?)",
-    [
-      "card:b1",
-      "Clean: bash rm -rf build",
-      JSON.stringify({ callId: "b1", agent: "coder-1", kind: "approval", tool: "bash", args: { command: "rm -rf build" }, taskId: "task:11111111", title: "Clean", repo: "app" }),
-    ],
+  db.query(
+    "INSERT INTO domo_tasks (id, repo, title, origin, worker, trusted, branch, session_id, status, receipt, close_pending, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  ).run(
+    "task:old00001",
+    "app",
+    "Ship release",
+    JSON.stringify({ channel: "desktop" }),
+    "coder-1",
+    1,
+    "domo/old00001",
+    "s:1",
+    "merged",
+    JSON.stringify({ summary: "Merged feature", artifacts: [{ label: "app.tar", path: "/tmp/app.tar" }] }),
+    0,
+    100,
+    200,
   );
-  db.run(
-    "INSERT INTO domo_feed (key, at, kind, body, data) VALUES (?, 2, 'approval', ?, ?)",
-    [
-      "card:q1",
-      "Markdown or plain?",
-      JSON.stringify({ callId: "q1", agent: "coder-1", kind: "question", tool: "ask_user", args: { question: "Markdown or plain?" }, taskId: "task:11111111", title: "Docs", repo: "app" }),
-    ],
+  db.query(
+    "INSERT INTO domo_tasks (id, repo, title, origin, worker, trusted, branch, session_id, status, receipt, close_pending, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  ).run("task:old00002", "app", "Verifying PR", JSON.stringify({ channel: "desktop" }), "coder-2", 1, "domo/old00002", "s:2", "verifying", null, 0, 100, 200);
+
+  db.query("INSERT INTO domo_feed (key, at, kind, body, data, resolved) VALUES (?, ?, ?, ?, ?, ?)").run(
+    "ap:q1",
+    150,
+    "approval",
+    "Which DB?",
+    JSON.stringify({ callId: "q1", kind: "question", agent: "coder-1", taskId: "task:old00001", title: "Ship release" }),
+    0,
   );
-  db.run(
-    "INSERT INTO domo_feed (key, at, kind, body, data) VALUES (?, 3, 'receipt', ?, ?)",
-    [
-      "receipt:task:11111111:abc",
-      "Docs: looks good",
-      JSON.stringify({
-        taskId: "task:11111111",
-        title: "Docs",
-        repo: "app",
-        branch: "domo/11111111",
-        receipt: { commit: "abcdef0123456789", cleanMerge: true, checks: [{ name: "test", passed: true, summary: "exit 0", durationMs: 2 }], artifacts: [], verdict: "verified", summary: "ok" },
-      }),
-    ],
+  db.query("INSERT INTO domo_feed (key, at, kind, body, data, resolved) VALUES (?, ?, ?, ?, ?, ?)").run(
+    "rc:old1",
+    160,
+    "receipt",
+    "Ready",
+    JSON.stringify({ taskId: "task:old00001", title: "Ship release", receipt: { summary: "Legacy ok" } }),
+    0,
   );
 
   migrate(db);
-  migrate(db);
-  const feed = new Feed(db, () => 0);
-  const items = feed.recent(10);
-  expect(items.map((i) => i.kind)).toEqual(["decision", "decision", "decision"]);
-  expect(items[0]!.data).toMatchObject({
-    id: "call:b1",
-    kind: "call",
-    tag: "Approval",
-    tone: "attention",
-    chatSettles: false,
-    offers: { approve: { label: "Allow" }, deny: { label: "Deny" } },
-    evidence: { kind: "call", callKind: "approval", tool: "bash" },
-  });
-  expect(items[1]!.data).toMatchObject({
-    id: "call:q1",
-    kind: "call",
-    tag: "Question",
-    tone: "active",
-    chatSettles: true,
-    offers: { reply: { label: "Send" } },
-    evidence: { kind: "generic", summary: "Markdown or plain?" },
-  });
-  expect(items[2]!.data).toMatchObject({
-    id: "receipt:task:11111111:abcdef012345",
-    kind: "receipt",
-    tag: "Verified",
-    tone: "pass",
-    chatSettles: true,
-    offers: { approve: { label: "Deliver" }, deny: { label: "Discard" }, reply: { label: "Send back…", submitLabel: "Send back", optional: true } },
-    evidence: { kind: "receipt", branch: "domo/11111111" },
-  });
+
+  const ledger = new TaskLedger(db, () => 999);
+  const t1 = ledger.get("task:old00001")!;
+  expect(t1.status).toBe("completed");
+  expect(t1.summary).toBe("Merged feature");
+  expect(t1.artifacts).toEqual([{ label: "app.tar", path: "/tmp/app.tar" }]);
+
+  const t2 = ledger.get("task:old00002")!;
+  expect(t2.status).toBe("active");
+
+  // Legacy NOT NULL columns (`repo`, `trusted`, `branch`) must not reject inserts after migration.
+  const fresh = ledger.insert({ id: "task:new00003", title: "New task", worker: "coder-1", origin: { channel: "desktop" }, status: "active" });
+  expect(fresh.status).toBe("active");
+  expect(ledger.get("task:new00003")!.title).toBe("New task");
+
+  const feed = new Feed(db, () => 999);
+  const items = feed.recent();
+  expect(items.find((i) => i.body === "Which DB?")!.kind).toBe("decision");
+  const rcItem = items.find((i) => i.body === "Ready")!;
+  expect(rcItem.kind).toBe("decision");
+  expect(rcItem.resolved).toBe(true);
 });

@@ -1,6 +1,6 @@
-//! The images in the chat: receipt screenshots, read from their local files, and the user's attachments, fetched from
-//! domod by id (`GET /uploads/:id`). They decode on Rune's image worker as they arrive, so the view only reads what is
-//! ready.
+//! The images in the chat and tasks: artifact screenshots read from their local files, and the user's
+//! attachments fetched from domod by id (`GET /uploads/:id`). They decode on Rune's image worker as they arrive,
+//! so the view only reads what is ready.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -53,18 +53,23 @@ impl Images {
         self.by_path.get(path)
     }
 
-    /// Starts decoding every image of an open decision card not decoding yet.
+    /// Starts decoding every image artifact from feed items, tasks, and open decision cards not decoding yet.
     pub fn sync(&mut self, model: &Model) {
-        let paths: Vec<String> = model
+        let decision_artifacts = model
             .open_decisions()
             .into_iter()
             .chain(model.feed.iter().filter(|item| !item.resolved))
             .filter_map(|item| item.decision())
             .flat_map(|card| match card.evidence {
-                DecisionEvidence::Receipt { receipt, .. } => receipt.artifacts,
                 DecisionEvidence::Generic { artifacts, .. } => artifacts,
                 DecisionEvidence::Call { .. } | DecisionEvidence::Other => Vec::new(),
-            })
+            });
+        let feed_artifacts = model.feed.iter().flat_map(|item| item.artifacts.iter().cloned());
+        let task_artifacts = model.tasks.iter().flat_map(|tv| tv.artifacts.iter().cloned());
+
+        let paths: Vec<String> = decision_artifacts
+            .chain(feed_artifacts)
+            .chain(task_artifacts)
             .map(|a| a.path)
             .filter(|p| is_image(p) && !self.by_path.contains_key(p))
             .collect();
@@ -120,6 +125,7 @@ impl Images {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::StateSnapshot;
 
     #[test]
     fn image_artifacts_are_known_by_extension_in_any_case() {
@@ -129,5 +135,49 @@ mod tests {
         for path in ["/a/checks.log", "/a/report.html", "/a/png", "/a/shot.png.txt", ""] {
             assert!(!is_image(path), "{path}");
         }
+    }
+
+    #[test]
+    fn sync_tracks_images_from_feed_tasks_and_open_decisions() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+        let shot = fixtures.join("shot.png").display().to_string();
+        let snap: StateSnapshot = serde_json::from_value(serde_json::json!({
+            "feed": [
+                {
+                    "seq": 1, "at": 0, "kind": "domo", "body": "Done", "data": null, "origin": null, "resolved": false,
+                    "artifacts": [
+                        { "label": "shot.png", "path": shot },
+                        { "label": "checks.log", "path": "/tmp/checks.log" }
+                    ]
+                },
+                {
+                    "seq": 2, "at": 0, "kind": "decision", "body": "Check?", "resolved": false,
+                    "data": {
+                        "id": "custom:1", "kind": "custom", "tag": "Question", "tone": "active",
+                        "subject": "Check", "agent": "coder-1", "offers": {}, "chatSettles": true,
+                        "evidence": {
+                            "kind": "generic",
+                            "artifacts": [{ "label": "dec.webp", "path": "/tmp/dec.webp" }]
+                        }
+                    }
+                }
+            ],
+            "tasks": [
+                {
+                    "id": "task:1", "title": "T", "status": "completed",
+                    "artifacts": [{ "label": "task.jpg", "path": "/tmp/task.jpg" }]
+                }
+            ],
+            "typing": ""
+        }))
+        .unwrap();
+        let model = Model::from_snapshot(snap);
+        let mut images = Images::default();
+        images.sync(&model);
+        images.wait();
+        assert!(images.get(&shot).and_then(|i| i.size()).is_some());
+        assert!(images.get("/tmp/dec.webp").is_some());
+        assert!(images.get("/tmp/task.jpg").is_some());
+        assert!(images.get("/tmp/checks.log").is_none());
     }
 }

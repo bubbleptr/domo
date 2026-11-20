@@ -594,3 +594,29 @@ fn consecutive_bubbles_from_one_sender_join_at_the_seam() {
     assert!(!differs(at(left + 2.0, y1 + 2.0), page), "the run's outer corner stays round");
     snap(&mut rt, "chat-bubble-run.png");
 }
+
+#[test]
+fn a_domo_reply_renders_inline_image_and_file_artifacts_and_opens_them_on_click() {
+    let (mut rt, api) = runtime_with(domo::with_artifacts);
+    let msg_seq = rt.state.model.feed.iter().find(|i| i.kind == domo::protocol::FeedKind::Domo).unwrap().seq;
+    let shot_key = format!("artifact:msg:{msg_seq}:0");
+    let log_key = format!("artifact:msg:{msg_seq}:2");
+
+    let (shot, _) = rt.presented(&shot_key).expect("domo artifact thumbnail is drawn");
+    assert!(shot[3] > 60.0 && shot[3] <= 220.0, "thumbnail height: {shot:?}");
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|t| t == "ui: shot.png"), "{shown:?}");
+    assert!(shown.iter().any(|t| t == "checks.log"), "{shown:?}");
+    assert!(shown.iter().any(|t| t == "image unavailable"), "{shown:?}");
+
+    click(&mut rt, &shot_key);
+    click(&mut rt, &log_key);
+    assert_eq!(
+        *api.opened.lock().unwrap(),
+        [
+            fixtures().join("shot.png").display().to_string(),
+            fixtures().join("checks.log").display().to_string(),
+        ]
+    );
+    snap(&mut rt, "chat-domo-artifacts.png");
+}

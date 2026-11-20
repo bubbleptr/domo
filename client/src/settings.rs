@@ -1,8 +1,8 @@
 //! The state behind Agents and the Settings dialog: the one draft both edit, how it maps to `EditableConfig`, where domod's validation
 //! errors belong, and the requests to `/settings` and `/settings/keys` (docs/protocol.md §设置).
 //!
-//! Repos and checks are keyed by ids held in the draft, never by their names, so a field keeps focus while its
-//! repo is renamed and an error stays on the field it was reported for. Key values live only in the secure field
+//! Teammates are keyed by ids held in the draft, never by their names, so a field keeps focus while a
+//! teammate is renamed and an error stays on the field it was reported for. Key values live only in the secure field
 //! until the Vault's Save takes them out and clears it; they are never part of the draft or the config.
 
 use std::collections::{BTreeMap, HashMap};
@@ -12,16 +12,15 @@ use serde_json::{Value, json};
 
 use crate::api::Answer;
 use crate::protocol::{
-    CheckConfig, CodexAuth, CodexConfig, CodexStatus, CoderRuntime, EditableConfig, KeyStatus, ModelConfig, Models, Provider, RepoConfig,
-    RepoDelivery, SettingsError, SettingsView, TeammateCodexConfig, TeammateConfig,
+    CodexAuth, CodexConfig, CodexStatus, CoderRuntime, EditableConfig, KeyStatus, ModelConfig, Models, Provider, SettingsError,
+    SettingsView, TeammateCodexConfig, TeammateConfig,
 };
 use crate::ui::Ui;
 
-pub const ROLES: [&str; 4] = Models::ROLES;
+pub const ROLES: [&str; 2] = Models::ROLES;
 pub const MAX_TEAMMATES: usize = 8;
 
 pub struct RoleDraft {
-    /// Off only for the optional classifier (or a role the config doesn't have yet).
     pub enabled: bool,
     pub provider: String,
     pub model_id: String,
@@ -41,29 +40,9 @@ pub struct TeammateDraft {
     pub model_picker: rune_kit::ComboboxState,
 }
 
-pub struct CheckDraft {
-    pub id: u64,
-    pub name: TextEdit,
-    pub cmd: TextEdit,
-    /// Comma- or newline-separated paths.
-    pub artifacts: TextEdit,
-    /// Not on the page; carried so a save keeps it.
-    pub timeout_ms: Option<u64>,
-}
-
-pub struct RepoDraft {
-    pub id: u64,
-    pub name: TextEdit,
-    pub path: TextEdit,
-    pub base: TextEdit,
-    pub delivery: RepoDelivery,
-    pub checks: Vec<CheckDraft>,
-}
-
 pub struct Draft {
     pub roles: Vec<RoleDraft>,
     pub teammates: Vec<TeammateDraft>,
-    pub repos: Vec<RepoDraft>,
     pub coders: i64,
     pub workspaces_dir: TextEdit,
     pub coder_runtime: CoderRuntime,
@@ -78,12 +57,6 @@ pub enum FieldRef {
     WorkspacesDir,
     TeammateName(u64),
     TeammateDescription(u64),
-    RepoName(u64),
-    RepoPath(u64),
-    RepoBase(u64),
-    CheckName(u64, u64),
-    CheckCmd(u64, u64),
-    CheckArtifacts(u64, u64),
 }
 
 fn edit(s: &str) -> TextEdit {
@@ -94,12 +67,20 @@ fn trimmed(e: &TextEdit) -> String {
     e.text.trim().to_owned()
 }
 
+/// Matches `TEAMMATE_NAME = /^[A-Za-z0-9][\w.-]*$/` in `daemon`.
+fn is_valid_teammate_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphanumeric() && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
 impl Draft {
     pub fn from_config(c: &EditableConfig) -> Draft {
         let mut d = Draft {
             roles: Vec::new(),
             teammates: Vec::new(),
-            repos: Vec::new(),
             coders: c.coders,
             workspaces_dir: edit(c.workspaces_dir.as_deref().unwrap_or("")),
             coder_runtime: c.coder_runtime,
@@ -120,7 +101,7 @@ impl Draft {
                     model_id: m.model_id.clone(),
                     key_env: edit(m.api_key_env.as_deref().unwrap_or("")),
                 },
-                None => RoleDraft { enabled: *role != "classifier", provider: String::new(), model_id: String::new(), key_env: edit("") },
+                None => RoleDraft { enabled: true, provider: String::new(), model_id: String::new(), key_env: edit("") },
             })
             .collect();
         let fallback_pi = c.models.coder.as_ref();
@@ -173,21 +154,6 @@ impl Draft {
             }
         }
         d.coders = d.teammates.len() as i64;
-        for (name, r) in &c.repos {
-            let id = d.id();
-            let checks = r
-                .checks
-                .iter()
-                .map(|k| CheckDraft {
-                    id: d.id(),
-                    name: edit(&k.name),
-                    cmd: edit(&k.cmd),
-                    artifacts: edit(&k.artifacts.clone().unwrap_or_default().join(", ")),
-                    timeout_ms: k.timeout_ms,
-                })
-                .collect();
-            d.repos.push(RepoDraft { id, name: edit(name), path: edit(&r.path), base: edit(&r.base), delivery: r.delivery, checks });
-        }
         d
     }
 
@@ -260,30 +226,8 @@ impl Draft {
                 .unwrap_or_else(|| self.codex.effort.clone()),
             bin: self.codex.bin.clone(),
         };
-        let repos = self
-            .repos
-            .iter()
-            .map(|r| {
-                let checks = r
-                    .checks
-                    .iter()
-                    .map(|k| {
-                        let artifacts: Vec<String> =
-                            k.artifacts.text.split([',', '\n']).map(str::trim).filter(|a| !a.is_empty()).map(str::to_owned).collect();
-                        CheckConfig {
-                            name: trimmed(&k.name),
-                            cmd: trimmed(&k.cmd),
-                            artifacts: (!artifacts.is_empty()).then_some(artifacts),
-                            timeout_ms: k.timeout_ms,
-                        }
-                    })
-                    .collect();
-                (trimmed(&r.name), RepoConfig { path: trimmed(&r.path), base: trimmed(&r.base), delivery: r.delivery, checks })
-            })
-            .collect();
         let workspaces_dir = trimmed(&self.workspaces_dir);
         EditableConfig {
-            repos,
             coders: teammates.len() as i64,
             teammates: Some(teammates),
             models,
@@ -331,27 +275,12 @@ impl Draft {
             out.push((format!("models.{role}"), format!("role:{i}:provider")));
             out.push((format!("models.{role}.modelId"), format!("role:{i}:model")));
         }
-        for r in &self.repos {
-            let at = format!("repos.{}", trimmed(&r.name));
-            out.push((at.clone(), format!("repo:{}:name", r.id)));
-            out.push((format!("{at}.path"), format!("repo:{}:path", r.id)));
-            out.push((format!("{at}.base"), format!("repo:{}:base", r.id)));
-            out.push((format!("{at}.delivery"), format!("repo:{}:delivery", r.id)));
-            for (i, k) in r.checks.iter().enumerate() {
-                let ck = format!("{at}.checks.{i}");
-                out.push((ck.clone(), format!("check:{}:name", k.id)));
-                out.push((format!("{ck}.name"), format!("check:{}:name", k.id)));
-                out.push((format!("{ck}.cmd"), format!("check:{}:cmd", k.id)));
-                out.push((format!("{ck}.artifacts"), format!("check:{}:artifacts", k.id)));
-            }
-        }
         out
     }
 
-    /// Problems domod would reject that the draft can't even express: duplicate/blank names, reserved teammate names,
+    /// Problems domod would reject before saving: blank/invalid/reserved/duplicate teammate names,
     /// and an emptied workspaces folder.
     pub fn local_errors(&self) -> Vec<(String, String)> {
-        let mut seen = HashMap::new();
         let mut out = Vec::new();
         if trimmed(&self.workspaces_dir).is_empty() {
             out.push(("workspacesDir".to_owned(), "required".to_owned()));
@@ -361,18 +290,15 @@ impl Draft {
             let name = trimmed(&tm.name);
             if name.is_empty() {
                 out.push((format!("teammate:{}:name", tm.id), "required".to_owned()));
-            } else if matches!(name.to_ascii_lowercase().as_str(), "domo" | "verifier") {
+            } else if name.eq_ignore_ascii_case("domo") {
                 out.push((format!("teammate:{}:name", tm.id), "reserved name".to_owned()));
+            } else if !is_valid_teammate_name(&name) {
+                out.push((
+                    format!("teammate:{}:name", tm.id),
+                    "must start with a letter or number (letters, digits, _, ., -)".to_owned(),
+                ));
             } else if seen_tm.insert(name.to_ascii_lowercase(), tm.id).is_some() {
                 out.push((format!("teammate:{}:name", tm.id), "already used by another teammate".to_owned()));
-            }
-        }
-        for r in &self.repos {
-            let name = trimmed(&r.name);
-            if name.is_empty() {
-                out.push((format!("repo:{}:name", r.id), "required".to_owned()));
-            } else if seen.insert(name, r.id).is_some() {
-                out.push((format!("repo:{}:name", r.id), "already used by another repo".to_owned()));
             }
         }
         out
@@ -431,32 +357,12 @@ impl Draft {
         self.coders = self.teammates.len() as i64;
     }
 
-    pub fn add_repo(&mut self) {
-        let id = self.id();
-        self.repos.push(RepoDraft { id, name: edit(""), path: edit(""), base: edit("main"), delivery: RepoDelivery::Local, checks: Vec::new() });
-    }
-
-    pub fn add_check(&mut self, repo: u64) {
-        let id = self.id();
-        if let Some(r) = self.repos.iter_mut().find(|r| r.id == repo) {
-            r.checks.push(CheckDraft { id, name: edit(""), cmd: edit(""), artifacts: edit(""), timeout_ms: None });
-        }
-    }
-
     pub fn get(&self, f: FieldRef) -> Option<&TextEdit> {
         let tm = |id: u64| self.teammates.iter().find(|t| t.id == id);
-        let repo = |id: u64| self.repos.iter().find(|r| r.id == id);
-        let check = |rid: u64, cid: u64| repo(rid).and_then(|r| r.checks.iter().find(|k| k.id == cid));
         match f {
             FieldRef::WorkspacesDir => Some(&self.workspaces_dir),
             FieldRef::TeammateName(id) => tm(id).map(|t| &t.name),
             FieldRef::TeammateDescription(id) => tm(id).map(|t| &t.description),
-            FieldRef::RepoName(id) => repo(id).map(|r| &r.name),
-            FieldRef::RepoPath(id) => repo(id).map(|r| &r.path),
-            FieldRef::RepoBase(id) => repo(id).map(|r| &r.base),
-            FieldRef::CheckName(r, c) => check(r, c).map(|k| &k.name),
-            FieldRef::CheckCmd(r, c) => check(r, c).map(|k| &k.cmd),
-            FieldRef::CheckArtifacts(r, c) => check(r, c).map(|k| &k.artifacts),
         }
     }
 
@@ -464,28 +370,16 @@ impl Draft {
         fn tm(d: &mut Draft, id: u64) -> Option<&mut TeammateDraft> {
             d.teammates.iter_mut().find(|t| t.id == id)
         }
-        fn repo(d: &mut Draft, id: u64) -> Option<&mut RepoDraft> {
-            d.repos.iter_mut().find(|r| r.id == id)
-        }
-        fn check(d: &mut Draft, rid: u64, cid: u64) -> Option<&mut CheckDraft> {
-            repo(d, rid)?.checks.iter_mut().find(|k| k.id == cid)
-        }
         match f {
             FieldRef::WorkspacesDir => Some(&mut self.workspaces_dir),
             FieldRef::TeammateName(id) => tm(self, id).map(|t| &mut t.name),
             FieldRef::TeammateDescription(id) => tm(self, id).map(|t| &mut t.description),
-            FieldRef::RepoName(id) => repo(self, id).map(|r| &mut r.name),
-            FieldRef::RepoPath(id) => repo(self, id).map(|r| &mut r.path),
-            FieldRef::RepoBase(id) => repo(self, id).map(|r| &mut r.base),
-            FieldRef::CheckName(r, c) => check(self, r, c).map(|k| &mut k.name),
-            FieldRef::CheckCmd(r, c) => check(self, r, c).map(|k| &mut k.cmd),
-            FieldRef::CheckArtifacts(r, c) => check(self, r, c).map(|k| &mut k.artifacts),
         }
     }
 }
 
 /// Where each validation error goes: under the field whose path is the longest match for it (equal, or a prefix
-/// ending at a `.`), else into the banner. Paths are compared as whole strings, since repo names may hold dots.
+/// ending at a `.`), else into the banner.
 pub fn place(errors: &[SettingsError], paths: &[(String, String)]) -> (HashMap<String, Vec<String>>, Vec<String>) {
     let mut fields: HashMap<String, Vec<String>> = HashMap::new();
     let mut banner = Vec::new();
@@ -508,20 +402,16 @@ pub enum Category {
     #[default]
     General,
     Computer,
-    Repositories,
-    Permissions,
     Vault,
 }
 
 impl Category {
-    pub const ALL: [Category; 5] = [Category::General, Category::Computer, Category::Repositories, Category::Permissions, Category::Vault];
+    pub const ALL: [Category; 3] = [Category::General, Category::Computer, Category::Vault];
 
     pub fn label(self) -> &'static str {
         match self {
             Category::General => "General",
             Category::Computer => "Computer",
-            Category::Repositories => "Repositories",
-            Category::Permissions => "Permissions",
             Category::Vault => "Vault",
         }
     }
@@ -531,14 +421,12 @@ impl Category {
         match self {
             Category::General => "general",
             Category::Computer => "computer",
-            Category::Repositories => "repositories",
-            Category::Permissions => "permissions",
             Category::Vault => "vault",
         }
     }
 }
 
-/// Where a field is edited: the three agents' models and the coder pool on Agents, the rest in a category of Settings.
+/// Where a field is edited: agent models and the teammates pool on Agents, workspaces in Settings → Computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
     Agents,
@@ -546,18 +434,10 @@ pub enum Surface {
 }
 
 pub fn surface(field: &str) -> Surface {
-    if field == "teammates"
-        || field == "coders"
-        || field == "coderRuntime"
-        || ["teammate:", "role:0:", "role:1:", "role:2:", "codex."].iter().any(|p| field.starts_with(p))
-    {
-        Surface::Agents
-    } else if field == "workspacesDir" {
+    if field == "workspacesDir" {
         Surface::Settings(Category::Computer)
-    } else if field.starts_with("role:3:") {
-        Surface::Settings(Category::Permissions)
     } else {
-        Surface::Settings(Category::Repositories)
+        Surface::Agents
     }
 }
 
@@ -588,7 +468,7 @@ pub struct Settings {
     /// The config as domod has it (normalised through a draft, so an untouched draft compares equal).
     pub baseline: Option<EditableConfig>,
     pub draft: Option<Draft>,
-    /// Messages under fields, by field id (`repo:<id>:path`, `role:<i>:model`, …).
+    /// Messages under fields, by field id (`teammate:<id>:name`, `role:<i>:model`, …).
     pub errors: HashMap<String, Vec<String>>,
     pub banner: Vec<String>,
     pub notice: Option<String>,
@@ -645,15 +525,13 @@ impl Settings {
         self.key_values.entry(name.to_owned()).or_insert_with(|| TextEdit::new("").secure())
     }
 
-    /// Every key the Vault lists: those domod reports, each active role & Pi teammate's key, and Codex's.
+    /// Every key the Vault lists: those domod reports, Domo's key, each Pi teammate's key, and Codex's.
     pub fn vault(&self) -> Vec<(String, Option<KeyStatus>)> {
         let mut out: BTreeMap<String, Option<KeyStatus>> = self.keys.iter().map(|(n, s)| (n.clone(), Some(*s))).collect();
-        for i in [0, 2, 3] {
-            if self.draft.as_ref().is_some_and(|d| d.roles[i].enabled)
-                && let Some((name, status)) = self.key_status(i)
-            {
-                out.insert(name, Some(status));
-            }
+        if self.draft.as_ref().is_some_and(|d| d.roles.first().is_some_and(|r| r.enabled))
+            && let Some((name, status)) = self.key_status(0)
+        {
+            out.insert(name, Some(status));
         }
         if let Some(d) = self.draft.as_ref() {
             for tm in &d.teammates {
@@ -896,7 +774,7 @@ impl Ui {
             Ok((200, body)) => match serde_json::from_value::<SettingsView>(body) {
                 Ok(view) => {
                     ui.settings.loaded(view);
-                    // The first load on Agents is when it learns the coder runs on Codex.
+                    // The first load on Agents is when it learns a teammate runs on Codex.
                     if ui.page == crate::ui::Page::Agents && ui.settings.on_codex() && ui.settings.codex == CodexCheck::Idle {
                         ui.check_codex();
                     }
@@ -960,7 +838,7 @@ impl Ui {
                     let (fields, banner) = place(&errors, &paths);
                     s.errors = fields;
                     s.banner = banner;
-                        }
+                }
                 Ok((status, body)) => s.banner = vec![reason(status, &body)],
                 Err(e) => s.banner = vec![e],
             }
@@ -986,16 +864,14 @@ impl Ui {
 
     /// Sends the typed value for a key and clears the field at once: the request is the only copy.
     pub fn save_key(&mut self, name: &str) {
-        // A role or Pi teammate with no variable named reads its provider's default one: name it, so it keeps reading this key if the
-        // provider's default ever changes.
-        for i in [0, 2, 3] {
-            let reads = self.settings.key_status(i).is_some_and(|(n, _)| n == name);
-            if let Some(r) = self.settings.draft.as_mut().and_then(|d| d.roles.get_mut(i))
-                && reads
-                && r.key_env.text.trim().is_empty()
-            {
-                r.key_env = TextEdit::new(name);
-            }
+        // Domo or a Pi teammate with no variable named reads its provider's default one: name it, so it keeps reading
+        // this key if the provider's default ever changes.
+        let reads = self.settings.key_status(0).is_some_and(|(n, _)| n == name);
+        if let Some(r) = self.settings.draft.as_mut().and_then(|d| d.roles.first_mut())
+            && reads
+            && r.key_env.text.trim().is_empty()
+        {
+            r.key_env = TextEdit::new(name);
         }
         let tm_ids: Vec<u64> = self
             .settings
@@ -1070,11 +946,9 @@ mod tests {
         s.loaded(fixture());
         assert!(!s.dirty());
 
-        let d = s.draft.as_mut().unwrap();
-        let app = d.repos[0].id;
-        d.field(FieldRef::RepoBase(app)).unwrap().replace_text("develop");
+        s.draft.as_mut().unwrap().field(FieldRef::WorkspacesDir).unwrap().replace_text("/tmp/ws");
         assert!(s.dirty());
-        s.draft.as_mut().unwrap().field(FieldRef::RepoBase(app)).unwrap().replace_text("main");
+        s.draft.as_mut().unwrap().field(FieldRef::WorkspacesDir).unwrap().replace_text("/Users/me/.domo-workspaces");
         assert!(!s.dirty(), "typing the old value back leaves nothing to save");
 
         let t1 = s.draft.as_ref().unwrap().teammates[0].id;
@@ -1108,83 +982,57 @@ mod tests {
     }
 
     #[test]
-    fn artifacts_and_an_emptied_key_variable_round_trip_as_domod_expects() {
+    fn an_emptied_key_variable_round_trips_as_domod_expects() {
         let mut s = Settings::default();
         s.loaded(fixture());
         let d = s.draft.as_mut().unwrap();
-        let (app, ui_check) = (d.repos[0].id, d.repos[0].checks[1].id);
-        d.field(FieldRef::CheckArtifacts(app, ui_check)).unwrap().replace_text("out/a.png,\n out/b.png ,, ");
         d.roles[0].key_env.replace_text("  ");
         let c = d.to_config();
-        assert_eq!(c.repos["app"].checks[1].artifacts.as_deref(), Some(&["out/a.png".to_owned(), "out/b.png".to_owned()][..]));
         assert_eq!(c.models.domo.as_ref().unwrap().api_key_env, None, "an empty variable means the provider's default");
-        assert_eq!(c.models.classifier, None, "an off classifier isn't sent");
     }
 
     #[test]
-    fn a_check_timeout_only_domod_s_config_sets_survives_a_save() {
-        let mut s = Settings::default();
-        s.loaded(fixture());
-        let c = s.draft.as_ref().unwrap().to_config();
-        assert_eq!(c.repos["app"].checks[0].timeout_ms, Some(600_000));
-        assert_eq!(serde_json::to_value(&c.repos["app"].checks[0]).unwrap()["timeoutMs"], 600_000);
-        assert_eq!(serde_json::to_value(&c.repos["app"].checks[1]).unwrap().get("timeoutMs"), None);
-    }
-
-    #[test]
-    fn a_first_runs_reply_loads_into_an_empty_draft() {
-        // What a setup-mode domod on an empty home answers (providers cut to one).
+    fn a_first_runs_reply_loads_into_an_empty_draft_and_ignores_legacy_fields() {
         let view: SettingsView = serde_json::from_value(json!({
-            "config": { "repos": {}, "coders": 2, "models": {} },
+            "config": { "repos": { "app": { "path": "/a" } }, "coders": 2, "models": {} },
             "keys": {},
             "providers": [{ "id": "amazon-bedrock", "models": ["amazon.nova-lite-v1:0"], "keyEnv": "AMAZON_BEDROCK_API_KEY" }]
         }))
         .unwrap();
         let d = Draft::from_config(&view.config);
-        assert!(d.repos.is_empty());
         assert_eq!(d.coders, 2);
+        assert_eq!(d.teammates.len(), 2);
     }
 
     #[test]
-    fn errors_land_on_the_field_they_name_even_with_dotted_repo_names() {
+    fn errors_land_on_the_field_they_name() {
         let view: SettingsView = serde_json::from_value(json!({
-            "config": {
-                "repos": {
-                    "my": { "path": "/a", "base": "main", "checks": [] },
-                    "my.app": { "path": "/b", "base": "main", "checks": [{ "name": "ui", "cmd": "x", "artifacts": ["ok", "../bad"] }] }
-                },
-                "coders": 9,
-                "models": {}
-            }
+            "config": { "coders": 9, "models": {} }
         }))
         .unwrap();
         let d = Draft::from_config(&view.config);
         let t0 = d.teammates[0].id;
-        let dotted = d.repos.iter().find(|r| r.name.text == "my.app").unwrap();
-        let (dotted, check) = (dotted.id, dotted.checks[0].id);
         let (fields, banner) = place(
             &[
-                err("repos.my.app.path", "an absolute path to a git checkout"),
-                err("repos.my.app.checks.0.artifacts.1", "a path inside the repo"),
+                err("workspacesDir", "must be outside ~/.domo"),
                 err("models.coder", "required"),
                 err("models.domo.apiKeyEnv", "not a variable name"),
                 err("coders", "between 1 and 8"),
                 err("teammates.0.name", "reserved name"),
                 err("teammates.0.description", "a string"),
                 err("teammates.0.model.modelId", "unknown model"),
-                err("telegram.chatId", "unknown"),
+                err("rollover.maxTokens", "unknown"),
             ],
             &d.wire_paths(),
         );
-        assert_eq!(fields[&format!("repo:{dotted}:path")], ["an absolute path to a git checkout"], "not repo `my`");
-        assert_eq!(fields[&format!("check:{check}:artifacts")], ["a path inside the repo"]);
+        assert_eq!(fields["workspacesDir"], ["must be outside ~/.domo"]);
         assert_eq!(fields["role:1:provider"], ["required"]);
         assert_eq!(fields["role:0:provider"], ["not a variable name"], "the key variable goes with the provider");
         assert_eq!(fields["teammates"], ["between 1 and 8"]);
         assert_eq!(fields[&format!("teammate:{t0}:name")], ["reserved name"]);
         assert_eq!(fields[&format!("teammate:{t0}:description")], ["a string"]);
         assert_eq!(fields[&format!("teammate:{t0}:model")], ["unknown model"]);
-        assert_eq!(banner, ["telegram.chatId: unknown"], "a path no field shows goes in the banner");
+        assert_eq!(banner, ["rollover.maxTokens: unknown"], "a path no field shows goes in the banner");
     }
 
     #[test]
@@ -1195,17 +1043,6 @@ mod tests {
         let r = &s.draft.as_ref().unwrap().roles[0];
         assert_eq!((r.provider.as_str(), r.model_id.as_str(), r.key_env.text.as_str()), ("openai", "gpt-5.2", "OPENAI_API_KEY"));
         assert_eq!(s.key_status(0), Some(("OPENAI_API_KEY".into(), KeyStatus::Missing)));
-    }
-
-    #[test]
-    fn two_repos_with_one_name_are_caught_before_anything_is_sent() {
-        let mut s = Settings::default();
-        s.loaded(fixture());
-        let d = s.draft.as_mut().unwrap();
-        d.add_repo();
-        let new = d.repos.last().unwrap().id;
-        d.field(FieldRef::RepoName(new)).unwrap().replace_text("app");
-        assert_eq!(d.local_errors(), [(format!("repo:{new}:name"), "already used by another repo".to_owned())]);
     }
 
     #[test]
@@ -1233,8 +1070,8 @@ mod tests {
         }
         assert_eq!(d.teammates.len(), 2);
 
-        // Local errors: blank, reserved, duplicate case-insensitively.
-        d.field(FieldRef::TeammateName(first_id)).unwrap().replace_text("VERIFIER");
+        // Local errors: only "domo" is reserved; "verifier" is allowed; TEAMMATE_NAME syntax is checked.
+        d.field(FieldRef::TeammateName(first_id)).unwrap().replace_text("DOMO");
         d.field(FieldRef::TeammateName(second_id)).unwrap().replace_text("");
         assert_eq!(
             d.local_errors(),
@@ -1243,8 +1080,17 @@ mod tests {
                 (format!("teammate:{second_id}:name"), "required".to_owned()),
             ]
         );
-        d.field(FieldRef::TeammateName(first_id)).unwrap().replace_text("Alice");
-        d.field(FieldRef::TeammateName(second_id)).unwrap().replace_text("alice");
+        d.field(FieldRef::TeammateName(first_id)).unwrap().replace_text("verifier");
+        d.field(FieldRef::TeammateName(second_id)).unwrap().replace_text("-bad/name");
+        assert_eq!(
+            d.local_errors(),
+            [(
+                format!("teammate:{second_id}:name"),
+                "must start with a letter or number (letters, digits, _, ., -)".to_owned()
+            )]
+        );
+        d.field(FieldRef::TeammateName(first_id)).unwrap().replace_text("Alice.1_a-b");
+        d.field(FieldRef::TeammateName(second_id)).unwrap().replace_text("alice.1_a-b");
         assert_eq!(
             d.local_errors(),
             [(format!("teammate:{second_id}:name"), "already used by another teammate".to_owned())]
@@ -1276,5 +1122,10 @@ mod tests {
         assert_eq!(d.teammates[0].runtime, CoderRuntime::Codex);
         assert_eq!(d.teammates[0].codex_model.as_deref(), Some("gpt-5.5-codex"));
         assert_eq!(d.teammates[0].codex_effort, "xhigh");
+    }
+
+    #[test]
+    fn settings_categories_contain_only_general_computer_and_vault() {
+        assert_eq!(Category::ALL, [Category::General, Category::Computer, Category::Vault]);
     }
 }

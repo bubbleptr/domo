@@ -5,8 +5,8 @@ import type { Feed } from "../infra/feed.ts";
 import type { FeedItem } from "../protocol.ts";
 
 /**
- * Central registry and router for user decisions in the feed. Every ask (tool approvals, coder questions,
- * verification receipts, and future domain asks) raises a `DecisionCard` and settles through `settle`.
+ * Central registry and router for user decisions in the feed. Every ask (questions and any residual call decisions)
+ * raises a `DecisionCard` and settles through `settle`.
  */
 export class Decisions {
   private readonly byKind = new Map<string, DecisionHandler>();

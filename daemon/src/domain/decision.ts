@@ -1,4 +1,4 @@
-import type { Artifact, Origin, VerificationReceipt } from "./task.ts";
+import type { Artifact } from "./task.ts";
 
 export type DecisionOutcome = "approve" | "deny" | "reply";
 export type DecisionTone = "pass" | "attention" | "active" | "danger" | "muted";
@@ -22,18 +22,12 @@ export type GenericEvidence = {
 
 export type CallEvidence = {
   kind: "call";
-  callKind: "approval" | "harness" | "admit";
+  callKind: "approval" | "harness";
   tool: string;
   args: unknown;
 };
 
-export type ReceiptEvidence = {
-  kind: "receipt";
-  branch: string;
-  receipt: VerificationReceipt;
-};
-
-export type DecisionEvidence = GenericEvidence | CallEvidence | ReceiptEvidence;
+export type DecisionEvidence = GenericEvidence | CallEvidence;
 
 export type DecisionCard = {
   id: string;
@@ -43,7 +37,6 @@ export type DecisionCard = {
   subject: string;
   agent: string;
   taskId: string | null;
-  repo: string | null;
   subtitle?: string | null;
   offers: DecisionOffers;
   chatSettles: boolean;
@@ -65,4 +58,3 @@ export class AlreadyDecided extends Error {}
 
 export const decisionKey = (id: string) => `decision:${id}`;
 export const callDecisionId = (callId: string) => `call:${callId}`;
-export const receiptDecisionId = (taskId: string, commit: string) => `receipt:${taskId}:${commit.slice(0, 12)}`;

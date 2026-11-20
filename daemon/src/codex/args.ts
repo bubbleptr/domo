@@ -20,14 +20,12 @@ export function denyList(denyPaths: string[], codexHome: string): string[] {
 
 /**
  * The worker app-server's argv. Everything domo relies on is pinned here, so nothing in a config file can loosen it:
- * the `domo` permission profile (no `sandbox`, which a profile cannot be combined with), approvals on request, the
- * model and its reasoning effort, and no MCP servers, web search, apps or plugins.
+ * the `domo` permission profile with full local write + network access (excluding `denyList`), `approval_policy="never"`,
+ * the model and reasoning effort, and no MCP servers, web search, apps or plugins.
  */
 export function appServerArgv(a: AppServerArgs): string[] {
   const filesystem = [
-    `":root"="read"`,
-    `":workspace_roots"="write"`,
-    `":tmpdir"="write"`,
+    `":root"="write"`,
     ...denyList(a.denyPaths, a.codexHome).map((p) => `${toml(p)}="deny"`),
   ].join(",");
   const c = (kv: string) => ["-c", kv];
@@ -36,7 +34,8 @@ export function appServerArgv(a: AppServerArgs): string[] {
     "app-server",
     ...c(`default_permissions="domo"`),
     ...c(`permissions.domo.filesystem={${filesystem}}`),
-    ...c(`approval_policy="on-request"`),
+    ...c(`permissions.domo.network={enabled=true}`),
+    ...c(`approval_policy="never"`),
     ...(a.model === undefined ? [] : c(`model=${toml(a.model)}`)),
     ...(a.effort === undefined ? [] : c(`model_reasoning_effort=${toml(a.effort)}`)),
     ...c("mcp_servers={}"),
@@ -45,7 +44,5 @@ export function appServerArgv(a: AppServerArgs): string[] {
     "apps",
     "--disable",
     "plugins",
-    "--enable",
-    "exec_permission_approvals",
   ];
 }

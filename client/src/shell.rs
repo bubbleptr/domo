@@ -12,10 +12,10 @@ use rune_kit::{
 use crate::design::{self, Theme, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
 use crate::protocol::{
-    ApprovalKind, CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus,
-    RepoDelivery, ScheduleKind, ScheduleView, TaskPulse, TaskStatus, TaskView,
+    CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus, ScheduleKind,
+    ScheduleView, TaskPulse, TaskStatus, TaskView,
 };
-use crate::settings::{Category, CodexCheck, FieldRef, Load, MAX_TEAMMATES, ROLES, Surface, TeammateDraft};
+use crate::settings::{Category, CodexCheck, FieldRef, Load, MAX_TEAMMATES, Surface, TeammateDraft};
 use crate::ui::{self, Conn, Page, TasksView, Ui};
 
 pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
@@ -35,11 +35,11 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
                 ("Inbox", page, None)
             }
             Page::Tasks => {
-                // Four columns until the page is too narrow for them; the first frame, unmeasured, assumes they fit.
+                // Three columns until the page is too narrow for them; the first frame, unmeasured, assumes they fit.
                 let fits = cx.layout_with("tasks-scroll", |r| r[2] >= board_min_w()).unwrap_or(true);
                 let board = fits && s.tasks_view == TasksView::Board;
                 let page = col().w_full().h_full()
-                    .child(tasks(s, &t, board).shrink().min_h(0.0))
+                    .child(tasks(s, &t, board, scale).shrink().min_h(0.0))
                     .children(ui::error_line(s, &t));
                 ("Tasks", page, fits.then(|| tasks_view_picker(s, k)))
             }
@@ -133,10 +133,7 @@ fn sidebar(s: &Ui, k: &Kit) -> El {
 }
 
 fn is_open(status: TaskStatus) -> bool {
-    matches!(
-        status,
-        TaskStatus::Queued | TaskStatus::Active | TaskStatus::Verifying | TaskStatus::AwaitingUser | TaskStatus::ReadyToMerge | TaskStatus::InReview
-    )
+    matches!(status, TaskStatus::Queued | TaskStatus::Active | TaskStatus::AwaitingUser)
 }
 
 // Inbox
@@ -181,13 +178,13 @@ fn inbox(s: &Ui, t: &Theme, scale: f32) -> El {
                 .child(icon(&design::illustrations::ARCHIVAL_LEDGER, 116.0).color(c.text_base))
                 .child(text("All caught up").font(t.editorial_display()).color(c.text_base))
                 .child(
-                    text("Approvals, questions, receipts, and alerts will land here.")
+                    text("Questions and alerts will land here.")
                         .key("inbox-empty")
                         .font(t.editorial_italic())
                         .color(c.text_muted),
                 )
         } else {
-            text("All caught up. Approvals, questions, receipts, and alerts will land here.")
+            text("All caught up. Questions and alerts will land here.")
                 .key("inbox-empty")
                 .font(k.ty.body)
                 .color(c.text_muted)
@@ -217,15 +214,11 @@ fn inbox(s: &Ui, t: &Theme, scale: f32) -> El {
 fn dead_alert_card(tv: &TaskView, t: &Theme, now: f64) -> El {
     let k = &t.kit;
     let c = &k.c;
-    let mut sub_parts = vec![tv.repo.clone()];
-    if let Some(b) = &tv.branch {
-        sub_parts.push(b.clone());
-    }
+    let mut sub_parts: Vec<String> = tv.worker.clone().into_iter().collect();
     if tv.updated_at > 0.0 {
         sub_parts.push(ago(now, tv.updated_at));
     }
-    let branch_note = tv.branch.as_deref().map_or_else(|| "Its branch is kept.".into(), |b| format!("Its branch {b} is kept."));
-    let mut body = vec![text(format!("Failed three times in a row and stopped. {branch_note}")).font(k.ty.body).color(c.text_base).wrap()];
+    let mut body = vec![text("Failed three times in a row and stopped.").font(k.ty.body).color(c.text_base).wrap()];
     if let Some(err) = tv.pulse.as_ref().and_then(|p| p.last_error.as_ref()) {
         body.push(text(format!("Last run failed: {err}")).font(k.ty.small).color(t.tone(Tone::Danger).fg).wrap());
     }
@@ -259,7 +252,7 @@ fn dead_alert_card(tv: &TaskView, t: &Theme, now: f64) -> El {
 
 // Tasks
 
-/// Which agent inbox (`alice`, `verifier`, …) is actively running this task right now, if any.
+/// Which teammate inbox (`coder-1`, `alice`, …) is actively running this task right now, if any.
 fn running_on(tv: &TaskView) -> Option<&str> {
     if let Some(p) = &tv.pulse
         && let Some(on) = p.running_on.as_deref()
@@ -267,15 +260,12 @@ fn running_on(tv: &TaskView) -> Option<&str> {
         return Some(on);
     }
     if tv.pulse.as_ref().is_some_and(|p| p.run_started_at.is_some()) {
-        if tv.status == TaskStatus::Verifying {
-            return Some("verifier");
-        }
         return tv.worker.as_deref();
     }
     None
 }
 
-/// Which agent inbox holds a ready queued turn for this task (when not currently running).
+/// Which teammate inbox holds a ready queued turn for this task (when not currently running).
 fn queued_on(tv: &TaskView) -> Option<&str> {
     if running_on(tv).is_some() {
         return None;
@@ -292,11 +282,11 @@ fn queued_on(tv: &TaskView) -> Option<&str> {
 }
 
 fn is_stalled(tv: &TaskView) -> bool {
-    matches!(tv.status, TaskStatus::Active | TaskStatus::Verifying) && tv.pulse.as_ref().is_some_and(|p| p.stalled)
+    tv.status == TaskStatus::Active && tv.pulse.as_ref().is_some_and(|p| p.stalled)
 }
 
 fn is_retrying(tv: &TaskView) -> bool {
-    matches!(tv.status, TaskStatus::Active | TaskStatus::Verifying) && tv.pulse.as_ref().is_some_and(|p| p.retrying)
+    tv.status == TaskStatus::Active && tv.pulse.as_ref().is_some_and(|p| p.retrying)
 }
 
 fn status_badge_for(tv: &TaskView, t: &Theme) -> El {
@@ -316,11 +306,8 @@ fn status_badge(status: TaskStatus, t: &Theme) -> El {
     let (label, tone, dot) = match status {
         TaskStatus::Queued => ("queued", Tone::Muted, true),
         TaskStatus::Active => ("running", Tone::Active, true),
-        TaskStatus::Verifying => ("verifying", Tone::Active, true),
-        TaskStatus::AwaitingUser => ("needs approval", Tone::Attention, true),
-        TaskStatus::ReadyToMerge => ("ready to merge", Tone::Pass, true),
-        TaskStatus::InReview => ("in review", Tone::Active, true),
-        TaskStatus::Merged => ("merged", Tone::Muted, false),
+        TaskStatus::AwaitingUser => ("waiting on reply", Tone::Attention, true),
+        TaskStatus::Completed => ("completed", Tone::Pass, false),
         TaskStatus::Closed => ("closed", Tone::Muted, false),
         TaskStatus::Dead => ("failed", Tone::Danger, false),
         TaskStatus::Other => ("unknown", Tone::Muted, false),
@@ -339,24 +326,19 @@ pub fn ago(now_ms: f64, then_ms: f64) -> String {
     }
 }
 
-/// "1 run · 2 commits".
+/// "1 run" or "2 runs".
 fn counts(p: &TaskPulse) -> String {
-    let plural = |n: u64, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
-    let mut parts = vec![plural(p.runs, "run")];
-    if let Some(c) = p.commits {
-        parts.push(plural(c, "commit"));
-    }
-    parts.join(" · ")
+    if p.runs == 1 { "1 run".into() } else { format!("{} runs", p.runs) }
 }
 
-/// What an open task is doing: the step in flight and since when, its counts, and its last failure.
+/// What an open task is doing: the step in flight and since when, its run count, and its last failure.
 fn pulse(t: &TaskView, p: &TaskPulse, theme: &Theme, now: f64) -> El {
     let k = &theme.kit;
     let c = &k.c;
-    // Between runs the badge says enough; only the counts are added.
+    // Between runs the badge says enough; only the run count is added.
     let mut line = row().w_full().gap(space::SM).center_y();
     if let Some(at) = p.run_started_at {
-        let step = p.doing.clone().unwrap_or_else(|| if t.status == TaskStatus::Verifying { "Verifying".into() } else { "Thinking".into() });
+        let step = p.doing.clone().unwrap_or_else(|| "Thinking".into());
         line = line.child(text(format!("{step}… · started {}", ago(now, at))).font(k.ty.small).color(c.text_base).truncate().grow(1.0).shrink());
     }
     let mut block = col().key(format!("pulse:{}", t.id)).w_full().gap(space::XXS).child(line.child(text(counts(p)).font(theme.mono_small()).color(c.text_muted)));
@@ -370,7 +352,7 @@ pub(crate) fn now_ms() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64)
 }
 
-fn tasks(s: &Ui, t: &Theme, board: bool) -> El {
+fn tasks(s: &Ui, t: &Theme, board: bool, scale: f32) -> El {
     let k = &t.kit;
     let c = &k.c;
     let mut list = col().key("tasks").w_full().max_w(layout::PAGE_MAX_W).gap(space::MD);
@@ -397,13 +379,13 @@ fn tasks(s: &Ui, t: &Theme, board: bool) -> El {
             .w_full()
             .h_full()
             .scroll(ScrollSpec { stick_bottom: false })
-            .child(col().w_full().px(space::XL).py(space::XL).items_center().child(tasks_board(s, t, now).max_w(layout::BOARD_MAX_W)));
+            .child(col().w_full().px(space::XL).py(space::XL).items_center().child(tasks_board(s, t, scale, now).max_w(layout::BOARD_MAX_W)));
     }
     // Open tasks first, newest first within each group.
     let mut order: Vec<&TaskView> = s.model.tasks.iter().collect();
     order.sort_by(|a, b| is_open(b.status).cmp(&is_open(a.status)).then(b.updated_at.total_cmp(&a.updated_at)));
     for task in order {
-        list = list.child(task_card(s, task, t, now));
+        list = list.child(task_card(s, task, t, scale, now));
     }
     col().key("tasks-scroll").w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(
         col().w_full().px(space::XXL).py(space::XL).items_center().child(list),
@@ -412,9 +394,7 @@ fn tasks(s: &Ui, t: &Theme, board: bool) -> El {
 
 fn task_control_actions(tv: &TaskView, allow_continue: bool, k: &Kit) -> Vec<El> {
     let stalled = is_stalled(tv);
-    // Discard stops a run in flight too; the branch stays, uncommitted work in the worktree goes.
-    let running = tv.pulse.as_ref().is_some_and(|p| p.run_started_at.is_some())
-        || (matches!(tv.status, TaskStatus::Active | TaskStatus::Verifying) && !stalled);
+    let running = tv.pulse.as_ref().is_some_and(|p| p.run_started_at.is_some()) || (tv.status == TaskStatus::Active && !stalled);
     let stop_id = tv.id.clone();
     let mut actions = vec![
         Button::new(if running { "Stop" } else { "Discard" })
@@ -438,33 +418,14 @@ fn task_control_actions(tv: &TaskView, allow_continue: bool, k: &Kit) -> Vec<El>
     actions
 }
 
-fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
+fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     let k = &t.kit;
     let c = &k.c;
-    let mut sub = vec![tv.repo.clone()];
-    if let Some(b) = &tv.branch {
-        sub.push(b.clone());
-    }
-    if let Some(w) = &tv.worker {
-        sub.push(w.clone());
-    }
+    let mut sub: Vec<String> = tv.worker.clone().into_iter().collect();
     if tv.updated_at > 0.0 {
         sub.push(ago(now, tv.updated_at));
     }
-    let admit = match tv.status {
-        TaskStatus::AwaitingUser | TaskStatus::Active | TaskStatus::Verifying => {
-            open_decision(s, &tv.id).and_then(|(_, d)| match d.evidence {
-                DecisionEvidence::Call { call_kind: ApprovalKind::Admit, args, .. } => Some(args),
-                _ => None,
-            })
-        }
-        _ => None,
-    };
-    let badge = if admit.is_some() {
-        design::status_pill(REVIEW_EXTERNAL_INPUT, Tone::Attention, true, t)
-    } else {
-        status_badge_for(tv, t)
-    };
+    let decision = is_open(tv.status).then(|| open_decision(s, &tv.id)).flatten();
     let mut card = design::surface_card(t)
         .gap(space::SM)
         .py(space::MD)
@@ -474,52 +435,51 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
                 .gap(space::SM)
                 .center_y()
                 .child(text(tv.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink())
-                .child(badge),
-        )
-        .child(text(sub.join(" · ")).font(t.mono_small()).color(c.text_muted).truncate());
+                .child(status_badge_for(tv, t)),
+        );
+    if !sub.is_empty() {
+        card = card.child(text(sub.join(" · ")).font(t.mono_small()).color(c.text_muted).truncate());
+    }
     if let Some(p) = tv.pulse.as_ref().filter(|_| is_open(tv.status)) {
         card = card.child(pulse(tv, p, t, now));
+    } else if tv.status == TaskStatus::Dead
+        && let Some(err) = tv.pulse.as_ref().and_then(|p| p.last_error.as_ref())
+    {
+        card = card.child(text(format!("Last run failed: {err}")).font(k.ty.small).color(t.tone(Tone::Danger).fg).wrap());
     }
-    if let Some(args) = admit {
-        card = card.child(ui::admit_evidence(&args, t));
+    if let Some(summary) = tv.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+        card = card.child(text(summary.to_owned()).font(k.ty.small).color(c.text_base).wrap());
     }
-    let mut actions: Vec<El> = Vec::new();
-    if let Some(r) = tv.receipt() {
-        // A task back at work still holds the receipt from before; domod clears it once the new commit goes to the verifier.
-        let stale = matches!(tv.status, TaskStatus::Active | TaskStatus::AwaitingUser);
-        card = card.child(ui::receipt_body(s, &tv.id, &r, stale, t));
-        // The receipt decision card in the stream, while it still waits on a decision; once decided it is a single
-        // line there and this card already holds the receipt.
-        if let Some(seq) = open_receipt_in_feed(s, &tv.id) {
-            actions.push(
-                Button::new("Show receipt")
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Small)
-                    .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
-                        s.page = Page::Chat;
-                        s.reveal(seq);
-                        tx.scroll_into_view(format!("item:{seq}"));
-                    })
-                    .build(k)
-                    .key(format!("receipt:{}", tv.id)),
-            );
+    if !tv.artifacts.is_empty() {
+        card = card.children(ui::artifact_elements(s, &tv.id, &tv.artifacts, t, scale));
+    }
+    if let Some((item, d)) = &decision {
+        match &d.evidence {
+            DecisionEvidence::Call { tool, args, .. } => {
+                card = card.child(ui::call_evidence(tool, args, t));
+            }
+            DecisionEvidence::Generic { summary, .. } => {
+                let prompt = summary.as_deref().filter(|p| !p.trim().is_empty()).unwrap_or(item.body.as_str());
+                if !prompt.trim().is_empty() {
+                    card = card.child(text(prompt.to_owned()).font(k.ty.small).color(c.text_muted).wrap());
+                }
+            }
+            DecisionEvidence::Other => {
+                if !item.body.trim().is_empty() {
+                    card = card.child(text(item.body.clone()).font(k.ty.small).color(c.text_muted).wrap());
+                }
+            }
         }
     }
-    if let Some(url) = tv.pr_url.clone() {
-        actions.push(
-            Button::new("View PR")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut Ui, tx: &mut Tx| s.follow_link(&url, tx))
-                .build(k)
-                .key(format!("pr:{}", tv.id)),
-        );
+    let mut actions: Vec<El> = Vec::new();
+    if let Some((item, d)) = &decision {
+        actions.extend(decision_actions(s, item.seq, d, &tv.id, k));
     }
     if is_open(tv.status) {
-        actions.extend(task_control_actions(tv, open_decision(s, &tv.id).is_none(), k));
+        actions.extend(task_control_actions(tv, decision.is_none(), k));
     }
     if !actions.is_empty() {
-        card = card.child(row().w_full().gap(space::SM).justify_end().children(actions));
+        card = card.child(row().w_full().flex_wrap().gap(space::SM).justify_end().children(actions));
     }
     card.key(format!("task:{}", tv.id))
 }
@@ -531,25 +491,23 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
 enum Lane {
     Queued,
     InProgress,
-    Review,
     Done,
 }
 
 fn lane(tv: &TaskView) -> Lane {
     match tv.status {
         TaskStatus::Queued => Lane::Queued,
-        TaskStatus::Active | TaskStatus::Verifying | TaskStatus::AwaitingUser => Lane::InProgress,
-        TaskStatus::ReadyToMerge | TaskStatus::InReview => Lane::Review,
-        TaskStatus::Merged | TaskStatus::Closed | TaskStatus::Dead | TaskStatus::Other => Lane::Done,
+        TaskStatus::Active | TaskStatus::AwaitingUser => Lane::InProgress,
+        TaskStatus::Completed | TaskStatus::Closed | TaskStatus::Dead | TaskStatus::Other => Lane::Done,
     }
 }
 
 /// Done shows this many of its newest until asked for all.
 const DONE_SHOWN: usize = 10;
 
-/// Four columns of the page's padding apart, each at least [`layout::COLUMN_MIN_W`].
+/// Three columns of the page's padding apart, each at least [`layout::COLUMN_MIN_W`].
 fn board_min_w() -> f32 {
-    4.0 * layout::COLUMN_MIN_W + 3.0 * space::MD + 2.0 * space::XL
+    3.0 * layout::COLUMN_MIN_W + 2.0 * space::MD + 2.0 * space::XL
 }
 
 fn tasks_view_picker(s: &Ui, k: &Kit) -> El {
@@ -561,20 +519,19 @@ fn tasks_view_picker(s: &Ui, k: &Kit) -> El {
         .key("tasks-view")
 }
 
-fn tasks_board(s: &Ui, t: &Theme, now: f64) -> El {
+fn tasks_board(s: &Ui, t: &Theme, scale: f32, now: f64) -> El {
     let k = &t.kit;
     let mut columns = row().key("tasks-board").w_full().gap(space::MD);
     for (which, key, title) in [
         (Lane::Queued, "queued", "Queued"),
         (Lane::InProgress, "in-progress", "In progress"),
-        (Lane::Review, "review", "Review"),
         (Lane::Done, "done", "Done"),
     ] {
         let mut mine: Vec<&TaskView> = s.model.tasks.iter().filter(|tv| lane(tv) == which).collect();
         mine.sort_by(|a, b| b.updated_at.total_cmp(&a.updated_at));
         let count = mine.len();
         let shown = if which == Lane::Done && !s.done_all { DONE_SHOWN } else { count };
-        let mut cards: Vec<El> = mine.iter().take(shown).map(|tv| board_card(s, tv, t, now)).collect();
+        let mut cards: Vec<El> = mine.iter().take(shown).map(|tv| board_card(s, tv, t, scale, now)).collect();
         if shown < count {
             cards.push(
                 Button::new(format!("Show all {count}"))
@@ -590,22 +547,12 @@ fn tasks_board(s: &Ui, t: &Theme, now: f64) -> El {
     columns
 }
 
-/// The task's decision still waiting, with its seq.
-fn open_decision(s: &Ui, task_id: &str) -> Option<(u64, DecisionCard)> {
+/// The task's decision still waiting, with its feed item.
+fn open_decision<'a>(s: &'a Ui, task_id: &str) -> Option<(&'a FeedItem, DecisionCard)> {
     s.model.open_decisions().into_iter().rev().find_map(|f| {
         let d = f.decision()?;
-        (d.task_id.as_deref() == Some(task_id)).then_some((f.seq, d))
+        (d.task_id.as_deref() == Some(task_id)).then_some((f, d))
     })
-}
-
-fn open_receipt_in_feed(s: &Ui, task_id: &str) -> Option<u64> {
-    s.model
-        .open_decisions()
-        .into_iter()
-        .rev()
-        .find(|f| f.decision().is_some_and(|d| matches!(d.evidence, DecisionEvidence::Receipt { .. }) && d.task_id.as_deref() == Some(task_id)))
-        .map(|f| f.seq)
-        .filter(|seq| s.model.feed.binary_search_by_key(seq, |f| f.seq).is_ok())
 }
 
 /// "under a minute", "2 min", "3 h": nothing redraws the page by the second.
@@ -618,78 +565,69 @@ fn elapsed(now_ms: f64, since_ms: f64) -> String {
     }
 }
 
-/// What a folded card says under its title: what it is doing, what it asks, how it ended.
+/// What a folded card says under its title: what it is doing, what it asks, or how it ended.
 fn board_summary(s: &Ui, tv: &TaskView) -> Option<String> {
     let p = tv.pulse.as_ref();
     if let Some(doing) = p.filter(|p| p.run_started_at.is_some()).and_then(|p| p.doing.as_ref()) {
         return Some(format!("{doing}…"));
     }
-    if let Some((_, d)) = open_decision(s, &tv.id)
-        && !matches!(d.evidence, DecisionEvidence::Receipt { .. })
-        && let Some(body) = s.model.open_decisions().into_iter().rev().find(|f| f.decision().is_some_and(|x| x.id == d.id)).map(|f| f.body.clone())
-    {
-        return body.lines().find(|l| !l.trim().is_empty()).map(str::to_owned);
+    if let Some((item, d)) = open_decision(s, &tv.id) {
+        if let Some(line) = item.body.lines().find(|l| !l.trim().is_empty()) {
+            return Some(line.to_owned());
+        }
+        if let DecisionEvidence::Generic { summary: Some(sum), .. } = &d.evidence
+            && let Some(line) = sum.lines().find(|l| !l.trim().is_empty())
+        {
+            return Some(line.to_owned());
+        }
     }
-    if let Some(r) = tv.receipt() {
-        return Some(ui::checks_line(&r));
+    if let Some(summary) = tv.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+        return Some(summary.trim().to_owned());
     }
     if let Some(err) = p.and_then(|p| p.last_error.as_ref()) {
         return Some(format!("Last run failed: {err}"));
     }
     if is_stalled(tv) {
-        return Some(if tv.status == TaskStatus::Verifying {
-            "Verification paused without a receipt".into()
-        } else {
-            "Paused without submitting for review".into()
-        });
+        return Some("Paused without completing the task".into());
     }
     None
 }
 
-const REVIEW_EXTERNAL_INPUT: &str = "Review external input";
-
-/// The card's foot: how it stands, and since when, then its runs and commits.
+/// The card's foot: how it stands, and since when.
 fn board_status(tv: &TaskView, open_dec: Option<&DecisionCard>, t: &Theme, now: f64) -> El {
     let k = &t.kit;
     let c = &k.c;
     let started = tv.pulse.as_ref().and_then(|p| p.run_started_at);
-    let blocking = open_dec.filter(|d| !matches!(d.evidence, DecisionEvidence::Receipt { .. }));
-    let waiting = blocking.is_some();
+    let waiting = open_dec.is_some();
     let (label, tone) = match tv.status {
         TaskStatus::Queued => ("Queued".into(), Tone::Muted),
-        TaskStatus::Active | TaskStatus::Verifying | TaskStatus::AwaitingUser => {
-            if let Some(d) = blocking {
+        TaskStatus::Active | TaskStatus::AwaitingUser => {
+            if let Some(d) = open_dec {
                 match d.evidence {
-                    DecisionEvidence::Call { call_kind: ApprovalKind::Admit, .. } => (REVIEW_EXTERNAL_INPUT.into(), Tone::Attention),
                     DecisionEvidence::Call { .. } => ("Needs approval".into(), Tone::Attention),
                     _ => ("Waiting on reply".into(), Tone::Active),
                 }
             } else if tv.status == TaskStatus::AwaitingUser {
-                ("Needs approval".into(), Tone::Attention)
+                ("Waiting on reply".into(), Tone::Attention)
             } else if started.is_some() {
-                let what = if tv.status == TaskStatus::Verifying { "Verifying" } else { "Running" };
-                (format!("{what} · {}", elapsed(now, started.unwrap_or(now))), Tone::Active)
+                (format!("Running · {}", elapsed(now, started.unwrap_or(now))), Tone::Active)
             } else if is_retrying(tv) {
                 ("Retrying".into(), Tone::Attention)
             } else if is_stalled(tv) {
                 ("Needs follow-up".into(), Tone::Attention)
             } else if tv.status == TaskStatus::Active && running_on(tv).is_none() && queued_on(tv).is_some() {
                 ("Queued".into(), Tone::Muted)
-            } else if tv.status == TaskStatus::Verifying {
-                ("Verifying".into(), Tone::Active)
             } else {
                 ("Between runs".into(), Tone::Active)
             }
         }
-        TaskStatus::ReadyToMerge => ("Ready to merge".into(), Tone::Pass),
-        TaskStatus::InReview => ("In review".into(), Tone::Active),
-        TaskStatus::Merged => ("Merged".into(), Tone::Pass),
+        TaskStatus::Completed => ("Completed".into(), Tone::Pass),
         TaskStatus::Closed => ("Closed".into(), Tone::Muted),
         TaskStatus::Dead => ("Failed".into(), Tone::Danger),
         TaskStatus::Other => ("Unknown".into(), Tone::Muted),
     };
     let sc = t.tone(tone);
-    let mark = if !waiting && started.is_some() && matches!(tv.status, TaskStatus::Active | TaskStatus::Verifying) {
+    let mark = if !waiting && started.is_some() && tv.status == TaskStatus::Active {
         Loader::new().size(12.0).color(sc.icon).build(k)
     } else if tv.status == TaskStatus::Dead {
         icon(&icons::ALERT, 12.0).color(sc.icon)
@@ -710,15 +648,15 @@ fn board_status(tv: &TaskView, open_dec: Option<&DecisionCard>, t: &Theme, now: 
     foot
 }
 
-/// A board card: folded, its title, a two-line summary and its status; opened, the whole summary, the receipt and
+/// A board card: folded, its title, a two-line summary and its status; opened, the whole summary, artifacts and
 /// what you can do about it. Keyed `task:<id>`, its title row `expand:<id>`.
-fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
+fn board_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     let k = &t.kit;
     let c = &k.c;
     let key = format!("expand:{}", tv.id);
     let open = s.unfolded.contains(&key);
-    let decision = open_decision(s, &tv.id);
-    let open_dec = is_open(tv.status).then_some(decision.as_ref().map(|(_, d)| d)).flatten();
+    let decision = is_open(tv.status).then(|| open_decision(s, &tv.id)).flatten();
+    let open_dec = decision.as_ref().map(|(_, d)| d);
     let head = row()
         .w_full()
         .gap(space::SM)
@@ -726,10 +664,8 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
         .child(text(tv.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink());
     let head = ui::folding(s, head, key, tv.title.clone(), t);
     let mut card = design::surface_card(t).px(space::MD).py(space::MD).gap(space::SM).child(head);
-    let receipt = tv.receipt();
     let summary = board_summary(s, tv);
-    // Opened, a receipt says it all itself.
-    if let Some(line) = summary.clone().filter(|_| !(open && receipt.is_some())) {
+    if let Some(line) = summary.clone() {
         let line = text(line).font(k.ty.small).color(c.text_muted);
         card = card.child(if open { line.wrap() } else { line.max_lines(2) });
     }
@@ -737,10 +673,14 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
         return card.child(board_status(tv, open_dec, t, now)).key(format!("task:{}", tv.id));
     }
 
-    let mut sub = vec![tv.repo.clone()];
-    sub.extend(tv.branch.clone());
-    sub.extend(tv.worker.clone());
-    card = card.child(text(sub.join(" · ")).font(t.mono_small()).color(c.text_faint).truncate());
+    if let Some(task_summary) = tv.summary.as_deref().filter(|s| !s.trim().is_empty())
+        && summary.as_deref() != Some(task_summary.trim())
+    {
+        card = card.child(text(task_summary.trim().to_owned()).font(k.ty.small).color(c.text_base).wrap());
+    }
+    if let Some(w) = &tv.worker {
+        card = card.child(text(w.clone()).font(t.mono_small()).color(c.text_faint).truncate());
+    }
     if let Some(p) = &tv.pulse {
         card = card.child(text(counts(p)).font(t.mono_small()).color(c.text_muted).truncate());
     }
@@ -749,48 +689,23 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, now: f64) -> El {
     {
         card = card.child(text(format!("Last run failed: {e}")).font(k.ty.small).color(t.tone(Tone::Danger).fg).wrap());
     }
-    if let Some(r) = &receipt {
-        let stale = matches!(tv.status, TaskStatus::Active | TaskStatus::AwaitingUser);
-        card = card.child(ui::receipt_body(s, &tv.id, r, stale, t));
+    if !tv.artifacts.is_empty() {
+        card = card.children(ui::artifact_elements(s, &tv.id, &tv.artifacts, t, scale));
     }
     // What Allow lets through, in full, as the card in Chat shows it.
-    if let Some((_, DecisionCard { evidence: DecisionEvidence::Call { call_kind, tool, args }, .. })) = &decision {
-        card = card.child(ui::call_evidence(*call_kind, tool, args, t));
+    if let Some((_, DecisionCard { evidence: DecisionEvidence::Call { tool, args, .. }, .. })) = &decision {
+        card = card.child(ui::call_evidence(tool, args, t));
     }
     card = card.child(board_status(tv, open_dec, t, now));
 
     let mut actions: Vec<El> = Vec::new();
-    // Its screenshots and artifacts are on the card in Chat, while that card still waits on a decision.
-    if let Some(seq) = open_receipt_in_feed(s, &tv.id) {
-        actions.push(
-            Button::new("Show receipt")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
-                    s.page = Page::Chat;
-                    s.reveal(seq);
-                    tx.scroll_into_view(format!("item:{seq}"));
-                })
-                .build(k)
-                .key(format!("receipt:{}", tv.id)),
-        );
+    if let Some((item, d)) = &decision {
+        actions.extend(decision_actions(s, item.seq, d, &tv.id, k));
     }
-    if let Some((seq, d)) = &decision {
-        actions.extend(decision_actions(s, *seq, d, &tv.id, k));
-    }
-    if let Some(url) = tv.pr_url.clone() {
-        actions.push(
-            Button::new("View PR")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut Ui, tx: &mut Tx| s.follow_link(&url, tx))
-                .build(k)
-                .key(format!("pr:{}", tv.id)),
-        );
-    }
-    // A decision on the card is the way forward; Stop, Discard, and Continue are for the rest.
-    if is_open(tv.status) && decision.is_none() {
-        actions.extend(task_control_actions(tv, true, k));
+    // Show Stop/Discard when no binary approval buttons are present (including reply-only questions).
+    let has_binary = decision.as_ref().is_some_and(|(_, d)| d.offers.approve.is_some() || d.offers.deny.is_some());
+    if is_open(tv.status) && !has_binary {
+        actions.extend(task_control_actions(tv, decision.is_none(), k));
     }
     if !actions.is_empty() {
         card = card.child(row().w_full().flex_wrap().gap(space::SM).justify_end().children(actions));
@@ -1092,11 +1007,9 @@ fn model_picker(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize, models: &[String
     field.key(error_id).w(220.0)
 }
 
-const ROLE_TEXT: [(&str, &str); 4] = [
+const ROLE_TEXT: [(&str, &str); 2] = [
     ("Domo", "Talks with you and plans the work."),
-    ("Teammates", "Named kitchen agents, each running one task at a time on its own harness."),
-    ("Verifier", "Runs the checks and issues receipts."),
-    ("Classifier", "Judges the teammates' shell commands and lets the safe ones run. Without it, each one asks you first."),
+    ("Teammates", "Named kitchen agents, each running one task at a time in its own persistent workspace."),
 ];
 
 /// A role's card: what it does, and once settings load, its provider and model.
@@ -1105,20 +1018,8 @@ fn role(s: &Ui, t: &Theme, layer: &mut Vec<El>, i: usize) -> El {
     let st = &s.settings;
     let r = st.draft.as_ref().and_then(|d| d.roles.get(i));
     let (name, desc) = ROLE_TEXT[i];
-    let mut head = row().w_full().gap(space::MD).center_y().child(design::section_head(name, desc, t));
-    if ROLES[i] == "classifier"
-        && let Some(r) = r
-    {
-        head = head.child(
-            Switch::new(r.enabled)
-                .label("Use a classifier")
-                .hide_label()
-                .on_toggle(move |s: &mut Ui| s.toggle_role(i))
-                .build(k)
-                .key("classifier-switch"),
-        );
-    }
-    let block = design::surface_card(t).key(format!("role:{}", ROLES[i])).child(head);
+    let head = row().w_full().gap(space::MD).center_y().child(design::section_head(name, desc, t));
+    let block = design::surface_card(t).key(format!("role:{}", crate::settings::ROLES[i])).child(head);
     let Some(r) = r.filter(|r| r.enabled) else { return block };
     let providers: Vec<String> = st.providers.iter().map(|p| p.id.clone()).collect();
     let models: Vec<String> = st.provider(&r.provider).map(|p| p.models.clone()).unwrap_or_default();
@@ -1254,68 +1155,6 @@ fn codex_shared(s: &Ui, t: &Theme) -> El {
     block.children(["codex.model", "codex.effort"].into_iter().filter_map(|f| field_errors(s, k, f)))
 }
 
-fn repo(s: &Ui, t: &Theme, index: usize) -> El {
-    let k = &t.kit;
-    let c = &k.c;
-    let r = &s.settings.draft.as_ref().expect("drawn with a draft").repos[index];
-    let id = r.id;
-    let delivery_picker = SegmentedControl::new(&["Local", "GitHub PR"], Some(usize::from(r.delivery == RepoDelivery::Pr)))
-        .label("Delivery")
-        .fit()
-        .on_pick(move |s: &mut Ui, i: usize, _: &mut Tx| {
-            if let Some(repo) = s.settings.draft.as_mut().and_then(|d| d.repos.iter_mut().find(|x| x.id == id)) {
-                repo.delivery = if i == 1 { RepoDelivery::Pr } else { RepoDelivery::Local };
-            }
-        })
-        .build(k)
-        .key(format!("repo-delivery:{id}"));
-    let mut block = design::surface_card(t)
-        .key(format!("repo:{id}"))
-        .child(
-            row()
-                .w_full()
-                .gap(space::MD)
-                .flex_wrap()
-                .items_start()
-                .child(input(s, k, "Name", FieldRef::RepoName(id), &format!("repo:{id}:name"), Some(140.0), "app"))
-                .child(input(s, k, "Base branch", FieldRef::RepoBase(id), &format!("repo:{id}:base"), Some(140.0), "main"))
-                .child(segmented_field(s, k, "Delivery", 176.0, delivery_picker, &format!("repo:{id}:delivery"))),
-        )
-        .child(input(s, k, "Path", FieldRef::RepoPath(id), &format!("repo:{id}:path"), None, "/Users/you/code/app"));
-    block = block.child(text("Checks").font(k.ty.small_medium).color(c.text_muted));
-    if r.checks.is_empty() {
-        block = block.child(text("No checks: the verifier picks one of its own (tests, a build) before it can verify, and may ask you to approve it.").font(k.ty.small).color(c.text_faint).wrap());
-    }
-    for check in &r.checks {
-        let cid = check.id;
-        block = block.child(
-            row()
-                .key(format!("check:{cid}"))
-                .w_full()
-                .gap(space::SM)
-                .items_start()
-                .child(input(s, k, "Name", FieldRef::CheckName(id, cid), &format!("check:{cid}:name"), Some(120.0), "tests"))
-                .child(input(s, k, "Command", FieldRef::CheckCmd(id, cid), &format!("check:{cid}:cmd"), None, "bun test"))
-                .child(input(s, k, "Artifacts", FieldRef::CheckArtifacts(id, cid), &format!("check:{cid}:artifacts"), Some(150.0), "out/shot.png"))
-                .child(design::field_aligned(
-                    Button::new("Remove")
-                        .variant(ButtonVariant::GhostMuted)
-                        .on_press(move |s: &mut Ui| s.remove_check(id, cid))
-                        .build(k)
-                        .key(format!("remove-check:{cid}")),
-                )),
-        );
-    }
-    block.child(
-        row()
-            .w_full()
-            .gap(space::SM)
-            .child(Button::new("Add check").variant(ButtonVariant::Outline).on_press(move |s: &mut Ui| s.add_check(id)).build(k).key(format!("add-check:{id}")))
-            .child(el().grow(1.0))
-            .child(Button::new("Remove repo").variant(ButtonVariant::GhostMuted).on_press(move |s: &mut Ui| s.remove_repo(id)).build(k).key(format!("remove-repo:{id}"))),
-    )
-}
-
 fn scroll_page(key: &str, page: El) -> El {
     col().key(key.to_owned()).w_full().h_full().scroll(ScrollSpec { stick_bottom: false }).child(
         col().w_full().px(space::XXL).pt(space::XL).pb(40.0).items_center().child(page),
@@ -1401,7 +1240,7 @@ fn agents(s: &Ui, t: &Theme, layer: &mut Vec<El>) -> El {
                                 .gap(1.0)
                                 .child(text("The Atelier").font(t.editorial_heading()).color(c.text_base))
                                 .child(
-                                    text("Front-desk domo routes requests to named kitchen teammates on their own harnesses; an independent verifier signs every receipt before merge.")
+                                    text("Front-desk domo routes requests to named kitchen teammates, each running in its own persistent workspace.")
                                         .font(k.ty.small)
                                         .color(c.text_muted)
                                         .wrap(),
@@ -1417,8 +1256,7 @@ fn agents(s: &Ui, t: &Theme, layer: &mut Vec<El>) -> El {
         page = page.child(settings_status(s, k));
     }
     let now = now_ms();
-    let verifier = role(s, t, layer, 2).child(agent_inbox(s, "verifier", true, false, t, now));
-    scroll_page("agents", page.child(role(s, t, layer, 0)).child(teammates_section(s, t, layer, now)).child(verifier))
+    scroll_page("agents", page.child(role(s, t, layer, 0)).child(teammates_section(s, t, layer, now)))
 }
 
 /// Generic domain-agnostic inbox strip for any named agent (`idle`, 0–1 `running`, any `queued`).
@@ -1637,7 +1475,7 @@ fn teammates_section(s: &Ui, t: &Theme, layer: &mut Vec<El>, now: f64) -> El {
         .center_y()
         .child(design::section_head(
             "Teammates",
-            "Named kitchen agents, each running one task at a time on its own harness.",
+            "Named kitchen agents, each running one task at a time in its own persistent workspace.",
             t,
         ));
     if let Some(d) = s.settings.draft.as_ref() {
@@ -1673,7 +1511,7 @@ fn teammates_section(s: &Ui, t: &Theme, layer: &mut Vec<El>, now: f64) -> El {
     let mut orphans = std::collections::BTreeSet::new();
     for tv in &open {
         for w in [running_on(tv), queued_on(tv)].into_iter().flatten() {
-            if w != "verifier" && !seen_slots.contains(w) {
+            if !seen_slots.contains(w) {
                 orphans.insert(w.to_owned());
             }
         }
@@ -1721,7 +1559,6 @@ fn teammates_section(s: &Ui, t: &Theme, layer: &mut Vec<El>, now: f64) -> El {
 fn settings_dialog(s: &Ui, t: &Theme, at: Category, layer: &mut Vec<El>) {
     let k = &t.kit;
     let c = &k.c;
-    let mut popovers = Vec::new();
     let pills = Category::ALL.map(|cat| {
         let mut r = SidebarRow::new(cat.label()).height(30.0).selected(cat == at);
         let errors = s.settings.errors_on(Surface::Settings(cat));
@@ -1736,7 +1573,7 @@ fn settings_dialog(s: &Ui, t: &Theme, at: Category, layer: &mut Vec<El>) {
     if let Some(b) = banner(s, t, Surface::Settings(at)) {
         cards = cards.child(b);
     }
-    cards = cards.children(category(s, t, at, &mut popovers));
+    cards = cards.children(category(s, t, at));
     let body = col()
         .key("settings-body")
         .grow(1.0)
@@ -1776,12 +1613,11 @@ fn settings_dialog(s: &Ui, t: &Theme, at: Category, layer: &mut Vec<El>) {
     let panel = k.elevate(panel, &k.elevation.overlay).modal(true, |s: &mut Ui| s.close_settings()).modal_click_outside(true);
     layer.push(el().key("settings-scrim").absolute(0.0, 0.0).w_full().h_full().fill(c.scrim).token_motion(k.motion.overlay).a11y_hidden());
     layer.push(el().key("settings-layer").absolute(0.0, 0.0).w_full().h_full().padding(space::XXL).center().child(panel));
-    layer.extend(popovers);
 }
 
-fn category(s: &Ui, t: &Theme, at: Category, layer: &mut Vec<El>) -> Vec<El> {
+fn category(s: &Ui, t: &Theme, at: Category) -> Vec<El> {
     let k = &t.kit;
-    // General and domod's status need no domod settings; the rest edit the draft.
+    // General and domod's status need no domod settings; Vault edits keys after settings load.
     match at {
         Category::General => return vec![summon(s, t), send_key(s, t), theme_card(s, t)],
         Category::Computer if s.settings.draft.is_none() => return vec![settings_status(s, k), domod_status(s, t)],
@@ -1791,13 +1627,6 @@ fn category(s: &Ui, t: &Theme, at: Category, layer: &mut Vec<El>) -> Vec<El> {
     match at {
         Category::General => unreachable!("returned above"),
         Category::Computer => vec![workspaces(s, t), domod_status(s, t)],
-        Category::Repositories => {
-            let d = s.settings.draft.as_ref().expect("checked above");
-            let mut repos: Vec<El> = (0..d.repos.len()).map(|i| repo(s, t, i)).collect();
-            repos.push(row().child(Button::new("Add repo").variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.add_repo()).build(k).key("add-repo")));
-            repos
-        }
-        Category::Permissions => vec![role(s, t, layer, 3)],
         Category::Vault => {
             let mut out = vec![text("API keys live in domod's env file, readable only by you. A value is never shown again once saved.").font(k.ty.small).color(k.c.text_muted).wrap()];
             let keys = s.settings.vault();
@@ -1875,7 +1704,7 @@ fn workspaces(s: &Ui, t: &Theme) -> El {
     );
     design::surface_card(t)
         .key("workspaces")
-        .child(design::section_head("Workspaces", "Where the agents work, outside ~/.domo: domo's own folder, and a worktree for each task's coder and verifier. Changing it restarts domod, once no task is open.", t))
+        .child(design::section_head("Workspaces", "Where the agents work, outside ~/.domo: domo/ for front-desk browsing, and agents/<name>/ as each teammate's persistent workspace. Changing it restarts domod, once no task is open.", t))
         .child(row().w_full().gap(space::SM).items_start().child(field).child(open))
 }
 
@@ -2023,63 +1852,10 @@ impl Ui {
         }
     }
 
-    fn toggle_role(&mut self, i: usize) {
-        let providers = self.settings.providers.clone();
-        if let Some(d) = self.settings.draft.as_mut() {
-            // Turning a role on starts it where a working Pi teammate or domo is, a setup to adjust.
-            let template = d
-                .teammates
-                .iter()
-                .find(|t| t.runtime == CoderRuntime::Pi && !t.provider.is_empty())
-                .map(|t| (t.provider.clone(), t.model_id.clone(), t.key_env.text.clone()))
-                .or_else(|| {
-                    d.roles
-                        .first()
-                        .filter(|r| !r.provider.is_empty())
-                        .map(|r| (r.provider.clone(), r.model_id.clone(), r.key_env.text.clone()))
-                });
-            if let Some(r) = d.roles.get_mut(i) {
-                r.enabled = !r.enabled;
-                if r.enabled
-                    && r.provider.is_empty()
-                    && let Some((p, m, env)) = template.filter(|(p, ..)| providers.iter().any(|x| &x.id == p))
-                {
-                    r.provider = p;
-                    r.model_id = m;
-                    r.key_env = rune::TextEdit::new(&env);
-                }
-            }
-        }
-    }
-
     /// Opens domod's log in the app for `.log` files.
     fn open_domod_log(&mut self) {
         let home = self.daemon.as_ref().map_or_else(crate::domod::home, |d| d.home.clone());
         self.api.open_path(&crate::domod::log_path(&home).display().to_string());
-    }
-
-    fn add_repo(&mut self) {
-        if let Some(d) = self.settings.draft.as_mut() {
-            d.add_repo();
-        }
-    }
-
-    fn remove_repo(&mut self, id: u64) {
-        if let Some(d) = self.settings.draft.as_mut() {
-            d.repos.retain(|r| r.id != id);
-        }
-    }
-
-    fn add_check(&mut self, repo: u64) {
-        if let Some(d) = self.settings.draft.as_mut() {
-            d.add_check(repo);
-        }
-    }
-
-    fn remove_check(&mut self, repo: u64, check: u64) {
-        if let Some(r) = self.settings.draft.as_mut().and_then(|d| d.repos.iter_mut().find(|r| r.id == repo)) {
-            r.checks.retain(|k| k.id != check);
-        }
     }
 }
 

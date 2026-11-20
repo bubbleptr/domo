@@ -25,6 +25,12 @@ pub struct Origin {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Artifact {
+    pub label: String,
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct FeedItem {
     pub seq: u64,
     #[serde(default)]
@@ -41,6 +47,9 @@ pub struct FeedItem {
     /// Files on a user's message.
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    /// Artifacts delivered in a `domo` response.
+    #[serde(default)]
+    pub artifacts: Vec<Artifact>,
 }
 
 /// A file attached to a message, kept by domod; its bytes are at `GET /uploads/:id`.
@@ -56,19 +65,14 @@ pub struct Attachment {
 }
 
 impl FeedItem {
-    /// Decodes a `decision` item, or converts a legacy pre-#49 `approval` / `receipt` item into one.
+    /// Decodes a `decision` item, or converts a legacy pre-#49 `approval` item into one.
     pub fn decision(&self) -> Option<DecisionCard> {
         match self.kind {
             FeedKind::Decision => serde_json::from_value(self.data.clone()).ok(),
             FeedKind::Approval => {
                 let old: ApprovalCard = serde_json::from_value(self.data.clone()).ok()?;
                 let question = old.kind == ApprovalKind::Question;
-                let subtitle = [old.repo.as_deref(), Some(old.agent.as_str())]
-                    .into_iter()
-                    .flatten()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · ");
+                let subtitle = (!old.agent.is_empty()).then_some(old.agent.clone());
                 Some(DecisionCard {
                     id: format!("call:{}", old.call_id),
                     kind: "call".into(),
@@ -77,8 +81,7 @@ impl FeedItem {
                     subject: old.title.unwrap_or_else(|| if old.agent.is_empty() { "Approval".into() } else { old.agent.clone() }),
                     agent: old.agent,
                     task_id: old.task_id,
-                    repo: old.repo,
-                    subtitle: (!subtitle.is_empty()).then_some(subtitle),
+                    subtitle,
                     offers: if question {
                         DecisionOffers { reply: Some(DecisionReplyOffer { label: "Send".into(), submit_label: None, optional: false }), ..Default::default() }
                     } else {
@@ -90,30 +93,6 @@ impl FeedItem {
                     } else {
                         DecisionEvidence::Call { call_kind: old.kind, tool: old.tool, args: old.args }
                     },
-                })
-            }
-            FeedKind::Receipt => {
-                let old: ReceiptCard = serde_json::from_value(self.data.clone()).ok()?;
-                let commit12: String = old.receipt.commit.chars().take(12).collect();
-                let commit7: String = old.receipt.commit.chars().take(7).collect();
-                let verified = old.receipt.verdict == "verified";
-                Some(DecisionCard {
-                    id: format!("receipt:{}:{commit12}", old.task_id),
-                    kind: "receipt".into(),
-                    tag: if verified { "Verified" } else { "Rejected" }.into(),
-                    tone: if verified { DecisionTone::Pass } else { DecisionTone::Danger },
-                    subject: old.title,
-                    agent: "verifier".into(),
-                    task_id: Some(old.task_id),
-                    repo: Some(old.repo.clone()),
-                    subtitle: Some(format!("{} · {} · {commit7}", old.repo, old.branch)),
-                    offers: DecisionOffers {
-                        approve: Some(DecisionOffer { label: "Deliver".into() }),
-                        deny: Some(DecisionOffer { label: "Discard".into() }),
-                        reply: Some(DecisionReplyOffer { label: "Send back…".into(), submit_label: Some("Send back".into()), optional: true }),
-                    },
-                    chat_settles: true,
-                    evidence: DecisionEvidence::Receipt { branch: old.branch, receipt: old.receipt },
                 })
             }
             _ => None,
@@ -190,10 +169,6 @@ pub enum DecisionEvidence {
         #[serde(default)]
         args: Value,
     },
-    Receipt {
-        branch: String,
-        receipt: VerificationReceipt,
-    },
     #[serde(other)]
     Other,
 }
@@ -214,8 +189,6 @@ pub struct DecisionCard {
     #[serde(default)]
     pub task_id: Option<String>,
     #[serde(default)]
-    pub repo: Option<String>,
-    #[serde(default)]
     pub subtitle: Option<String>,
     #[serde(default)]
     pub offers: DecisionOffers,
@@ -230,7 +203,6 @@ pub enum ApprovalKind {
     Approval,
     Question,
     Harness,
-    Admit,
     #[serde(other)]
     Other,
 }
@@ -250,87 +222,17 @@ struct ApprovalCard {
     task_id: Option<String>,
     #[serde(default)]
     title: Option<String>,
-    #[serde(default)]
-    repo: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ReceiptCard {
-    task_id: String,
-    title: String,
-    repo: String,
-    branch: String,
-    receipt: VerificationReceipt,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VerificationReceipt {
-    pub commit: String,
-    pub clean_merge: bool,
-    #[serde(default)]
-    pub base: Option<String>,
-    #[serde(default)]
-    pub base_commit: Option<String>,
-    /// Absent on receipts from before domod recorded it.
-    #[serde(default)]
-    pub diff: Option<DiffStat>,
-    #[serde(default)]
-    pub checks: Vec<Check>,
-    #[serde(default)]
-    pub artifacts: Vec<Artifact>,
-    #[serde(default)]
-    pub verdict: String,
-    #[serde(default)]
-    pub summary: String,
-}
-
-/// What the commit changes against its base; `files` may list fewer than `changed`.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct DiffStat {
-    pub changed: u64,
-    pub added: u64,
-    pub removed: u64,
-    #[serde(default)]
-    pub files: Vec<DiffFile>,
-}
-
-/// Line counts are absent for a binary file.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct DiffFile {
-    pub path: String,
-    pub added: Option<u64>,
-    pub removed: Option<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Check {
-    pub name: String,
-    pub passed: bool,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub duration_ms: f64,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct Artifact {
-    pub label: String,
-    pub path: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
     Queued,
+    #[serde(alias = "verifying")]
     Active,
-    Verifying,
     AwaitingUser,
-    ReadyToMerge,
-    InReview,
-    Merged,
+    #[serde(alias = "ready_to_merge", alias = "in_review", alias = "merged")]
+    Completed,
     Closed,
     Dead,
     #[serde(other)]
@@ -341,22 +243,17 @@ pub enum TaskStatus {
 #[serde(rename_all = "camelCase")]
 pub struct TaskView {
     pub id: String,
-    pub repo: String,
     pub title: String,
     pub status: TaskStatus,
     #[serde(default)]
-    pub branch: Option<String>,
-    #[serde(default)]
-    pub pr_url: Option<String>,
-    /// A `VerificationReceipt`, kept as JSON and read with [`TaskView::receipt`], so one that doesn't fit
-    /// can't fail the whole snapshot.
-    #[serde(default)]
-    pub receipt: Value,
-    #[serde(default)]
     pub updated_at: f64,
-    /// The coder of the pool serving it (`coder-1`…).
+    /// The teammate assigned to or holding the task (`coder-1`…).
     #[serde(default)]
     pub worker: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub artifacts: Vec<Artifact>,
     /// Only on open tasks.
     #[serde(default)]
     pub pulse: Option<TaskPulse>,
@@ -367,8 +264,6 @@ pub struct TaskView {
 #[serde(rename_all = "camelCase", default)]
 pub struct TaskPulse {
     pub runs: u64,
-    pub commits: Option<u64>,
-    pub base_ahead: Option<u64>,
     pub run_started_at: Option<f64>,
     pub doing: Option<String>,
     pub last_error: Option<String>,
@@ -376,12 +271,6 @@ pub struct TaskPulse {
     pub queued_on: Option<String>,
     pub retrying: bool,
     pub stalled: bool,
-}
-
-impl TaskView {
-    pub fn receipt(&self) -> Option<VerificationReceipt> {
-        serde_json::from_value(self.receipt.clone()).ok()
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -414,6 +303,7 @@ pub struct ScheduleView {
     #[serde(default)]
     pub created_at: f64,
 }
+
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct StateSnapshot {
@@ -527,21 +417,15 @@ pub struct Models {
     pub domo: Option<ModelConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coder: Option<ModelConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verifier: Option<ModelConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub classifier: Option<ModelConfig>,
 }
 
 impl Models {
-    pub const ROLES: [&str; 4] = ["domo", "coder", "verifier", "classifier"];
+    pub const ROLES: [&str; 2] = ["domo", "coder"];
 
     pub fn get(&self, role: &str) -> Option<&ModelConfig> {
         match role {
             "domo" => self.domo.as_ref(),
             "coder" => self.coder.as_ref(),
-            "verifier" => self.verifier.as_ref(),
-            "classifier" => self.classifier.as_ref(),
             _ => None,
         }
     }
@@ -550,45 +434,9 @@ impl Models {
         match role {
             "domo" => self.domo = m,
             "coder" => self.coder = m,
-            "verifier" => self.verifier = m,
-            "classifier" => self.classifier = m,
             _ => {}
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CheckConfig {
-    pub name: String,
-    pub cmd: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub artifacts: Option<Vec<String>>,
-    /// Set only in config.json by hand; Settings keeps it as it is.
-    #[serde(default, rename = "timeoutMs", skip_serializing_if = "Option::is_none")]
-    pub timeout_ms: Option<u64>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RepoDelivery {
-    #[default]
-    Local,
-    Pr,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct RepoConfig {
-    pub path: String,
-    #[serde(default = "main_branch")]
-    pub base: String,
-    #[serde(default)]
-    pub delivery: RepoDelivery,
-    #[serde(default)]
-    pub checks: Vec<CheckConfig>,
-}
-
-fn main_branch() -> String {
-    "main".into()
 }
 
 fn two() -> i64 {
@@ -618,8 +466,6 @@ pub struct TeammateConfig {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EditableConfig {
-    #[serde(default)]
-    pub repos: std::collections::BTreeMap<String, RepoConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub teammates: Option<Vec<TeammateConfig>>,
     #[serde(default = "two")]
@@ -753,21 +599,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_daemon_fixture_decodes_with_both_cards() {
+    fn the_daemon_fixture_decodes_with_question_and_tasks() {
         let s: StateSnapshot = serde_json::from_str(include_str!("../fixtures/state.json")).unwrap();
         let decisions: Vec<DecisionCard> = s.feed.iter().filter_map(FeedItem::decision).collect();
-        assert_eq!(decisions.len(), 2);
-        let receipt = decisions.iter().find(|d| d.id.starts_with("receipt:")).expect("a receipt decision");
-        assert!(matches!(&receipt.evidence, DecisionEvidence::Receipt { receipt, .. } if receipt.checks.iter().all(|c| c.passed)));
-        assert_eq!(receipt.offers.approve.as_ref().map(|o| o.label.as_str()), Some("Deliver"));
-        assert!(receipt.chat_settles);
-        let call = decisions.iter().find(|d| d.id == "call:b1").expect("an approval decision");
-        assert!(matches!(&call.evidence, DecisionEvidence::Call { args, .. } if args["command"] == "rm -rf build"));
-        assert_eq!(call.offers.approve.as_ref().map(|o| o.label.as_str()), Some("Allow"));
-        assert!(!call.chat_settles);
-        assert_eq!(s.tasks.iter().filter(|t| t.status == TaskStatus::AwaitingUser).count(), 1);
+        assert_eq!(decisions.len(), 1);
+        let q = decisions.iter().find(|d| d.id == "call:q1").expect("a question decision");
+        assert_eq!(q.tag, "Question");
+        assert_eq!(q.tone, DecisionTone::Active);
+        assert_eq!(q.subject, "Clean build");
+        assert_eq!(q.agent, "coder-2");
+        assert_eq!(q.task_id.as_deref(), Some("task:f20c258b"));
+        assert_eq!(q.subtitle.as_deref(), Some("coder-2"));
+        assert_eq!(q.offers.reply.as_ref().map(|o| o.label.as_str()), Some("Send"));
+        assert!(q.chat_settles);
+        assert!(matches!(&q.evidence, DecisionEvidence::Generic { summary: Some(sum), .. } if sum == "Should build/ be removed permanently?"));
+
+        let completed = s.tasks.iter().find(|t| t.id == "task:c57a3762").expect("completed task");
+        assert_eq!(completed.status, TaskStatus::Completed);
+        assert_eq!(completed.worker.as_deref(), Some("coder-1"));
+        assert_eq!(completed.summary.as_deref(), Some("Added feature.txt."));
+        assert!(completed.artifacts.is_empty());
+
+        let waiting = s.tasks.iter().find(|t| t.id == "task:f20c258b").expect("awaiting task");
+        assert_eq!(waiting.status, TaskStatus::AwaitingUser);
+        assert_eq!(waiting.worker.as_deref(), Some("coder-2"));
+        assert_eq!(waiting.pulse.as_ref().map(|p| p.runs), Some(1));
+
         let user = s.feed.iter().find(|i| i.kind == FeedKind::User).expect("the user's message");
         assert_eq!(user.attachments.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["build.log"]);
+    }
+
+    #[test]
+    fn feed_item_and_task_artifacts_decode_cleanly() {
+        let item: FeedItem = serde_json::from_value(serde_json::json!({
+            "seq": 9, "at": 0, "kind": "domo", "body": "Here is the output.", "data": null, "origin": null, "resolved": false,
+            "artifacts": [{ "label": "shot.png", "path": "/tmp/shot.png" }]
+        })).unwrap();
+        assert_eq!(item.artifacts, [Artifact { label: "shot.png".into(), path: "/tmp/shot.png".into() }]);
+
+        let task: TaskView = serde_json::from_value(serde_json::json!({
+            "id": "task:1", "title": "Render", "status": "completed", "worker": "coder-1",
+            "summary": "Rendered frame.",
+            "artifacts": [{ "label": "out.png", "path": "/tmp/out.png" }]
+        })).unwrap();
+        assert_eq!(task.summary.as_deref(), Some("Rendered frame."));
+        assert_eq!(task.artifacts, [Artifact { label: "out.png".into(), path: "/tmp/out.png".into() }]);
     }
 
     #[test]
@@ -793,6 +669,18 @@ mod tests {
         assert_eq!(legacy_d.id, "call:b9");
         assert!(!legacy_d.chat_settles);
         assert!(matches!(legacy_d.evidence, DecisionEvidence::Call { tool, .. } if tool == "bash"));
+
+        let legacy_receipt_evidence: FeedItem = serde_json::from_value(serde_json::json!({
+            "seq": 12, "at": 0, "kind": "decision", "body": "Add feature file: feature.txt exists", "resolved": false,
+            "data": {
+                "id": "receipt:task:1:abc", "kind": "receipt", "tag": "Verified", "tone": "pass",
+                "subject": "Add feature file", "agent": "verifier", "taskId": "task:1",
+                "offers": {}, "chatSettles": true,
+                "evidence": { "kind": "receipt", "branch": "domo/1", "receipt": { "commit": "abc", "cleanMerge": true } }
+            }
+        })).unwrap();
+        let legacy_r = legacy_receipt_evidence.decision().expect("legacy receipt evidence decodes leniently");
+        assert_eq!(legacy_r.evidence, DecisionEvidence::Other);
     }
 
     #[test]
@@ -805,9 +693,9 @@ mod tests {
     }
 
     #[test]
-    fn a_first_run_with_no_models_and_a_null_classifier_still_decodes() {
+    fn a_first_run_with_no_models_and_legacy_config_fields_still_decodes() {
         let view: SettingsView = serde_json::from_str(
-            r#"{"config":{"repos":{},"coders":2,"models":{"classifier":null}},"keys":{},"providers":[]}"#,
+            r#"{"config":{"repos":{},"coders":2,"models":{"verifier":null,"classifier":null}},"keys":{},"providers":[]}"#,
         )
         .unwrap();
         assert_eq!(view.config.models, Models::default());
@@ -816,12 +704,30 @@ mod tests {
     }
 
     #[test]
-    fn a_task_whose_receipt_doesnt_fit_still_decodes() {
-        let t: TaskView =
-            serde_json::from_str(r#"{"id":"task:1","repo":"r","title":"t","status":"merged","receipt":{"weird":true},"updatedAt":5}"#)
-                .unwrap();
-        assert_eq!(t.receipt(), None);
-        assert_eq!(t.updated_at, 5.0);
+    fn legacy_task_statuses_and_fields_decode_leniently() {
+        for (raw, expected) in [
+            ("verifying", TaskStatus::Active),
+            ("ready_to_merge", TaskStatus::Completed),
+            ("in_review", TaskStatus::Completed),
+            ("merged", TaskStatus::Completed),
+            ("completed", TaskStatus::Completed),
+            ("closed", TaskStatus::Closed),
+            ("dead", TaskStatus::Dead),
+            ("queued", TaskStatus::Queued),
+            ("active", TaskStatus::Active),
+            ("awaiting_user", TaskStatus::AwaitingUser),
+            ("paused", TaskStatus::Other),
+        ] {
+            let t: TaskView = serde_json::from_value(serde_json::json!({
+                "id": "task:1", "repo": "r", "branch": "domo/1", "prUrl": "https://example.com/pr/1",
+                "title": "t", "status": raw, "receipt": { "weird": true }, "updatedAt": 5,
+                "pulse": { "runs": 2, "commits": 1, "baseAhead": 3 }
+            }))
+            .unwrap();
+            assert_eq!(t.status, expected, "{raw}");
+            assert_eq!(t.updated_at, 5.0);
+            assert_eq!(t.pulse.map(|p| p.runs), Some(2));
+        }
     }
 
     #[test]
@@ -832,7 +738,7 @@ mod tests {
         .unwrap();
         assert!(matches!(ev, ServerEvent::Feed { item } if item.kind == FeedKind::Other));
         let ev: ServerEvent =
-            serde_json::from_str(r#"{"type":"tasks","tasks":[{"id":"task:1","repo":"r","title":"t","status":"paused"}]}"#).unwrap();
+            serde_json::from_str(r#"{"type":"tasks","tasks":[{"id":"task:1","title":"t","status":"paused"}]}"#).unwrap();
         assert!(matches!(ev, ServerEvent::Tasks { tasks } if tasks[0].status == TaskStatus::Other));
     }
 
@@ -843,48 +749,23 @@ mod tests {
         let ev: ServerEvent = serde_json::from_str(r#"{"type":"activity","label":"Reading a.ts","icon":"eye"}"#).unwrap();
         assert_eq!(ev, ServerEvent::Activity { label: Some("Reading a.ts".into()) });
         let t: TaskView = serde_json::from_str(
-            r#"{"id":"task:1","repo":"r","title":"t","status":"active","pulse":{"runs":2,"doing":null,"heartbeat":3}}"#,
+            r#"{"id":"task:1","title":"t","status":"active","pulse":{"runs":2,"doing":null,"heartbeat":3}}"#,
         )
         .unwrap();
-        assert_eq!(t.pulse.map(|p| (p.runs, p.commits)), Some((2, None)));
+        assert_eq!(t.pulse.map(|p| p.runs), Some(2));
     }
 
     #[test]
     fn a_notify_event_decodes_with_its_title_and_body() {
         let ev: ServerEvent =
-            serde_json::from_str(r#"{"type":"notify","id":"n-1","title":"Domo · PR merged","body":"PR merged for x.","seq":3}"#).unwrap();
-        assert_eq!(ev, ServerEvent::Notify { id: Some("n-1".into()), title: "Domo · PR merged".into(), body: "PR merged for x.".into() });
-    }
-
-    #[test]
-    fn pr_delivery_fields_decode_cleanly() {
-        let t: TaskView = serde_json::from_value(serde_json::json!({
-            "id": "task:42", "repo": "app", "title": "PR task", "status": "in_review",
-            "prUrl": "https://github.com/org/app/pull/42",
-            "pulse": { "runs": 3, "commits": 1, "baseAhead": 2 },
-            "receipt": {
-                "commit": "abc1234", "cleanMerge": true, "base": "origin/main", "baseCommit": "def5678",
-                "checks": [], "artifacts": [], "verdict": "verified", "summary": "ok"
-            }
-        }))
-        .unwrap();
-        assert_eq!(t.status, TaskStatus::InReview);
-        assert_eq!(t.pr_url.as_deref(), Some("https://github.com/org/app/pull/42"));
-        assert_eq!(t.pulse.as_ref().and_then(|p| p.base_ahead), Some(2));
-        let r = t.receipt().unwrap();
-        assert_eq!(r.base.as_deref(), Some("origin/main"));
-        assert_eq!(r.base_commit.as_deref(), Some("def5678"));
-
-        let pr_repo: RepoConfig = serde_json::from_str(r#"{"path":"/a","base":"main","delivery":"pr"}"#).unwrap();
-        assert_eq!(pr_repo.delivery, RepoDelivery::Pr);
-        let default_repo: RepoConfig = serde_json::from_str(r#"{"path":"/a","base":"main"}"#).unwrap();
-        assert_eq!(default_repo.delivery, RepoDelivery::Local);
+            serde_json::from_str(r#"{"type":"notify","id":"n-1","title":"Domo · Task done","body":"Task completed.","seq":3}"#).unwrap();
+        assert_eq!(ev, ServerEvent::Notify { id: Some("n-1".into()), title: "Domo · Task done".into(), body: "Task completed.".into() });
     }
 
     #[test]
     fn queued_task_and_open_decisions_decode_cleanly() {
         let t: TaskView = serde_json::from_str(
-            r#"{"id":"task:q1","repo":"app","title":"Queued work","status":"queued","worker":null,"updatedAt":5}"#,
+            r#"{"id":"task:q1","title":"Queued work","status":"queued","worker":null,"updatedAt":5}"#,
         )
         .unwrap();
         assert_eq!(t.status, TaskStatus::Queued);

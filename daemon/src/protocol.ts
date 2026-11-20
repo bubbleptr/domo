@@ -1,6 +1,6 @@
 /**
- * The local protocol between domod and its clients (spec §5.1). Documented in docs/protocol.md; the Rust client
- * mirrors these shapes and reads the same fixtures.
+ * The local protocol between domod and its clients. Documented in docs/protocol.md; the Rust client mirrors these
+ * shapes and reads the same fixtures.
  */
 import type {
   DecisionAnswer,
@@ -13,9 +13,10 @@ import type {
   DecisionTone,
   EvidenceRow,
 } from "./domain/decision.ts";
-import type { Origin, TaskRecord, VerificationReceipt } from "./domain/task.ts";
+import type { Artifact, Origin, TaskRecord } from "./domain/task.ts";
 
 export type {
+  Artifact,
   DecisionAnswer,
   DecisionCard,
   DecisionEvidence,
@@ -44,34 +45,31 @@ export type FeedItem = {
   resolved: boolean;
   /** Files on a user's message; absent when there are none. */
   attachments?: Attachment[];
+  /** Artifacts reported with a domo completion reply; absent when there are none. */
+  artifacts?: Artifact[];
 };
 
-/** What an open task is doing now, from its coder and verifier runs. Elapsed time is the client's to count. */
+/** What an open task is doing now, from its teammate runs. Elapsed time is the client's to count. */
 export type TaskPulse = {
-  /** Coder and verifier runs so far, the one in flight included. */
+  /** Teammate runs so far, the one in flight included. */
   runs: number;
-  /** Commits on the branch beyond its base; null until counted. */
-  commits: number | null;
-  /** Commits `base` moved ahead since a verified receipt was issued; absent when 0 or irrelevant. */
-  baseAhead?: number;
   /** When the run in flight began; null between runs. */
   runStartedAt: number | null;
   /** The step in flight, as a short label (`Reading src/app.ts`); never a command's full text. */
   doing: string | null;
   /** Why the last run failed, if it did; an interrupt is not a failure. */
   lastError: string | null;
-  /** Which kitchen agent (`alice`, `verifier`, …) currently has a run in flight for this task, if any. */
+  /** Which teammate currently has a run in flight for this task, if any. */
   runningOn?: string | null;
-  /** Which kitchen agent's inbox currently holds a ready queued turn for this task, if not running. */
+  /** Which teammate's inbox currently holds a ready queued turn for this task, if not running. */
   queuedOn?: string | null;
   /** True when a failed run's events are waiting on retry backoff. */
   retrying?: boolean;
-  /** True when an active or verifying task has no live run, no pending events, and no open approval/question. */
+  /** True when an active task has no live run, no pending events, and no open question. */
   stalled?: boolean;
 };
 
-export type TaskView = Pick<TaskRecord, "id" | "repo" | "title" | "status" | "branch" | "receipt" | "worker" | "createdAt" | "updatedAt"> & {
-  prUrl?: string;
+export type TaskView = Pick<TaskRecord, "id" | "title" | "status" | "worker" | "summary" | "artifacts" | "createdAt" | "updatedAt"> & {
   /** Only on open tasks. */
   pulse?: TaskPulse;
 };
@@ -129,13 +127,11 @@ export type ContinueBody = { instruction?: string };
 
 export const taskView = (t: TaskRecord): TaskView => ({
   id: t.id,
-  repo: t.repo,
   title: t.title,
   status: t.status,
-  branch: t.branch,
-  ...(t.prUrl ? { prUrl: t.prUrl } : {}),
-  receipt: t.receipt,
   worker: t.worker,
+  summary: t.summary,
+  artifacts: t.artifacts,
   createdAt: t.createdAt,
   updatedAt: t.updatedAt,
 });

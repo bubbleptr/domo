@@ -36,9 +36,9 @@ pub mod space {
 /// Shared layout metrics across Chat, Tasks, Agents, Settings, and thumbnails.
 pub mod layout {
     pub const PAGE_MAX_W: f32 = 720.0;
-    /// The narrowest a Tasks board column gets; a page that can't fit four falls back to the list.
+    /// The narrowest a Tasks board column gets; a page that can't fit three falls back to the list.
     pub const COLUMN_MIN_W: f32 = 146.0;
-    /// The Tasks board's width cap: four columns need more room than [`PAGE_MAX_W`].
+    /// The Tasks board's width cap: three columns need more room than [`PAGE_MAX_W`].
     pub const BOARD_MAX_W: f32 = 1280.0;
     pub const BUBBLE_MAX_W: f32 = 540.0;
     pub const CARD_MIN_W: f32 = 300.0;
@@ -201,7 +201,7 @@ pub mod illustrations {
         ),
     };
 
-    /// Three studio arches representing front-desk domo, kitchen coder, and independent verifier.
+    /// Three studio arches representing front-desk domo and named kitchen teammates.
     pub static ATELIER_WORKSHOP: Icon = Icon {
         name: "domo-ill-atelier-workshop",
         view: 160.0,
@@ -333,15 +333,15 @@ impl Default for ThemeSeed {
 /// Five-level semantic status scale used consistently across pills, ticket cards, and logs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
-    /// Verified receipts, passed checks, clean merges, running daemon, saved vault keys.
+    /// Completed tasks, running daemon, saved vault keys.
     Pass,
-    /// High-risk approvals waiting on the user, missing vault keys, pending restarts.
+    /// Decisions or follow-ups waiting on the user, missing vault keys, pending restarts.
     Attention,
-    /// Active coder/verifier runs, interactive questions.
+    /// Active teammate runs, interactive questions.
     Active,
-    /// Rejected receipts, failed checks, dead tasks, daemon down, field validation errors.
+    /// Failed tasks, daemon down, field validation errors.
     Danger,
-    /// Archived/completed tasks (`merged`, `closed`), idle worker slots, environment keys.
+    /// Closed or queued tasks, idle worker slots, environment keys.
     Muted,
 }
 
@@ -1108,7 +1108,7 @@ pub fn gallery(t: &Theme) -> El {
                     .gap(space::XS)
                     .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("UI & Chat · SF Pro system sans").font(k.ty.ui_medium).color(c.text_base).truncate().shrink()).child(text("13 / 20").font(t.mono_small()).color(c.text_faint)))
                     .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("Empty State · Editorial Serif").font(t.editorial_heading()).color(c.text_muted).truncate().shrink()).child(text("14.5 / 21").font(t.mono_small()).color(c.text_faint)))
-                    .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("domo/c57a3762 · 2349f56 · +58 −9").font(t.mono_small()).color(c.text_base).truncate().shrink()).child(text("mono 11 / 16").font(t.mono_small()).color(c.text_faint))),
+                    .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("coder-1 · task:c57a3762 · 1.4 s").font(t.mono_small()).color(c.text_base).truncate().shrink()).child(text("mono 11 / 16").font(t.mono_small()).color(c.text_faint))),
             )
     } else {
         surface_card(t)
@@ -1120,7 +1120,7 @@ pub fn gallery(t: &Theme) -> El {
                     .gap(space::XS)
                     .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("UI Medium · Card & Section Heading").font(k.ty.ui_medium).color(c.text_base).truncate().shrink()).child(text("13 / 20").font(t.mono_small()).color(c.text_faint)))
                     .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("Body · Concise status and reasoning prose").font(k.ty.body).color(c.text_muted).truncate().shrink()).child(text("14 / 21").font(t.mono_small()).color(c.text_faint)))
-                    .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("domo/c57a3762 · 2349f56 · +58 −9").font(t.mono_small()).color(c.text_base).truncate().shrink()).child(text("mono 11 / 16").font(t.mono_small()).color(c.text_faint))),
+                    .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("coder-1 · task:c57a3762 · 1.4 s").font(t.mono_small()).color(c.text_base).truncate().shrink()).child(text("mono 11 / 16").font(t.mono_small()).color(c.text_faint))),
             )
     };
 
@@ -1132,11 +1132,11 @@ pub fn gallery(t: &Theme) -> El {
                 .w_full()
                 .gap(space::XS)
                 .flex_wrap()
-                .child(status_pill("Verified", Tone::Pass, true, t))
+                .child(status_pill("Completed", Tone::Pass, true, t))
                 .child(status_pill("Waiting on you", Tone::Attention, true, t))
                 .child(status_pill("Running", Tone::Active, true, t))
                 .child(status_pill("Failed", Tone::Danger, false, t))
-                .child(status_pill("Merged", Tone::Muted, false, t)),
+                .child(status_pill("Closed", Tone::Muted, false, t)),
         );
 
     let buttons_desc = if t.is_editorial() {
@@ -1152,9 +1152,9 @@ pub fn gallery(t: &Theme) -> El {
                 .w_full()
                 .gap(space::SM)
                 .flex_wrap()
-                .child(Button::new("Merge").variant(ButtonVariant::Contrast).build(k).key("gallery-btn-contrast"))
-                .child(Button::new("Send back…").variant(ButtonVariant::Neutral).build(k).key("gallery-btn-neutral"))
-                .child(Button::new("Add check").variant(ButtonVariant::Outline).build(k).key("gallery-btn-outline"))
+                .child(Button::new("Send").variant(ButtonVariant::Contrast).build(k).key("gallery-btn-contrast"))
+                .child(Button::new("Cancel").variant(ButtonVariant::Neutral).build(k).key("gallery-btn-neutral"))
+                .child(Button::new("Add teammate").variant(ButtonVariant::Outline).build(k).key("gallery-btn-outline"))
                 .child(Button::new("Discard").variant(ButtonVariant::GhostMuted).build(k).key("gallery-btn-ghost"))
                 .child(Button::new("Stop").variant(ButtonVariant::Danger).control_size(rune_kit::ControlSize::Small).build(k).key("gallery-btn-danger")),
         );
@@ -1169,81 +1169,49 @@ pub fn gallery(t: &Theme) -> El {
                 .child(
                     row().w_full().justify_end().child(
                         el().px(space::MD).py(space::SM).radius(k.radius.xl).fill(t.user_bubble).border(0.5, t.user_bubble_border)
-                            .child(text("Check the feed pagination and clean the build.").font(k.ty.body).color(t.user_bubble_ink)),
+                            .child(text("Add the feature file and clean the build.").font(k.ty.body).color(t.user_bubble_ink)),
                     ),
                 )
                 .child(
                     row().w_full().justify_start().child(
                         el().px(space::MD).py(space::SM).radius(k.radius.xl).fill(t.domo_bubble).border(0.5, t.domo_bubble_border)
-                            .child(text("Both tasks are underway on separate worktrees.").font(k.ty.body).color(c.text_base)),
+                            .child(text("Both tasks are running in their agent workspaces.").font(k.ty.body).color(c.text_base)),
                     ),
                 ),
         );
 
     let sample_approval = ticket_card(
         Tone::Attention,
-        "Approval",
-        "Clean build",
-        "app · coder-2",
+        "Choice",
+        "Ship v2.4",
+        "domo · production",
         t,
         [code_well(t)
-            .child(text("bash").font(k.ty.small_medium).color(c.text_muted))
-            .child(text("rm -rf build").font(k.ty.mono).color(c.text_base))],
+            .child(text("release").font(k.ty.small_medium).color(c.text_muted))
+            .child(text("v2.4.0 · canary green").font(k.ty.mono).color(c.text_base))],
         row()
             .w_full()
             .gap(space::SM)
             .justify_end()
-            .child(Button::new("Deny").variant(ButtonVariant::Neutral).build(k).key("gallery-deny"))
-            .child(Button::new("Allow").variant(ButtonVariant::Contrast).build(k).key("gallery-approve")),
+            .child(Button::new("Hold").variant(ButtonVariant::Neutral).build(k).key("gallery-deny"))
+            .child(Button::new("Ship").variant(ButtonVariant::Contrast).build(k).key("gallery-approve")),
     )
     .key("gallery-approval");
 
-    let check_line = |ok: bool, name: &str, dur: &str| {
-        let sc = t.tone(if ok { Tone::Pass } else { Tone::Danger });
-        let glyph = if ok { &icons::CHECK } else { &icons::CROSS };
-        let mut r = row()
-            .w_full()
-            .gap(space::SM)
-            .center_y()
-            .child(el().w(14.0).center().child(icon(glyph, 13.0).color(sc.icon)).a11y_hidden())
-            .child(text(name.to_owned()).font(k.ty.ui).color(c.text_base).truncate().shrink())
-            .child(el().grow(1.0));
-        if !dur.is_empty() {
-            r = r.child(text(dur.to_owned()).font(t.mono_small()).color(c.text_muted));
-        }
-        r
-    };
-
-    let sample_receipt = ticket_card(
-        Tone::Pass,
-        "Verified",
-        "Add feature file",
-        "app · domo/c57a3762 · 2349f56",
+    let sample_question = ticket_card(
+        Tone::Active,
+        "Question",
+        "Clean build",
+        "coder-2",
         t,
-        [col()
-            .w_full()
-            .gap(space::XS)
-            .child(
-                row()
-                    .w_full()
-                    .gap(space::SM)
-                    .center_y()
-                    .child(el().w(14.0).center().child(icon(&icons::DIFF, 13.0).color(c.icon_muted)).a11y_hidden())
-                    .child(text("4 files changed").font(k.ty.ui).color(c.text_base).truncate().shrink())
-                    .child(el().grow(1.0))
-                    .child(text("+58 −9").font(t.mono_small()).color(c.text_muted)),
-            )
-            .child(check_line(true, "1 check passed · clean merge into main", "1.4 s"))],
+        [text("Should build/ be removed permanently?").font(k.ty.body).color(c.text_base).wrap()],
         row()
             .w_full()
             .gap(space::SM)
-            .center_y()
-            .child(Button::new("Discard").variant(ButtonVariant::GhostMuted).build(k).key("gallery-discard"))
-            .child(el().grow(1.0))
-            .child(Button::new("Send back…").variant(ButtonVariant::Neutral).build(k).key("gallery-rework"))
-            .child(Button::new("Deliver").variant(ButtonVariant::Contrast).build(k).key("gallery-merge")),
+            .justify_end()
+            .child(Button::new("Send").variant(ButtonVariant::Contrast).build(k).key("gallery-send")),
     )
-    .key("gallery-receipt");
+    .key("gallery-question");
 
     let resolved_sample = surface_card(t)
         .key("gallery-resolved")
@@ -1252,8 +1220,8 @@ pub fn gallery(t: &Theme) -> El {
             col()
                 .w_full()
                 .gap(space::XS)
-                .child(row().w_full().gap(space::SM).center_y().child(icon(&icons::CHECK, 12.0).color(t.tone(Tone::Pass).icon)).child(text("Decided · Add feature file: feature.txt exists").font(k.ty.small).color(c.text_muted).truncate()))
-                .child(row().w_full().gap(space::SM).center_y().child(icon(&icons::CROSS, 12.0).color(c.icon_faint)).child(text("Decided · Denied bash rm -rf build").font(k.ty.small).color(c.text_muted).truncate())),
+                .child(row().w_full().gap(space::SM).center_y().child(icon(&icons::CHECK, 12.0).color(t.tone(Tone::Pass).icon)).child(text("Decided · Answered coder-2 on Clean build").font(k.ty.small).color(c.text_muted).truncate()))
+                .child(row().w_full().gap(space::SM).center_y().child(icon(&icons::CROSS, 12.0).color(c.icon_faint)).child(text("Decided · Held release v2.4").font(k.ty.small).color(c.text_muted).truncate())),
         );
 
     let artwork_card = |key: &str,
@@ -1329,7 +1297,7 @@ pub fn gallery(t: &Theme) -> El {
         .gap(space::MD)
         .child(bubbles)
         .child(left_lane(sample_approval))
-        .child(left_lane(sample_receipt))
+        .child(left_lane(sample_question))
         .child(resolved_sample);
 
     let mut content = col().w_full().max_w(840.0).gap(space::MD);

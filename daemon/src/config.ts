@@ -2,61 +2,14 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
-export type CheckConfig = {
-  name: string;
-  cmd: string;
-  /** Files the command leaves in the worktree (screenshots, reports), relative to it; they go on the receipt. */
-  artifacts?: string[];
-  /** How long the command may run before it and everything it started are killed; `DEFAULTS.checkTimeoutMs` when unset. */
-  timeoutMs?: number;
-};
-
-/** How a verified task's commits are delivered: merged locally into `base`, or pushed and opened as a GitHub PR. */
-export type RepoDelivery = "local" | "pr";
-export const MERGE_METHODS = ["merge", "squash", "rebase"] as const;
-export type MergeMethod = (typeof MERGE_METHODS)[number];
-
-export const validTrustedReviewers = (value: unknown): value is string[] =>
-  Array.isArray(value) && value.every(login => typeof login === "string" && login.trim().length > 0);
-
-export type RepoConfig = {
-  /** Absolute path of the main checkout. */
-  path: string;
-  /** The branch tasks start from and merge into. */
-  base: string;
-  /** How verified tasks are delivered; defaults to `"local"`. */
-  delivery?: RepoDelivery;
-  /** Open a PR automatically after trusted verification; defaults to true for PR delivery. */
-  autoOpenPr?: boolean;
-  /** Omit to select from the methods enabled on GitHub. */
-  mergeMethod?: MergeMethod;
-  /** GitHub logins whose review feedback may go directly to the coder. */
-  trustedReviewers?: string[];
-  /** What the verifier runs on every candidate commit, in the commit's worktree (shell commands). */
-  checks: CheckConfig[];
-};
-
 export type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string };
-
-/** Effective repo settings used both by the daemon and by the settings view. */
-export function withRepoDefaults(r: RepoConfig): RepoConfig {
-  return {
-    path: r.path,
-    base: r.base ?? "main",
-    delivery: r.delivery ?? "local",
-    ...(r.mergeMethod !== undefined ? { mergeMethod: r.mergeMethod } : {}),
-    ...(r.delivery === "pr" ? { autoOpenPr: r.autoOpenPr ?? true } : {}),
-    trustedReviewers: r.trustedReviewers ?? [],
-    checks: r.checks ?? [],
-  };
-}
 
 /** Which runtime a teammate runs on: pi with domo's coding tools, or a local `codex app-server`. */
 export type CoderRuntime = "pi" | "codex";
 
 export const MAX_TEAMMATES = 8;
-export const TEAMMATE_NAME = /^[\w.-]+$/;
-export const RESERVED_TEAMMATE_NAMES = new Set(["domo", "verifier"]);
+export const TEAMMATE_NAME = /^[A-Za-z0-9][\w.-]*$/;
+export const RESERVED_TEAMMATE_NAMES = new Set(["domo"]);
 
 export type TeammateCodexConfig = {
   /** Unset: `codex.model` or Codex's own default. */
@@ -66,7 +19,7 @@ export type TeammateCodexConfig = {
 };
 
 export type TeammateConfig = {
-  /** Unique inbox and worker name (e.g. `alice`, `codex-1`). */
+  /** Unique inbox, workspace folder (`agents/<name>/`), and worker name. */
   name: string;
   /** Optional specialty or routing hint shown to domo when dispatching tasks. */
   description?: string;
@@ -79,7 +32,7 @@ export type TeammateConfig = {
 
 /**
  * How hard Codex's model reasons. Every model Codex lists supports these; `ultra` (automatic task delegation) is left
- * out, as some models lack it and it would hand work to agents inside a sandbox domo pins.
+ * out as some models lack it and it delegates to internal subagents.
  */
 export const CODEX_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type CodexEffort = (typeof CODEX_EFFORTS)[number];
@@ -96,19 +49,18 @@ export type CodexConfig = {
 };
 
 export type DomoConfig = {
-  /** Data directory: database, memory, socket, keys. Nothing in the kitchen may touch it. */
+  /** Data directory: database, memory, socket, keys, artifact snapshots. Nothing in the kitchen may touch it. */
   home: string;
   /**
-   * Where agents work, outside `home` (`workspacesDir`, default `<home>-workspaces`): `domo/` is domo's own working directory,
-   * `tasks/<repo>/<hex>` and `verify/<repo>/<hex>` the coder's and verifier's worktrees.
+   * Where agents work, outside `home` (`workspacesDir`, default `<home>-workspaces`): `domo/` is domo's own
+   * workspace, `agents/<name>/` each teammate's persistent workspace, and `.codex-home/` Codex's auth home.
    */
   workspacesDir: string;
-  repos: Record<string, RepoConfig>;
-  /** Configured kitchen teammates; each owns one inbox and runs one task at a time. */
+  /** Configured kitchen teammates; each owns one inbox and one persistent workspace. */
   teammates: TeammateConfig[];
   /** Legacy mirror of `teammates.length`, kept for older clients and config compatibility. */
   coders: number;
-  debounceMs: { domo: number; coder: number; verifier: number };
+  debounceMs: { domo: number; coder: number };
   rollover: {
     /** Messages in one canvas epoch before it rolls over (`ROLLOVER_THRESHOLD`). */
     maxMessages: number;
@@ -117,12 +69,7 @@ export type DomoConfig = {
     /** Messages carried into the new epoch's first run. */
     carry: number;
   };
-  /**
-   * `classifier` is optional: a model that judges the kitchen's medium-risk calls (shell commands). Without it every
-   * such call, `bun test` included, becomes an approval card.
-   */
-  models: { domo: ModelConfig; coder?: ModelConfig; verifier: ModelConfig; classifier?: ModelConfig };
-  telegram?: { tokenEnv: string; chatId: string };
+  models: { domo: ModelConfig; coder?: ModelConfig };
   coderRuntime: CoderRuntime;
   codex: CodexConfig;
 };
@@ -131,9 +78,8 @@ export const DEFAULTS = {
   coders: 2,
   coderRuntime: "pi",
   codex: { auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY", effort: "high" },
-  debounceMs: { domo: 200, coder: 800, verifier: 500 },
+  debounceMs: { domo: 200, coder: 800 },
   rollover: { maxMessages: 400, idleMs: 12 * 3_600_000, carry: 10 },
-  checkTimeoutMs: 5 * 60_000,
 } as const;
 
 export const defaultHome = () => process.env.DOMO_HOME ?? join(homedir(), ".domo");
@@ -231,9 +177,7 @@ export function needsSetup(home = defaultHome()): string | null {
     models?: Partial<DomoConfig["models"]>;
   };
   const missing: string[] = [];
-  for (const r of ["domo", "verifier"] as const) {
-    if (!raw.models?.[r]) missing.push(r);
-  }
+  if (!raw.models?.domo) missing.push("domo");
   if (Array.isArray(raw.teammates)) {
     if (raw.teammates.length === 0) return `${file} has no teammates`;
     for (const tm of raw.teammates) {
@@ -247,28 +191,15 @@ export function needsSetup(home = defaultHome()): string | null {
   return missing.length ? `${file} has no model for ${missing.join(", ")}` : null;
 }
 
-/** Reads `<home>/config.json`, filling in defaults. */
+/** Reads `<home>/config.json`, filling in defaults and ignoring obsolete legacy fields. */
 export function loadConfig(home = defaultHome()): DomoConfig {
   const file = join(home, "config.json");
   if (!existsSync(file)) throw new Error(`No config at ${file}; see docs/config.md.`);
   const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<DomoConfig> & {
     models?: Partial<DomoConfig["models"]>;
+    debounceMs?: Partial<DomoConfig["debounceMs"]>;
   };
-  if (!raw.models?.domo || !raw.models?.verifier) throw new Error(`${file} needs "models" (domo, verifier).`);
-  const repos: Record<string, RepoConfig> = {};
-  for (const [name, r] of Object.entries(raw.repos ?? {})) {
-    if (!/^[\w.-]+$/.test(name)) throw new Error(`Repo name ${JSON.stringify(name)} must be a plain word.`);
-    if (r.delivery === "pr" && r.autoOpenPr !== undefined && typeof r.autoOpenPr !== "boolean") {
-      throw new Error(`${file}: repos.${name}.autoOpenPr must be a boolean.`);
-    }
-    if (r.mergeMethod !== undefined && !MERGE_METHODS.includes(r.mergeMethod)) {
-      throw new Error(`${file}: repos.${name}.mergeMethod must be one of ${MERGE_METHODS.join(", ")}.`);
-    }
-    if (r.trustedReviewers !== undefined && !validTrustedReviewers(r.trustedReviewers)) {
-      throw new Error(`${file}: repos.${name}.trustedReviewers must be an array of non-empty logins.`);
-    }
-    repos[name] = withRepoDefaults({ ...r, path: resolve(r.path) });
-  }
+  if (!raw.models?.domo) throw new Error(`${file} needs "models.domo".`);
   const workspacesDir = workspacesDirOf(home, raw.workspacesDir);
   const wsProblem = workspacesProblem(home, workspacesDir);
   if (wsProblem) throw new Error(`${file}: workspacesDir ${workspacesDir} ${wsProblem}.`);
@@ -294,32 +225,30 @@ export function loadConfig(home = defaultHome()): DomoConfig {
   const firstPiModel = teammates.find((tm) => tm.runtime === "pi")?.model ?? raw.models.coder;
   const models: DomoConfig["models"] = {
     domo: raw.models.domo,
-    verifier: raw.models.verifier,
     ...(firstPiModel ? { coder: firstPiModel } : {}),
-    ...(raw.models.classifier ? { classifier: raw.models.classifier } : {}),
   };
   return {
     home,
     workspacesDir,
-    repos,
     teammates,
     coders: teammates.length,
-    debounceMs: { ...DEFAULTS.debounceMs, ...raw.debounceMs },
+    debounceMs: {
+      domo: raw.debounceMs?.domo ?? DEFAULTS.debounceMs.domo,
+      coder: raw.debounceMs?.coder ?? DEFAULTS.debounceMs.coder,
+    },
     rollover: { ...DEFAULTS.rollover, ...raw.rollover },
     models,
-    ...(raw.telegram ? { telegram: raw.telegram } : {}),
     coderRuntime: teammates[0]?.runtime ?? raw.coderRuntime ?? DEFAULTS.coderRuntime,
     codex: { ...DEFAULTS.codex, ...raw.codex },
   };
 }
 
-/** Unique env variable names referenced for API keys and tokens across models, Pi teammates, Telegram, and Codex. */
+/** Unique env variable names referenced for API keys across domo, Pi teammates, and Codex. */
 export function configKeyNames(c: DomoConfig): string[] {
   const codex = c.codex.auth === "apiKey" ? c.codex.apiKeyEnv : null;
   const names = [
     ...Object.values(c.models).map((m) => m?.apiKeyEnv),
     ...c.teammates.map((t) => (t.runtime === "pi" ? t.model?.apiKeyEnv : undefined)),
-    c.telegram?.tokenEnv,
     codex,
   ].filter((n): n is string => typeof n === "string" && n.trim() !== "");
   return [...new Set(names)];

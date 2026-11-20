@@ -1,10 +1,10 @@
 import type { Channel, OutMsg } from "@aoa-dev/sdk";
-import type { Origin } from "../domain/task.ts";
+import type { Artifact, Origin } from "../domain/task.ts";
 import type { Kv } from "../infra/tables.ts";
 import type { Feed } from "../infra/feed.ts";
 import type { DecisionCard, FeedItem } from "../protocol.ts";
 
-/** One way out to the user: the desktop, or an IM (spec §3.2). */
+/** One way out to the user: the desktop, or another adapter. */
 export interface Adapter {
   readonly channel: string;
   /** A message from domo, in Markdown. */
@@ -18,11 +18,11 @@ export interface Adapter {
 export const LAST_ORIGIN = "last_active_origin";
 const DESKTOP: Origin = { channel: "desktop" };
 export const msgOriginKey = (dedupeKey: string) => `msg_origin:${dedupeKey}`;
+export const msgArtifactsKey = (dedupeKey: string) => `msg_artifacts:${dedupeKey}`;
 
 /**
- * The big outbox around the small ones: every message from domo lands in the feed, then goes to the adapter of the
- * origin it answers. The origin is the one recorded for the message when domo wrote it (its triggering batch), else
- * the one the user spoke from last.
+ * The big outbox around the small ones: every message from domo lands in the feed (with any artifacts attached
+ * from its batch), then goes to the adapter of the origin it answers.
  */
 export class RouterChannel implements Channel {
   private readonly adapters = new Map<string, Adapter>();
@@ -31,7 +31,6 @@ export class RouterChannel implements Channel {
     private readonly feed: Feed,
     private readonly kv: Kv,
     adapters: Adapter[],
-    private readonly onDelivered?: (m: OutMsg) => Promise<void> | void,
   ) {
     for (const a of adapters) this.adapters.set(a.channel, a);
   }
@@ -63,16 +62,16 @@ export class RouterChannel implements Channel {
     // Approval requests of domo's own never happen (its tools are all low risk); anything else is a message.
     const origins = this.originsFor(m);
     const primary = origins[0]!;
-    const item = this.feed.add(`out:${m.id}`, "domo", m.body, { origin: primary }) ?? this.feed.byKey(`out:${m.id}`)!;
+    const artifacts = this.kv.get<Artifact[]>(msgArtifactsKey(m.dedupeKey)) ?? undefined;
+    const item =
+      this.feed.add(`out:${m.id}`, "domo", m.body, {
+        origin: primary,
+        ...(artifacts?.length ? { artifacts } : {}),
+      }) ?? this.feed.byKey(`out:${m.id}`)!;
     // Delivered again after a failure: deliver external channels before desktop so retries cannot double-notify desktop (I-OUT-2).
     const ordered = [...origins.filter((o) => o.channel !== "desktop"), ...origins.filter((o) => o.channel === "desktop")];
     for (const origin of ordered) {
       await this.adapterFor(origin).message(item.body, origin);
-    }
-    try {
-      await this.onDelivered?.(m);
-    } catch {
-      // The message itself was delivered; a post-delivery hook error must not resend it.
     }
   }
 

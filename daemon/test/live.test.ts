@@ -1,53 +1,62 @@
 import { afterEach, expect, test } from "bun:test";
-import type { ServerEvent } from "../src/protocol.ts";
-import { cleanup, implement, verifyScript, world } from "./support.ts";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { dispatchId } from "../src/app/tasks.ts";
+import { cleanup, implement, world } from "./support.ts";
 
 afterEach(cleanup);
 
-/** Resolves with the first event `pred` accepts. */
-const first = (subscribe: (fn: (e: ServerEvent) => void) => () => void, pred: (e: ServerEvent) => boolean) =>
-  new Promise<ServerEvent>((resolve) => {
-    const stop = subscribe((e) => {
-      if (pred(e)) {
-        stop();
-        resolve(e);
-      }
-    });
-  });
-
-test("with its loops running, domod takes a message to a receipt card on its own, and sync settles", async () => {
-  let release = () => {};
-  const held = new Promise<void>((r) => (release = r));
+test("live daemon runs complete_task with artifacts end-to-end and discards in-flight tasks without removing persistent workspaces", async () => {
+  let releaseHang = () => {};
+  const gateHang = new Promise<void>((r) => (releaseHang = r));
   const w = await world({
     live: true,
-    domo: [{ calls: [{ tool: "dispatch_task", callId: "d1", args: { repo: "app", title: "feature", instruction: "add feature.txt" } }] }],
-    coders: [[implement()], [{ gate: held }]],
-    verifier: [verifyScript()],
+    config: { coders: 2 },
+    domo: [
+      { calls: [{ tool: "dispatch_task", callId: "d1", args: { title: "Artifact task", instruction: "create report.txt" } }] },
+      { calls: [{ tool: "notify", callId: "n1", args: { body: "Report done!" } }] },
+      { calls: [{ tool: "dispatch_task", callId: "d2", args: { title: "Hanging task", instruction: "hang", worker: "coder-2" } }] },
+    ],
+    coders: [
+      [implement("report.txt", "c1", { summary: "generated report.txt", artifacts: [{ path: "report.txt", label: "Report" }] })],
+      [{ gate: gateHang, hang: true }],
+    ],
   });
+
   w.d.start();
   try {
-    const receipt = first(w.d.subscribe, (e) => e.type === "feed" && e.item.kind === "decision" && e.item.data?.evidence.kind === "receipt");
-    w.d.send("add feature.txt to app");
-    await receipt;
-    const [task] = w.d.ctx.ledger.list();
-    expect(task!.status).toBe("ready_to_merge");
+    w.d.send("create report");
+    const deadline = Date.now() + 5_000;
+    while (w.d.ctx.feed.recent().filter((i) => i.kind === "domo").length === 0) {
+      if (Date.now() > deadline) throw new Error("timed out waiting for live domo reply");
+      await Bun.sleep(10);
+    }
 
-    // A second task whose run is held: discarding it finds the run busy; sync stays quiet while it waits, then retries.
-    w.d.ctx.coders[1]!.append({ source: "agent_message", dedupeKey: "x", thread: "task:00000000", payload: {}, trusted: true });
-    w.d.ctx.ledger.insert({ id: "task:00000000", repo: "app", title: "held", origin: { channel: "desktop" }, worker: "coder-2", trusted: true, branch: "domo/00000000", status: "active" });
+    const domoReply = w.d.ctx.feed.recent().find((i) => i.kind === "domo")!;
+    expect(domoReply.body).toBe("Report done!");
+    expect(domoReply.artifacts).toEqual([expect.objectContaining({ label: "Report" })]);
+
+    w.d.send("run second");
+    const deadline2 = Date.now() + 5_000;
+    while (w.d.ctx.ledger.list({ includeClosed: true }).length < 2) {
+      if (Date.now() > deadline2) throw new Error("timed out waiting for second task");
+      await Bun.sleep(10);
+    }
+    const domoSession = w.runtimes.domo.runs[0]!.input.session.id;
+    const t2Id = dispatchId(domoSession, "d2");
     await w.runtimes.coders[1]!.started(1);
-    expect(((await w.d.discardTask("task:00000000")) as { busy: boolean }).busy).toBe(true);
-    const before = w.d.syncPasses;
-    await Bun.sleep(300);
-    expect(w.d.syncPasses - before).toBeLessThan(5);
 
-    release();
-    // Bounded wait on the condition itself: the run ends on the worker loop, and the next sync retries the close.
-    for (let i = 0; i < 200 && w.d.ctx.ledger.get("task:00000000")!.closePending; i++) await Bun.sleep(10);
-    expect(w.d.ctx.ledger.get("task:00000000")!.closePending).toBe(false);
-    expect(w.d.coders[1]!.read.sessions()[0]!.status).toBe("closed");
+    const disc = (await w.d.discardTask(t2Id)) as { status: string; busy: boolean };
+    expect(disc).toEqual({ status: "closed", busy: true });
+    releaseHang();
+
+    const deadlineClose = Date.now() + 5_000;
+    while (w.d.ctx.ledger.get(t2Id)!.status !== "closed" || w.d.coders[1]!.read.runs().some((r) => r.endedAt === null)) {
+      if (Date.now() > deadlineClose) throw new Error("timed out waiting for discard close");
+      await Bun.sleep(10);
+    }
+    expect(existsSync(join(w.config.workspacesDir, "agents", "coder-2"))).toBe(true);
   } finally {
-    release();
     await w.d.stop();
   }
-}, 15_000);
+});

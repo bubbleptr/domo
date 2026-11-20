@@ -36,7 +36,7 @@ fn every_server_event_from_a_real_domod_decodes_and_requests_round_trip() {
             if let ServerEvent::Feed { item } = &e
                 && item.kind == FeedKind::Decision && !answered {
                     let decision_id = item.data["id"].as_str().unwrap().to_string();
-                    let answer = r#"{"outcome":"deny","text":"not now"}"#;
+                    let answer = r#"{"outcome":"reply","text":"not now"}"#;
                     let (status, _) = request(&sock, "POST", &format!("/decisions/{decision_id}"), Some(answer.as_bytes())).unwrap();
                     assert_eq!(status, 200);
                     answered = true;
@@ -121,8 +121,7 @@ fn settings_round_trip_through_a_real_domod() {
     common::settle(&mut rt);
     common::click(&mut rt, "page-settings");
     pump(&mut rt, &|s| s.settings.load == Load::Ready, "settings to load");
-    common::click(&mut rt, "settings-cat:repositories");
-    let app = rt.state.settings.draft.as_ref().unwrap().repos.iter().find(|r| r.name.text == "app").expect("the app repo").id;
+    common::click(&mut rt, "settings-cat:computer");
 
     rt.update(|s, _| s.add_teammate());
     common::settle(&mut rt);
@@ -133,20 +132,11 @@ fn settings_round_trip_through_a_real_domod() {
     assert_eq!(config()["rollover"]["maxMessages"], 50, "fields the page doesn't edit stay");
     assert!(!rt.state.settings.dirty());
 
-    rt.update(move |s, _| s.settings.field(FieldRef::RepoBase(app)).replace_text("no-such-branch"));
-    common::settle(&mut rt);
-    common::click(&mut rt, "settings-save");
-    pump(&mut rt, &|s| !s.settings.saving, "the refusal");
-    assert!(rt.find(&format!("error:repo:{app}:base")).is_some(), "domod's refusal sits under the base field");
-    assert_eq!(config()["repos"]["app"]["base"], "main", "a refused save writes nothing");
-
-    // Back to what domod has, then a new workspaces folder, which domod refuses while its task is open.
-    rt.update(move |s, _| s.settings.field(FieldRef::RepoBase(app)).replace_text("main"));
+    // A new workspaces folder is refused by domod while a task is open.
     let elsewhere = home.with_file_name("live-workspaces").display().to_string();
     let typed = elsewhere.clone();
     rt.update(move |s, _| s.settings.field(FieldRef::WorkspacesDir).replace_text(&typed));
     common::settle(&mut rt);
-    common::click(&mut rt, "settings-cat:computer");
     common::click(&mut rt, "settings-save");
     pump(&mut rt, &|s| !s.settings.saving, "the workspaces refusal");
     assert!(rt.find("error:workspacesDir").is_some(), "under the field: {:?}", rt.state.settings.errors);

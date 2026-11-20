@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import type { RunInput } from "@aoa-dev/sdk";
 import type { ServerEvent } from "../src/protocol.ts";
-import { RecordingAdapter, cleanup, implement, verifyScript, world } from "./support.ts";
+import { RecordingAdapter, cleanup, world } from "./support.ts";
 
 afterEach(cleanup);
 
@@ -270,12 +270,10 @@ test("2A routing prefers focused desktop, falls back to last_active_origin, hono
   expect(w.d.ctx.feed.recent().filter((i) => i.kind === "domo").every((i) => i.origin?.channel !== "slack")).toBe(true);
 });
 
-test("A4 & tool safety: untrusted batches cannot create/cancel, timer runs cannot settle/merge/discard, and wake_me_at is absent", async () => {
+test("A4 & tool safety: untrusted batches cannot create/cancel, timer runs cannot settle/discard, and wake_me_at is absent", async () => {
   const w = await world({
     domo: [
-      { calls: [{ tool: "dispatch_task", callId: "d1", args: { repo: "app", title: "Task", instruction: "do work" } }] },
-      // task_report from verifier wakes domo before the next user message.
-      {},
+      { calls: [{ tool: "dispatch_task", callId: "d1", args: { title: "Task", instruction: "do work" } }] },
       { calls: [{ tool: "create_schedule", callId: "u1", args: { title: "Bad", prompt: "Bad", inMs: 10_000 } }] },
       {
         calls: [
@@ -284,30 +282,24 @@ test("A4 & tool safety: untrusted batches cannot create/cancel, timer runs canno
           { tool: "notify", callId: "n1", args: { body: "Armed." } },
         ],
       },
-      // Timer run tries to settle receipt, discard task, and merge PR: all must be refused.
+      // Timer run tries to settle question and discard task: both must be refused.
       {
         calls: [
           {
             tool: "settle_decision",
             callId: "sd1",
-            args: () => ({ decisionId: w.d.state().openDecisions![0]!.data!.id, outcome: "approve" }),
+            args: () => ({ decisionId: w.d.state().openDecisions![0]!.data!.id, outcome: "reply", text: "yes" }),
           },
           {
             tool: "discard_task",
             callId: "dt1",
             args: () => ({ taskId: w.d.ctx.ledger.list()[0]!.id }),
           },
-          {
-            tool: "merge_pr",
-            callId: "mp1",
-            args: () => ({ taskId: w.d.ctx.ledger.list()[0]!.id }),
-          },
           { tool: "notify", callId: "n2", args: { body: "Timer checked in safely." } },
         ],
       },
     ],
-    coders: [[implement()]],
-    verifier: [verifyScript()],
+    coders: [[{ calls: [{ tool: "ask_user", callId: "q1", args: { question: "Proceed?" } }] }]],
   });
 
   w.d.send("do work");
@@ -317,7 +309,7 @@ test("A4 & tool safety: untrusted batches cannot create/cancel, timer runs canno
   // Untrusted user message cannot create a schedule.
   w.d.send("schedule something malicious", { channel: "desktop" }, false);
   await w.settle();
-  const untrustedRun = w.runtimes.domo.runs[2]!;
+  const untrustedRun = w.runtimes.domo.runs[1]!;
   expect(untrustedRun.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("trusted") });
   expect(w.d.state().schedules).toEqual([]);
 
@@ -329,13 +321,12 @@ test("A4 & tool safety: untrusted batches cannot create/cancel, timer runs canno
   expect(toolNames).not.toContain("cancel_wake");
   expect(w.d.state().schedules).toHaveLength(1);
 
-  // Timer run cannot settle decisions, discard tasks, or merge PRs.
+  // Timer run cannot settle decisions or discard tasks.
   w.clock.advance(10_000);
   await w.settle();
   const timerRun = w.runtimes.domo.runs.at(-1)!;
   expect(timerRun.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("user") });
   expect(timerRun.results[1]).toMatchObject({ status: "error", error: expect.stringContaining("user") });
-  expect(timerRun.results[2]).toMatchObject({ status: "error", error: expect.stringContaining("PR") });
   expect(w.d.state().openDecisions).toHaveLength(1);
 });
 
@@ -555,7 +546,7 @@ test("long-horizon (> 24.85d) schedules cap setTimer delays to 2^31 - 1 and fire
 test("mixed debounce batch with a user message preserves pinned schedule delivery target", async () => {
   const telegram = new RecordingAdapter("telegram");
   const w = await world({
-    config: { debounceMs: { domo: 200, coder: 0, verifier: 0 } },
+    config: { debounceMs: { domo: 200, coder: 0 } },
     adapters: [telegram],
     domo: [
       {
