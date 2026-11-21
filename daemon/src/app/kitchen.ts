@@ -6,7 +6,7 @@ import { isOpen } from "../domain/task.ts";
 import { collectArtifacts, type ArtifactInput } from "./artifacts.ts";
 import { withAttachments } from "./attachments.ts";
 import { Canvas } from "./canvas.ts";
-import { closePendingKey, stallKey, taskOfSession, type Ctx } from "./context.ts";
+import { closePendingKey, reviewReadKey, stallKey, taskOfSession, type Ctx } from "./context.ts";
 import { confineWorkspace, protectHome } from "./protect.ts";
 
 export { confineWorkspace, protectHome };
@@ -126,6 +126,7 @@ function coderSpec(
         : [];
       ctx.ledger.update(task.id, { status: "in_review", summary, artifacts });
       ctx.kv.delete(stallKey(task.id));
+      ctx.kv.delete(reviewReadKey(task.id));
       canvas.append({
         source: "agent_message",
         dedupeKey: `report:${task.id}:${c.runId ?? c.sessionId}:${c.callId}`,

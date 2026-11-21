@@ -40,6 +40,8 @@ export const stallKey = (taskId: string) => `stall:${taskId}`;
 export const resumedAtKey = (taskId: string) => `resumed_at:${taskId}`;
 export const queuedEventsKey = (taskId: string) => `queued_events:${taskId}`;
 export const closePendingKey = (taskId: string) => `close_pending:${taskId}`;
+/** Set once the user has read this round's `in_review` card in the Inbox; cleared on the next submission. */
+export const reviewReadKey = (taskId: string) => `review_read:${taskId}`;
 export const deadAckKey = (taskId: string) => `dead_ack:${taskId}`;
 
 /** The events of the run in flight on `sessionId`: what triggered the call being executed. */

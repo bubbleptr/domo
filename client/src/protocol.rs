@@ -258,6 +258,9 @@ pub struct TaskView {
     /// Only on open tasks.
     #[serde(default)]
     pub pulse: Option<TaskPulse>,
+    /// The user marked this round's `in_review` card read in the Inbox; the task is still in review.
+    #[serde(default)]
+    pub review_read: bool,
 }
 
 /// What an open task is doing now. Elapsed time is counted here, from `run_started_at`.
@@ -370,6 +373,7 @@ pub enum Request {
     Send { text: String, attachments: Vec<String> },
     Decide { id: String, outcome: DecisionOutcome, text: Option<String> },
     CompleteTask { task_id: String },
+    ReadReview { task_id: String },
     DiscardTask { task_id: String },
     ContinueTask { task_id: String },
     CancelSchedule { schedule_id: String },
@@ -381,6 +385,7 @@ impl Request {
             Request::Send { .. } => "/send".into(),
             Request::Decide { id, .. } => format!("/decisions/{id}"),
             Request::CompleteTask { task_id } => format!("/tasks/{task_id}/complete"),
+            Request::ReadReview { task_id } => format!("/tasks/{task_id}/read"),
             Request::DiscardTask { task_id } => format!("/tasks/{task_id}/discard"),
             Request::ContinueTask { task_id } => format!("/tasks/{task_id}/continue"),
             Request::CancelSchedule { schedule_id } => format!("/schedules/{schedule_id}/cancel"),
@@ -396,7 +401,7 @@ impl Request {
                 if let Some(text) = text { b["text"] = text.as_str().into(); }
                 b
             }
-            Request::CompleteTask { .. } | Request::DiscardTask { .. } | Request::ContinueTask { .. } | Request::CancelSchedule { .. } => serde_json::json!({}),
+            Request::CompleteTask { .. } | Request::ReadReview { .. } | Request::DiscardTask { .. } | Request::ContinueTask { .. } | Request::CancelSchedule { .. } => serde_json::json!({}),
         };
         if let Value::Object(map) = &mut body { map.retain(|_, v| !v.is_null()); }
         body

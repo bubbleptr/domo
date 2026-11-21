@@ -72,6 +72,8 @@ export type TaskPulse = {
 export type TaskView = Pick<TaskRecord, "id" | "title" | "status" | "worker" | "summary" | "artifacts" | "createdAt" | "updatedAt"> & {
   /** Only on open tasks. */
   pulse?: TaskPulse;
+  /** Only on `in_review` tasks whose latest submission the user marked read in the Inbox. */
+  reviewRead?: true;
 };
 
 export type ScheduleKind = "once" | "interval" | "cron";
