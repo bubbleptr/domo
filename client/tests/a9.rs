@@ -252,6 +252,9 @@ fn task_and_domo_artifacts_show_inline_and_open_their_files() {
     assert!(common::texts(&rt).iter().any(|t| t == "image unavailable"), "a missing file says so instead of breaking the bubble");
 
     click(&mut rt, &shot_key);
+    assert!(rt.find("lightbox-backdrop").is_some());
+    click(&mut rt, "lightbox-open");
+    click(&mut rt, "lightbox-close");
     click(&mut rt, &log_key);
 
     // Completed task also renders its artifacts when expanded on Tasks.
@@ -260,6 +263,9 @@ fn task_and_domo_artifacts_show_inline_and_open_their_files() {
     let task_shot = rt.presented("artifact:task:c57a3762:0").expect("the task screenshot is drawn").0;
     assert!(task_shot[2] > 40.0 && task_shot[3] > 20.0, "task thumbnail has layout: {task_shot:?}");
     click(&mut rt, "artifact:task:c57a3762:0");
+    assert!(rt.find("lightbox-backdrop").is_some());
+    click(&mut rt, "lightbox-open");
+    click(&mut rt, "lightbox-close");
     click(&mut rt, "artifact:task:c57a3762:2");
 
     let expected_shot = fixtures.join("shot.png").display().to_string();

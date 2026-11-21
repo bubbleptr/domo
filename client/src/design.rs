@@ -339,6 +339,7 @@ pub enum ThemePreset {
     #[default]
     Monochrome,
     WarmPaper,
+    PixelGlow,
 }
 
 const SERIF_FAMILY: Family = Family::Named("\"Iowan Old Style\", Charter, Georgia, \"Songti SC\"");
@@ -447,11 +448,16 @@ impl Theme {
         match preset {
             ThemePreset::Monochrome => Self::from_seed(dark, ThemeSeed::default()),
             ThemePreset::WarmPaper => Self::warm_paper(dark),
+            ThemePreset::PixelGlow => Self::pixel_glow(dark),
         }
     }
 
     pub fn is_editorial(&self) -> bool {
         self.preset == ThemePreset::WarmPaper
+    }
+
+    pub fn is_pixel_glow(&self) -> bool {
+        self.preset == ThemePreset::PixelGlow
     }
 
     pub fn from_seed(dark: bool, seed: ThemeSeed) -> Theme {
@@ -729,6 +735,72 @@ impl Theme {
             }
         };
         Self::build(dark, tokens)
+    }
+
+    fn pixel_glow(_dark: bool) -> Theme {
+        // Obsidian OLED dark theme regardless of system light/dark mode.
+        let text_base = oklch(0.955, 0.005, 260.0);
+        let layer_01 = oklch(0.175, 0.005, 265.0);
+        let layer_02 = oklch(0.228, 0.006, 265.0);
+        let tokens = ThemeTokens {
+            preset: ThemePreset::PixelGlow,
+            bg_deep: oklch(0.075, 0.004, 265.0),
+            bg_base: oklch(0.115, 0.005, 265.0),
+            layer_01,
+            layer_02,
+            layer_03: oklch(0.270, 0.007, 265.0),
+            layer_04: oklch(0.315, 0.008, 265.0),
+            text_base,
+            text_muted: oklch(0.720, 0.010, 260.0),
+            text_faint: oklch(0.560, 0.010, 260.0),
+            border_muted: text_base.alpha(0.07),
+            border_base: text_base.alpha(0.11),
+            border_strong: text_base.alpha(0.20),
+            border_focus: oklch(0.76, 0.12, 235.0),
+            hover: text_base.alpha(0.06),
+            pressed: text_base.alpha(0.11),
+            accent_bg: oklch(0.945, 0.005, 260.0),
+            accent_fg: oklch(0.115, 0.005, 265.0),
+            text_accent: oklch(0.80, 0.11, 225.0),
+            user_bubble: oklch(0.235, 0.014, 265.0),
+            user_bubble_ink: text_base,
+            user_bubble_border: text_base.alpha(0.11),
+            domo_bubble: layer_01,
+            domo_bubble_border: text_base.alpha(0.075),
+            card_bg: oklch(0.185, 0.005, 265.0),
+            card_footer_bg: oklch(0.145, 0.005, 265.0),
+            code_bg: oklch(0.100, 0.005, 265.0),
+            code_border: text_base.alpha(0.09),
+            bg_button_neutral: layer_02,
+            shadow_color: Color::BLACK.alpha(0.45),
+            elevation_shadow: Color::BLACK.alpha(0.55),
+            success: StateColors {
+                bg: oklch(0.22, 0.045, 152.0),
+                fg: oklch(0.80, 0.16, 152.0),
+                border: oklch(0.35, 0.08, 152.0),
+                icon: oklch(0.77, 0.17, 152.0),
+            },
+            warning: StateColors {
+                bg: oklch(0.23, 0.045, 78.0),
+                fg: oklch(0.84, 0.15, 78.0),
+                border: oklch(0.37, 0.08, 78.0),
+                icon: oklch(0.81, 0.16, 78.0),
+            },
+            info: StateColors {
+                bg: oklch(0.22, 0.045, 250.0),
+                fg: oklch(0.80, 0.14, 250.0),
+                border: oklch(0.35, 0.08, 250.0),
+                icon: oklch(0.77, 0.15, 250.0),
+            },
+            danger: StateColors {
+                bg: oklch(0.22, 0.050, 25.0),
+                fg: oklch(0.78, 0.18, 25.0),
+                border: oklch(0.36, 0.09, 25.0),
+                icon: oklch(0.74, 0.19, 25.0),
+            },
+            radius: None,
+        };
+        Self::build(true, tokens)
     }
 
     fn build(dark: bool, t: ThemeTokens) -> Theme {
@@ -1016,8 +1088,18 @@ fn build_ticket_card(head: TicketHeader<'_>, t: &Theme, body: impl IntoIterator<
         .px(14.0)
         .pt(space::MD)
         .pb(space::SM)
-        .gap(space::XXS)
-        .child(title_row);
+        .gap(space::XXS);
+    if t.is_pixel_glow() && matches!(tone, Tone::Active | Tone::Attention | Tone::Pass) {
+        let seed = match tone {
+            Tone::Pass => 0.85,
+            Tone::Attention => 0.50,
+            _ => 0.15,
+        };
+        header = header.child(
+            crate::fx::slot(crate::fx::MARK_CARD, 1.0, 0.72, seed, 0).corners([inner_r, inner_r, 0.0, 0.0]),
+        );
+    }
+    header = header.child(title_row);
     if !mono_sub.is_empty() {
         header = header.child(text(mono_sub.to_owned()).font(t.mono_small()).color(c.text_muted).truncate().shrink());
     }
@@ -1413,6 +1495,11 @@ mod tests {
     #[test]
     fn warm_paper_themes_meet_wcag_contrast_floors_in_dark_and_light() {
         assert_contrast_floors(ThemePreset::WarmPaper);
+    }
+
+    #[test]
+    fn pixel_glow_themes_meet_wcag_contrast_floors_in_dark_and_light() {
+        assert_contrast_floors(ThemePreset::PixelGlow);
     }
 
     #[test]

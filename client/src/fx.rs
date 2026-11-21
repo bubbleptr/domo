@@ -1,0 +1,795 @@
+//! Custom Metal/WGSL GPU compositor for Domo's `ThemePreset::PixelGlow` theme.
+//!
+//! Draws crisp pixel-matrix spectrum waves, detached luminous particles, and pointer-tracked
+//! SDF rim glints inside `El::effect` slots. When another theme preset is active, frames fall
+//! straight through to `Frame::draw_ui()` with zero overhead.
+
+use std::collections::HashMap;
+
+use bytemuck::{Pod, Zeroable};
+use rune::compose::{Compositor, DeviceKey, Frame};
+use rune::render::{EffectSite, KIND_EFFECT};
+use rune::{El, el};
+
+use crate::design::ThemePreset;
+use crate::ui::Ui;
+
+pub const MARK_COMPOSER: u32 = 1;
+pub const MARK_CARD: u32 = 2;
+pub const MARK_AMBIENT: u32 = 3;
+pub const MARK_SIDEBAR: u32 = 4;
+
+const MAX_SLOTS: usize = 64;
+const UNIFORM_STRIDE: u64 = 256;
+
+/// Places an effect slot covering its parent container's bounds (`pin(0, 0, 0, 0)`).
+pub fn slot(mark: u32, mode: f32, energy: f32, seed: f32, burst_seq: u32) -> El {
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .effect(mark)
+        .effect_data([mode, energy, seed, f32::from_bits(burst_seq)])
+        .a11y_hidden()
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct SlotUniform {
+    /// `[x_pt, y_pt, w_pt, h_pt]` relative to the current pass origin.
+    rect_origin: [f32; 4],
+    /// `[tl, tr, br, bl]` corner radii in logical points.
+    radii: [f32; 4],
+    /// `[target_w_pt, target_h_pt, scale, srgb_blend (0.0 or 1.0)]`.
+    target: [f32; 4],
+    /// `[ptr_x_pt, ptr_y_pt, ptr_valid (0.0 or 1.0), time_sec]`.
+    pointer: [f32; 4],
+    /// `[mode, smoothed_energy, seed, burst_age_0_to_1]`.
+    params: [f32; 4],
+    /// `[cadence_0_to_1, key_kick_0_to_1, continuous_wave_phase, 0.0]`.
+    cadence: [f32; 4],
+    /// Pad to 256 bytes so each slot aligns to WebGPU's `min_uniform_buffer_offset_alignment`.
+    _pad: [f32; 40],
+}
+
+const _: () = assert!(std::mem::size_of::<SlotUniform>() == UNIFORM_STRIDE as usize);
+
+const PIXEL_GLOW_WGSL: &str = r#"
+struct SlotUniform {
+    rect_origin: vec4<f32>,
+    radii: vec4<f32>,
+    viewport_info: vec4<f32>,
+    pointer: vec4<f32>,
+    params: vec4<f32>,
+    cadence: vec4<f32>,
+};
+
+@group(0) @binding(0)
+var<uniform> u: SlotUniform;
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) local_pt: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+    let uv = vec2<f32>(f32(vid & 1u), f32((vid >> 1u) & 1u));
+    let local_pt = uv * u.rect_origin.zw;
+    let pos_pt = u.rect_origin.xy + local_pt;
+    let ndc = vec2<f32>(
+        (pos_pt.x / max(u.viewport_info.x, 1.0)) * 2.0 - 1.0,
+        1.0 - (pos_pt.y / max(u.viewport_info.y, 1.0)) * 2.0
+    );
+    var out: VsOut;
+    out.pos = vec4<f32>(ndc, 0.0, 1.0);
+    out.local_pt = local_pt;
+    return out;
+}
+
+fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
+    let rx = select(vec2<f32>(r.x, r.w), vec2<f32>(r.y, r.z), p.x > 0.0);
+    let radius = select(rx.x, rx.y, p.y > 0.0);
+    let q = abs(p) - b + vec2<f32>(radius);
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
+}
+
+fn hash21(p: vec2<f32>) -> f32 {
+    let q = fract(p * vec2<f32>(123.34, 456.21));
+    let d = dot(q, q + 45.32);
+    return fract(d * (q.x + q.y));
+}
+
+fn hash11(x: f32) -> f32 {
+    return fract(sin(x * 127.1 + 311.7) * 43758.5453);
+}
+
+fn vnoise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash21(i);
+    let b = hash21(i + vec2<f32>(1.0, 0.0));
+    let c = hash21(i + vec2<f32>(0.0, 1.0));
+    let d = hash21(i + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+fn fbm(p_in: vec2<f32>) -> f32 {
+    let rot = mat2x2<f32>(0.80, 0.60, -0.60, 0.80);
+    var p = p_in;
+    var val = 0.0;
+    var amp = 0.5;
+    for (var i = 0; i < 4; i = i + 1) {
+        val += amp * vnoise(p);
+        p = rot * p * 2.02 + vec2<f32>(13.7, 29.3);
+        amp *= 0.5;
+    }
+    return val;
+}
+
+fn spectrum(t: f32, energy: f32) -> vec3<f32> {
+    // Cool silver / ice-cyan / faint violet palette at low energy (idle)
+    let cool_a = vec3<f32>(0.42, 0.56, 0.92);
+    let cool_b = vec3<f32>(0.85, 0.92, 1.00);
+    let cool_c = vec3<f32>(0.36, 0.78, 0.96);
+    let cool_d = vec3<f32>(0.68, 0.50, 0.88);
+    let cool = mix(
+        mix(cool_a, cool_b, smoothstep(0.15, 0.48, t)),
+        mix(cool_c, cool_d, smoothstep(0.55, 0.92, t)),
+        smoothstep(0.38, 0.65, t)
+    );
+
+    // Rich prismatic spectrum across the central wave ridge: coral-red -> magenta -> gold-white -> mint -> cyan-blue
+    let st = clamp((t - 0.16) / 0.68, 0.0, 1.0);
+    let hot_0 = vec3<f32>(1.00, 0.32, 0.22);
+    let hot_1 = vec3<f32>(0.98, 0.32, 0.78);
+    let hot_2 = vec3<f32>(1.00, 0.86, 0.42);
+    let hot_3 = vec3<f32>(0.34, 0.96, 0.72);
+    let hot_4 = vec3<f32>(0.24, 0.68, 1.00);
+    var hot = mix(hot_0, hot_1, smoothstep(0.00, 0.26, st));
+    hot = mix(hot, hot_2, smoothstep(0.26, 0.50, st));
+    hot = mix(hot, hot_3, smoothstep(0.50, 0.74, st));
+    hot = mix(hot, hot_4, smoothstep(0.74, 1.00, st));
+
+    return mix(cool, hot, smoothstep(0.25, 0.78, energy));
+}
+
+fn card_tint(seed: f32, t: f32) -> vec3<f32> {
+    // 0.0..0.33 = active (ice-cyan -> periwinkle), 0.33..0.66 = attention (amber -> coral), >=0.66 = pass (mint -> cyan)
+    if seed > 0.66 {
+        return mix(vec3<f32>(0.28, 0.90, 0.66), vec3<f32>(0.34, 0.74, 0.98), t);
+    } else if seed > 0.33 {
+        return mix(vec3<f32>(1.00, 0.64, 0.28), vec3<f32>(0.98, 0.42, 0.56), t);
+    }
+    return mix(vec3<f32>(0.38, 0.66, 1.00), vec3<f32>(0.68, 0.52, 0.98), t);
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let lo = c * 12.92;
+    let hi = 1.055 * pow(max(c, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(hi, lo, c <= vec3<f32>(0.0031308));
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let size = max(u.rect_origin.zw, vec2<f32>(1.0, 1.0));
+    let half_size = 0.5 * size;
+    let dist = sd_rounded_box(in.local_pt - half_size, half_size, u.radii);
+    let aa = 0.70 / max(u.viewport_info.z, 1.0);
+    let shape_mask = 1.0 - smoothstep(-aa, aa, dist);
+    if shape_mask <= 0.001 {
+        discard;
+    }
+
+    let mode = u.params.x;
+    let energy = clamp(u.params.y, 0.0, 1.0);
+    let seed = u.params.z;
+    let burst = u.params.w;
+    let time = u.pointer.w;
+
+    // Pointer position in slot-local logical points
+    let ptr_local = u.pointer.xy - u.rect_origin.xy;
+    let ptr_valid = u.pointer.z;
+    let ptr_dist = length(in.local_pt - ptr_local);
+    let ptr_near = ptr_valid * exp(-ptr_dist * 0.011);
+
+    var out_rgb = vec3<f32>(0.0);
+    var out_alpha = 0.0;
+
+    if mode < 0.5 {
+        // MODE 0: Composer hero bottom-edge pixel-matrix spectrum wave + detached sparkles + pointer rim
+        let cad = clamp(u.cadence.x, 0.0, 1.0);
+        let kick = clamp(u.cadence.y, 0.0, 1.0);
+        let wave_t = u.cadence.z;
+        let eff_energy = clamp(max(energy, 0.35 + 0.65 * cad), 0.0, 1.0);
+
+        let ux = clamp(in.local_pt.x / size.x, 0.0, 1.0);
+        let y_bottom = max(0.0, size.y - in.local_pt.y);
+
+        // Pixel grid (2.75pt pitch, square diode cells with dark spacing)
+        let pitch = 2.75;
+        let cell_coord = vec2<f32>(in.local_pt.x, y_bottom) / pitch;
+        let cell = floor(cell_coord);
+        let cell_uv = fract(cell_coord);
+        let sq = abs(cell_uv - vec2<f32>(0.5));
+        let cell_mask = (1.0 - smoothstep(0.32, 0.42, sq.x)) * (1.0 - smoothstep(0.32, 0.42, sq.y));
+
+        // Center x of this cell normalized [0..1]
+        let cx = clamp(((cell.x + 0.5) * pitch) / size.x, 0.0, 1.0);
+        let cy = (cell.y + 0.5) * pitch;
+
+        // Horizontal envelope: strong central ridge + corner hugging glow, subtly attracted to cursor X
+        let ptr_x_norm = clamp(ptr_local.x / size.x, 0.0, 1.0);
+        let ptr_pull = ptr_valid * exp(-abs(cx - ptr_x_norm) * 5.0) * 0.45 * smoothstep(0.0, 1.0, ptr_near + 0.25);
+        let bell = exp(-pow((cx - 0.5) * 2.40, 2.0));
+        let edge_flare = 0.22 * exp(-pow((cx - 0.10) * 8.0, 2.0)) + 0.16 * exp(-pow((cx - 0.90) * 8.0, 2.0));
+
+        // Multi-octave wave height driven by CPU-integrated continuous wave_t + typing cadence & kick
+        let w1 = 0.5 + 0.5 * sin(cx * 17.0 - wave_t * 2.6);
+        let w2 = 0.5 + 0.5 * sin(cx * 31.0 + wave_t * 3.8 + 1.4);
+        let w3 = 0.5 + 0.5 * cos(cx * 49.0 - wave_t * 5.1);
+        let harmonic = 0.50 * w1 + 0.32 * w2 + 0.18 * w3;
+
+        let base_amp = mix(4.2, 7.5, eff_energy) + 5.2 * cad + 2.5 * kick;
+        let raw_wave_h = 1.8 + base_amp * (0.45 + 0.55 * harmonic) * (0.28 + 0.72 * bell + edge_flare + ptr_pull);
+        let wave_h = min(raw_wave_h, min(14.0, size.y * 0.30));
+
+        // Vertical decay through the wave
+        let v_norm = cy / max(wave_h, 1.0);
+        let n_cell = hash21(cell + vec2<f32>(floor(wave_t * 3.0) * 0.0, 7.1));
+        let twinkle = 0.55 + 0.45 * sin(wave_t * (2.6 + n_cell * 4.5) + n_cell * 6.2831);
+
+        // Main pixel body density: solid near bottom row, breaks up smoothly near crest
+        let density = smoothstep(1.06, 0.15, v_norm + (n_cell - 0.5) * 0.50);
+
+        // Detached upward-floating sparkle pixels leaping higher on fast typing while clearing text above
+        let drift_cell = vec2<f32>(cell.x, floor(cell_coord.y - wave_t * 1.55));
+        let spark_rnd = hash21(drift_cell + vec2<f32>(19.3, 41.7));
+        let spark_top = min(wave_h * (1.45 + 0.55 * cad + 0.18 * kick), min(20.0, size.y * 0.42));
+        let spark_band = smoothstep(wave_h * 0.65, wave_h * 1.05, cy) * (1.0 - smoothstep(wave_h * 1.05, spark_top, cy));
+        let spark_thresh = clamp(mix(0.96, 0.90, eff_energy) - 0.065 * cad - 0.03 * kick, 0.80, 0.96);
+        let text_clear = 1.0 - smoothstep(14.0, 21.0, cy);
+        let spark = select(0.0, 1.0, spark_rnd > spark_thresh) * spark_band * text_clear * (0.45 + 0.55 * twinkle) * (1.0 + 0.35 * cad + 0.25 * kick);
+
+        let pixel_lit = clamp(density * (0.68 + 0.32 * twinkle) + spark * 1.2, 0.0, 1.0) * cell_mask;
+
+        // Soft luminous radial bloom under the pixel matrix
+        let bloom_y = exp(-y_bottom / (mix(6.0, 9.5, eff_energy) + 2.5 * cad + 1.2 * kick));
+        let bloom_x = 0.28 + 0.72 * bell + ptr_pull * 0.35;
+        let bloom = bloom_y * bloom_x * (mix(0.12, 0.24, eff_energy) + 0.06 * cad + 0.04 * kick);
+
+        let spec = spectrum(clamp(cx + 0.04 * sin(wave_t * 0.9 + cy * 0.08), 0.0, 1.0), eff_energy);
+        // Core crest pixels glow slightly warmer/whiter toward white-hot peaks
+        let hot_core = pow(clamp(1.0 - v_norm, 0.0, 1.0), 2.2) * (0.28 + 0.35 * eff_energy + 0.20 * kick);
+        let px_col = mix(spec, vec3<f32>(1.0, 0.98, 0.96), hot_core * 0.55);
+
+        // Subtle pointer-tracked 1pt SDF rim hairline
+        let rim = smoothstep(-1.4, -0.1, dist) * (1.0 - smoothstep(-0.1, 0.5, dist));
+        let rim_strength = 0.05 + 0.14 * ptr_near + (0.08 * eff_energy + 0.05 * cad) * smoothstep(size.y * 0.35, size.y, in.local_pt.y);
+        let rim_col = mix(vec3<f32>(0.78, 0.84, 0.95), spec, 0.45);
+
+        // Send / confirm expanding pixel ripple burst
+        var burst_light = 0.0;
+        var burst_col = vec3<f32>(1.0);
+        if burst > 0.001 && burst < 0.999 {
+            let origin = vec2<f32>(size.x * 0.5, size.y * 0.85);
+            let r_target = burst * size.x * 0.72;
+            let ring_d = abs(length((in.local_pt - origin) * vec2<f32>(0.55, 1.0)) - r_target);
+            let ring = exp(-ring_d * 0.09) * (1.0 - burst) * smoothstep(0.0, 0.10, burst);
+            burst_light = ring * (0.35 + 0.65 * cell_mask) * 0.65;
+            burst_col = mix(spec, vec3<f32>(0.85, 0.96, 1.0), 0.45);
+        }
+
+        let wave_alpha = clamp(pixel_lit * mix(0.68, 0.98, eff_energy) + bloom, 0.0, 0.95);
+        out_rgb = px_col * (pixel_lit * (mix(0.85, 1.32, eff_energy) + 0.18 * kick) + bloom * 0.75) + rim_col * (rim * rim_strength) + burst_col * burst_light;
+        out_alpha = clamp(max(wave_alpha, rim * rim_strength) + burst_light, 0.0, 1.0);
+    } else if mode < 1.5 {
+        // MODE 1: Refined header/top-edge pixel shimmer + pointer rim on active Task / Decision cards
+        let y_top = max(0.0, in.local_pt.y);
+        let pitch = 2.5;
+        let cell_coord = vec2<f32>(in.local_pt.x, y_top) / pitch;
+        let cell = floor(cell_coord);
+        let cell_uv = fract(cell_coord);
+        let sq = abs(cell_uv - vec2<f32>(0.5));
+        let cell_mask = (1.0 - smoothstep(0.32, 0.42, sq.x)) * (1.0 - smoothstep(0.32, 0.42, sq.y));
+
+        let cx = clamp(((cell.x + 0.5) * pitch) / size.x, 0.0, 1.0);
+        let cy = (cell.y + 0.5) * pitch;
+
+        let wave = 0.5 + 0.5 * sin(cx * 14.0 - time * 2.2 + seed * 10.0);
+        let bell = 0.35 + 0.65 * exp(-pow((cx - 0.5) * 2.2, 2.0));
+        let wave_h = 2.5 + 6.5 * energy * bell * (0.45 + 0.55 * wave);
+        let n_cell = hash21(cell + vec2<f32>(seed * 13.0, 3.7));
+        let twinkle = 0.6 + 0.4 * sin(time * 2.5 + n_cell * 6.2831);
+
+        let density = smoothstep(1.02, 0.15, cy / max(wave_h, 1.0) + (n_cell - 0.5) * 0.52);
+        let lit = density * twinkle * cell_mask;
+        let bloom = exp(-y_top / 10.0) * bell * 0.14 * energy;
+
+        let col = card_tint(seed, cx);
+        let rim = smoothstep(-1.3, -0.1, dist) * (1.0 - smoothstep(-0.1, 0.45, dist));
+        let rim_strength = 0.035 + 0.11 * ptr_near;
+
+        out_rgb = col * (lit * 0.68 + bloom * 0.78 + rim * rim_strength);
+        out_alpha = clamp(lit * 0.45 + bloom + rim * rim_strength, 0.0, 0.65);
+    } else if mode < 2.5 {
+        // MODE 2: Quiet ambient pixel dust on the obsidian chat background
+        let pitch = 3.5;
+        let cell_coord = in.local_pt / pitch;
+        let cell = floor(cell_coord);
+        let cell_uv = fract(cell_coord);
+        let sq = abs(cell_uv - vec2<f32>(0.5));
+        let cell_mask = (1.0 - smoothstep(0.28, 0.38, sq.x)) * (1.0 - smoothstep(0.28, 0.38, sq.y));
+
+        let r = hash21(cell + vec2<f32>(3.1, 9.7));
+        let active_star = select(0.0, 1.0, r > 0.9945);
+        let twinkle = 0.5 + 0.5 * sin(time * (0.9 + r * 2.0) + r * 50.0);
+        let y_fade = smoothstep(size.y * 0.25, size.y * 0.95, in.local_pt.y);
+        let glow = active_star * twinkle * cell_mask * (0.04 + 0.06 * y_fade + 0.07 * ptr_near);
+        let col = mix(vec3<f32>(0.36, 0.58, 0.95), vec3<f32>(0.78, 0.52, 0.92), fract(r * 17.3));
+
+        out_rgb = col * glow;
+        out_alpha = glow;
+    } else {
+        // MODE 3: Inigo Quilez Domain-Warped fBm pixel nebula for the Pixel Glow sidebar
+        let uv = clamp(in.local_pt / size, vec2<f32>(0.0), vec2<f32>(1.0));
+        let pitch = 3.0;
+        let cell_coord = in.local_pt / pitch;
+        let cell = floor(cell_coord);
+        let cell_uv = fract(cell_coord);
+        let sq = abs(cell_uv - vec2<f32>(0.5));
+        let cell_mask = (1.0 - smoothstep(0.28, 0.42, sq.x)) * (1.0 - smoothstep(0.28, 0.42, sq.y));
+
+        // Sample the warped field at each pixel cell center so every square diode holds one coherent value
+        let cell_pt = (cell + vec2<f32>(0.5)) * pitch;
+        let p = cell_pt / 135.0;
+        let t = time * 0.14;
+
+        // Nested domain warping: f(p) = fbm(p + fbm(p + fbm(p, t)))
+        let q = vec2<f32>(
+            fbm(p + vec2<f32>(0.32 * t, -0.18 * t)),
+            fbm(p + vec2<f32>(5.2, 1.3) + vec2<f32>(-0.22 * t, 0.27 * t))
+        );
+        let r = vec2<f32>(
+            fbm(p + 2.4 * q + vec2<f32>(1.7, 9.2) + vec2<f32>(0.15 * t, 0.21 * t)),
+            fbm(p + 2.4 * q + vec2<f32>(8.3, 2.8) + vec2<f32>(-0.19 * t, -0.14 * t))
+        );
+        let f = fbm(p + 2.2 * r);
+
+        // Carve dark obsidian voids & bright nebula ridges
+        let nebula = smoothstep(0.32, 0.80, f);
+        let ridge = pow(nebula, 2.2);
+
+        // Organic palette driven by intermediate warp vectors q & r
+        let indigo = vec3<f32>(0.18, 0.30, 0.90);
+        let ice_cyan = vec3<f32>(0.12, 0.78, 0.96);
+        let violet = vec3<f32>(0.76, 0.28, 0.88);
+        let peak_silver = vec3<f32>(0.84, 0.94, 1.00);
+
+        var col = mix(indigo, ice_cyan, smoothstep(0.25, 0.78, q.x));
+        col = mix(col, violet, smoothstep(0.35, 0.82, r.y) * 0.75);
+        col = mix(col, peak_silver, smoothstep(0.35, 0.95, ridge) * 0.50);
+
+        // Stochastic pixel breakup & gentle twinkle along nebula tendrils
+        let cell_rnd = hash21(cell + vec2<f32>(11.3, 27.9));
+        let twinkle = 0.62 + 0.38 * sin(time * (1.2 + cell_rnd * 2.2) + cell_rnd * 6.2831);
+        let px_density = smoothstep(0.08, 0.85, nebula + (cell_rnd - 0.5) * 0.35);
+        let pixel_lit = px_density * twinkle * cell_mask;
+
+        let right_fade = 1.0 - smoothstep(0.62, 1.0, uv.x);
+        let top_bottom_soft = smoothstep(0.0, 0.05, uv.y) * (1.0 - smoothstep(0.92, 1.0, uv.y) * 0.30);
+        let env = right_fade * top_bottom_soft * energy;
+
+        let bloom = nebula * 0.10 * env;
+        let ptr_boost = 0.06 * ptr_near * right_fade;
+        let alpha = clamp((pixel_lit * 0.23 * env + bloom + ptr_boost), 0.0, 0.30);
+
+        out_rgb = col * alpha;
+        out_alpha = alpha;
+    }
+
+    out_alpha *= shape_mask;
+    if out_alpha <= 0.0005 {
+        discard;
+    }
+    var rgb = clamp(out_rgb / max(out_alpha, 0.001), vec3<f32>(0.0), vec3<f32>(1.4));
+    if u.viewport_info.w > 0.5 {
+        rgb = linear_to_srgb(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)));
+    }
+    return vec4<f32>(rgb * out_alpha, out_alpha);
+}
+"#;
+
+struct GpuResources {
+    #[allow(dead_code)]
+    device: wgpu::Device,
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    uniform_buf: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
+}
+
+impl GpuResources {
+    fn new(device: &wgpu::Device) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("domo-pixel-glow"),
+            source: wgpu::ShaderSource::Wgsl(PIXEL_GLOW_WGSL.into()),
+        });
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("domo-pixel-glow-bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: std::num::NonZeroU64::new(UNIFORM_STRIDE),
+                },
+                count: None,
+            }],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("domo-pixel-glow-layout"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+        let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("domo-pixel-glow-uniforms"),
+            size: (MAX_SLOTS as u64) * UNIFORM_STRIDE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("domo-pixel-glow-bg"),
+            layout: &bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &uniform_buf,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(UNIFORM_STRIDE),
+                }),
+            }],
+        });
+        Self { device: device.clone(), shader, pipeline_layout, uniform_buf, bind_group, pipelines: HashMap::new() }
+    }
+
+    fn pipeline(&mut self, format: wgpu::TextureFormat) -> &wgpu::RenderPipeline {
+        let Self { device, shader, pipeline_layout, pipelines, .. } = self;
+        pipelines.entry(format).or_insert_with(|| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("domo-pixel-glow-pipe"),
+                layout: Some(pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        })
+    }
+}
+
+/// Tracks composer typing cadence via a leaky-bucket integrator and continuous wave phase.
+pub struct TypingCadence {
+    last_fingerprint: Option<(usize, u64)>,
+    raw_level: f32,
+    smoothed: f32,
+    kick: f32,
+    phase: f32,
+}
+
+impl TypingCadence {
+    pub fn new() -> Self {
+        Self { last_fingerprint: None, raw_level: 0.0, smoothed: 0.0, kick: 0.0, phase: 2.4 }
+    }
+
+    fn fingerprint(text: &str) -> (usize, u64) {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for &b in text.as_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        (text.len(), h)
+    }
+
+    /// Updates cadence from the current composer display text and frame `dt`, returning
+    /// `(cadence_0_to_1, key_kick_0_to_1, continuous_phase)`.
+    pub fn update(&mut self, text: &str, dt: f32, reduced_motion: bool) -> (f32, f32, f32) {
+        let fp = Self::fingerprint(text);
+        let changed = match self.last_fingerprint {
+            None => {
+                self.last_fingerprint = Some(fp);
+                false
+            }
+            Some(prev) if prev != fp => {
+                self.last_fingerprint = Some(fp);
+                true
+            }
+            Some(_) => false,
+        };
+
+        if reduced_motion {
+            self.raw_level = 0.0;
+            self.smoothed = 0.0;
+            self.kick = 0.0;
+            return (0.0, 0.0, 2.4);
+        }
+
+        if changed {
+            self.raw_level = (self.raw_level + 0.26).min(1.6);
+            self.kick = (self.kick + 0.45).min(1.0);
+        }
+
+        let dt = dt.clamp(0.0, 0.1);
+        if dt > 0.0 {
+            self.raw_level *= (-dt * 1.9).exp();
+            self.kick *= (-dt * 10.5).exp();
+            let target = (self.raw_level / 1.15).clamp(0.0, 1.0);
+            let alpha = 1.0 - (-dt * 11.0).exp();
+            self.smoothed += (target - self.smoothed) * alpha;
+            self.phase += dt * (1.0 + 1.8 * self.smoothed);
+        } else {
+            self.smoothed = (self.raw_level / 1.15).clamp(0.0, 1.0);
+        }
+
+        (self.smoothed, self.kick, self.phase)
+    }
+}
+
+impl Default for TypingCadence {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Compositor driving `ThemePreset::PixelGlow` GPU effect slots while leaving `Monochrome` and
+/// `WarmPaper` on Rune's fast default path.
+pub struct DomoCompositor {
+    device_key: Option<DeviceKey>,
+    gpu: Option<GpuResources>,
+    composer_energy: f32,
+    cadence: TypingCadence,
+    last_burst_seq: u32,
+    burst_elapsed: f32,
+    active: bool,
+    animating: bool,
+}
+
+impl DomoCompositor {
+    pub fn new() -> Self {
+        Self {
+            device_key: None,
+            gpu: None,
+            composer_energy: 0.28,
+            cadence: TypingCadence::new(),
+            last_burst_seq: 0,
+            burst_elapsed: 0.0,
+            active: false,
+            animating: false,
+        }
+    }
+}
+
+impl Default for DomoCompositor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Compositor<Ui> for DomoCompositor {
+    fn render(&mut self, f: &mut Frame<'_, Ui>) {
+        if f.rt.state.theme != ThemePreset::PixelGlow {
+            self.active = false;
+            self.animating = false;
+            f.draw_ui();
+            return;
+        }
+
+        let key = f.device_key();
+        if self.device_key != Some(key) {
+            self.device_key = Some(key);
+            self.gpu = Some(GpuResources::new(f.device));
+        }
+        let Some(res) = self.gpu.as_mut() else {
+            f.draw_ui();
+            return;
+        };
+
+        // Determine target energy for the hero composer wave from live UI state.
+        let has_composer_slot = f.rt.instances.iter().any(|inst| inst.params[1] == KIND_EFFECT);
+        let target_energy = f
+            .rt
+            .instances
+            .iter()
+            .zip(f.rt.marks.iter())
+            .find(|(inst, mark)| inst.params[1] == KIND_EFFECT && **mark == MARK_COMPOSER)
+            .map(|(inst, _)| inst.uv[1])
+            .unwrap_or(0.28);
+
+        let dt = (f.dt as f32).clamp(0.0, 0.1);
+        if dt == 0.0 {
+            self.composer_energy = target_energy;
+        } else {
+            let alpha = 1.0 - (-dt * 8.0).exp();
+            self.composer_energy += (target_energy - self.composer_energy) * alpha;
+        }
+
+        let burst_seq = f.rt.state.fx_burst_seq;
+        if burst_seq != self.last_burst_seq {
+            self.last_burst_seq = burst_seq;
+            self.burst_elapsed = if dt > 0.0 { 0.001 } else { 0.22 };
+        } else if self.burst_elapsed > 0.0 {
+            self.burst_elapsed += dt;
+            if self.burst_elapsed >= 0.85 {
+                self.burst_elapsed = 0.0;
+            }
+        }
+        let burst_age = if self.burst_elapsed > 0.0 { (self.burst_elapsed / 0.85).clamp(0.0, 1.0) } else { 0.0 };
+
+        let time_sec = if f.rt.reduced_motion { 2.4 } else { f.rt.t as f32 + 2.4 };
+        let (shown, _) = f.rt.state.composer.display();
+        let (mut cad, mut kick, wave_phase) = self.cadence.update(&shown, dt, f.rt.reduced_motion);
+        if let Some(preview) = f.rt.state.fx_cadence_preview
+            && !f.rt.reduced_motion
+        {
+            cad = preview.clamp(0.0, 1.0);
+            kick = (preview * 0.45).clamp(0.0, 1.0);
+        }
+        let env_scale = f.rt.env.scale.max(0.001);
+        let pointer = f.rt.pointer();
+        let smoothed_composer_energy = self.composer_energy;
+
+        let clear = f.rt.clear_color();
+        f.ui.prepare(f.device, f.queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
+
+        let mut slot_idx = 0usize;
+        let queue = f.queue;
+        f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site: &EffectSite<'_>| {
+            if slot_idx >= MAX_SLOTS {
+                return;
+            }
+            let s = site.scale.max(0.001);
+            let rw = site.instance.rect[2] / s;
+            let rh = site.instance.rect[3] / s;
+            if rw <= 0.5 || rh <= 0.5 {
+                return;
+            }
+            let rx = (site.instance.rect[0] - site.origin[0]) / s;
+            let ry = (site.instance.rect[1] - site.origin[1]) / s;
+            let radii = site.instance.radii.map(|r| r.abs() / s);
+            let target_w = site.size[0] as f32 / s;
+            let target_h = site.size[1] as f32 / s;
+
+            let (ptr_x, ptr_y, ptr_valid) = match pointer {
+                Some((px, py)) => ((px * env_scale - site.origin[0]) / s, (py * env_scale - site.origin[1]) / s, 1.0),
+                None => (0.0, 0.0, 0.0),
+            };
+
+            let mode = site.data[0];
+            let energy = if site.mark == MARK_COMPOSER { smoothed_composer_energy } else { site.data[1] };
+            let seed = site.data[2];
+
+            let uniform = SlotUniform {
+                rect_origin: [rx, ry, rw, rh],
+                radii,
+                target: [target_w, target_h, s, if site.srgb_blend { 1.0 } else { 0.0 }],
+                pointer: [ptr_x, ptr_y, ptr_valid, time_sec],
+                params: [mode, energy, seed, if site.mark == MARK_COMPOSER { burst_age } else { 0.0 }],
+                cadence: if site.mark == MARK_COMPOSER { [cad, kick, wave_phase, 0.0] } else { [0.0; 4] },
+                _pad: [0.0; 40],
+            };
+
+            let offset = (slot_idx as u64) * UNIFORM_STRIDE;
+            queue.write_buffer(&res.uniform_buf, offset, bytemuck::bytes_of(&uniform));
+            let dyn_offset = offset as u32;
+            let pipe = res.pipeline(site.format);
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, &res.bind_group, &[dyn_offset]);
+            pass.draw(0..4, 0..1);
+            slot_idx += 1;
+        });
+
+        self.active = has_composer_slot || slot_idx > 0;
+        self.animating = self.active && !f.rt.reduced_motion;
+    }
+
+    fn animating(&self) -> bool {
+        self.animating
+    }
+
+    fn draws_own(&self) -> bool {
+        self.active
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TypingCadence;
+
+    fn simulate_typing(keys_per_sec: usize, seconds: f32) -> (f32, f32, f32) {
+        let mut cadence = TypingCadence::new();
+        let mut text = String::new();
+        cadence.update(&text, 0.0, false);
+
+        let fps = 60usize;
+        let total_frames = (seconds * fps as f32) as usize;
+        let step_every = (fps / keys_per_sec.max(1)).max(1);
+        let dt = 1.0 / fps as f32;
+        let mut out = (0.0, 0.0, 0.0);
+        for frame in 0..total_frames {
+            if frame % step_every == 0 {
+                text.push('a');
+            }
+            out = cadence.update(&text, dt, false);
+        }
+        out
+    }
+
+    #[test]
+    fn fast_typing_raises_cadence_higher_than_slow_typing_and_decays_at_rest() {
+        let (slow_cad, _, _) = simulate_typing(2, 1.0);
+        let (fast_cad, _, _) = simulate_typing(10, 1.0);
+        assert!(fast_cad > slow_cad, "expected fast ({fast_cad}) > slow ({slow_cad})");
+        assert!(fast_cad > 0.70, "expected fast typing cadence > 0.70, got {fast_cad}");
+
+        // Continue idling for 2.5 seconds after fast typing and verify smooth decay toward zero.
+        let mut cadence = TypingCadence::new();
+        let mut text = String::new();
+        cadence.update(&text, 0.0, false);
+        for frame in 0..60 {
+            if frame % 6 == 0 {
+                text.push('x');
+            }
+            cadence.update(&text, 1.0 / 60.0, false);
+        }
+        let (mut settled_cad, mut settled_kick, _) = (0.0, 0.0, 0.0);
+        for _ in 0..150 {
+            (settled_cad, settled_kick, _) = cadence.update(&text, 1.0 / 60.0, false);
+        }
+        assert!(settled_cad < 0.05, "expected cadence to decay below 0.05 at rest, got {settled_cad}");
+        assert!(settled_kick < 0.01, "expected key kick to decay below 0.01 at rest, got {settled_kick}");
+    }
+
+    #[test]
+    fn phase_advances_monotonically_without_jumps_on_speed_change() {
+        let mut cadence = TypingCadence::new();
+        let mut text = String::new();
+        let (_, _, mut prev_phase) = cadence.update(&text, 0.0, false);
+
+        for frame in 0..120 {
+            if frame < 60 && frame % 5 == 0 {
+                text.push('k');
+            }
+            let (_, _, phase) = cadence.update(&text, 1.0 / 60.0, false);
+            let delta = phase - prev_phase;
+            assert!(delta > 0.0 && delta < 0.1, "unexpected phase step {delta} at frame {frame}");
+            prev_phase = phase;
+        }
+    }
+
+    #[test]
+    fn reduced_motion_holds_cadence_and_kick_at_zero() {
+        let mut cadence = TypingCadence::new();
+        cadence.update("a", 0.0, true);
+        let (cad, kick, phase) = cadence.update("ab", 1.0 / 60.0, true);
+        assert_eq!(cad, 0.0);
+        assert_eq!(kick, 0.0);
+        assert_eq!(phase, 2.4);
+    }
+}

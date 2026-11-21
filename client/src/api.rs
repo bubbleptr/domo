@@ -59,6 +59,9 @@ pub trait Api: Send + Sync {
     /// Fire and forget: a failure comes back through whatever the implementation reports errors to.
     fn post(&self, req: Request);
 
+    /// Posts a request and delivers domod's answer (status + JSON body, or transport error) on the UI thread.
+    fn post_with(&self, req: Request, reply: Reply);
+
     /// Opens a local file (an artifact) in its default app.
     fn open_path(&self, path: &str);
 
@@ -84,6 +87,7 @@ pub struct NoApi;
 
 impl Api for NoApi {
     fn post(&self, _: Request) {}
+    fn post_with(&self, _: Request, _: Reply) {}
     fn open_path(&self, _: &str) {}
     fn reveal_path(&self, _: &str) {}
     fn upload(&self, _: Upload, _: Reply) {}
@@ -124,6 +128,19 @@ impl Api for SocketApi {
                 }
                 Err(e) => on_error(format!("{path}: {e}")),
             }
+        });
+    }
+
+    fn post_with(&self, req: Request, reply: Reply) {
+        let (sock, update) = (self.sock.clone(), self.update.clone());
+        std::thread::spawn(move || {
+            let path = req.path();
+            let body = req.body().to_string();
+            let answer = match http::request(&sock, "POST", &path, Some(body.as_bytes())) {
+                Ok((status, body)) => Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null))),
+                Err(e) => Err(format!("{path}: {e}")),
+            };
+            update(Box::new(move |ui, tx| reply(ui, answer, tx)));
         });
     }
 

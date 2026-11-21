@@ -62,7 +62,7 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
         split = split.toolbar(toolbar);
     }
     let split = split
-        .sidebar(&s.sidebar, |s: &mut Ui| &mut s.sidebar, sidebar(s, k))
+        .sidebar(&s.sidebar, |s: &mut Ui| &mut s.sidebar, sidebar(s, &t))
         .titlebar_inset(cx.titlebar_inset())
         .frame_inset(space::SM)
         .toolbar_in_panel()
@@ -76,7 +76,110 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     if let Some(at) = s.settings_open {
         settings_dialog(s, &t, at, &mut layer);
     }
+    if let Some(lb) = &s.lightbox {
+        lightbox_dialog(s, lb, &t, scale, cx, &mut layer);
+    }
     rune_kit::root(split, layer)
+}
+
+fn lightbox_dialog(s: &Ui, lb: &ui::Lightbox, t: &Theme, scale: f32, cx: &Cx<Ui>, layer: &mut Vec<El>) {
+    let k = &t.kit;
+    let c = &k.c;
+    let (vw, vh) = cx.layout_with("kit-root", |r| (r[2], r[3])).unwrap_or(crate::MIN_SIZE);
+    // Keep the frosted overlay and its header buttons inside any viewport down to MIN_SIZE (640x480).
+    let max_w = (vw - 2.0 * space::XXL - 2.0 * space::LG - 4.0).clamp(160.0, 720.0);
+    let max_h = (vh - 2.0 * space::XXL - 2.0 * space::LG - space::MD - 40.0).clamp(120.0, 480.0);
+    let image = match &lb.source {
+        ui::LightboxSource::File(path) => s.images.get(path),
+        ui::LightboxSource::Upload { id, .. } => s.images.upload(id),
+    };
+    let body = if let Some(image) = image
+        && let Some([w, h]) = image.size()
+        && w > 0
+        && h > 0
+    {
+        let ratio = w as f32 / h as f32;
+        let mut dw = (w as f32 / scale).min(max_w);
+        let mut dh = dw / ratio;
+        if dh > max_h {
+            dh = max_h;
+            dw = dh * ratio;
+        }
+        row()
+            .w_full()
+            .justify_center()
+            .child(
+                el().key("lightbox-image")
+                    .matched(lb.id.clone())
+                    .w(dw)
+                    .h(dh)
+                    .radius(k.radius.md)
+                    .pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
+            )
+    } else {
+        text("Loading image…").font(k.ty.small).color(c.text_muted)
+    };
+    let open_btn = match lb.source.clone() {
+        ui::LightboxSource::File(path) => Button::new("Open in Finder")
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut Ui| s.api.open_path(&path))
+            .build(k),
+        ui::LightboxSource::Upload { id, extension } => Button::new("Open")
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut Ui| s.api.open_upload(&id, extension))
+            .build(k),
+    }
+    .key("lightbox-open");
+    let header = row()
+        .w_full()
+        .gap(space::SM)
+        .center_y()
+        .child(text(lb.label.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink())
+        .child(open_btn)
+        .child(
+            IconButton::new(k.glyph.close)
+                .variant(IconButtonVariant::Ghost)
+                .label("Close")
+                .on_press_tx(|s: &mut Ui, tx: &mut Tx| {
+                    tx.unclipped_flights();
+                    s.lightbox = None;
+                })
+                .build(k)
+                .key("lightbox-close"),
+        );
+    let panel = col()
+        .key("lightbox-dialog")
+        .role("dialog")
+        .label(lb.label.clone())
+        .gap(space::MD)
+        .padding(space::LG)
+        .radius(k.radius.xl)
+        .fill(c.bg_base)
+        .border(0.5, c.border_base)
+        .token_motion(k.motion.overlay)
+        .child(header)
+        .child(body);
+    let panel = k
+        .elevate(panel, &k.elevation.overlay)
+        .modal(true, |s: &mut Ui| s.lightbox = None)
+        .modal_click_outside(true);
+    layer.push(
+        el().key("lightbox-backdrop")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .backdrop_blur(12.0)
+            .fill(c.scrim)
+            .token_motion(k.motion.overlay)
+            .on_press_tx(|s: &mut Ui, tx: &mut Tx| {
+                tx.unclipped_flights();
+                s.lightbox = None;
+            })
+            .a11y_hidden(),
+    );
+    layer.push(el().key("lightbox-layer").absolute(0.0, 0.0).w_full().h_full().padding(space::XXL).center().child(panel));
 }
 
 /// While domod can't be reached: a toast that stays until it can, top right under the toolbar (the composer holds the
@@ -102,7 +205,8 @@ fn dead_alerts(s: &Ui) -> Vec<&TaskView> {
     s.model.tasks.iter().filter(|t| t.status == TaskStatus::Dead && !s.dismissed.contains(&t.id)).collect()
 }
 
-fn sidebar(s: &Ui, k: &Kit) -> El {
+fn sidebar(s: &Ui, t: &Theme) -> El {
+    let k = &t.kit;
     let inbox_count = s.model.open_decisions().len() + review_tasks(s).len() + dead_alerts(s).len();
     let open_tasks = s.model.tasks.iter().filter(|t| is_open(t.status)).count();
     let schedule_count = s.model.schedules.len();
@@ -118,7 +222,7 @@ fn sidebar(s: &Ui, k: &Kit) -> El {
         .build(k)
         .key(key.to_owned())
     };
-    Sidebar::new()
+    let nav = Sidebar::new()
         .label("Pages")
         .inset(0.0)
         .header_padding(0.0, space::SM)
@@ -137,7 +241,19 @@ fn sidebar(s: &Ui, k: &Kit) -> El {
                 .build(k)
                 .key("page-settings"),
         )
-        .build(k)
+        .build(k);
+    if t.is_pixel_glow() {
+        return el()
+            .w_full()
+            .h_full()
+            .min_h(0.0)
+            .child(
+                crate::fx::slot(crate::fx::MARK_SIDEBAR, 3.0, 0.90, 0.0, 0)
+                    .pin(Some(-18.0), Some(-80.0), Some(-10.0), Some(0.0)),
+            )
+            .child(nav);
+    }
+    nav
 }
 
 fn is_open(status: TaskStatus) -> bool {
@@ -492,6 +608,18 @@ fn task_control_actions(tv: &TaskView, allow_continue: bool, k: &Kit) -> Vec<El>
     actions
 }
 
+fn task_card_fx_slot(tv: &TaskView, t: &Theme) -> Option<El> {
+    if !t.is_pixel_glow() {
+        return None;
+    }
+    let (energy, seed) = match tv.status {
+        TaskStatus::Active => (0.85, 0.15),
+        TaskStatus::AwaitingUser | TaskStatus::InReview => (0.72, 0.50),
+        _ => return None,
+    };
+    Some(crate::fx::slot(crate::fx::MARK_CARD, 1.0, energy, seed, 0).radius(t.kit.radius.lg))
+}
+
 fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     let k = &t.kit;
     let c = &k.c;
@@ -500,9 +628,11 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
         sub.push(ago(now, tv.updated_at));
     }
     let decision = is_open(tv.status).then(|| open_decision(s, &tv.id)).flatten();
-    let mut card = design::surface_card(t).clip_rounded(k.radius.lg)
+    let mut card = design::surface_card(t)
+        .clip_rounded(k.radius.lg)
         .gap(space::SM)
         .py(space::MD)
+        .children(task_card_fx_slot(tv, t))
         .child(
             row()
                 .w_full()
@@ -555,7 +685,7 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     if !actions.is_empty() {
         card = card.child(row().w_full().flex_wrap().gap(space::SM).justify_end().children(actions));
     }
-    card.key(format!("task:{}", tv.id))
+    card.key(format!("task:{}", tv.id)).matched(format!("task-card:{}", tv.id))
 }
 
 // Tasks: the board
@@ -590,7 +720,10 @@ fn tasks_view_picker(s: &Ui, k: &Kit) -> El {
     SegmentedControl::new(&["Board", "List"], Some(usize::from(s.tasks_view == TasksView::List)))
         .label("View")
         .fit()
-        .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| s.set_tasks_view(if i == 1 { TasksView::List } else { TasksView::Board }))
+        .on_pick(|s: &mut Ui, i: usize, tx: &mut Tx| {
+            tx.unclipped_flights();
+            s.set_tasks_view(if i == 1 { TasksView::List } else { TasksView::Board });
+        })
         .build(k)
         .key("tasks-view")
 }
@@ -744,14 +877,23 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
         .center_y()
         .child(text(tv.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink());
     let head = ui::folding(s, head, key, tv.title.clone(), t);
-    let mut card = design::surface_card(t).clip_rounded(k.radius.lg).px(space::MD).py(space::MD).gap(space::SM).child(head);
+    let mut card = design::surface_card(t)
+        .clip_rounded(k.radius.lg)
+        .px(space::MD)
+        .py(space::MD)
+        .gap(space::SM)
+        .children(task_card_fx_slot(tv, t))
+        .child(head);
     let summary = board_summary(s, tv);
     if let Some(line) = summary.clone() {
         let line = text(line).font(k.ty.small).color(c.text_muted).wrap_anywhere();
         card = card.child(if open { line } else { line.max_lines(2) });
     }
     if !open {
-        return card.child(board_status(tv, open_dec, t, now)).key(format!("task:{}", tv.id));
+        return card
+            .child(board_status(tv, open_dec, t, now))
+            .key(format!("task:{}", tv.id))
+            .matched(format!("task-card:{}", tv.id));
     }
 
     if let Some(task_summary) = tv.summary.as_deref().filter(|s| !s.trim().is_empty())
@@ -791,7 +933,7 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     if !actions.is_empty() {
         card = card.child(row().w_full().flex_wrap().gap(space::SM).justify_end().children(actions));
     }
-    card.key(format!("task:{}", tv.id))
+    card.key(format!("task:{}", tv.id)).matched(format!("task-card:{}", tv.id))
 }
 
 /// The open decision's own answers, labelled as it labels them. A reply needs words, so it opens on the card in Chat.
@@ -1877,12 +2019,20 @@ fn send_key(s: &Ui, t: &Theme) -> El {
 
 fn theme_card(s: &Ui, t: &Theme) -> El {
     let k = &t.kit;
-    let picked = usize::from(s.theme == ThemePreset::WarmPaper);
-    let picker = SegmentedControl::new(&["Monochrome", "Warm Paper"], Some(picked))
+    let picked = match s.theme {
+        ThemePreset::Monochrome => 0,
+        ThemePreset::WarmPaper => 1,
+        ThemePreset::PixelGlow => 2,
+    };
+    let picker = SegmentedControl::new(&["Monochrome", "Warm Paper", "Pixel Glow"], Some(picked))
         .label("Theme")
         .fit()
         .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| {
-            let preset = if i == 1 { ThemePreset::WarmPaper } else { ThemePreset::Monochrome };
+            let preset = match i {
+                1 => ThemePreset::WarmPaper,
+                2 => ThemePreset::PixelGlow,
+                _ => ThemePreset::Monochrome,
+            };
             s.set_theme(preset);
         })
         .build(k)
@@ -1890,6 +2040,7 @@ fn theme_card(s: &Ui, t: &Theme) -> El {
     let desc = match s.theme {
         ThemePreset::Monochrome => "Monochrome ink surfaces; colour reserved for status signals.",
         ThemePreset::WarmPaper => "Light warm cotton paper, muted terracotta accents, and humanist SVG illustrations.",
+        ThemePreset::PixelGlow => "Obsidian dark canvas with GPU pixel-matrix spectrum waves and luminous particles.",
     };
     design::surface_card(t)
         .key("theme-card")
@@ -2108,8 +2259,13 @@ impl Ui {
     }
 }
 
-/// The app's key handler: ⇧⌘B (and ⌃⌘S) shows or hides the sidebar, ⌘, opens Settings.
-pub fn on_key(s: &mut Ui, ev: &rune::KeyEvent, _: &mut Tx) -> bool {
+/// The app's key handler: Esc closes the screenshot lightbox, ⇧⌘B (and ⌃⌘S) shows or hides the sidebar, ⌘, opens Settings.
+pub fn on_key(s: &mut Ui, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == rune::Key::Escape && s.lightbox.is_some() {
+        tx.unclipped_flights();
+        s.lightbox = None;
+        return true;
+    }
     if rune_kit::shell::is_sidebar_toggle(ev) {
         s.sidebar.toggle();
         return true;

@@ -4,6 +4,7 @@ pub mod api;
 pub mod attachments;
 pub mod design;
 pub mod domod;
+pub mod fx;
 pub mod http;
 pub mod images;
 pub mod link;
@@ -129,6 +130,27 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 s.theme = design::ThemePreset::WarmPaper;
             }),
             ("paper-gallery", paper_gallery),
+            ("pixel-chat", |s| {
+                s.load_fixture();
+                s.theme = design::ThemePreset::PixelGlow;
+            }),
+            ("pixel-busy", |s| {
+                busy(s);
+                s.conn = ui::Conn::Up;
+                s.theme = design::ThemePreset::PixelGlow;
+                s.composer = rune::TextEdit::new("Listening…");
+                s.fx_cadence_preview = Some(0.95);
+            }),
+            ("pixel-tasks", |s| {
+                board_tasks(s);
+                s.page = ui::Page::Tasks;
+                s.theme = design::ThemePreset::PixelGlow;
+                s.unfolded.insert("expand:task:f20c258b".into());
+            }),
+            ("pixel-gallery", |s| {
+                design_system(s);
+                s.theme = design::ThemePreset::PixelGlow;
+            }),
         ],
         setup: Some(|s, waker| s.images.set_waker(waker)),
         // SF Pro (macOS "System Font") for prose, SF Mono for facts; bundled Inter where SF is absent.

@@ -822,8 +822,12 @@ fn a_users_screenshot_shows_on_their_bubble_and_opens_and_a_log_shows_by_name() 
     assert!((thumb[2] / thumb[3] - 800.0 / 520.0).abs() < 0.03, "keeps its shape: {thumb:?}");
     assert!(texts(&rt).iter().any(|t| t == "build.log"), "a file shows by name");
     click(&mut rt, &format!("attachment:{user}:0"));
+    assert!(rt.find("lightbox-backdrop").is_some(), "clicking an uploaded screenshot opens the lightbox by default");
+    click(&mut rt, "lightbox-open");
+    click(&mut rt, "lightbox-close");
+    assert!(rt.find("lightbox-backdrop").is_none());
     click(&mut rt, &format!("attachment:{user}:1"));
-    assert_eq!(*api.opened_uploads.lock().unwrap(), ["5f0c1a2b3c4d5e6f.png"], "an image opens by id; another file only shows its name");
+    assert_eq!(*api.opened_uploads.lock().unwrap(), ["5f0c1a2b3c4d5e6f.png"], "an image opens by id from the lightbox; another file only shows its name");
     assert!(api.revealed.lock().unwrap().is_empty() && api.opened.lock().unwrap().is_empty());
 
     rt.set_viewport((480.0, 480.0), SCALE);
@@ -1062,6 +1066,9 @@ fn a_domo_reply_renders_inline_image_and_file_artifacts_and_opens_them_on_click(
     assert!(shown.iter().any(|t| t == "image unavailable"), "{shown:?}");
 
     click(&mut rt, &shot_key);
+    assert!(rt.find("lightbox-backdrop").is_some(), "clicking a screenshot artifact opens the lightbox");
+    click(&mut rt, "lightbox-open");
+    click(&mut rt, "lightbox-close");
     click(&mut rt, &log_key);
     assert_eq!(
         *api.opened.lock().unwrap(),

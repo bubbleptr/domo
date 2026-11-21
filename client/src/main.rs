@@ -24,6 +24,7 @@ fn main() {
     };
     let mut app = rune::App::new(spec)
         .chrome(domo::WINDOW_CHROME)
+        .compositor(domo::fx::DomoCompositor::new())
         .on_focus(|s: &mut Ui, focused, _| {
             s.summon.focused = focused;
             if let Some(link) = &s.link {
