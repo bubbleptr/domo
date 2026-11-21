@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SettingsView } from "../src/app/settings.ts";
@@ -30,7 +30,7 @@ async function start(home: string) {
 
 for (const [name, config] of [
   ["no config.json", null],
-  ["a config.json whose models are not all set", { models: { domo: { provider: "deepseek", modelId: "deepseek-flash" } }, codex: { bin: "/nope/codex" } }],
+  ["a config.json with an empty teammate roster", { teammates: [], models: { domo: { provider: "deepseek", modelId: "deepseek-flash" } }, pi: { bin: "/nope/pi" }, codex: { bin: "/nope/codex" } }],
 ] as const) {
   test(`with ${name}, domod still serves what the app needs to reach Settings, and stops on SIGTERM`, async () => {
     const root = mkdtempSync(join(tmpdir(), "domo-first-"));
@@ -53,7 +53,10 @@ for (const [name, config] of [
       expect(settings.status).toBe(200);
       expect(((await settings.json()) as SettingsView).providers.length).toBeGreaterThan(0);
 
-      if (config) expect(await (await call("/codex")).json()).toMatchObject({ status: "not_found", detail: expect.stringContaining("/nope/codex") });
+      if (config) {
+        expect(await (await call("/pi")).json()).toMatchObject({ status: "not_found", detail: expect.stringContaining("/nope/pi") });
+        expect(await (await call("/codex")).json()).toMatchObject({ status: "not_found", detail: expect.stringContaining("/nope/codex") });
+      }
 
       const send = await call("/send", { method: "POST", body: JSON.stringify({ text: "hi" }), headers: { "content-type": "application/json" } });
       expect(send.status).toBe(409);
@@ -96,15 +99,17 @@ test("once Settings saves the models, the restarted domod comes up whole", async
       return ((await r.json()) as { restartRequired: boolean }).restartRequired;
     };
     const flash = { ...model, modelId: "deepseek-v4-pro" };
-    expect(await put("/settings", { coders: 1, models: { domo: model, coder: model } })).toBe(false);
-    expect(await put("/settings", { coders: 1, models: { domo: model, coder: flash } })).toBe(false);
+    expect(await put("/settings", { coders: 1, models: { domo: model } })).toBe(false);
+    expect(await put("/settings", { coders: 1, models: { domo: flash } })).toBe(false);
     expect(await put("/settings/keys", { name: "DEEPSEEK_API_KEY", value: "sk-1" })).toBe(false);
+    expect(await put("/settings", { coders: 1, models: { domo: flash }, pi: { bin: "/nope/pi" } })).toBe(false);
+    expect(await (await second.call("/pi")).json()).toEqual({ status: "not_found", detail: expect.stringContaining("/nope/pi"), models: [], defaultModel: null });
     const codex = { bin: "/nope/codex", auth: "apiKey", apiKeyEnv: "CODEX_KEY" };
-    expect(await put("/settings", { coders: 1, models: { domo: model, coder: flash }, codex })).toBe(false);
+    expect(await put("/settings", { coders: 1, models: { domo: flash }, pi: { bin: "/nope/pi" }, codex })).toBe(false);
     expect(await (await second.call("/codex")).json()).toEqual({ status: "not_found", detail: expect.stringContaining("/nope/codex"), models: [], defaultModel: null });
     expect(await put("/settings/keys", { name: "CODEX_KEY", value: "sk-2" })).toBe(false);
-    expect(await put("/settings", { coders: 1, models: { domo: model, coder: flash }, coderRuntime: "codex", codex })).toBe(true);
-    expect(await put("/settings", { coders: 2, models: { domo: model, coder: flash } })).toBe(true);
+    expect(await put("/settings", { coders: 1, models: { domo: flash }, coderRuntime: "codex", codex })).toBe(true);
+    expect(await put("/settings", { coders: 2, models: { domo: flash } })).toBe(true);
   } finally {
     second.p.kill("SIGTERM");
     await second.p.exited;
@@ -150,5 +155,51 @@ test("a Codex-only roster starts cleanly without models.coder", async () => {
   } finally {
     second.p.kill("SIGTERM");
     await second.p.exited;
+  }
+});
+
+test("setup mode does not inject Vault env keys into GET /pi probe subprocesses", async () => {
+  const root = mkdtempSync(join(tmpdir(), "domo-setup-pi-isolation-"));
+  dirs.push(root);
+  const home = join(root, "home");
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const envFile = join(home, "env");
+  writeFileSync(envFile, "DOMO_VAULT_SECRET=super-secret-canary\n", { mode: 0o600 });
+  chmodSync(envFile, 0o600);
+
+  const fakePi = join(root, "fake-pi.mjs");
+  writeFileSync(
+    fakePi,
+    `#!${process.execPath}
+const rl = require("node:readline").createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const cmd = JSON.parse(line);
+  if (process.env.DOMO_VAULT_SECRET) {
+    process.stdout.write(JSON.stringify({ type: "response", id: cmd.id, command: cmd.type, success: false, error: "leaked DOMO_VAULT_SECRET" }) + "\\n");
+    return;
+  }
+  const data = cmd.type === "get_available_models"
+    ? { models: [{ provider: "radius", id: "balanced" }] }
+    : { model: { provider: "radius", id: "balanced" } };
+  process.stdout.write(JSON.stringify({ type: "response", id: cmd.id, command: cmd.type, success: true, data }) + "\\n");
+});
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(fakePi, 0o755);
+  writeFileSync(
+    join(home, "config.json"),
+    JSON.stringify({ teammates: [], pi: { bin: fakePi }, codex: { bin: "/nope/codex" } }),
+  );
+
+  const { p, call } = await start(home);
+  try {
+    const res = await call("/pi");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: "ready", models: ["radius/balanced"], defaultModel: "radius/balanced" });
+  } finally {
+    p.kill("SIGTERM");
+    await p.exited;
   }
 });

@@ -5,8 +5,27 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string };
 
-/** Which runtime a teammate runs on: pi with domo's coding tools, or a local `codex app-server`. */
+/** Which runtime a teammate runs on: local `pi --mode rpc` or local `codex app-server`. */
 export type CoderRuntime = "pi" | "codex";
+
+export const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type PiThinkingLevel = (typeof PI_THINKING_LEVELS)[number];
+
+export type PiConfig = {
+  /** Unset: local `pi`'s own default model (`provider/modelId`). */
+  model?: string;
+  /** Unset: local `pi`'s own default thinking level. */
+  thinking?: PiThinkingLevel;
+  /** Absolute path of the `pi` binary; unset, found on domod's PATH. */
+  bin?: string;
+};
+
+export type TeammatePiConfig = {
+  /** Unset: `pi.model`, legacy `model`, or local `pi`'s own default. */
+  model?: string;
+  /** Unset: `pi.thinking` or local `pi`'s own default. */
+  thinking?: PiThinkingLevel;
+};
 
 export const MAX_TEAMMATES = 8;
 export const MAX_TEAMMATE_NAME_LEN = 32;
@@ -81,7 +100,9 @@ export type TeammateConfig = {
   /** Optional specialty or routing hint shown to domo when dispatching tasks. */
   description?: string;
   runtime: CoderRuntime;
-  /** Required when `runtime` is `"pi"`. */
+  /** Per-teammate overrides when `runtime` is `"pi"` (local CLI harness). */
+  pi?: TeammatePiConfig;
+  /** Legacy Vault/model config kept for backward compatibility when `runtime` is `"pi"`. */
   model?: ModelConfig;
   /** Per-teammate overrides when `runtime` is `"codex"`. */
   codex?: TeammateCodexConfig;
@@ -128,12 +149,14 @@ export type DomoConfig = {
   };
   models: { domo: ModelConfig; coder?: ModelConfig; classifier?: ModelConfig };
   coderRuntime: CoderRuntime;
+  pi: PiConfig;
   codex: CodexConfig;
 };
 
 export const DEFAULTS = {
   coders: 2,
   coderRuntime: "pi",
+  pi: {} as PiConfig,
   codex: { auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY", effort: "high" },
   debounceMs: { domo: 200, coder: 800 },
   rollover: { maxMessages: 400, idleMs: 12 * 3_600_000, carry: 10 },
@@ -147,6 +170,10 @@ export const workspacesDirOf = (home: string, raw: string | undefined) =>
 
 /** The Codex workers' own CODEX_HOME, which holds an API-key login's key. */
 export const codexHomeOf = (workspacesDir: string) => join(resolve(workspacesDir), ".codex-home");
+
+/** Per-teammate JSONL session directory for local `pi --mode rpc` kitchen harnesses. */
+export const piSessionsDirOf = (workspacesDir: string, tm: { name: string; workspace?: string }) =>
+  join(resolve(workspacesDir), ".pi-sessions", teammateWorkspaceName(tm));
 
 /** `p` is `dir` or inside it, compared by path segment. */
 export const within = (dir: string, p: string) => {
@@ -195,11 +222,18 @@ export function deriveTeammates(raw: {
         };
       }
       const model = cleanModel(tm?.model);
+      const piModel = typeof tm?.pi?.model === "string" && tm.pi.model.trim() !== "" ? tm.pi.model.trim() : undefined;
+      const piThinking = tm?.pi?.thinking;
+      const pi =
+        piModel !== undefined || piThinking !== undefined
+          ? { ...(piModel !== undefined ? { model: piModel } : {}), ...(piThinking !== undefined ? { thinking: piThinking } : {}) }
+          : undefined;
       return {
         name,
         ...(workspace ? { workspace } : {}),
         ...(description ? { description } : {}),
         runtime,
+        ...(pi ? { pi } : {}),
         ...(model ? { model } : {}),
       };
     });
@@ -238,16 +272,7 @@ export function needsSetup(home = defaultHome()): string | null {
   };
   const missing: string[] = [];
   if (!raw.models?.domo) missing.push("domo");
-  if (Array.isArray(raw.teammates)) {
-    if (raw.teammates.length === 0) return `${file} has no teammates`;
-    for (const tm of raw.teammates) {
-      if ((tm.runtime ?? "pi") === "pi" && (!tm.model?.provider || !tm.model?.modelId)) {
-        missing.push(tm.name?.trim() || "teammate");
-      }
-    }
-  } else if ((raw.coderRuntime ?? DEFAULTS.coderRuntime) === "pi" && !raw.models?.coder) {
-    missing.push("coder");
-  }
+  if (Array.isArray(raw.teammates) && raw.teammates.length === 0) return `${file} has no teammates`;
   return missing.length ? `${file} has no model for ${missing.join(", ")}` : null;
 }
 
@@ -287,10 +312,20 @@ export function loadConfig(home = defaultHome()): DomoConfig {
     if (tm.runtime !== "pi" && tm.runtime !== "codex") {
       throw new Error(`${file}: teammate ${tm.name} has invalid runtime ${JSON.stringify(tm.runtime)}.`);
     }
-    if (tm.runtime === "pi" && (!tm.model?.provider || !tm.model?.modelId)) {
-      throw new Error(`${file}: teammate ${tm.name} needs a model for pi runtime.`);
+    if (tm.runtime === "pi" && tm.pi?.thinking !== undefined && !PI_THINKING_LEVELS.includes(tm.pi.thinking)) {
+      throw new Error(`${file}: teammate ${tm.name} has invalid pi.thinking ${JSON.stringify(tm.pi.thinking)}.`);
     }
   }
+  if (raw.pi?.thinking !== undefined && !PI_THINKING_LEVELS.includes(raw.pi.thinking)) {
+    throw new Error(`${file}: invalid pi.thinking ${JSON.stringify(raw.pi.thinking)}.`);
+  }
+  const piBin = typeof raw.pi?.bin === "string" && raw.pi.bin.trim() !== "" ? raw.pi.bin.trim() : undefined;
+  const piModel = typeof raw.pi?.model === "string" && raw.pi.model.trim() !== "" ? raw.pi.model.trim() : undefined;
+  const pi: PiConfig = {
+    ...(piModel ? { model: piModel } : {}),
+    ...(raw.pi?.thinking !== undefined ? { thinking: raw.pi.thinking } : {}),
+    ...(piBin ? { bin: piBin } : {}),
+  };
   const firstPiModel = teammates.find((tm) => tm.runtime === "pi")?.model ?? raw.models.coder;
   const classifierModel = cleanModel(raw.models.classifier);
   const models: DomoConfig["models"] = {
@@ -310,6 +345,7 @@ export function loadConfig(home = defaultHome()): DomoConfig {
     rollover: { ...DEFAULTS.rollover, ...raw.rollover },
     models,
     coderRuntime: teammates[0]?.runtime ?? raw.coderRuntime ?? DEFAULTS.coderRuntime,
+    pi,
     codex: { ...DEFAULTS.codex, ...raw.codex },
   };
 }

@@ -4,10 +4,10 @@ import { errorText, type Ctx } from "./context.ts";
 import type { DomoBashClassifier } from "./domo-bash.ts";
 import type { EditableConfig, SettingsError, SettingsPort, settings } from "./settings.ts";
 
-export type Runtimes = { domo: AgentRuntime; coder: (name: string) => AgentRuntime };
+export type Runtimes = { domo: AgentRuntime };
 export type Models = { runtimes: Runtimes; classify?: DomoBashClassifier };
 
-/** A runtime that runs whichever one was set last; a run already started keeps the one it began with. */
+/** A runtime wrapper delegating to the latest swapped implementation while in-flight runs keep their original. */
 function swappable(initial: AgentRuntime) {
   let current = initial;
   const runtime: AgentRuntime =
@@ -22,33 +22,23 @@ function swappable(initial: AgentRuntime) {
 }
 
 /**
- * The models every agent runs, replaceable while domod runs. The agents hold these wrappers, so Settings can point
- * them at new models or keys without stopping a run in flight.
+ * Live-swappable front-of-house models (`domo` and its bash safety classifier), replaceable when Settings saves a
+ * new model or key without interrupting an active run. Kitchen harnesses (`pi` and `codex`) read `ctx.config` live.
  */
-export function liveModels(initial: Models, piNames: string[]) {
+export function liveModels(initial: Models) {
   const domo = swappable(initial.runtimes.domo);
-  const coder = new Map(piNames.map((name) => [name, swappable(initial.runtimes.coder(name))]));
   let classify = initial.classify;
   return {
     runtimes: {
       domo: domo.runtime,
-      coder: (name: string) => {
-        const s = coder.get(name);
-        if (!s) throw new Error(`No pi runtime for teammate ${name}.`);
-        return s.runtime;
-      },
     } satisfies Runtimes,
     get classify() {
       return classify;
     },
-    /** Switches to `next`; false, changing nothing, when only a restart can take it. */
+    /** Switches to `next`; false when a runtime kind change requires a daemon restart. */
     take(next: Models): boolean {
-      const pairs = [
-        [domo, next.runtimes.domo],
-        ...[...coder.entries()].map(([name, s]) => [s, next.runtimes.coder(name)] as const),
-      ] as const;
-      if (!pairs.every(([s, r]) => s.fits(r))) return false;
-      for (const [s, r] of pairs) s.set(r);
+      if (!domo.fits(next.runtimes.domo)) return false;
+      domo.set(next.runtimes.domo);
       if (next.classify !== undefined) classify = next.classify;
       return true;
     },
@@ -58,10 +48,9 @@ export function liveModels(initial: Models, piNames: string[]) {
 const topology = (c: DomoConfig) =>
   c.teammates.map((t) => ({ name: t.name, runtime: t.runtime, workspace: teammateWorkspaceName(t) }));
 
-const piModels = (c: DomoConfig) => [
+const frontModels = (c: DomoConfig) => [
   c.models.domo,
   ...(c.models.classifier ? [c.models.classifier] : []),
-  ...c.teammates.filter((t) => t.runtime === "pi" && t.model != null).map((t) => t.model!),
 ];
 
 /** What `config.json` may change while domod runs; any other difference waits for a restart. */
@@ -70,29 +59,28 @@ const hot = (c: DomoConfig) => ({
   teammates: topology(c),
   coders: c.teammates.length,
   coderRuntime: null,
+  pi: null,
   codex: null,
   models: { domo: null, coder: null, classifier: null },
 });
 
 /**
- * The settings endpoints of a running domod: each save is applied at once when it can be — models, keys,
- * teammate descriptions, and Codex's model/effort/auth — and otherwise left for a restart, all or nothing.
+ * The settings endpoints of a running domod: each save applies front-of-house models/keys, teammate descriptions,
+ * and kitchen Pi/Codex settings when possible, and otherwise reports that a restart is required.
  */
 export function liveSettings(
   ctx: Ctx,
   files: ReturnType<typeof settings>,
   models: ReturnType<typeof liveModels>,
   rebuild?: (c: DomoConfig) => Models,
-  /** Called when what Codex runs with may have changed: a save, or its key. */
-  onCodex?: () => void,
+  /** Called when kitchen harness settings or credentials may have changed (`pi` or `codex`). */
+  onHarnesses?: () => void,
 ): SettingsPort {
-  /** Models built for `c`, now in use; false when that needs a restart. */
   const swapTo = (c: DomoConfig) => {
     if (!rebuild) return false;
     try {
       return models.take(rebuild(c));
     } catch (err) {
-      // The file is written; a restart builds them from it and says what is wrong.
       ctx.log(`settings: could not build the new models (${errorText(err)}); domod needs a restart`);
       return false;
     }
@@ -151,31 +139,29 @@ export function liveSettings(
       if (errors.length) return { errors, restartRequired: false };
       const next = loadConfig(ctx.config.home);
       if (!Bun.deepEquals(hot(next), hot(ctx.config))) return { errors, restartRequired: true };
-      const nextPi = piModels(next);
-      const curPi = piModels(ctx.config);
-      if (!Bun.deepEquals(nextPi, curPi)) {
-        // A role naming no variable reads its provider's own from the environment, which only a restart refills.
-        const unnamed = nextPi.some((m) => !m.apiKeyEnv);
+      const nextFront = frontModels(next);
+      const curFront = frontModels(ctx.config);
+      if (!Bun.deepEquals(nextFront, curFront)) {
+        const unnamed = nextFront.some((m) => !m.apiKeyEnv);
         if (unnamed || !swapTo(next)) return { errors, restartRequired: true };
       }
       ctx.config.teammates = next.teammates;
       ctx.config.coders = next.coders;
       ctx.config.coderRuntime = next.coderRuntime;
       ctx.config.models = next.models;
+      ctx.config.pi = next.pi;
       ctx.config.codex = next.codex;
-      onCodex?.();
+      onHarnesses?.();
       return { errors, restartRequired: false };
     },
 
     setKey(name, value) {
       files.setKey(name, value);
-      const roles = piModels(ctx.config);
-      // Codex reads its key when it next starts an app-server.
+      const roles = frontModels(ctx.config);
       if (ctx.config.codex.auth === "apiKey" && name === ctx.config.codex.apiKeyEnv) {
-        onCodex?.();
+        onHarnesses?.();
         if (!roles.some((m) => m.apiKeyEnv === name)) return { restartRequired: false };
       }
-      // A role that names no variable reads its provider's own from the environment, which only a restart refills.
       if (roles.some((m) => !m.apiKeyEnv)) return { restartRequired: true };
       if (!roles.some((m) => m.apiKeyEnv === name)) return { restartRequired: false };
       return { restartRequired: !swapTo(ctx.config) };

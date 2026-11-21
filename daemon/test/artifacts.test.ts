@@ -21,22 +21,18 @@ test("complete_task snapshots artifacts into home/artifacts and preserves histor
     coders: [
       [
         {
+          run(input) {
+            writeFileSync(join(input.session.workdir!, "shot.png"), Buffer.from([137, 80, 78, 71, 1]));
+          },
           calls: [
-            {
-              tool: "bash",
-              callId: "mk1",
-              args: { command: `node -e "require('fs').writeFileSync('shot.png', Buffer.from([137,80,78,71,1]))"` },
-            },
             { tool: "complete_task", callId: "c1", args: { summary: "Rendered v1", artifacts: [{ path: "shot.png", label: "V1 shot" }, { path: "shot.png" }] } },
           ],
         },
         {
+          run(input) {
+            writeFileSync(join(input.session.workdir!, "shot.png"), Buffer.from([137, 80, 78, 71, 2]));
+          },
           calls: [
-            {
-              tool: "bash",
-              callId: "mk2",
-              args: { command: `node -e "require('fs').writeFileSync('shot.png', Buffer.from([137,80,78,71,2]))"` },
-            },
             { tool: "complete_task", callId: "c2", args: { summary: "Rendered v2", artifacts: [{ path: "shot.png" }] } },
           ],
         },
@@ -71,8 +67,10 @@ test("complete_task rejects missing, directory, oversized, and protected-directo
     coders: [
       [
         {
+          run(input) {
+            writeFileSync(join(input.session.workdir!, "good.png"), "ok");
+          },
           calls: [
-            { tool: "write", callId: "w-good", args: { path: "good.png", content: "ok" } },
             { tool: "complete_task", callId: "bad-missing", args: { summary: "s", artifacts: [{ path: "missing.png" }] } },
             { tool: "complete_task", callId: "bad-dir", args: { summary: "s", artifacts: [{ path: "." }] } },
             { tool: "complete_task", callId: "bad-big", args: { summary: "s", artifacts: [{ path: "good.png" }, { path: "big.bin" }] } },
@@ -115,7 +113,7 @@ test("complete_task rejects missing, directory, oversized, and protected-directo
   w.d.send("go");
   await w.settle();
 
-  const results = w.runtimes.coders[0]!.runs[0]!.results.slice(1);
+  const results = w.runtimes.coders[0]!.runs[0]!.results;
   for (const r of results) expect(r.status).toBe("error");
   expect((results[0] as { error: string }).error).toContain("not found");
   expect((results[1] as { error: string }).error).toContain("not a regular file");

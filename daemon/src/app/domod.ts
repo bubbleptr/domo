@@ -25,10 +25,32 @@ import { continueTask, discardTask } from "./tasks.ts";
 import { ensureWorkspaces } from "./workspaces.ts";
 import { liveModels, liveSettings, type Models, type Runtimes } from "./live-config.ts";
 import { ScheduleNotFound } from "./schedules.ts";
-import { CODEX_UNAVAILABLE } from "./setup.ts";
+import { CODEX_UNAVAILABLE, PI_UNAVAILABLE } from "./setup.ts";
 import type { CodexStatus } from "../codex/status.ts";
+import type { PiStatus } from "../harnesses/pi/status.ts";
 
 export type { Runtimes };
+
+/** What domod runs kitchen Pi teammates with; it owns their CLI subprocesses and stops them with itself. */
+export type PiParts = {
+  runtime: (name: string) => HarnessRuntime;
+  /** `GET /pi`. */
+  status: { get(): Promise<PiStatus>; invalidate(): void };
+  changed(): void;
+  stop(): Promise<void>;
+};
+
+const NO_PI: PiParts = {
+  runtime: () => ({
+    kind: "harness",
+    run: async () => {
+      throw new Error("this domod runs no Pi");
+    },
+  }),
+  status: { get: async () => PI_UNAVAILABLE, invalidate: () => {} },
+  changed: () => {},
+  stop: async () => {},
+};
 
 /** What domod runs Codex teammates with; it owns them, and stops them with itself. */
 export type CodexParts = {
@@ -67,6 +89,7 @@ export type DomodOptions = {
   keysAtStart?: ReadonlySet<string>;
   /** Builds the models for a config Settings saved, with their keys as they are now; without it a model change needs a restart. */
   rebuild?: (config: DomoConfig) => Models;
+  pi?: PiParts;
   codex?: CodexParts;
   /** How long a silent idle turn waits before receiving one bounded auto-nudge. */
   stallNudgeMs?: number;
@@ -102,11 +125,7 @@ export function createDomod(o: DomodOptions) {
   const memory = o.memory ?? dirMemory(join(o.config.home, "memory"));
 
   const legacy = legacyDrainWorkers(ledger, o.config.teammates, kv);
-  const piNames = [
-    ...o.config.teammates.filter((t) => t.runtime === "pi").map((t) => t.name),
-    ...legacy.filter((w) => w.runtime === "pi").map((w) => w.name),
-  ];
-  const models = liveModels({ runtimes: o.runtimes, ...(o.classify ? { classify: o.classify } : {}) }, piNames);
+  const models = liveModels({ runtimes: o.runtimes, ...(o.classify ? { classify: o.classify } : {}) });
   const ctx = {
     host,
     store: o.store,
@@ -149,8 +168,9 @@ export function createDomod(o: DomodOptions) {
     rate: { maxMsgs: 1_000_000, windowMs: 60_000, minIntervalMs: 0 },
     debounceMs: o.config.debounceMs.domo,
   });
+  const pi = o.pi ?? NO_PI;
   const codex = o.codex ?? NO_CODEX;
-  ctx.coders = coderSpecs(ctx, { pi: models.runtimes.coder, codex: codex.runtime }, legacy).map((spec) => host.agent(spec));
+  ctx.coders = coderSpecs(ctx, { pi: pi.runtime, codex: codex.runtime }, legacy).map((spec) => host.agent(spec));
   const sync = new Sync(ctx, canvas);
 
   let typing = "";
@@ -189,8 +209,13 @@ export function createDomod(o: DomodOptions) {
   return {
     ctx,
     host,
-    settings: liveSettings(ctx, settings(o.config.home, o.keysAtStart), models, o.rebuild, codex.changed),
+    settings: liveSettings(ctx, settings(o.config.home, o.keysAtStart), models, o.rebuild, () => {
+      pi.changed();
+      codex.changed();
+    }),
 
+    /** `GET /pi`. */
+    pi: () => pi.status.get(),
     /** `GET /codex`. */
     codex: () => codex.status.get(),
     canvas,
@@ -291,7 +316,7 @@ export function createDomod(o: DomodOptions) {
       sync.stop();
       await bash.stop();
       await host.stop();
-      await codex.stop();
+      await Promise.all([pi.stop(), codex.stop()]);
       host.close();
     },
   };

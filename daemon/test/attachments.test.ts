@@ -29,7 +29,16 @@ test("a screenshot sent with a message reaches domo as an image and its teammate
         ],
       },
     ],
-    coders: [[{ calls: [{ tool: "read", callId: "see", args: (i) => ({ path: forwarded(i)[0]!.path }) }, ...implement().calls!] }]],
+    coders: [
+      [
+        {
+          run(input) {
+            readFileSync(join(input.session.workdir!, forwarded(input)[0]!.path));
+          },
+          ...implement(),
+        },
+      ],
+    ],
   });
   const shot = w.d.upload("shot.png", SHOT);
   w.d.send("the sidebar overlaps the stream, see the screenshot", { channel: "desktop" }, true, [shot]);
@@ -48,7 +57,7 @@ test("a screenshot sent with a message reaches domo as an image and its teammate
 
   const kitchen = w.runtimes.coders.flatMap((c) => c.runs)[0]!;
   expect(forwarded(kitchen.input)[0]!.path).toBe(`.domo-attachments/${shot.id}/shot.png`);
-  expect(kitchen.results.map((r) => r.status)).toEqual(["ok", "ok", "ok"]);
+  expect(kitchen.results.map((r) => r.status)).toEqual(["ok"]);
   const task = w.d.ctx.ledger.list({ includeClosed: true })[0]!;
   expect(task.status).toBe("completed");
   expect(readFileSync(join(w.config.workspacesDir, "agents", task.worker!, ".domo-attachments", ".gitignore"), "utf8")).toBe("*\n");

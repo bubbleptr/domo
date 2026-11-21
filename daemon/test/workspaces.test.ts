@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunInput } from "@aoa-dev/sdk";
@@ -65,7 +65,12 @@ test("Chinese-named teammate executes and persists files inside its slug-hash wo
     coders: [
       [
         implement("ui.txt", "zh-c1"),
-        { gate: undefined, calls: [{ tool: "write", callId: "wzh2", args: { path: "wip.txt", content: "wip\n" } }] },
+        {
+          gate: undefined,
+          run(input) {
+            writeFileSync(join(input.session.workdir!, "wip.txt"), "wip\n");
+          },
+        },
       ],
     ],
   });
@@ -85,6 +90,7 @@ test("Chinese-named teammate executes and persists files inside its slug-hash wo
 });
 
 test("each named teammate gets one persistent workspace that survives task completion and discard", async () => {
+  let readBack = "";
   const w = await world({
     config: { coders: 1 },
     domo: [
@@ -96,12 +102,17 @@ test("each named teammate gets one persistent workspace that survives task compl
       [
         implement("note.txt", "c1"),
         {
-          calls: [
-            { tool: "read", callId: "r2", args: { path: "note.txt" } },
-            { tool: "complete_task", callId: "done2", args: { summary: "found note.txt" } },
-          ],
+          run(input) {
+            readBack = readFileSync(join(input.session.workdir!, "note.txt"), "utf8");
+          },
+          calls: [{ tool: "complete_task", callId: "done2", args: { summary: "found note.txt" } }],
         },
-        { gate: undefined, calls: [{ tool: "write", callId: "w3", args: { path: "wip.txt", content: "wip\n" } }] },
+        {
+          gate: undefined,
+          run(input) {
+            writeFileSync(join(input.session.workdir!, "wip.txt"), "wip\n");
+          },
+        },
       ],
     ],
   });
@@ -113,8 +124,8 @@ test("each named teammate gets one persistent workspace that survives task compl
 
   w.d.send("second");
   await w.settle();
+  expect(readBack).toContain("done");
   expect(w.runtimes.coders[0]!.runs[1]!.results[0]).toMatchObject({ status: "ok" });
-  expect(JSON.stringify(w.runtimes.coders[0]!.runs[1]!.results[0])).toContain("done");
 
   w.d.send("third");
   await w.settle();

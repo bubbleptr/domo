@@ -7,7 +7,7 @@ import type { Attachment, DecideBody, SendBody, ServerEvent } from "../protocol.
 import type { EditableConfig } from "../app/settings.ts";
 
 /** What the endpoints use of a domod; a first-run domod in setup mode (`setupDomod`) offers the same. */
-export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "discardTask" | "continueTask" | "cancelSchedule" | "settings" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
+export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "discardTask" | "continueTask" | "cancelSchedule" | "settings" | "pi" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
 
 export type ServeOptions = { unix: string } | { port: number; hostname?: string; token: string };
 
@@ -124,6 +124,7 @@ export function serve(d: Served, o: ServeOptions) {
         return json(await d.decide(id, answer));
       }
       if (req.method === "GET" && url.pathname === "/settings") return json(d.settings.view());
+      if (req.method === "GET" && url.pathname === "/pi") return json(await d.pi());
       if (req.method === "GET" && url.pathname === "/codex") return json(await d.codex());
       if (req.method === "PUT" && url.pathname === "/settings") {
         const b = await body<EditableConfig>(req, (b) => (typeof b.models === "object" && b.models !== null ? null : "models is required"));

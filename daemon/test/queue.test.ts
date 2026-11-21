@@ -9,7 +9,7 @@ import { CODEX_CODER_PROMPT } from "../src/app/kitchen.ts";
 import { codexRuntime } from "../src/codex/runtime.ts";
 import { DEFAULTS, type DomoConfig } from "../src/config.ts";
 import { FakeCodex } from "./codex-fake.ts";
-import { FakeClock, Scripted, cleanup, implement, world, type Script } from "./support.ts";
+import { FakeClock, Scripted, ScriptedHarness, cleanup, implement, world, type Script } from "./support.ts";
 
 afterEach(cleanup);
 
@@ -218,6 +218,7 @@ test("queued tasks survive a daemon restart and run once a teammate is free", as
     rollover: { ...DEFAULTS.rollover },
     models: { domo: { provider: "x", modelId: "x" }, coder: { provider: "x", modelId: "x" } },
     coderRuntime: "pi",
+    pi: {},
     codex: { ...DEFAULTS.codex },
   };
   let release = () => {};
@@ -231,7 +232,12 @@ test("queued tasks survive a daemon restart and run once a teammate is free", as
     clock: new FakeClock(),
     runtimes: {
       domo: new Scripted([dispatch("d1", "A"), dispatch("d2", "B")]),
-      coder: () => new Scripted([{ gate }]),
+    },
+    pi: {
+      runtime: () => new ScriptedHarness([{ gate }]),
+      status: { get: async () => ({ status: "ready", models: [], defaultModel: null }), invalidate: () => {} },
+      changed: () => {},
+      stop: async () => {},
     },
   });
   try {
@@ -253,14 +259,19 @@ test("queued tasks survive a daemon restart and run once a teammate is free", as
   }
 
   const store2 = sqliteStore(storePath);
-  const coder2 = new Scripted([implement()]);
+  const coder2 = new ScriptedHarness([implement()]);
   const d2 = createDomod({
     store: store2,
     config,
     clock: new FakeClock(),
     runtimes: {
       domo: new Scripted(),
-      coder: () => coder2,
+    },
+    pi: {
+      runtime: () => coder2,
+      status: { get: async () => ({ status: "ready", models: [], defaultModel: null }), invalidate: () => {} },
+      changed: () => {},
+      stop: async () => {},
     },
   });
   try {
@@ -404,6 +415,7 @@ test("upgrading into a new roster retains legacy workers with active/awaiting ta
       rollover: { ...DEFAULTS.rollover },
       models: { domo: m, coder: m },
       coderRuntime: "pi",
+      pi: {},
       codex: { ...DEFAULTS.codex },
     };
     const codexConfig: DomoConfig = {
@@ -424,7 +436,12 @@ test("upgrading into a new roster retains legacy workers with active/awaiting ta
       clock: new FakeClock(),
       runtimes: {
         domo: new Scripted([dispatch("d1", "Legacy Pi task")]),
-        coder: () => new Scripted([{ calls: [{ tool: "ask_user", callId: "q1", args: { question: "Proceed?" } }] }]),
+      },
+      pi: {
+        runtime: () => new ScriptedHarness([{ calls: [{ tool: "ask_user", callId: "q1", args: { question: "Proceed?" } }] }]),
+        status: { get: async () => ({ status: "ready", models: [], defaultModel: null }), invalidate: () => {} },
+        changed: () => {},
+        stop: async () => {},
       },
     });
     d1.send("start pi task");
@@ -463,7 +480,12 @@ test("upgrading into a new roster retains legacy workers with active/awaiting ta
           { calls: [{ tool: "dispatch_task", callId: "d-bad", args: { title: "Pin retired", instruction: "x", worker: "coder-1" } }] },
           dispatch("d2", "New Codex task"),
         ]),
-        coder: () => new Scripted([implement("feature.txt", "drain-pi")]),
+      },
+      pi: {
+        runtime: () => new ScriptedHarness([implement("feature.txt", "drain-pi")]),
+        status: { get: async () => ({ status: "ready", models: [], defaultModel: null }), invalidate: () => {} },
+        changed: () => {},
+        stop: async () => {},
       },
       codex: { runtime: () => codexRt1, status: { get: async () => ({ status: "ready", models: [], defaultModel: null }), invalidate: () => {} }, changed: () => {}, stop: () => codexRt1.stop() },
     });
@@ -525,7 +547,12 @@ test("upgrading into a new roster retains legacy workers with active/awaiting ta
       clock: new FakeClock(),
       runtimes: {
         domo: new Scripted([{ calls: [{ tool: "append_task", callId: "a-leg", args: { taskId: legacyCodexTask.id, instruction: "finish up" } }] }]),
-        coder: () => new Scripted(),
+      },
+      pi: {
+        runtime: () => new ScriptedHarness(),
+        status: { get: async () => ({ status: "ready", models: [], defaultModel: null }), invalidate: () => {} },
+        changed: () => {},
+        stop: async () => {},
       },
       codex: { runtime: () => drainCodexRt, status: { get: async () => ({ status: "ready", models: [], defaultModel: null }), invalidate: () => {} }, changed: () => {}, stop: () => drainCodexRt.stop() },
     });

@@ -1,6 +1,10 @@
 import type { CodexStatus } from "../codex/status.ts";
+import type { PiStatus } from "../harnesses/pi/status.ts";
 import type { Served } from "../transport/server.ts";
 import { settings } from "./settings.ts";
+
+/** `GET /pi` from a domod that was given no way to reach local `pi`. */
+export const PI_UNAVAILABLE: PiStatus = { status: "error", detail: "this domod runs no Pi", models: [], defaultModel: null };
 
 /** `GET /codex` from a domod that was given no way to reach Codex. */
 export const CODEX_UNAVAILABLE: CodexStatus = { status: "error", detail: "this domod runs no Codex", models: [], defaultModel: null };
@@ -14,6 +18,7 @@ export function setupDomod(
   reason: string,
   keysAtStart: ReadonlySet<string> = new Set(),
   codex: { get(): Promise<CodexStatus>; invalidate(): void } = { get: async () => CODEX_UNAVAILABLE, invalidate: () => {} },
+  pi: { get(): Promise<PiStatus>; invalidate(): void } = { get: async () => PI_UNAVAILABLE, invalidate: () => {} },
 ): Served {
   const files = settings(home, keysAtStart);
   const refuse = (): never => {
@@ -36,10 +41,12 @@ export function setupDomod(
       save: (c) => {
         const errors = files.save(c);
         codex.invalidate();
+        pi.invalidate();
         return { errors, restartRequired: true };
       },
-      setKey: (name, value) => (files.setKey(name, value), codex.invalidate(), { restartRequired: true }),
+      setKey: (name, value) => (files.setKey(name, value), codex.invalidate(), pi.invalidate(), { restartRequired: true }),
     },
+    pi: () => pi.get(),
     codex: () => codex.get(),
   };
 }

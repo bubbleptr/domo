@@ -1,10 +1,10 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { dirMemory, type Clock, type KernelRuntime, type RunInput, type RunResult, type ToolResult } from "@aoa-dev/sdk";
+import { dirMemory, type Clock, type HarnessRunInput, type HarnessRuntime, type KernelRuntime, type RunInput, type RunResult, type ToolResult } from "@aoa-dev/sdk";
 import { sqliteStore } from "@aoa-dev/sdk";
 import { DEFAULTS, deriveTeammates, type DomoConfig } from "../src/config.ts";
-import { createDomod, type CodexParts, type Domod, type DomodOptions } from "../src/app/domod.ts";
+import { createDomod, type CodexParts, type Domod, type DomodOptions, type PiParts } from "../src/app/domod.ts";
 import type { DomoBashClassifier, DomoBashOptions } from "../src/app/domo-bash.ts";
 import type { Adapter } from "../src/channels/router.ts";
 import type { Origin } from "../src/domain/task.ts";
@@ -12,6 +12,7 @@ import type { FeedItem } from "../src/protocol.ts";
 import { CODEX_CODER_PROMPT } from "../src/app/kitchen.ts";
 import { codexRuntime } from "../src/codex/runtime.ts";
 import type { CodexStatus } from "../src/codex/status.ts";
+import type { PiStatus } from "../src/harnesses/pi/status.ts";
 import { FakeCodex, type TurnScript } from "./codex-fake.ts";
 
 /** Time moves only when a test says so. */
@@ -42,7 +43,14 @@ export class FakeClock implements Clock {
 }
 
 export type Call = { tool: string; callId: string; args?: object | ((input: RunInput) => object) };
-export type Script = { reasoning?: string; text?: string; calls?: Call[]; hang?: boolean; gate?: Promise<void> };
+export type Script = {
+  reasoning?: string;
+  text?: string;
+  run?: (input: RunInput) => void | Promise<void>;
+  calls?: Call[];
+  hang?: boolean;
+  gate?: Promise<void>;
+};
 
 /** One script per run, in order; runs past the end do nothing. Records what each run saw and got. */
 export class Scripted implements KernelRuntime {
@@ -59,6 +67,7 @@ export class Scripted implements KernelRuntime {
     await script.gate;
     if (script.reasoning !== undefined) input.emit?.({ kind: "reasoning", delta: script.reasoning });
     if (script.text !== undefined) input.emit?.({ kind: "text", delta: script.text });
+    await script.run?.(input);
     for (const call of script.calls ?? []) {
       const tool = input.tools.find((t) => t.name === call.tool);
       if (!tool) throw new Error(`script calls unknown tool ${call.tool}`);
@@ -79,6 +88,24 @@ export class Scripted implements KernelRuntime {
   started(n: number): Promise<void> {
     if (this.runs.length >= n) return Promise.resolve();
     return new Promise((resolve) => this.waiters.push({ n, resolve }));
+  }
+}
+
+/** Scripted HarnessRuntime for kitchen teammates (Pi / Codex). */
+export class ScriptedHarness implements HarnessRuntime {
+  readonly kind = "harness" as const;
+  readonly inner: Scripted;
+  constructor(scripts: Script[] = []) {
+    this.inner = new Scripted(scripts);
+  }
+  get runs() {
+    return this.inner.runs;
+  }
+  run(input: HarnessRunInput): Promise<RunResult> {
+    return this.inner.run(input);
+  }
+  started(n: number): Promise<void> {
+    return this.inner.started(n);
   }
 }
 
@@ -119,6 +146,10 @@ export async function world(o: {
   live?: boolean;
   /** Builds the models again after Settings changes them; without it a model change needs a restart. */
   rebuild?: DomodOptions["rebuild"];
+  /** What `GET /pi` answers. */
+  piStatus?: PiStatus;
+  /** Real/custom Pi harness parts instead of scripted harnesses (`coders` and `piStatus` are then unused). */
+  piParts?: (config: DomoConfig) => PiParts;
   /** The turns each `codex-i`'s app-server plays, in order; its runtime is the real one over a FakeCodex. */
   codex?: { id: string; script: TurnScript }[][];
   /** What `GET /codex` answers. */
@@ -162,6 +193,7 @@ export async function world(o: {
     coders: teammates.length,
     models: baseModels,
     coderRuntime: teammates[0]?.runtime ?? "pi",
+    pi: { ...DEFAULTS.pi, ...o.config?.pi },
     codex: baseCodex,
   };
   mkdirSync(config.home, { recursive: true });
@@ -171,7 +203,7 @@ export async function world(o: {
   const domo = new Scripted(o.domo);
   const piTeammates = teammates.filter((t) => t.runtime === "pi");
   const codexTeammates = teammates.filter((t) => t.runtime === "codex");
-  const coders = piTeammates.map((_, i) => new Scripted(o.coders?.[i] ?? []));
+  const coders = piTeammates.map((_, i) => new ScriptedHarness(o.coders?.[i] ?? []));
   const coderByName = new Map(piTeammates.map((t, i) => [t.name, coders[i]!]));
   const notified: string[] = [];
   const logs: string[] = [];
@@ -190,6 +222,7 @@ export async function world(o: {
     }),
   );
   const codexByName = new Map(codexTeammates.map((t, i) => [t.name, codexRuntimes[i]!]));
+  const piStat: PiStatus = o.piStatus ?? { status: "ready", models: ["deepseek/deepseek-flash"], defaultModel: "deepseek/deepseek-flash" };
   const status: CodexStatus = o.codexStatus ?? { status: "ready", models: ["gpt-6-astra"], defaultModel: "gpt-6-astra" };
   const d: Domod = createDomod({
     store,
@@ -203,7 +236,13 @@ export async function world(o: {
     ...(o.classify !== undefined ? { classify: o.classify } : {}),
     ...(o.bash !== undefined ? { bash: o.bash } : {}),
     memory: dirMemory(join(config.home, "memory")),
-    runtimes: { domo, coder: (name) => coderByName.get(name)! },
+    runtimes: { domo },
+    pi: o.piParts?.(config) ?? {
+      runtime: (name) => coderByName.get(name)!,
+      status: { get: async () => piStat, invalidate: () => {} },
+      changed: () => {},
+      stop: async () => {},
+    },
     codex: o.codexParts?.(config) ?? {
       runtime: (name) => codexByName.get(name)!,
       status: { get: async () => status, invalidate: () => {} },
@@ -241,8 +280,10 @@ export const implement = (
   id = "c",
   o: { summary?: string; artifacts?: { path: string; label?: string }[] } = {},
 ): Script => ({
+  run(input) {
+    if (input.session.workdir) writeFileSync(join(input.session.workdir, file), "done\n");
+  },
   calls: [
-    { tool: "write", callId: `${id}-w`, args: { path: file, content: "done\n" } },
     {
       tool: "complete_task",
       callId: `${id}-done`,

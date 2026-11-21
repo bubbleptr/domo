@@ -4,17 +4,31 @@ import { join } from "node:path";
 import { ANTHROPIC_AUTH_TOKEN_ENV, findEnvKeys } from "@earendil-works/pi-ai/compat";
 import { sqliteStore } from "@aoa-dev/sdk";
 import { frontRuntime } from "./front/index.ts";
-import { DEFAULTS, codexHomeOf, defaultHome, loadConfig, loadEnvFile, needsSetup, type CodexConfig, type DomoConfig, type ModelConfig } from "./config.ts";
-import { createDomod, type CodexParts } from "./app/domod.ts";
+import {
+  DEFAULTS,
+  codexHomeOf,
+  configKeyNames,
+  defaultHome,
+  loadConfig,
+  loadEnvFile,
+  needsSetup,
+  piSessionsDirOf,
+  type CodexConfig,
+  type DomoConfig,
+  type ModelConfig,
+  type PiConfig,
+} from "./config.ts";
+import { createDomod, type CodexParts, type PiParts } from "./app/domod.ts";
 import { domoBashClassifier } from "./app/domo-bash.ts";
 import type { Models } from "./app/live-config.ts";
 import { DOMO_PROMPT } from "./app/domo-tools.ts";
 import { setupDomod } from "./app/setup.ts";
 import { ensureWorkspaces } from "./app/workspaces.ts";
-import { CODER_PROMPT, CODEX_CODER_PROMPT } from "./app/kitchen.ts";
+import { CODEX_CODER_PROMPT, PI_CODER_PROMPT } from "./app/kitchen.ts";
 import { chatgptTokenBroker, type Broker } from "./codex/broker.ts";
 import { codexRuntime, type CodexAuth } from "./codex/runtime.ts";
 import { codexStatus, findCodex } from "./codex/status.ts";
+import { piRuntime, piStatus } from "./harnesses/pi/index.ts";
 import { serve, type Served } from "./transport/server.ts";
 
 /**
@@ -27,20 +41,90 @@ function takeKeys<K extends string>(names: Record<K, string | undefined>): Recor
   return out;
 }
 
-function runtimeFor(config: DomoConfig, role: string, m: ModelConfig, systemPrompt: string, apiKey: string | undefined) {
-  const dir = join(config.home, "pi", role);
+function domoFrontRuntime(config: DomoConfig, m: ModelConfig, apiKey: string | undefined) {
+  const dir = join(config.home, "pi", "domo");
   mkdirSync(join(dir, "sessions"), { recursive: true });
-  const cwd = role === "domo" ? join(config.workspacesDir, "domo") : join(config.workspacesDir, "agents", role);
   return frontRuntime({
     provider: m.provider,
     modelId: m.modelId,
     ...(apiKey ? { apiKey } : {}),
     agentDir: dir,
     sessionsDir: join(dir, "sessions"),
-    cwd,
-    systemPrompt,
-    loadAgentResources: role === "domo",
+    cwd: join(config.workspacesDir, "domo"),
+    systemPrompt: DOMO_PROMPT,
+    loadAgentResources: true,
   });
+}
+
+function vaultKeyNames(home: string, rawConfig?: Partial<DomoConfig>): string[] {
+  const fileEnv: Record<string, string | undefined> = {};
+  try {
+    loadEnvFile(join(home, "env"), fileEnv);
+  } catch {
+    // Ignore mode errors while collecting key names to strip from child environments.
+  }
+  const cfgKeys = rawConfig?.models
+    ? configKeyNames({
+        ...rawConfig,
+        models: rawConfig.models,
+        teammates: rawConfig.teammates ?? [],
+        codex: { ...DEFAULTS.codex, ...rawConfig.codex },
+      } as DomoConfig)
+    : [
+        ...Object.values((rawConfig as { models?: Record<string, ModelConfig | undefined> } | undefined)?.models ?? {}).map((m) => m?.apiKeyEnv),
+        ...((rawConfig as { teammates?: Array<{ runtime?: string; model?: ModelConfig }> } | undefined)?.teammates ?? []).map((t) =>
+          t.runtime === "pi" ? t.model?.apiKeyEnv : undefined,
+        ),
+        rawConfig?.codex?.auth === "apiKey" ? (rawConfig.codex.apiKeyEnv ?? DEFAULTS.codex.apiKeyEnv) : undefined,
+      ].filter((n): n is string => typeof n === "string" && n.trim() !== "");
+  return [...new Set([...Object.keys(fileEnv), ...cfgKeys])];
+}
+
+/**
+ * Kitchen Pi for the running domod: one persistent local `pi --mode rpc` runtime per Pi teammate reading live
+ * config on each turn, and `GET /pi` status probing user's local `pi` models.
+ */
+export function piParts(config: DomoConfig): PiParts {
+  const status = piStatus({ settings: () => config.pi, stripKeys: () => vaultKeyNames(config.home, config) });
+  const settingsFor = (name: string) => () => {
+    const tm = config.teammates.find((t) => t.name === name);
+    const legacyModel = tm?.model ? `${tm.model.provider}/${tm.model.modelId}` : undefined;
+    const model = tm?.pi?.model ?? legacyModel ?? config.pi.model;
+    const thinking = tm?.pi?.thinking ?? config.pi.thinking;
+    return {
+      ...(config.pi.bin ? { piBin: config.pi.bin } : {}),
+      sessionDir: piSessionsDirOf(config.workspacesDir, tm ?? { name }),
+      ...(model !== undefined ? { model } : {}),
+      ...(thinking !== undefined ? { thinking } : {}),
+      denyPaths: [config.home, join(config.workspacesDir, "domo")],
+      codexHome: codexHomeOf(config.workspacesDir),
+      stripKeys: vaultKeyNames(config.home, config),
+      appendSystemPrompt: PI_CODER_PROMPT,
+    };
+  };
+  const runtimes = new Map(
+    config.teammates
+      .filter((tm) => tm.runtime === "pi")
+      .map((tm) => [tm.name, piRuntime(settingsFor(tm.name))]),
+  );
+  return {
+    runtime: (name) => {
+      let r = runtimes.get(name);
+      if (!r) {
+        // Legacy drain workers absent from `config.teammates` still get a harness runtime on demand.
+        r = piRuntime(settingsFor(name));
+        runtimes.set(name, r);
+      }
+      return r;
+    },
+    status,
+    changed() {
+      status.invalidate();
+    },
+    async stop() {
+      await Promise.all([...runtimes.values()].map((r) => r.stop()));
+    },
+  };
 }
 
 /**
@@ -160,7 +244,6 @@ function run(home: string, d: Served, stop: () => Promise<void>) {
 async function main() {
   const home = defaultHome();
   const shellEnv = { ...process.env };
-  loadEnvFile(join(home, "env"));
   mkdirSync(home, { recursive: true, mode: 0o700 });
   /** Keys as a restart would read them: the shell's first, then the env file's. Never put back into process.env. */
   const envNow = () => {
@@ -172,16 +255,19 @@ async function main() {
   const setup = needsSetup(home);
   if (setup) {
     console.error(`domod: ${setup}; serving Settings only until it is set up.`);
-    const fileCodex = (): CodexConfig => {
+    const readSetupFile = (): Partial<DomoConfig> => {
       const file = join(home, "config.json");
-      const raw = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { codex?: Partial<CodexConfig> }) : {};
-      return { ...DEFAULTS.codex, ...raw.codex };
+      return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Partial<DomoConfig>) : {};
     };
+    const fileCodex = (): CodexConfig => ({ ...DEFAULTS.codex, ...readSetupFile().codex });
+    const filePi = (): PiConfig => ({ ...DEFAULTS.pi, ...readSetupFile().pi });
     const broker = brokerFor();
-    const status = codexStatus({ settings: fileCodex, keySet: (n) => keyNow(n) !== undefined, broker: broker.get });
-    run(home, setupDomod(home, setup, new Set(Object.keys(process.env)), status), broker.stop);
+    const codex = codexStatus({ settings: fileCodex, keySet: (n) => keyNow(n) !== undefined, broker: broker.get });
+    const pi = piStatus({ settings: filePi, stripKeys: () => vaultKeyNames(home, readSetupFile()) });
+    run(home, setupDomod(home, setup, new Set(Object.keys(shellEnv)), codex, pi), broker.stop);
     return;
   }
+  loadEnvFile(join(home, "env"));
   const config = loadConfig(home);
   const keysAtStart = new Set(Object.keys(shellEnv));
   takeKeys({
@@ -202,12 +288,7 @@ async function main() {
         join(c.workspacesDir, "domo"),
       ),
       runtimes: {
-        domo: runtimeFor(c, "domo", c.models.domo, DOMO_PROMPT, key(c.models.domo)),
-        coder: (name) => {
-          const tm = c.teammates.find((t) => t.name === name);
-          const m = tm?.model ?? c.models.coder ?? c.teammates.find((t) => t.runtime === "pi")?.model ?? c.models.domo;
-          return runtimeFor(c, name, m, CODER_PROMPT, key(m));
-        },
+        domo: domoFrontRuntime(c, c.models.domo, key(c.models.domo)),
       },
     };
   };
@@ -221,6 +302,7 @@ async function main() {
     keysAtStart,
     ...(atStart.classify ? { classify: atStart.classify } : {}),
     runtimes: atStart.runtimes,
+    pi: piParts(config),
     codex: codexParts(config, keyNow),
     rebuild: (c) => {
       for (const m of [c.models.domo, c.models.coder, c.models.classifier, ...c.teammates.map((t) => t.model)]) {

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunInput } from "@aoa-dev/sdk";
@@ -25,12 +25,16 @@ test("A1: three quick lines and a later constraint make one task, one session, o
     ],
     coders: [
       [
-        { calls: [{ tool: "write", callId: "w1", args: { path: "a.txt", content: "1" } }] },
         {
-          calls: [
-            { tool: "write", callId: "w2", args: { path: "b.txt", content: "2" } },
-            { tool: "complete_task", callId: "ct", args: { summary: "wrote a.txt and b.txt" } },
-          ],
+          run(input) {
+            writeFileSync(join(input.session.workdir!, "a.txt"), "1");
+          },
+        },
+        {
+          run(input) {
+            writeFileSync(join(input.session.workdir!, "b.txt"), "2");
+          },
+          calls: [{ tool: "complete_task", callId: "ct", args: { summary: "wrote a.txt and b.txt" } }],
         },
       ],
     ],
@@ -168,10 +172,12 @@ test("A4: two-tier boundary: domo uses classified non-blocking bash and teammate
     coders: [
       [
         {
+          run(input) {
+            writeFileSync(join(input.session.workdir!, "ran.txt"), "hi\n");
+          },
           calls: [
-            { tool: "bash", callId: "b1", args: { command: "echo hi > ran.txt" } },
-            { tool: "read", callId: "r-k-home", args: () => ({ path: join(w.config.home, "secret.txt") }) },
-            { tool: "write", callId: "w-outside", args: { path: outsideFile, content: "escape" } },
+            { tool: "complete_task", callId: "ct-leak-home", args: () => ({ summary: "leak", artifacts: [{ path: join(w.config.home, "secret.txt") }] }) },
+            { tool: "complete_task", callId: "ct-outside", args: { summary: "leak", artifacts: [{ path: outsideFile }] } },
             { tool: "complete_task", callId: "ct", args: { summary: "done", artifacts: [{ path: "ran.txt" }] } },
           ],
         },
@@ -186,35 +192,39 @@ test("A4: two-tier boundary: domo uses classified non-blocking bash and teammate
   writeFileSync(join(domoWs, "notes.txt"), "workspace note\n");
   writeFileSync(join(w.config.home, "secret.txt"), "top-secret-key\n");
   writeFileSync(join(codexHome, "auth.json"), "{\"key\":\"secret\"}\n");
+  writeFileSync(outsideFile, "outside\n");
+  try {
+    w.d.send("check workspace and dispatch");
+    await w.settle();
 
-  w.d.send("check workspace and dispatch");
-  await w.settle();
+    const [rWs, rHome, rCodex, dbOk, dbHome, dbAsk] = w.runtimes.domo.runs[0]!.results;
+    expect(rWs!.status).toBe("ok");
+    expect(JSON.stringify(rWs)).toContain("workspace note");
+    expect(rHome!.status).toBe("error");
+    expect(rCodex!.status).toBe("error");
+    expect(dbOk).toMatchObject({ status: "ok", output: { status: "completed", stdout: "domo-ok" } });
+    expect(dbHome!.status).toBe("error");
+    expect(dbAsk).toMatchObject({ status: "ok", output: { status: "awaiting_approval" } });
+    expect(JSON.stringify([rHome, rCodex, dbHome])).not.toContain("top-secret-key");
 
-  const [rWs, rHome, rCodex, dbOk, dbHome, dbAsk] = w.runtimes.domo.runs[0]!.results;
-  expect(rWs!.status).toBe("ok");
-  expect(JSON.stringify(rWs)).toContain("workspace note");
-  expect(rHome!.status).toBe("error");
-  expect(rCodex!.status).toBe("error");
-  expect(dbOk).toMatchObject({ status: "ok", output: { status: "completed", stdout: "domo-ok" } });
-  expect(dbHome!.status).toBe("error");
-  expect(dbAsk).toMatchObject({ status: "ok", output: { status: "awaiting_approval" } });
-  expect(JSON.stringify([rHome, rCodex, dbHome])).not.toContain("top-secret-key");
+    // Pending domo_bash approval card does not pause domo's chat stream.
+    expect(w.d.ctx.decisions.open().map((d) => d.data.kind)).toEqual(["domo_bash"]);
+    w.d.send("still chatting?");
+    await w.settle();
+    expect(w.notified).toContain("chat still responsive");
 
-  // Pending domo_bash approval card does not pause domo's chat stream.
-  expect(w.d.ctx.decisions.open().map((d) => d.data.kind)).toEqual(["domo_bash"]);
-  w.d.send("still chatting?");
-  await w.settle();
-  expect(w.notified).toContain("chat still responsive");
-
-  // Teammate ran `bash` inside workspace with zero approval cards while home & outside-workspace writes were blocked.
-  const [b1, rKHome, wOutside, ct] = w.runtimes.coders[0]!.runs[0]!.results;
-  expect(b1!.status).toBe("ok");
-  expect(rKHome!.status).toBe("error");
-  expect(wOutside!.status).toBe("error");
-  expect(existsSync(outsideFile)).toBe(false);
-  expect(ct!.status).toBe("ok");
-  expect(w.d.ctx.ledger.list({ includeClosed: true })[0]!.status).toBe("completed");
-  await w.d.stop();
+    // Kitchen harness only receives domain tools (ask_user + complete_task) and refuses protected/outside artifacts.
+    const kitchenRun = w.runtimes.coders[0]!.runs[0]!;
+    expect(kitchenRun.input.tools.map((t) => t.name)).toEqual(["ask_user", "complete_task"]);
+    const [ctHome, ctOutside, ct] = kitchenRun.results;
+    expect(ctHome!.status).toBe("error");
+    expect(ctOutside!.status).toBe("error");
+    expect(ct!.status).toBe("ok");
+    expect(w.d.ctx.ledger.list({ includeClosed: true })[0]!.status).toBe("completed");
+    await w.d.stop();
+  } finally {
+    rmSync(outsideFile, { force: true });
+  }
 });
 
 test("A5: the canvas rolls over with memory handoff, and the new epoch delivers task_report with artifacts", async () => {
