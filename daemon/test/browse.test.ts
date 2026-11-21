@@ -76,3 +76,41 @@ test("domo's browsing blocks config.home and codexHome across absolute, ~, relat
     expect(text(r)).not.toContain("canary");
   }
 });
+
+test("domo reads its own skills inside config.home via browse tools while symlinks, AGENTS.md, env, and bash remain blocked", async () => {
+  const w = await world({
+    domo: [
+      {
+        calls: [
+          { tool: "read", callId: "skill-read", args: () => ({ path: join(w.config.home, "pi", "domo", "skills", "triage", "SKILL.md") }) },
+          { tool: "ls", callId: "skill-ls", args: () => ({ path: join(w.config.home, "pi", "domo", "skills", "triage") }) },
+          { tool: "grep", callId: "skill-grep", args: () => ({ path: join(w.config.home, "pi", "domo", "skills"), pattern: "triage step" }) },
+          { tool: "find", callId: "skill-find", args: () => ({ path: join(w.config.home, "pi", "domo", "skills"), pattern: "*.md" }) },
+          { tool: "read", callId: "escape-sym", args: () => ({ path: join(w.config.home, "pi", "domo", "skills", "triage", "escape-env") }) },
+          { tool: "read", callId: "agents-md", args: () => ({ path: join(w.config.home, "pi", "domo", "AGENTS.md") }) },
+          { tool: "read", callId: "env-file", args: () => ({ path: join(w.config.home, "env") }) },
+          { tool: "bash", callId: "skill-bash", args: () => ({ command: `cat ${JSON.stringify(join(w.config.home, "pi", "domo", "skills", "triage", "SKILL.md"))}` }) },
+        ],
+      },
+    ],
+  });
+  const skillDir = join(w.config.home, "pi", "domo", "skills", "triage");
+  mkdirSync(skillDir, { recursive: true });
+  writeFileSync(join(skillDir, "SKILL.md"), "---\nname: triage\ndescription: demo\n---\nFollow triage step 1.\n");
+  writeFileSync(join(w.config.home, "pi", "domo", "AGENTS.md"), "# domo agents\n");
+  writeFileSync(join(w.config.home, "env"), "SECRET=canary");
+  symlinkSync(join(w.config.home, "env"), join(skillDir, "escape-env"));
+
+  w.d.send("use triage skill");
+  await w.settle();
+  const [skillRead, skillLs, skillGrep, skillFind, escapeSym, agentsMd, envFile, skillBash] = w.runtimes.domo.runs[0]!.results;
+  for (const ok of [skillRead, skillLs, skillGrep, skillFind]) expect(ok!.status).toBe("ok");
+  expect(text(skillRead)).toContain("Follow triage step 1.");
+  expect(text(skillLs)).toContain("SKILL.md");
+  expect(text(skillGrep)).toContain("SKILL.md");
+  expect(text(skillFind)).toContain("SKILL.md");
+  for (const blocked of [escapeSym, agentsMd, envFile, skillBash]) {
+    expect(blocked!.status).toBe("error");
+    expect(text(blocked)).not.toContain("canary");
+  }
+});

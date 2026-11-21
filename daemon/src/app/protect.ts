@@ -78,27 +78,31 @@ export function hasProtectedCommandPath(roots: readonly string[], command: strin
 }
 
 const PATH_KEYS = ["path", "file_path", "filePath", "cwd"] as const;
+const READ_ONLY_BROWSE_TOOLS = new Set(["read", "grep", "find", "ls"]);
 
-export function protectDirs(dirs: readonly string[]): Rule {
+export function protectDirs(dirs: readonly string[], allowReadDirs: readonly string[] = []): Rule {
   const roots = protectedRoots(dirs);
+  const allowRoots = allowReadDirs.length ? protectedRoots(allowReadDirs) : [];
   return {
     name: "domo-home",
     match(call, c) {
+      const canAllowRead = allowRoots.length > 0 && READ_ONLY_BROWSE_TOOLS.has(call.tool);
+      const blocked = (p: string) => isProtectedPath(roots, p) && !(canAllowRead && isWithinRoots(allowRoots, p));
       const args = (call.args ?? {}) as Record<string, unknown>;
       const primary = typeof args.path === "string" ? (expandUserPath(args.path, c.workdir) ?? c.workdir) : c.workdir;
       for (const key of PATH_KEYS) {
         const v = args[key];
         if (typeof v !== "string") continue;
         const p = expandUserPath(v, c.workdir);
-        if (p && isProtectedPath(roots, p)) return "block";
+        if (p && blocked(p)) return "block";
       }
       if (typeof args.glob === "string") {
         const p = expandUserPath(args.glob, primary);
-        if (p && isProtectedPath(roots, p)) return "block";
+        if (p && blocked(p)) return "block";
       }
       if (call.tool === "find" && typeof args.pattern === "string") {
         const p = expandUserPath(args.pattern, primary);
-        if (p && isProtectedPath(roots, p)) return "block";
+        if (p && blocked(p)) return "block";
       }
       if (call.tool === "bash" && typeof args.command === "string") {
         const bashBase = typeof args.cwd === "string" ? (expandUserPath(args.cwd, c.workdir) ?? c.workdir) : c.workdir;
@@ -114,9 +118,9 @@ export function protectHome(home: string, workspacesDir: string): Rule {
   return protectDirs([resolve(home), join(resolve(workspacesDir), "domo"), codexHomeOf(workspacesDir)]);
 }
 
-/** Guards domo's home and Codex's home from domo's own read-only browsing tools (allowing `workspacesDir/domo`). */
+/** Guards domo's home and Codex's home from domo's own read-only browsing tools (allowing `workspacesDir/domo` and domo's own `skills`). */
 export function protectBrowseHome(home: string, workspacesDir: string): Rule {
-  return protectDirs([resolve(home), codexHomeOf(workspacesDir)]);
+  return protectDirs([resolve(home), codexHomeOf(workspacesDir)], [join(resolve(home), "pi", "domo", "skills")]);
 }
 
 const FILE_TOOLS = new Set(["read", "write", "edit", "grep", "find", "ls"]);
