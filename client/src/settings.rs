@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use crate::api::Answer;
 use crate::protocol::{
-    CodexAuth, CodexConfig, CodexStatus, CoderRuntime, EditableConfig, KeyStatus, ModelConfig, Models, Provider, SettingsError,
-    SettingsView, TeammateCodexConfig, TeammateConfig,
+    CodexAuth, CodexConfig, CodexStatus, CoderRuntime, EditableConfig, KeyStatus, ModelConfig, Models, PiConfig, PiStatus,
+    Provider, SettingsError, SettingsView, TeammateCodexConfig, TeammateConfig, TeammatePiConfig,
 };
 use crate::ui::Ui;
 
@@ -35,9 +35,8 @@ pub struct TeammateDraft {
     pub locked: bool,
     pub description: TextEdit,
     pub runtime: CoderRuntime,
-    pub provider: String,
-    pub model_id: String,
-    pub key_env: TextEdit,
+    pub pi_model: Option<String>,
+    pub pi_thinking: Option<String>,
     pub codex_model: Option<String>,
     pub codex_effort: String,
     pub model_picker: rune_kit::ComboboxState,
@@ -49,6 +48,8 @@ pub struct Draft {
     pub coders: i64,
     pub workspaces_dir: TextEdit,
     pub coder_runtime: CoderRuntime,
+    /// Shared local `pi --mode rpc` settings (`bin`) and fallback `model`/`thinking`.
+    pub pi: PiConfig,
     /// Shared Codex connection settings (`auth`, `apiKeyEnv`, `bin`) and fallback effort.
     pub codex: CodexConfig,
     next_id: u64,
@@ -91,6 +92,11 @@ impl Draft {
             workspaces_dir: edit(c.workspaces_dir.as_deref().unwrap_or("")),
             coder_runtime: c.coder_runtime,
             // domod reads `null` and `""` alike as unset.
+            pi: PiConfig {
+                model: c.pi.model.clone().filter(|m| !m.is_empty()),
+                thinking: c.pi.thinking.clone().filter(|t| !t.is_empty()),
+                bin: c.pi.bin.clone().filter(|b| !b.is_empty()),
+            },
             codex: CodexConfig {
                 model: c.codex.model.clone().filter(|m| !m.is_empty()),
                 bin: c.codex.bin.clone().filter(|b| !b.is_empty()),
@@ -111,11 +117,27 @@ impl Draft {
             })
             .collect();
         let configured = c.models.domo.is_some();
-        let fallback_pi = c.models.coder.as_ref();
+        let fallback_pi = c.models.coder.as_ref().map(|m| format!("{}/{}", m.provider, m.model_id));
         if let Some(list) = c.teammates.as_ref().filter(|l| !l.is_empty()) {
             for tm in list {
                 let id = d.id();
-                let m = tm.model.as_ref().or(fallback_pi);
+                let legacy_model = tm
+                    .model
+                    .as_ref()
+                    .map(|m| format!("{}/{}", m.provider, m.model_id))
+                    .or_else(|| fallback_pi.clone());
+                let pi_model = tm
+                    .pi
+                    .as_ref()
+                    .and_then(|x| x.model.clone())
+                    .filter(|m| !m.is_empty())
+                    .or_else(|| (tm.runtime == CoderRuntime::Pi).then(|| legacy_model.or_else(|| d.pi.model.clone())).flatten());
+                let pi_thinking = tm
+                    .pi
+                    .as_ref()
+                    .and_then(|x| x.thinking.clone())
+                    .filter(|t| !t.is_empty())
+                    .or_else(|| (tm.runtime == CoderRuntime::Pi).then(|| d.pi.thinking.clone()).flatten());
                 let codex_model = tm
                     .codex
                     .as_ref()
@@ -135,9 +157,8 @@ impl Draft {
                     locked: configured,
                     description: edit(tm.description.as_deref().unwrap_or("")),
                     runtime: tm.runtime,
-                    provider: m.map(|x| x.provider.clone()).unwrap_or_default(),
-                    model_id: m.map(|x| x.model_id.clone()).unwrap_or_default(),
-                    key_env: edit(m.and_then(|x| x.api_key_env.as_deref()).unwrap_or("")),
+                    pi_model,
+                    pi_thinking,
                     codex_model,
                     codex_effort,
                     model_picker: Default::default(),
@@ -155,9 +176,8 @@ impl Draft {
                     locked: configured,
                     description: edit(""),
                     runtime: c.coder_runtime,
-                    provider: fallback_pi.map(|x| x.provider.clone()).unwrap_or_default(),
-                    model_id: fallback_pi.map(|x| x.model_id.clone()).unwrap_or_default(),
-                    key_env: edit(fallback_pi.and_then(|x| x.api_key_env.as_deref()).unwrap_or("")),
+                    pi_model: (c.coder_runtime == CoderRuntime::Pi).then(|| fallback_pi.clone().or_else(|| d.pi.model.clone())).flatten(),
+                    pi_thinking: (c.coder_runtime == CoderRuntime::Pi).then(|| d.pi.thinking.clone()).flatten(),
                     codex_model: d.codex.model.clone(),
                     codex_effort: d.codex.effort.clone(),
                     model_picker: Default::default(),
@@ -198,18 +218,16 @@ impl Draft {
                 let description = (!desc.is_empty()).then_some(desc);
                 match tm.runtime {
                     CoderRuntime::Pi => {
-                        let set = !(tm.provider.is_empty() && tm.model_id.is_empty());
-                        let key_env = trimmed(&tm.key_env);
+                        let pi_model = tm.pi_model.clone().filter(|m| !m.is_empty());
+                        let pi_thinking = tm.pi_thinking.clone().filter(|t| !t.is_empty());
                         TeammateConfig {
                             name: trimmed(&tm.name),
                             workspace: tm.workspace.clone(),
                             description,
                             runtime: CoderRuntime::Pi,
-                            model: set.then(|| ModelConfig {
-                                provider: tm.provider.clone(),
-                                model_id: tm.model_id.clone(),
-                                api_key_env: (!key_env.is_empty()).then_some(key_env),
-                            }),
+                            // Always emit `pi` (even as `{}`) so clearing to Default differs from legacy clients omitting `pi`.
+                            pi: Some(TeammatePiConfig { model: pi_model, thinking: pi_thinking }),
+                            model: None,
                             codex: None,
                         }
                     }
@@ -218,6 +236,7 @@ impl Draft {
                         workspace: tm.workspace.clone(),
                         description,
                         runtime: CoderRuntime::Codex,
+                        pi: None,
                         model: None,
                         codex: Some(TeammateCodexConfig {
                             model: tm.codex_model.clone().filter(|m| !m.is_empty()),
@@ -227,9 +246,14 @@ impl Draft {
                 }
             })
             .collect();
-        models.coder = teammates.iter().find(|t| t.runtime == CoderRuntime::Pi).and_then(|t| t.model.clone());
         let first_runtime = teammates.first().map_or(self.coder_runtime, |t| t.runtime);
+        let has_pi_teammate = teammates.iter().any(|t| t.runtime == CoderRuntime::Pi);
         let first_codex = teammates.iter().find(|t| t.runtime == CoderRuntime::Codex);
+        let pi = PiConfig {
+            model: (!has_pi_teammate).then(|| self.pi.model.clone()).flatten(),
+            thinking: (!has_pi_teammate).then(|| self.pi.thinking.clone()).flatten(),
+            bin: self.pi.bin.clone(),
+        };
         let codex = CodexConfig {
             model: None,
             auth: self.codex.auth,
@@ -246,6 +270,7 @@ impl Draft {
             models,
             workspaces_dir: (!workspaces_dir.is_empty()).then_some(workspaces_dir),
             coder_runtime: first_runtime,
+            pi,
             codex,
         }
     }
@@ -265,15 +290,21 @@ impl Draft {
             out.push((format!("teammates.{i}.name"), format!("teammate:{id}:name")));
             out.push((format!("teammates.{i}.description"), format!("teammate:{id}:description")));
             out.push((format!("teammates.{i}.runtime"), format!("teammate:{id}:runtime")));
-            out.push((format!("teammates.{i}.model"), format!("teammate:{id}:provider")));
-            out.push((format!("teammates.{i}.model.provider"), format!("teammate:{id}:provider")));
-            out.push((format!("teammates.{i}.model.modelId"), format!("teammate:{id}:model")));
-            out.push((format!("teammates.{i}.model.apiKeyEnv"), format!("teammate:{id}:provider")));
+            out.push((format!("teammates.{i}.pi.model"), format!("teammate:{id}:pi.model")));
+            out.push((format!("teammates.{i}.pi.thinking"), format!("teammate:{id}:pi.thinking")));
+            out.push((format!("teammates.{i}.model"), format!("teammate:{id}:pi.model")));
+            out.push((format!("teammates.{i}.model.provider"), format!("teammate:{id}:pi.model")));
+            out.push((format!("teammates.{i}.model.modelId"), format!("teammate:{id}:pi.model")));
+            out.push((format!("teammates.{i}.model.apiKeyEnv"), format!("teammate:{id}:pi.model")));
             out.push((format!("teammates.{i}.codex.model"), format!("teammate:{id}:codex.model")));
             out.push((format!("teammates.{i}.codex.effort"), format!("teammate:{id}:codex.effort")));
         }
-        // Codex's shared auth/key variable and `bin` sit under the shared Codex status area.
+        // Pi and Codex shared CLI status/paths live under their shared status cards.
         for (path, field) in [
+            ("pi", "teammates"),
+            ("pi.model", "pi.model"),
+            ("pi.thinking", "pi.thinking"),
+            ("pi.bin", "teammates"),
             ("codex", "teammates"),
             ("codex.model", "codex.model"),
             ("codex.effort", "codex.effort"),
@@ -317,33 +348,27 @@ impl Draft {
         out
     }
 
-    pub fn add_teammate(&mut self, providers: &[Provider]) {
+    pub fn add_teammate(&mut self, _providers: &[Provider]) {
         if self.teammates.len() >= MAX_TEAMMATES {
             return;
         }
         let id = self.id();
-        let (runtime, mut provider, mut model_id, mut key_env, codex_model, codex_effort) = match self.teammates.last() {
+        let (runtime, pi_model, pi_thinking, codex_model, codex_effort) = match self.teammates.last() {
             Some(t) => (
                 t.runtime,
-                t.provider.clone(),
-                t.model_id.clone(),
-                t.key_env.text.clone(),
+                if t.runtime == CoderRuntime::Pi { t.pi_model.clone() } else { self.pi.model.clone() },
+                if t.runtime == CoderRuntime::Pi { t.pi_thinking.clone() } else { self.pi.thinking.clone() },
                 t.codex_model.clone(),
                 t.codex_effort.clone(),
             ),
-            None => (CoderRuntime::Pi, String::new(), String::new(), String::new(), None, self.codex.effort.clone()),
+            None => (
+                CoderRuntime::Pi,
+                self.pi.model.clone(),
+                self.pi.thinking.clone(),
+                self.codex.model.clone(),
+                self.codex.effort.clone(),
+            ),
         };
-        if provider.is_empty() {
-            if let Some(r) = self.roles.first().filter(|r| !r.provider.is_empty()) {
-                provider = r.provider.clone();
-                model_id = r.model_id.clone();
-                key_env = r.key_env.text.clone();
-            } else if let Some(p) = providers.first() {
-                provider = p.id.clone();
-                model_id = p.models.first().cloned().unwrap_or_default();
-                key_env = p.key_env.clone();
-            }
-        }
         let prefix = if runtime == CoderRuntime::Codex { "codex" } else { "coder" };
         let existing: std::collections::HashSet<String> = self.teammates.iter().map(|t| trimmed(&t.name).to_lowercase()).collect();
         let name = (1..).map(|n| format!("{prefix}-{n}")).find(|cand| !existing.contains(&cand.to_lowercase())).unwrap();
@@ -354,9 +379,8 @@ impl Draft {
             locked: false,
             description: edit(""),
             runtime,
-            provider,
-            model_id,
-            key_env: edit(&key_env),
+            pi_model,
+            pi_thinking,
             codex_model,
             codex_effort,
             model_picker: Default::default(),
@@ -465,6 +489,16 @@ pub enum Load {
     Ready,
 }
 
+/// What `GET /pi` said last. A domod without the endpoint leaves it `Idle`: nothing to show.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum PiCheck {
+    #[default]
+    Idle,
+    Checking,
+    Done(PiStatus),
+    Failed(String),
+}
+
 /// What `GET /codex` said last. A domod without the endpoint (older, or in setup) leaves it `Idle`: nothing to show.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum CodexCheck {
@@ -494,6 +528,9 @@ pub struct Settings {
     pub saving: bool,
     /// The Vault's secure fields, by key name. Cleared when their value is sent.
     pub key_values: HashMap<String, TextEdit>,
+    pub pi: PiCheck,
+    /// Which `GET /pi` the status waits for: a check made after a save replaces one still out.
+    pi_asked: u64,
     pub codex: CodexCheck,
     /// Which `GET /codex` the status waits for: a check made after a save replaces one still out, whose answer is stale.
     codex_asked: u64,
@@ -540,22 +577,13 @@ impl Settings {
         self.key_values.entry(name.to_owned()).or_insert_with(|| TextEdit::new("").secure())
     }
 
-    /// Every key the Vault lists: those domod reports, Domo's key, each Pi teammate's key, and Codex's.
+    /// Every key the Vault lists: those domod reports, Domo's front-of-house key, and Codex's when using an API key.
     pub fn vault(&self) -> Vec<(String, Option<KeyStatus>)> {
         let mut out: BTreeMap<String, Option<KeyStatus>> = self.keys.iter().map(|(n, s)| (n.clone(), Some(*s))).collect();
         if self.draft.as_ref().is_some_and(|d| d.roles.first().is_some_and(|r| r.enabled))
             && let Some((name, status)) = self.key_status(0)
         {
             out.insert(name, Some(status));
-        }
-        if let Some(d) = self.draft.as_ref() {
-            for tm in &d.teammates {
-                if tm.runtime == CoderRuntime::Pi
-                    && let Some((name, status)) = self.teammate_key_status(tm)
-                {
-                    out.insert(name, Some(status));
-                }
-            }
         }
         if let Some((name, status)) = self.codex_key() {
             out.insert(name, status);
@@ -634,15 +662,8 @@ impl Settings {
         Some((name, status))
     }
 
-    /// The status of the key a Pi teammate reads, if it names one.
-    pub fn teammate_key_status(&self, tm: &TeammateDraft) -> Option<(String, KeyStatus)> {
-        let name = trimmed(&tm.key_env);
-        let name = if name.is_empty() { self.provider(&tm.provider)?.key_env.clone() } else { name };
-        if name.is_empty() {
-            return None;
-        }
-        let status = self.keys.get(&name).copied().unwrap_or(KeyStatus::Missing);
-        Some((name, status))
+    pub fn has_pi(&self) -> bool {
+        self.draft.as_ref().is_some_and(|d| d.teammates.iter().any(|t| t.runtime == CoderRuntime::Pi))
     }
 
     pub fn has_codex(&self) -> bool {
@@ -674,19 +695,6 @@ impl Settings {
             r.model_id = p.models.first().cloned().unwrap_or_default();
         }
         r.key_env = TextEdit::new(&p.key_env);
-    }
-
-    pub fn choose_teammate_provider(&mut self, id: u64, provider: &str) {
-        let Some(p) = self.provider(provider).cloned() else { return };
-        let Some(tm) = self.draft.as_mut().and_then(|d| d.teammates.iter_mut().find(|t| t.id == id)) else { return };
-        if tm.provider == provider {
-            return;
-        }
-        tm.provider = provider.to_owned();
-        if !p.models.contains(&tm.model_id) {
-            tm.model_id = p.models.first().cloned().unwrap_or_default();
-        }
-        tm.key_env = TextEdit::new(&p.key_env);
     }
 }
 
@@ -729,37 +737,73 @@ impl Ui {
     pub fn open_agents(&mut self) {
         self.page = crate::ui::Page::Agents;
         self.refresh_settings();
+        if self.settings.has_pi() {
+            self.check_pi();
+        }
         if self.settings.has_codex() {
             self.check_codex();
         }
     }
 
-    /// Picks what runs a teammate; picking Codex asks whether it is there and signed in, and picking Pi seeds a default provider/model if blank.
+    /// Picks what runs a teammate; picking Pi or Codex probes the corresponding local CLI status when needed.
     pub fn set_teammate_runtime(&mut self, id: u64, runtime: CoderRuntime) {
-        let providers = self.settings.providers.clone();
+        let had_pi = self.settings.has_pi();
+        let had_codex = self.settings.has_codex();
         let Some(d) = self.settings.draft.as_mut() else { return };
-        let fallback = d
-            .roles
-            .first()
-            .filter(|r| !r.provider.is_empty())
-            .map(|r| (r.provider.clone(), r.model_id.clone(), r.key_env.text.clone()));
+        let shared_pi_model = d.pi.model.clone();
+        let shared_pi_thinking = d.pi.thinking.clone();
         let Some(tm) = d.teammates.iter_mut().find(|t| t.id == id) else { return };
         let picked = tm.runtime != runtime;
         tm.runtime = runtime;
-        if runtime == CoderRuntime::Pi && tm.provider.is_empty() {
-            if let Some((p, m, k)) = fallback {
-                tm.provider = p;
-                tm.model_id = m;
-                tm.key_env = TextEdit::new(&k);
-            } else if let Some(p) = providers.first() {
-                tm.provider = p.id.clone();
-                tm.model_id = p.models.first().cloned().unwrap_or_default();
-                tm.key_env = TextEdit::new(&p.key_env);
+        if picked {
+            if runtime == CoderRuntime::Pi {
+                if tm.pi_model.is_none() {
+                    tm.pi_model = shared_pi_model;
+                }
+                if tm.pi_thinking.is_none() {
+                    tm.pi_thinking = shared_pi_thinking;
+                }
+            }
+            match runtime {
+                CoderRuntime::Pi => {
+                    if !had_pi || !matches!(self.settings.pi, PiCheck::Done(_)) {
+                        self.check_pi();
+                    }
+                }
+                CoderRuntime::Codex => {
+                    if !had_codex || !matches!(self.settings.codex, CodexCheck::Done(_)) {
+                        self.check_codex();
+                    }
+                }
             }
         }
-        if picked && runtime == CoderRuntime::Codex {
-            self.check_codex();
+    }
+
+    /// Asks domod about the local `pi` CLI, unless a check is already in flight.
+    pub fn check_pi(&mut self) {
+        if self.settings.pi != PiCheck::Checking {
+            self.recheck_pi();
         }
+    }
+
+    fn recheck_pi(&mut self) {
+        self.settings.pi_asked += 1;
+        let asked = self.settings.pi_asked;
+        self.settings.pi = PiCheck::Checking;
+        self.api.call("GET", "/pi", None, Box::new(move |ui: &mut Ui, answer: Answer, _: &mut Tx| {
+            if ui.settings.pi_asked != asked {
+                return;
+            }
+            ui.settings.pi = match answer {
+                Ok((200, body)) => match serde_json::from_value::<PiStatus>(body) {
+                    Ok(status) => PiCheck::Done(status),
+                    Err(e) => PiCheck::Failed(format!("domod sent a Pi status this window can't read: {e}")),
+                },
+                Ok((404, _)) => PiCheck::Idle,
+                Ok((status, body)) => PiCheck::Failed(reason(status, &body)),
+                Err(e) => PiCheck::Failed(e),
+            };
+        }));
     }
 
     /// Asks domod about the Codex CLI, unless it is being asked already.
@@ -804,9 +848,13 @@ impl Ui {
             Ok((200, body)) => match serde_json::from_value::<SettingsView>(body) {
                 Ok(view) => {
                     ui.settings.loaded(view);
-                    // The first load on Agents is when it learns a teammate runs on Codex.
-                    if ui.page == crate::ui::Page::Agents && ui.settings.on_codex() && ui.settings.codex == CodexCheck::Idle {
-                        ui.check_codex();
+                    if ui.page == crate::ui::Page::Agents {
+                        if ui.settings.has_pi() && ui.settings.pi == PiCheck::Idle {
+                            ui.check_pi();
+                        }
+                        if ui.settings.on_codex() && ui.settings.codex == CodexCheck::Idle {
+                            ui.check_codex();
+                        }
                     }
                 }
                 Err(e) => ui.settings.load = Load::Failed(format!("domod sent settings this window can't read: {e}")),
@@ -833,6 +881,13 @@ impl Ui {
             return;
         }
         let sent = draft.to_config();
+        let had_pi = s.baseline.as_ref().is_some_and(|b| {
+            b.teammates
+                .as_ref()
+                .map_or(b.coder_runtime == CoderRuntime::Pi, |ts| ts.iter().any(|t| t.runtime == CoderRuntime::Pi))
+        });
+        let has_pi = sent.teammates.as_ref().is_some_and(|ts| ts.iter().any(|t| t.runtime == CoderRuntime::Pi));
+        let pi_changed = s.baseline.as_ref().is_none_or(|b| (had_pi, &b.pi.bin) != (has_pi, &sent.pi.bin));
         let had_codex = s.baseline.as_ref().is_some_and(|b| {
             b.teammates
                 .as_ref()
@@ -861,6 +916,9 @@ impl Ui {
                     }
                 }
                 ui.written("Saved", body, true);
+                if pi_changed {
+                    if has_pi { ui.recheck_pi() } else { ui.settings.pi = PiCheck::Idle }
+                }
                 if codex_changed {
                     // Off Codex, the status waits for the next pick of it.
                     if has_codex { ui.recheck_codex() } else { ui.settings.codex = CodexCheck::Idle }
@@ -903,33 +961,13 @@ impl Ui {
 
     /// Sends the typed value for a key and clears the field at once: the request is the only copy.
     pub fn save_key(&mut self, name: &str) {
-        // Domo or a Pi teammate with no variable named reads its provider's default one: name it, so it keeps reading
-        // this key if the provider's default ever changes.
+        // If Domo reads its provider's default variable, pin that variable name explicitly when saving it.
         let reads = self.settings.key_status(0).is_some_and(|(n, _)| n == name);
         if let Some(r) = self.settings.draft.as_mut().and_then(|d| d.roles.first_mut())
             && reads
             && r.key_env.text.trim().is_empty()
         {
             r.key_env = TextEdit::new(name);
-        }
-        let tm_ids: Vec<u64> = self
-            .settings
-            .draft
-            .as_ref()
-            .map(|d| {
-                d.teammates
-                    .iter()
-                    .filter(|t| t.runtime == CoderRuntime::Pi && self.settings.teammate_key_status(t).is_some_and(|(n, _)| n == name))
-                    .map(|t| t.id)
-                    .collect()
-            })
-            .unwrap_or_default();
-        if let Some(d) = self.settings.draft.as_mut() {
-            for tm in &mut d.teammates {
-                if tm_ids.contains(&tm.id) && tm.key_env.text.trim().is_empty() {
-                    tm.key_env = TextEdit::new(name);
-                }
-            }
         }
         let Some(field) = self.settings.key_values.get_mut(name) else { return };
         let value = field.text.trim().to_owned();
@@ -1060,7 +1098,8 @@ mod tests {
                 err("coders", "between 1 and 8"),
                 err("teammates.0.name", "reserved name"),
                 err("teammates.0.description", "a string"),
-                err("teammates.0.model.modelId", "unknown model"),
+                err("teammates.0.pi.model", "a model name"),
+                err("teammates.0.pi.thinking", "invalid thinking level"),
                 err("rollover.maxTokens", "unknown"),
             ],
             &d.wire_paths(),
@@ -1071,8 +1110,26 @@ mod tests {
         assert_eq!(fields["teammates"], ["between 1 and 8"]);
         assert_eq!(fields[&format!("teammate:{t0}:name")], ["reserved name"]);
         assert_eq!(fields[&format!("teammate:{t0}:description")], ["a string"]);
-        assert_eq!(fields[&format!("teammate:{t0}:model")], ["unknown model"]);
+        assert_eq!(fields[&format!("teammate:{t0}:pi.model")], ["a model name"]);
+        assert_eq!(fields[&format!("teammate:{t0}:pi.thinking")], ["invalid thinking level"]);
         assert_eq!(banner, ["rollover.maxTokens: unknown"], "a path no field shows goes in the banner");
+    }
+
+    #[test]
+    fn legacy_pi_teammate_model_maps_to_pi_model_and_preserves_pi_bin() {
+        let view: SettingsView = serde_json::from_value(json!({
+            "config": {
+                "teammates": [{ "name": "coder-1", "runtime": "pi", "model": { "provider": "deepseek", "modelId": "deepseek-flash" } }],
+                "models": { "domo": { "provider": "deepseek", "modelId": "deepseek-flash" } },
+                "pi": { "bin": "/Users/me/.local/bin/pi" }
+            }
+        }))
+        .unwrap();
+        let d = Draft::from_config(&view.config);
+        assert_eq!(d.teammates[0].pi_model.as_deref(), Some("deepseek/deepseek-flash"));
+        let saved = d.to_config();
+        assert_eq!(saved.pi.bin.as_deref(), Some("/Users/me/.local/bin/pi"));
+        assert_eq!(saved.teammates.unwrap()[0].pi.as_ref().and_then(|p| p.model.as_deref()), Some("deepseek/deepseek-flash"));
     }
 
     #[test]
@@ -1190,5 +1247,55 @@ mod tests {
     #[test]
     fn settings_categories_contain_only_general_computer_and_vault() {
         assert_eq!(Category::ALL, [Category::General, Category::Computer, Category::Vault]);
+    }
+
+    #[test]
+    fn switching_codex_teammate_to_pi_inherits_shared_defaults_and_codex_only_roster_preserves_them() {
+        // Mixed roster with shared `pi` defaults: switching the Codex teammate to Pi must inherit them.
+        let mixed: SettingsView = serde_json::from_value(json!({
+            "config": {
+                "teammates": [
+                    { "name": "coder-1", "runtime": "pi", "pi": { "model": "radius/fast" } },
+                    { "name": "codex-1", "runtime": "codex" }
+                ],
+                "models": { "domo": { "provider": "deepseek", "modelId": "deepseek-flash" } },
+                "pi": { "model": "radius/balanced", "thinking": "high" }
+            }
+        }))
+        .unwrap();
+        let mut ui = Ui::new(std::sync::Arc::new(crate::api::NoApi), "/tmp/domo-test.sock".into());
+        ui.settings.loaded(mixed);
+        assert!(!ui.settings.dirty());
+        let id2 = ui.settings.draft.as_ref().unwrap().teammates[1].id;
+        ui.set_teammate_runtime(id2, CoderRuntime::Pi);
+        let saved = ui.settings.draft.as_ref().unwrap().to_config();
+        let tm2 = &saved.teammates.as_ref().unwrap()[1];
+        assert_eq!(tm2.pi, Some(TeammatePiConfig { model: Some("radius/balanced".into()), thinking: Some("high".into()) }));
+
+        // Codex-only roster with shared `pi` defaults: saving unrelated edits keeps top-level `pi.model` / `pi.thinking`.
+        let codex_only: SettingsView = serde_json::from_value(json!({
+            "config": {
+                "teammates": [{ "name": "codex-1", "runtime": "codex" }],
+                "models": { "domo": { "provider": "deepseek", "modelId": "deepseek-flash" } },
+                "pi": { "model": "radius/balanced", "thinking": "high", "bin": "/opt/bin/pi" }
+            }
+        }))
+        .unwrap();
+        let mut ui2 = Ui::new(std::sync::Arc::new(crate::api::NoApi), "/tmp/domo-test.sock".into());
+        ui2.settings.loaded(codex_only);
+        assert!(!ui2.settings.dirty());
+        let codex_id = ui2.settings.draft.as_ref().unwrap().teammates[0].id;
+        ui2.settings.field(FieldRef::TeammateDescription(codex_id)).replace_text("Updated");
+        let saved_codex_only = ui2.settings.draft.as_ref().unwrap().to_config();
+        assert_eq!(saved_codex_only.pi.model.as_deref(), Some("radius/balanced"));
+        assert_eq!(saved_codex_only.pi.thinking.as_deref(), Some("high"));
+        assert_eq!(saved_codex_only.pi.bin.as_deref(), Some("/opt/bin/pi"));
+
+        // Pi teammate reset to Default emits explicit empty `pi: {}` object on the wire while staying clean when untouched.
+        let mut d = Draft::from_config(&saved);
+        d.teammates[1].pi_model = None;
+        d.teammates[1].pi_thinking = None;
+        let reset = serde_json::to_value(d.to_config()).unwrap();
+        assert_eq!(reset["teammates"][1]["pi"], json!({}));
     }
 }

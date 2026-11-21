@@ -392,6 +392,12 @@ fn settings_at(s: &mut ui::Ui, category: settings::Category) {
 pub fn agents_scene(s: &mut ui::Ui) {
     live_tasks(s);
     s.settings.loaded(serde_json::from_str(SETTINGS_FIXTURE).expect("settings fixture decodes"));
+    s.settings.pi = settings::PiCheck::Done(protocol::PiStatus {
+        status: protocol::PiState::Ready,
+        detail: None,
+        models: vec!["anthropic/claude-sonnet-5-5".into(), "deepseek/deepseek-flash".into(), "radius/balanced".into()],
+        default_model: Some("anthropic/claude-sonnet-5-5".into()),
+    });
     let providers = s.settings.providers.clone();
     if let Some(d) = s.settings.draft.as_mut() {
         if let Some(t1) = d.teammates.get_mut(0) {

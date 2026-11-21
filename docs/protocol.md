@@ -17,21 +17,27 @@
 | `GET /settings` | | `SettingsView` |
 | `PUT /settings` | `EditableConfig` | `200 { ok: true, restartRequired: boolean }`；校验不过是 `400 { errors: { path, message }[] }`，文件不动 |
 | `PUT /settings/keys` | `{ name, value }` | `200 { ok: true, restartRequired: boolean }`；`value` 为空串时删除这个 key |
+| `GET /pi` | | `PiStatus`：本机 `pi` CLI 现在能不能跑、本机配置里有哪些可选模型及默认模型。结果缓存约 10 秒，改了设置或 key 立即失效；设置模式也可用 |
 | `GET /codex` | | `CodexStatus`：Codex harness 现在能不能跑、能选哪些模型。结果缓存约 10 秒，改了设置或 key 立即失效；设置模式也可用 |
 
 错误统一是 `{ error: string }`：`400` 请求不对，`401` 未携带或错误 Bearer Token，`404` 没有这个端点，`409` 状态不允许，`413` 文件太大。
 
 ## 设置
 
-Agents 页和设置对话框（`General · Computer · Vault`，其中 `General` 存在客户端本机 `prefs.json`）只编辑 `~/.domo/config.json` 里的 `teammates`（及兼容镜像 `coders` / `coderRuntime`）、`models`、`workspacesDir`、`codex`；其他手改字段（如 `rollover`、`debounceMs`）原样保留，`models.classifier` 可选配置前厅 `bash` 安全分类器模型（缺省时默认沿用 `models.domo`；客户端保存时不传此字段会保留原配置，传 `null` 可清除），旧版配置里遗留的未知字段（如 `repos`、`telegram`、`verifier`、顶层 `classifier`）安全忽略、不阻断读取与保存。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 `domod` 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
+Agents 页和设置对话框（`General · Computer · Vault`，其中 `General` 存在客户端本机 `prefs.json`）只编辑 `~/.domo/config.json` 里的 `teammates`（及兼容镜像 `coders` / `coderRuntime`）、`models`、`workspacesDir`、`pi`、`codex`；其他手改字段（如 `rollover`、`debounceMs`）原样保留，`models.classifier` 可选配置前厅 `bash` 安全分类器模型（缺省时默认沿用 `models.domo`；客户端保存时不传此字段会保留原配置，传 `null` 可清除），旧版配置里遗留的未知字段（如 `repos`、`telegram`、`verifier`、顶层 `classifier`）安全忽略、不阻断读取与保存。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 `domod` 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
 
-- 立即生效（`restartRequired: false`）：前厅、`models.classifier` 或 Pi teammate 的模型及其显式 `apiKeyEnv` key、teammate 的 `description`（立即更新前厅 `dispatch_task` schema），以及共享 `codex.*`（`auth`、`apiKeyEnv`、`bin`、`model`、`effort`）、各 Codex teammate 的 `codex.model`/`codex.effort`、`codex.auth` 为 `apiKey` 时 `codex.apiKeyEnv` 指的 key。Codex 的设置在每个 Codex teammate 下一次 run 开始时重读。
-- 要重启（`restartRequired: true`，内存里一项都不改，文件已写好）：增删或改名 teammate、切换某个 teammate 的 `runtime`（即 `teammates` 拓扑变更），改 `workspacesDir`、手改过的 `rollover` / `debounceMs`，以及存在未写 `apiKeyEnv` 的 Pi 角色/teammate 时改模型或改 key（它读 provider 默认的变量，只有重启才会重新载入）。客户端在没有任务运行时自己重启 `domod`，有任务时提示用户。
+- 立即生效（`restartRequired: false`）：前厅或 `models.classifier` 的模型及其显式 `apiKeyEnv` key、teammate 的 `description`（立即更新前厅 `dispatch_task` schema），共享 `pi.*`（`bin`、`model`、`thinking`）及各 Pi teammate 的 `pi.model` / `pi.thinking`（或兼容字段 `model`），以及共享 `codex.*`（`auth`、`apiKeyEnv`、`bin`、`model`、`effort`）、各 Codex teammate 的 `codex.model`/`codex.effort`、`codex.auth` 为 `apiKey` 时 `codex.apiKeyEnv` 指的 key。Pi 与 Codex 的设置在各自 teammate 下一次 run 开始时重读。
+- 要重启（`restartRequired: true`，内存里一项都不改，文件已写好）：增删或改名 teammate、切换某个 teammate 的 `runtime`（即 `teammates` 拓扑变更），改 `workspacesDir`、手改过的 `rollover` / `debounceMs`，以及前厅/分类器未写 `apiKeyEnv` 时改模型或改 key（它读 provider 默认的变量，只有重启才会重新载入）。客户端在没有任务运行时自己重启 `domod`，有任务时提示用户。
 - 拒绝（`400`）：在仍有开放任务（`queued` / `active` / `awaiting_user`）或 `closePending` 任务时移动 `workspacesDir`，或者移除、改名、切换 `runtime` 给正在承担这类任务的 teammate（`teammates` 或 `teammates.<i>.runtime`）。
 
-首次运行时 `config.json` 不存在，或 `models.domo` 缺失、`teammates` 为空或有 Pi teammate 缺模型（兼容旧配置时 `coderRuntime` 为 `"pi"` 且缺 `models.coder`），`domod` 进入设置模式：`/state` 返回空快照并带上 `setupRequired`（原因），客户端据此直接打开 Agents 页（key 在 Settings → Vault），`/events` 只发 keepalive（客户端靠这两个判断 `domod` 在线），`/settings`、`PUT /settings/keys` 与 `GET /codex` 照常可用，其余端点返回 `409` 并提示去设置页。纯 Codex teammate 列表无需 `models.coder`。保存后客户端重启 `domod`，它就以完整模式起来。
+首次运行时 `config.json` 不存在，或 `models.domo` 缺失、`teammates` 为空，`domod` 进入设置模式：`/state` 返回空快照并带上 `setupRequired`（原因），客户端据此直接打开 Agents 页（key 在 Settings → Vault），`/events` 只发 keepalive（客户端靠这两个判断 `domod` 在线），`/settings`、`PUT /settings/keys`、`GET /pi` 与 `GET /codex` 照常可用，其余端点返回 `409` 并提示去设置页。Pi teammate 默认继承本机 `~/.pi` 配置，保存前厅 `models.domo` 后客户端重启 `domod`，它就以完整模式起来。
 
 ```ts
+type PiThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+type TeammatePiConfig = {
+  model?: string;                                           // 本机 Pi provider/modelId；不设就沿用 pi.model 或 ~/.pi 默认
+  thinking?: PiThinkingLevel;                               // 不设就沿用 pi.thinking 或 ~/.pi 默认
+};
 type TeammateCodexConfig = {
   model?: string;                                           // 不设就沿用 codex.model 或 Codex 自己的默认
   effort?: "low" | "medium" | "high" | "xhigh" | "max";     // 不设就沿用 codex.effort（默认 high）
@@ -41,7 +47,8 @@ type TeammateConfig = {
   workspace?: string;                  // 持久工作区目录名（agents/<workspace>/）：创建时生成 <slug>-<8位hex>；旧配置缺省回落为 name（非 ASCII 则加 hash）
   description?: string;                // 可选专长/派单说明；空白折算为未设，热生效给前厅 domo
   runtime: "pi" | "codex";             // 该 teammate 的底层 harness
-  model?: ModelConfig;                 // runtime == "pi" 时必填
+  pi?: TeammatePiConfig;               // runtime == "pi" 时的单人覆盖设置（默认完整继承本机 ~/.pi）
+  model?: ModelConfig;                 // 兼容旧配置保留；仅当未设 pi.model 时作为 model 覆盖回退
   codex?: TeammateCodexConfig;         // runtime == "codex" 时的单人覆盖设置
 };
 type EditableConfig = {
@@ -50,6 +57,11 @@ type EditableConfig = {
   models: { domo: ModelConfig; coder?: ModelConfig | null; classifier?: ModelConfig | null };
   workspacesDir?: string;              // 绝对路径或 ~/…，必须在 home 外（不在里面也不包含它）；视图里未设时给默认的 <home>-workspaces，保存时缺省则不动
   coderRuntime?: "pi" | "codex";       // 兼容镜像：teammates[0]?.runtime；视图里默认 "pi"，保存时缺省则不动
+  pi?: {                               // 共享本机 Pi CLI 连接配置（及 fallback model/thinking）；默认继承本机 ~/.pi
+    model?: string;                    // 不设就用 ~/.pi 自己的默认模型（GET /pi 的 defaultModel）
+    thinking?: PiThinkingLevel;        // 思考强度；不设就用 ~/.pi 默认
+    bin?: string;                      // pi 可执行文件的绝对路径；不设就在 domod 的 PATH / ~/.local/bin 上找
+  };
   codex?: {                            // 共享 Codex CLI 连接配置（及 fallback effort/model）；视图里补齐 auth、apiKeyEnv、effort 的默认值
     model?: string;                    // 不设就用 Codex 自己的默认（GET /codex 的 defaultModel）
     effort?: "low" | "medium" | "high" | "xhigh" | "max"; // 推理强度，默认 high；不提供 ultra
@@ -59,6 +71,13 @@ type EditableConfig = {
   };
 };
 type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string };
+
+type PiStatus = {
+  status: "ready" | "not_found" | "error";
+  detail?: string;          // 不是 ready 时的原因：找不到 pi（或 node）、--list-models 报错等
+  models: string[];         // 本机 `pi --list-models` 报告的可选 `provider/modelId` 列表
+  defaultModel: string | null; // 从 `~/.pi/agent/settings.json` 读取的默认模型
+};
 
 type CodexStatus = {
   status: "ready" | "not_logged_in" | "not_found" | "error";
@@ -75,7 +94,9 @@ type SettingsView = {
 };
 ```
 
-校验错误的 `path` 指向字段，例如 `teammates`、`teammates.0.name`、`teammates.0.workspace`、`teammates.0.description`、`teammates.0.runtime`、`teammates.0.model.modelId`、`teammates.0.codex.effort`、`coders`、`models.domo.modelId`、`workspacesDir`、`coderRuntime`、`codex.auth`、`codex.effort`（`low` 到 `max` 之一）、`codex.apiKeyEnv`（要是变量名）、`codex.bin`（要是绝对路径）。
+校验错误的 `path` 指向字段，例如 `teammates`、`teammates.0.name`、`teammates.0.workspace`、`teammates.0.description`、`teammates.0.runtime`、`teammates.0.pi.model`、`teammates.0.pi.thinking`、`teammates.0.codex.effort`、`coders`、`models.domo.modelId`、`workspacesDir`、`coderRuntime`、`pi.model`、`pi.thinking`、`pi.bin`（要是绝对路径）、`codex.auth`、`codex.effort`（`low` 到 `max` 之一）、`codex.apiKeyEnv`（要是变量名）、`codex.bin`（要是绝对路径）。
+
+`GET /pi` 通过本机 `pi --list-models`（带 10 秒超时与非登录 PATH 探测，包含 `~/.local/bin`）探测 `pi` CLI 可用性与本机 `~/.pi` 可选模型列表，并读取 `~/.pi/agent/settings.json` 的默认模型。找不到 `pi` 或所需 `node` 时返回 `not_found`；端点本身不会报错。
 
 `GET /codex` 在 `chatgpt` 登录下问 token broker（一个跑在用户自己 `~/.codex` 上的 app-server）：`account/read` 给登录状态和套餐，`model/list` 给模型。`apiKey` 登录下只看 key 有没有设（Settings → Vault 或 `domod` 启动时的环境），模型来自一个空 `CODEX_HOME` 的临时 app-server。找不到 `codex`、或它是 `#!/usr/bin/env node` 的脚本而 PATH 上没有 `node`，是 `not_found`；端点本身不会报错。
 
