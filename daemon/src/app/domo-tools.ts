@@ -103,7 +103,7 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[]): ToolDef[] {
       name: "dispatch_task",
       description:
         "Hand a piece of work to a kitchen teammate: each teammate operates in its own persistent workspace " +
-        "(<workspacesDir>/agents/<name>/) with full local and network access, or the task queues automatically if " +
+        "(<workspacesDir>/agents/) with full local and network access, or the task queues automatically if " +
         "all teammates are busy. One task per independent piece of work. Returns { taskId, worker }.",
       // A getter: the teammate list changes when Settings updates descriptions, and each run reads the schema afresh.
       get schema() {

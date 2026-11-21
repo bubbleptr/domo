@@ -129,6 +129,11 @@ fn settings_round_trip_through_a_real_domod() {
     pump(&mut rt, &|s| s.settings.notice.is_some(), "the save");
     assert_eq!(config()["coders"], 3);
     assert_eq!(config()["teammates"].as_array().unwrap().len(), 3);
+    let ws3 = config()["teammates"][2]["workspace"].as_str().expect("new teammate gets generated workspace").to_owned();
+    assert!(
+        ws3.strip_prefix("coder-3-").is_some_and(|hex| hex.len() == 8 && hex.chars().all(|c| c.is_ascii_hexdigit())),
+        "expected coder-3-<8hex>, got {ws3:?}"
+    );
     assert_eq!(config()["rollover"]["maxMessages"], 50, "fields the page doesn't edit stay");
     assert!(!rt.state.settings.dirty());
 

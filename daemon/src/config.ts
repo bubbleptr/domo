@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -8,8 +9,62 @@ export type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: strin
 export type CoderRuntime = "pi" | "codex";
 
 export const MAX_TEAMMATES = 8;
-export const TEAMMATE_NAME = /^[A-Za-z0-9][\w.-]*$/;
+export const MAX_TEAMMATE_NAME_LEN = 32;
+export const LEGACY_WORKSPACE_NAME = /^[A-Za-z0-9][\w.-]*$/;
+export const TEAMMATE_WORKSPACE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 export const RESERVED_TEAMMATE_NAMES = new Set(["domo"]);
+
+/** Single-line non-empty teammate display/dispatch name (Unicode & spaces allowed, slashes and controls rejected). */
+export function isValidTeammateName(name: string): boolean {
+  const t = name.trim();
+  if (!t || [...t].length > MAX_TEAMMATE_NAME_LEN) return false;
+  if (t === "." || t === "..") return false;
+  if (/[\\/]/.test(t)) return false;
+  if (/[\u0000-\u001F\u007F-\u009F\u2028\u2029]/.test(t)) return false;
+  return true;
+}
+
+/** Single-segment ASCII directory name under `<workspacesDir>/agents/`. */
+export function isValidTeammateWorkspace(workspace: string): boolean {
+  const t = workspace.trim();
+  return t.length > 0 && t.length <= 64 && TEAMMATE_WORKSPACE.test(t) && t.toLowerCase() !== "domo";
+}
+
+/** Lowercase ASCII slug for a teammate's `<slug>-<hash>` workspace folder, falling back to `"agent"`. */
+export function slugifyTeammateWorkspace(name: string): string {
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 24)
+      .replace(/-+$/g, "") || "agent"
+  );
+}
+
+/** Allocates a fresh `<slug>-<8hex>` directory name not present in `used` (compared case-insensitively). */
+export function generateTeammateWorkspace(name: string, used: ReadonlySet<string> = new Set()): string {
+  const slug = slugifyTeammateWorkspace(name);
+  for (;;) {
+    const candidate = `${slug}-${randomBytes(4).toString("hex")}`;
+    if (!used.has(candidate.toLowerCase())) return candidate;
+  }
+}
+
+/** Resolves a teammate's workspace directory name: configured `workspace`, else legacy ASCII `name`, else hashed fallback. */
+export function teammateWorkspaceName(tm: { name: string; workspace?: string }): string {
+  const ws = typeof tm.workspace === "string" ? tm.workspace.trim() : "";
+  if (ws) return ws;
+  const name = tm.name.trim();
+  if (LEGACY_WORKSPACE_NAME.test(name)) return name;
+  const digest = new Bun.CryptoHasher("sha256").update(name.toLowerCase()).digest("hex").slice(0, 8);
+  return `${slugifyTeammateWorkspace(name)}-${digest}`;
+}
+
+/** Absolute path to a teammate's persistent workspace under `<workspacesDir>/agents/`. */
+export function teammateWorkspaceDir(workspacesDir: string, tm: { name: string; workspace?: string }): string {
+  return join(workspacesDir, "agents", teammateWorkspaceName(tm));
+}
 
 export type TeammateCodexConfig = {
   /** Unset: `codex.model` or Codex's own default. */
@@ -19,8 +74,10 @@ export type TeammateCodexConfig = {
 };
 
 export type TeammateConfig = {
-  /** Unique inbox, workspace folder (`agents/<name>/`), and worker name. */
+  /** Unique inbox and immutable display/dispatch name (Unicode allowed). */
   name: string;
+  /** Persistent folder segment under `<workspacesDir>/agents/<workspace>/` (`<slug>-<8hex>`, or legacy `name`). */
+  workspace?: string;
   /** Optional specialty or routing hint shown to domo when dispatching tasks. */
   description?: string;
   runtime: CoderRuntime;
@@ -123,6 +180,7 @@ export function deriveTeammates(raw: {
   if (Array.isArray(raw.teammates)) {
     return raw.teammates.map((tm) => {
       const name = typeof tm?.name === "string" ? tm.name.trim() : "";
+      const workspace = typeof tm?.workspace === "string" && tm.workspace.trim() !== "" ? tm.workspace.trim() : undefined;
       const description = typeof tm?.description === "string" ? tm.description.trim() : "";
       const runtime: CoderRuntime = tm?.runtime ?? DEFAULTS.coderRuntime;
       if (runtime === "codex") {
@@ -130,6 +188,7 @@ export function deriveTeammates(raw: {
         const effort = tm?.codex?.effort ?? baseCodex.effort;
         return {
           name,
+          ...(workspace ? { workspace } : {}),
           ...(description ? { description } : {}),
           runtime,
           codex: { ...(model ? { model } : {}), effort },
@@ -138,6 +197,7 @@ export function deriveTeammates(raw: {
       const model = cleanModel(tm?.model);
       return {
         name,
+        ...(workspace ? { workspace } : {}),
         ...(description ? { description } : {}),
         runtime,
         ...(model ? { model } : {}),
@@ -208,13 +268,22 @@ export function loadConfig(home = defaultHome()): DomoConfig {
     throw new Error(`${file}: teammates must have between 1 and ${MAX_TEAMMATES} entries.`);
   }
   const seenNames = new Set<string>();
+  const seenWorkspaces = new Set<string>();
   for (const tm of teammates) {
-    if (!TEAMMATE_NAME.test(tm.name) || RESERVED_TEAMMATE_NAMES.has(tm.name.toLowerCase())) {
+    if (!isValidTeammateName(tm.name) || RESERVED_TEAMMATE_NAMES.has(tm.name.toLowerCase())) {
       throw new Error(`${file}: invalid teammate name ${JSON.stringify(tm.name)}.`);
     }
     const lower = tm.name.toLowerCase();
     if (seenNames.has(lower)) throw new Error(`${file}: duplicate teammate name ${JSON.stringify(tm.name)}.`);
     seenNames.add(lower);
+    if (tm.workspace !== undefined && !isValidTeammateWorkspace(tm.workspace)) {
+      throw new Error(`${file}: teammate ${tm.name} has invalid workspace ${JSON.stringify(tm.workspace)}.`);
+    }
+    const wsKey = teammateWorkspaceName(tm).toLowerCase();
+    if (seenWorkspaces.has(wsKey)) {
+      throw new Error(`${file}: duplicate teammate workspace ${JSON.stringify(teammateWorkspaceName(tm))}.`);
+    }
+    seenWorkspaces.add(wsKey);
     if (tm.runtime !== "pi" && tm.runtime !== "codex") {
       throw new Error(`${file}: teammate ${tm.name} has invalid runtime ${JSON.stringify(tm.runtime)}.`);
     }

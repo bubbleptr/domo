@@ -19,7 +19,7 @@ function tempHome() {
 const dsFlash = { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "DEEPSEEK_API_KEY" };
 const dsPro = { provider: "deepseek", modelId: "deepseek-v4-pro", apiKeyEnv: "DEEPSEEK_API_KEY" };
 
-test("validate checks models, workspacesDir, teammate names/runtimes, and codex fields", () => {
+test("validate checks models, workspacesDir, teammate names/workspaces/runtimes, and codex fields", () => {
   const { home } = tempHome();
   expect(validate({ coders: 1, models: { domo: dsFlash, coder: dsPro } }, home)).toEqual([]);
   expect(
@@ -27,7 +27,9 @@ test("validate checks models, workspacesDir, teammate names/runtimes, and codex 
       {
         teammates: [
           { name: "alice.1_b-2", description: "Backend", runtime: "pi", model: dsFlash },
-          { name: "codex-1", runtime: "codex", codex: { model: "gpt-5", effort: "xhigh" } },
+          { name: "alice..1", workspace: "alice..1", runtime: "pi", model: dsFlash },
+          { name: "前端助手", runtime: "pi", model: dsFlash },
+          { name: "iOS 工程师", workspace: "ios-a1b2c3d4", runtime: "codex", codex: { model: "gpt-5", effort: "xhigh" } },
         ],
         models: { domo: dsFlash },
       },
@@ -42,9 +44,13 @@ test("validate checks models, workspacesDir, teammate names/runtimes, and codex 
     {
       teammates: [
         { name: "domo", runtime: "pi", model: dsFlash },
-        { name: "-bad", runtime: "pi" },
-        { name: "Dup", runtime: "codex", codex: { effort: "bogus" as never } },
-        { name: "dup", runtime: "codex", codex: { model: "   " } },
+        { name: "bad/name", runtime: "pi" },
+        { name: "bad\\name", workspace: "../escape", runtime: "pi", model: dsFlash },
+        { name: ".", workspace: "domo", runtime: "pi", model: dsFlash },
+        { name: "..", runtime: "pi", model: dsFlash },
+        { name: "a\nb", runtime: "pi", model: dsFlash },
+        { name: "Dup", workspace: "dup-ws", runtime: "codex", codex: { effort: "bogus" as never } },
+        { name: "dup", workspace: "dup-ws", runtime: "codex", codex: { model: "   " } },
       ],
       models: { domo: { provider: "nope", modelId: "x", apiKeyEnv: "bad-env" } },
     },
@@ -54,12 +60,28 @@ test("validate checks models, workspacesDir, teammate names/runtimes, and codex 
     "teammates.0.name",
     "teammates.1.name",
     "teammates.1.model",
-    "teammates.2.codex.effort",
+    "teammates.2.name",
+    "teammates.2.workspace",
     "teammates.3.name",
-    "teammates.3.codex.model",
+    "teammates.3.workspace",
+    "teammates.4.name",
+    "teammates.5.name",
+    "teammates.6.codex.effort",
+    "teammates.7.name",
+    "teammates.7.workspace",
+    "teammates.7.codex.model",
     "models.domo.provider",
     "models.domo.apiKeyEnv",
   ]);
+  expect(
+    validate(
+      {
+        teammates: [{ name: "长".repeat(33), runtime: "pi", model: dsFlash }],
+        models: { domo: dsFlash },
+      },
+      home,
+    ).map((e) => e.path),
+  ).toEqual(["teammates.0.name"]);
 });
 
 test("settings view/save/setKey manage config.json, drop obsolete legacy sections, and write 0600 env", () => {
@@ -103,7 +125,15 @@ test("settings view/save/setKey manage config.json, drop obsolete legacy section
   expect(savedRaw.repos).toBeUndefined();
   expect(savedRaw.telegram).toBeUndefined();
   expect(savedRaw.rollover).toEqual({ maxMessages: 99, idleMs: 1000, carry: 5 });
-  expect(savedRaw.teammates).toEqual([{ name: "research", description: "Deep dives", runtime: "pi", model: dsPro }]);
+  expect(savedRaw.teammates).toEqual([
+    {
+      name: "research",
+      workspace: expect.stringMatching(/^research-[0-9a-f]{8}$/),
+      description: "Deep dives",
+      runtime: "pi",
+      model: dsPro,
+    },
+  ]);
 
   port.setKey("OPENAI_API_KEY", "sk-secret");
   expect(statSync(join(home, "env")).mode & 0o777).toBe(0o600);
@@ -113,6 +143,103 @@ test("settings view/save/setKey manage config.json, drop obsolete legacy section
   expect(port.view().keys.OPENAI_API_KEY).toBe("missing");
   expect(() => port.setKey("bad-name", "x")).toThrow();
   expect(() => port.setKey("GOOD_NAME", "line1\nline2")).toThrow();
+});
+
+test("teammate workspace allocation: slug-hash generation, server ownership, legacy fallback, and post-delete freshness", () => {
+  const { root, home } = tempHome();
+  const wsDir = join(root, "ws");
+  const port = settings(home);
+
+  // First-run with no config.json leaves generated workspace unset.
+  expect(port.view().config.teammates?.every((t) => t.workspace === undefined)).toBe(true);
+
+  mkdirSync(home, { recursive: true });
+  writeFileSync(
+    join(home, "config.json"),
+    JSON.stringify({
+      workspacesDir: wsDir,
+      teammates: [{ name: "coder-1", runtime: "pi", model: dsFlash }],
+      models: { domo: dsFlash, coder: dsFlash },
+    }),
+  );
+
+  // Configured legacy teammate without explicit workspace resolves to its legacy folder name.
+  expect(port.view().config.teammates).toEqual([{ name: "coder-1", workspace: "coder-1", runtime: "pi", model: dsFlash }]);
+
+  // Saving existing legacy teammate + new Chinese & mixed teammates: legacy keeps coder-1; new get <slug>-<8hex>.
+  expect(
+    port.save({
+      workspacesDir: wsDir,
+      teammates: [
+        { name: "coder-1", workspace: "hijack-attempt", runtime: "pi", model: dsFlash },
+        { name: "前端助手", runtime: "pi", model: dsFlash },
+        { name: "iOS 工程师", runtime: "codex" },
+      ],
+      models: { domo: dsFlash },
+    }),
+  ).toEqual([]);
+
+  const firstSave = port.view().config.teammates!;
+  expect(firstSave[0]!.workspace).toBe("coder-1");
+  expect(firstSave[1]!.workspace).toMatch(/^agent-[0-9a-f]{8}$/);
+  expect(firstSave[2]!.workspace).toMatch(/^ios-[0-9a-f]{8}$/);
+
+  const zhWs = firstSave[1]!.workspace!;
+  // Re-saving without workspace preserves server-owned workspace.
+  expect(
+    port.save({
+      workspacesDir: wsDir,
+      teammates: [
+        { name: "coder-1", runtime: "pi", model: dsFlash },
+        { name: "前端助手", description: "UI polish", runtime: "pi", model: dsFlash },
+        { name: "iOS 工程师", runtime: "codex" },
+      ],
+      models: { domo: dsFlash },
+    }),
+  ).toEqual([]);
+  expect(port.view().config.teammates![1]!.workspace).toBe(zhWs);
+
+  // Deleting a teammate and later recreating it with the same name allocates a fresh directory, avoiding the old folder on disk.
+  mkdirSync(join(wsDir, "agents", zhWs), { recursive: true });
+  expect(
+    port.save({
+      workspacesDir: wsDir,
+      teammates: [{ name: "coder-1", runtime: "pi", model: dsFlash }],
+      models: { domo: dsFlash },
+    }),
+  ).toEqual([]);
+  expect(
+    port.save({
+      workspacesDir: wsDir,
+      teammates: [
+        { name: "coder-1", runtime: "pi", model: dsFlash },
+        { name: "前端助手", runtime: "pi", model: dsFlash },
+      ],
+      models: { domo: dsFlash },
+    }),
+  ).toEqual([]);
+  const recreatedWs = port.view().config.teammates![1]!.workspace!;
+  expect(recreatedWs).toMatch(/^agent-[0-9a-f]{8}$/);
+  expect(recreatedWs).not.toBe(zhWs);
+
+  // Legacy teammate names containing `..` (e.g., "alice..1") stay editable & reloadable across view/save/loadConfig.
+  writeFileSync(
+    join(home, "config.json"),
+    JSON.stringify({
+      workspacesDir: wsDir,
+      teammates: [{ name: "alice..1", runtime: "pi", model: dsFlash }],
+      models: { domo: dsFlash, coder: dsFlash },
+    }),
+  );
+  expect(port.view().config.teammates).toEqual([{ name: "alice..1", workspace: "alice..1", runtime: "pi", model: dsFlash }]);
+  expect(
+    port.save({
+      workspacesDir: wsDir,
+      teammates: [{ name: "alice..1", workspace: "alice..1", description: "Updated", runtime: "pi", model: dsFlash }],
+      models: { domo: dsFlash },
+    }),
+  ).toEqual([]);
+  expect(loadConfig(home).teammates[0]).toMatchObject({ name: "alice..1", workspace: "alice..1", description: "Updated" });
 });
 
 test("loadEnvFile rejects permissive file modes and preserves pre-set env vars", () => {

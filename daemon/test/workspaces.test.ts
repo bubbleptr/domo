@@ -23,19 +23,65 @@ test("without workspacesDir the workspaces sit beside domo's home; ~ means the u
   expect(() => loadConfig(w.config.home)).toThrow("outside");
 });
 
-test("ensureWorkspaces creates workspacesDir, domo/, agents/, and each teammate dir with mode 0700", () => {
+test("ensureWorkspaces creates workspacesDir, domo/, agents/, and each teammate dir using workspace fallback rules with mode 0700", () => {
   const root = mkdtempSync(join(tmpdir(), "domo-ws-"));
   const old = process.umask(0o022);
   try {
     const ws = join(root, "a", "ws");
-    ensureWorkspaces(ws, [{ name: "alice" }, { name: "bob" }]);
-    for (const dir of [ws, join(ws, "domo"), join(ws, "agents"), join(ws, "agents", "alice"), join(ws, "agents", "bob")]) {
+    ensureWorkspaces(ws, [{ name: "alice", workspace: "alice-1a2b3c4d" }, { name: "bob" }, { name: "前端助手" }]);
+    const zhHash = new Bun.CryptoHasher("sha256").update("前端助手").digest("hex").slice(0, 8);
+    for (const dir of [
+      ws,
+      join(ws, "domo"),
+      join(ws, "agents"),
+      join(ws, "agents", "alice-1a2b3c4d"),
+      join(ws, "agents", "bob"),
+      join(ws, "agents", `agent-${zhHash}`),
+    ]) {
       expect(statSync(dir).mode & 0o777).toBe(0o700);
     }
   } finally {
     process.umask(old);
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("Chinese-named teammate executes and persists files inside its slug-hash workspace", async () => {
+  const w = await world({
+    config: {
+      teammates: [
+        {
+          name: "前端助手",
+          workspace: "agent-1a2b3c4d",
+          runtime: "pi",
+          model: { provider: "deepseek", modelId: "deepseek-flash" },
+        },
+      ],
+    },
+    domo: [
+      { calls: [{ tool: "dispatch_task", callId: "dzh1", args: { title: "zh task", instruction: "write ui.txt", worker: "前端助手" } }] },
+      { calls: [{ tool: "dispatch_task", callId: "dzh2", args: { title: "zh discard", instruction: "will discard", worker: "前端助手" } }] },
+    ],
+    coders: [
+      [
+        implement("ui.txt", "zh-c1"),
+        { gate: undefined, calls: [{ tool: "write", callId: "wzh2", args: { path: "wip.txt", content: "wip\n" } }] },
+      ],
+    ],
+  });
+
+  w.d.send("first zh");
+  await w.settle();
+  const wsDir = join(w.config.workspacesDir, "agents", "agent-1a2b3c4d");
+  expect(readFileSync(join(wsDir, "ui.txt"), "utf8")).toBe("done\n");
+
+  w.d.send("second zh");
+  await w.settle();
+  const t2Id = dispatchId(w.runtimes.domo.runs[1]!.input.session.id, "dzh2");
+  await w.d.discardTask(t2Id);
+  await w.settle();
+  expect(existsSync(wsDir)).toBe(true);
+  expect(readFileSync(join(wsDir, "ui.txt"), "utf8")).toBe("done\n");
 });
 
 test("each named teammate gets one persistent workspace that survives task completion and discard", async () => {

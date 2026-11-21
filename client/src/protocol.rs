@@ -455,6 +455,8 @@ pub struct TeammateCodexConfig {
 pub struct TeammateConfig {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default)]
     pub runtime: CoderRuntime,
@@ -820,5 +822,26 @@ mod tests {
         assert_eq!(schedules[0].cadence.as_deref(), Some("Weekdays at 09:00"));
         assert_eq!(schedules[0].tz.as_deref(), Some("Asia/Shanghai"));
         assert_eq!(schedules[1].kind, ScheduleKind::Other);
+    }
+
+    #[test]
+    fn teammate_config_workspace_round_trips_and_omits_when_absent() {
+        let with_ws: TeammateConfig = serde_json::from_value(serde_json::json!({
+            "name": "前端助手",
+            "workspace": "agent-1a2b3c4d",
+            "runtime": "pi",
+            "model": { "provider": "anthropic", "modelId": "claude-sonnet-5-5" }
+        }))
+        .unwrap();
+        assert_eq!(with_ws.workspace.as_deref(), Some("agent-1a2b3c4d"));
+        assert_eq!(serde_json::to_value(&with_ws).unwrap()["workspace"], "agent-1a2b3c4d");
+
+        let legacy: TeammateConfig = serde_json::from_value(serde_json::json!({
+            "name": "coder-1",
+            "runtime": "codex"
+        }))
+        .unwrap();
+        assert_eq!(legacy.workspace, None);
+        assert!(serde_json::to_value(&legacy).unwrap().get("workspace").is_none());
     }
 }

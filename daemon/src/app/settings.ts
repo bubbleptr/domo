@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { getBuiltinModels, getBuiltinProviders } from "@earendil-works/pi-ai/providers/all";
 import {
@@ -6,8 +6,11 @@ import {
   DEFAULTS,
   MAX_TEAMMATES,
   RESERVED_TEAMMATE_NAMES,
-  TEAMMATE_NAME,
   deriveTeammates,
+  generateTeammateWorkspace,
+  isValidTeammateName,
+  isValidTeammateWorkspace,
+  teammateWorkspaceName,
   workspacesDirOf,
   workspacesProblem,
   type CodexConfig,
@@ -90,6 +93,12 @@ function withoutBlanks(c: EditableConfig): EditableConfig {
     };
   };
   const cleanTeammate = (tm: TeammateConfig): TeammateConfig => {
+    const workspace =
+      tm.workspace == null || (typeof tm.workspace === "string" && tm.workspace.trim() === "")
+        ? undefined
+        : typeof tm.workspace === "string"
+          ? tm.workspace.trim()
+          : tm.workspace;
     const desc =
       tm.description == null || (typeof tm.description === "string" && tm.description.trim() === "")
         ? undefined
@@ -103,6 +112,7 @@ function withoutBlanks(c: EditableConfig): EditableConfig {
         : (Object.fromEntries(Object.entries(tm.codex).filter(([k, v]) => v != null && !(k === "model" && v === ""))) as TeammateCodexConfig);
     return {
       name: typeof tm.name === "string" ? tm.name.trim() : tm.name,
+      ...(workspace !== undefined ? { workspace } : {}),
       ...(desc !== undefined ? { description: desc } : {}),
       runtime: tm.runtime,
       ...(model ? { model } : {}),
@@ -140,14 +150,25 @@ export function validate(sent: EditableConfig, home: string): SettingsError[] {
       err("teammates", `between 1 and ${MAX_TEAMMATES}`);
     } else {
       const seenNames = new Set<string>();
+      const seenWorkspaces = new Set<string>();
       c.teammates.forEach((tm, i) => {
         const at = `teammates.${i}`;
         const name = typeof tm?.name === "string" ? tm.name.trim() : "";
         if (!name) err(`${at}.name`, "required");
-        else if (!TEAMMATE_NAME.test(name)) err(`${at}.name`, "letters, digits, . _ - starting with a letter or digit");
+        else if (!isValidTeammateName(name)) err(`${at}.name`, "1-32 characters, no slashes or control characters");
         else if (RESERVED_TEAMMATE_NAMES.has(name.toLowerCase())) err(`${at}.name`, "reserved name");
         else if (seenNames.has(name.toLowerCase())) err(`${at}.name`, "already used by another teammate");
         if (name) seenNames.add(name.toLowerCase());
+        if (tm?.workspace !== undefined) {
+          const ws = typeof tm.workspace === "string" ? tm.workspace.trim() : "";
+          if (typeof tm.workspace !== "string" || !isValidTeammateWorkspace(ws)) {
+            err(`${at}.workspace`, "letters, digits, . _ - (max 64 chars)");
+          } else if (seenWorkspaces.has(ws.toLowerCase())) {
+            err(`${at}.workspace`, "already used by another teammate");
+          } else {
+            seenWorkspaces.add(ws.toLowerCase());
+          }
+        }
         if (tm?.description !== undefined && typeof tm.description !== "string") err(`${at}.description`, "a string");
         if (tm?.runtime !== "pi" && tm?.runtime !== "codex") {
           err(`${at}.runtime`, "pi or codex");
@@ -203,9 +224,10 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
 
   return {
     view(): SettingsView {
+      const hasConfig = existsSync(configFile);
       const r = raw() as Partial<EditableConfig> & { codex?: Partial<CodexConfig> };
       const codex = { ...DEFAULTS.codex, ...r.codex };
-      const teammates = deriveTeammates(r);
+      const teammates = deriveTeammates(r).map((tm) => (hasConfig ? { ...tm, workspace: teammateWorkspaceName(tm) } : tm));
       const firstPiModel = teammates.find((tm) => tm.runtime === "pi")?.model;
       const rawModels = (r.models ?? {}) as Record<string, ModelConfig | undefined>;
       const models = {
@@ -240,6 +262,7 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
         ...(c.models.coder ? { coder: c.models.coder } : {}),
       };
       mkdirSync(home, { recursive: true });
+      const hasConfig = existsSync(configFile);
       const { repos: _repos, telegram: _telegram, ...prev } = raw();
       const kept = {
         ...(c.workspacesDir === undefined ? {} : { workspacesDir: c.workspacesDir }),
@@ -247,14 +270,27 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
       };
       if (c.teammates !== undefined) {
         const baseCodex = { ...DEFAULTS.codex, ...(prev.codex as Partial<CodexConfig> | undefined), ...c.codex };
+        const prevTeammates = hasConfig ? deriveTeammates(prev as Partial<EditableConfig> & { codex?: Partial<CodexConfig> }) : [];
+        const prevByName = new Map(prevTeammates.map((t) => [t.name, t]));
+        const usedWorkspaces = new Set<string>();
+        const targetWs = workspacesDirOf(home, c.workspacesDir ?? (prev.workspacesDir as string | undefined));
+        const agentsDir = join(targetWs, "agents");
+        if (existsSync(agentsDir) && statSync(agentsDir).isDirectory()) {
+          for (const entry of readdirSync(agentsDir)) usedWorkspaces.add(entry.toLowerCase());
+        }
+        for (const prevTm of prevTeammates) usedWorkspaces.add(teammateWorkspaceName(prevTm).toLowerCase());
         const teammates = c.teammates.map((tm): TeammateConfig => {
           const name = tm.name.trim();
+          const prevTm = prevByName.get(name);
+          const workspace = prevTm ? teammateWorkspaceName(prevTm) : generateTeammateWorkspace(name, usedWorkspaces);
+          usedWorkspaces.add(workspace.toLowerCase());
           const description = typeof tm.description === "string" ? tm.description.trim() : "";
           if (tm.runtime === "codex") {
             const effort = tm.codex?.effort ?? baseCodex.effort;
             const model = tm.codex?.model;
             return {
               name,
+              workspace,
               ...(description ? { description } : {}),
               runtime: "codex",
               codex: { ...(model ? { model } : {}), effort },
@@ -262,6 +298,7 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
           }
           return {
             name,
+            workspace,
             ...(description ? { description } : {}),
             runtime: "pi",
             ...(tm.model ? { model: tm.model } : {}),
