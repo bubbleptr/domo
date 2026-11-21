@@ -159,7 +159,7 @@ pub mod illustrations {
         ),
     };
 
-    /// An open letter tray with one checked slip: a calm, caught-up queue for Inbox, Tasks, and Schedules.
+    /// An open letter tray with one checked slip: the Inbox is caught up.
     pub static ARCHIVAL_LEDGER: Icon = Icon {
         name: "domo-ill-archival-ledger",
         view: 160.0,
