@@ -260,3 +260,36 @@ test("loadEnvFile rejects permissive file modes and preserves pre-set env vars",
   loadEnvFile(envPath, env);
   expect(env).toEqual({ A_KEY: "already_set", B_KEY: "quoted" });
 });
+
+test("saving a Pi teammate without a pi field preserves existing pi overrides, while explicit empty pi clears them", () => {
+  const { home } = tempHome();
+  const port = settings(home);
+  expect(
+    port.save({
+      teammates: [{ name: "coder-1", runtime: "pi", pi: { model: "radius/balanced", thinking: "high" } }],
+      models: { domo: dsFlash },
+    }),
+  ).toEqual([]);
+  expect(port.view().config.teammates![0]!.pi).toEqual({ model: "radius/balanced", thinking: "high" });
+
+  // Older caller omits `pi` completely when updating description -> keep existing pi overrides.
+  expect(
+    port.save({
+      teammates: [{ name: "coder-1", description: "Updated", runtime: "pi" }],
+      models: { domo: dsFlash },
+    }),
+  ).toEqual([]);
+  expect(port.view().config.teammates![0]).toMatchObject({
+    description: "Updated",
+    pi: { model: "radius/balanced", thinking: "high" },
+  });
+
+  // Explicit `pi: {}` clears per-teammate overrides back to local defaults.
+  expect(
+    port.save({
+      teammates: [{ name: "coder-1", description: "Updated", runtime: "pi", pi: {} }],
+      models: { domo: dsFlash },
+    }),
+  ).toEqual([]);
+  expect(port.view().config.teammates![0]!.pi).toBeUndefined();
+});

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { Event, HarnessRunInput, RunActivity, Tool } from "@aoa-dev/sdk";
 import { findPi, piRuntime, piStatus, probePi } from "../src/harnesses/pi/index.ts";
 import { FakePi } from "./pi-fake.ts";
@@ -248,4 +248,82 @@ test("probePi and piStatus discover models/defaultModel, cache results, and repo
     },
   });
   expect(await broken.get()).toEqual({ status: "error", detail: "rpc timed out", models: [], defaultModel: null });
+});
+
+test("piRuntime migrates legacy session files stored outside sessionDir before switch_session and preserves updates on subsequent runs", async () => {
+  const root = tempDir("domo-pi-migrate-");
+  const workdir = join(root, "ws");
+  const domoHome = join(root, "domo");
+  const legacySession = join(domoHome, "pi", "coder-1", "sessions", "old-task.jsonl");
+  const sessionDir = join(root, "ws-root", "agents", "coder-1", ".pi-sessions");
+  mkdirSync(dirname(legacySession), { recursive: true });
+  writeFileSync(legacySession, "{\"type\":\"session\",\"id\":\"legacy-1\"}\n");
+
+  const fake = new FakePi();
+  const rt = piRuntime({
+    piBin: "pi",
+    sessionDir,
+    denyPaths: [domoHome],
+    codexHome: join(root, "codex-home"),
+    stripKeys: [],
+    appendSystemPrompt: "Work inside workspace.",
+    sandbox: false,
+    spawn: () => fake,
+  });
+
+  fake.turns.push(async (f) => {
+    const sw = f.calls("switch_session").at(-1) as { sessionPath: string };
+    writeFileSync(sw.sessionPath, `${readFileSync(sw.sessionPath, "utf8")}{"turn":1}\n`);
+    f.sessionFile = sw.sessionPath;
+    f.emitAgentEnd([{ role: "assistant", content: [{ type: "text", text: "Migrated." }], stopReason: "stop" }]);
+  });
+  const res1 = await rt.run(makeHarnessInput({ sessionId: "s-mig-1", workdir, ref: legacySession }));
+  const migratedPath = res1.sessionRef!;
+  expect(migratedPath.startsWith(sessionDir)).toBe(true);
+  expect(migratedPath).not.toBe(legacySession);
+  expect(statSync(migratedPath).mode & 0o777).toBe(0o600);
+  expect(fake.calls("switch_session")).toMatchObject([{ type: "switch_session", sessionPath: migratedPath }]);
+
+  // A follow-up run referencing the original legacy path must reuse the already migrated copy without clobbering turn 1.
+  fake.turns.push(async (f) => {
+    const sw = f.calls("switch_session").at(-1) as { sessionPath: string };
+    expect(sw.sessionPath).toBe(migratedPath);
+    expect(readFileSync(sw.sessionPath, "utf8")).toContain('"turn":1');
+    f.emitAgentEnd([{ role: "assistant", content: [{ type: "text", text: "Kept." }], stopReason: "stop" }]);
+  });
+  const res2 = await rt.run(makeHarnessInput({ sessionId: "s-mig-2", workdir, ref: legacySession }));
+  expect(res2.sessionRef).toBe(migratedPath);
+  await rt.stop();
+});
+
+test("probePi and piStatus strip configured Vault key variables from subprocess env", async () => {
+  const prevSecret = process.env.DOMO_PROBE_TEST_SECRET;
+  const prevKeep = process.env.DOMO_PROBE_TEST_KEEP;
+  process.env.DOMO_PROBE_TEST_SECRET = "vault-canary";
+  process.env.DOMO_PROBE_TEST_KEEP = "public-val";
+  try {
+    let seenEnv: Record<string, string | undefined> | undefined;
+    const st = piStatus({
+      settings: () => ({ bin: process.execPath }),
+      probe: async (piBin, signal) =>
+        await probePi({
+          piBin,
+          stripKeys: ["DOMO_PROBE_TEST_SECRET"],
+          signal,
+          spawn: (_argv, env) => {
+            seenEnv = env;
+            return new FakePi();
+          },
+        }),
+    });
+    const res = await st.get();
+    expect(res.status).toBe("ready");
+    expect(seenEnv?.DOMO_PROBE_TEST_SECRET).toBeUndefined();
+    expect(seenEnv?.DOMO_PROBE_TEST_KEEP).toBe("public-val");
+  } finally {
+    if (prevSecret === undefined) delete process.env.DOMO_PROBE_TEST_SECRET;
+    else process.env.DOMO_PROBE_TEST_SECRET = prevSecret;
+    if (prevKeep === undefined) delete process.env.DOMO_PROBE_TEST_KEEP;
+    else process.env.DOMO_PROBE_TEST_KEEP = prevKeep;
+  }
 });

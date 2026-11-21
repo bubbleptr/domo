@@ -1,6 +1,7 @@
 import { accessSync, closeSync, constants, openSync, readSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { PiConfig } from "../../config.ts";
+import { sanitizedEnv } from "../../app/sandbox.ts";
 import { piProbeArgv } from "./args.ts";
 import { abortable, PiRpc, spawnPiTransport, type PiSpawn } from "./rpc.ts";
 
@@ -45,11 +46,13 @@ export function findPi(bin: string | undefined, path = process.env.PATH ?? ""): 
 /** Probes the local `pi` CLI via RPC (`get_available_models` + `get_state`) using user's `~/.pi` configuration. */
 export async function probePi(o: {
   piBin: string;
+  stripKeys?: readonly string[];
   spawn?: PiSpawn;
   signal?: AbortSignal;
 }): Promise<{ models: string[]; defaultModel: string | null }> {
   const signal = o.signal ?? new AbortController().signal;
-  const transport = (o.spawn ?? spawnPiTransport)(piProbeArgv(o.piBin), { ...process.env }, tmpdir());
+  const env = sanitizedEnv(o.stripKeys ?? []);
+  const transport = (o.spawn ?? spawnPiTransport)(piProbeArgv(o.piBin), env, tmpdir());
   const rpc = new PiRpc(transport);
   const unsub = rpc.subscribe((ev) => {
     if (ev?.type === "extension_ui_request" && ["select", "confirm", "input", "editor"].includes(ev.method)) {
@@ -84,12 +87,13 @@ const spawnFailed = (err: unknown) =>
  */
 export function piStatus(o: {
   settings: () => PiConfig;
+  stripKeys?: () => readonly string[];
   probe?: (piBin: string, signal: AbortSignal) => Promise<{ models: string[]; defaultModel: string | null }>;
   now?: () => number;
   timeoutMs?: number;
 }): { get(): Promise<PiStatus>; invalidate(): void } {
   const now = o.now ?? Date.now;
-  const probe = o.probe ?? ((piBin: string, signal: AbortSignal) => probePi({ piBin, signal }));
+  const probe = o.probe ?? ((piBin: string, signal: AbortSignal) => probePi({ piBin, stripKeys: o.stripKeys?.() ?? [], signal }));
   const timeoutMs = o.timeoutMs ?? PROBE_TIMEOUT_MS;
   let kept: { at: number; status: Promise<PiStatus> } | null = null;
 

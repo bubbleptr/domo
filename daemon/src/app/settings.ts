@@ -322,7 +322,8 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
           for (const entry of readdirSync(agentsDir)) usedWorkspaces.add(entry.toLowerCase());
         }
         for (const prevTm of prevTeammates) usedWorkspaces.add(teammateWorkspaceName(prevTm).toLowerCase());
-        const teammates = c.teammates.map((tm): TeammateConfig => {
+        const rawTeammates = Array.isArray(sent.teammates) ? sent.teammates : [];
+        const teammates = c.teammates.map((tm, i): TeammateConfig => {
           const name = tm.name.trim();
           const prevTm = prevByName.get(name);
           const workspace = prevTm ? teammateWorkspaceName(prevTm) : generateTeammateWorkspace(name, usedWorkspaces);
@@ -339,12 +340,15 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
               codex: { ...(model ? { model } : {}), effort },
             };
           }
+          const rawTm = rawTeammates[i] as Record<string, unknown> | undefined;
+          const hasPiField = rawTm !== undefined && Object.prototype.hasOwnProperty.call(rawTm, "pi") && rawTm.pi !== undefined;
+          const pi = hasPiField ? tm.pi : prevTm?.runtime === "pi" ? prevTm.pi : undefined;
           return {
             name,
             workspace,
             ...(description ? { description } : {}),
             runtime: "pi",
-            ...(tm.pi ? { pi: tm.pi } : {}),
+            ...(pi ? { pi } : {}),
             ...(tm.model ? { model: tm.model } : {}),
           };
         });

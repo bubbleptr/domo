@@ -1,7 +1,9 @@
-import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import type { CallId, HarnessRunInput, HarnessRuntime, RunResult, ToolResult } from "@aoa-dev/sdk";
 import { renderUserMessage, resultText } from "@aoa-dev/sdk/prompt";
+import { isWithinRoots, protectedRoots } from "../../app/protect.ts";
 import { sanitizedEnv } from "../../app/sandbox.ts";
 import type { PiThinkingLevel } from "../../config.ts";
 import { piDenyList, piRpcArgv, sandboxedPiArgv } from "./args.ts";
@@ -33,6 +35,18 @@ const BRIDGE_PREFIX = "__domo_bridge__:";
 const DIALOG_METHODS = new Set(["select", "confirm", "input", "editor"]);
 const DEFERRED_PLACEHOLDER =
   "This call needs the user's decision. It has not been executed. The run stops here; the answer arrives in a later message.";
+
+/** Copies legacy session files stored outside `sessionDir` (e.g. `<home>/pi/...`) into `sessionDir` so Seatbelt permits `switch_session`. */
+function migrateSessionIfNeeded(ref: string, sessionDir: string): string {
+  if (isWithinRoots(protectedRoots([sessionDir]), ref)) return ref;
+  const hash = createHash("sha256").update(resolve(ref)).digest("hex").slice(0, 12);
+  const dest = join(sessionDir, `migrated-${hash}-${basename(ref)}`);
+  if (!existsSync(dest) && existsSync(ref)) {
+    copyFileSync(ref, dest);
+    chmodSync(dest, 0o600);
+  }
+  return existsSync(dest) ? dest : ref;
+}
 
 type Server = {
   key: string;
@@ -103,14 +117,15 @@ export function piRuntime(config: PiRuntimeConfig | (() => PiRuntimeConfig)): Pi
         );
         const ref = input.session.ref;
         if (ref !== null && (cfg.sandbox === false || existsSync(ref))) {
-          if (state.sessionFile !== ref && srv.activeSessionRef !== ref) {
+          const sessionPath = existsSync(ref) ? migrateSessionIfNeeded(ref, cfg.sessionDir) : ref;
+          if (state.sessionFile !== sessionPath && srv.activeSessionRef !== sessionPath) {
             const switched = await abortable(
-              Promise.race([srv.rpc.command<{ cancelled?: boolean }>({ type: "switch_session", sessionPath: ref }), srv.rpc.closed]),
+              Promise.race([srv.rpc.command<{ cancelled?: boolean }>({ type: "switch_session", sessionPath }), srv.rpc.closed]),
               input.signal,
             );
-            if (switched?.cancelled) throw new Error(`pi cancelled switching to session ${ref}`);
+            if (switched?.cancelled) throw new Error(`pi cancelled switching to session ${sessionPath}`);
           }
-          srv.activeSessionRef = ref;
+          srv.activeSessionRef = sessionPath;
         } else if ((state.messageCount ?? 0) > 0 || srv.activeSessionRef !== null) {
           const fresh = await abortable(
             Promise.race([srv.rpc.command<{ cancelled?: boolean }>({ type: "new_session" }), srv.rpc.closed]),
@@ -270,7 +285,7 @@ async function runTurn(srv: Server, input: HarnessRunInput): Promise<RunResult> 
       Promise.race([rpc.command<{ sessionFile?: string }>({ type: "get_state" }), rpc.closed]),
       input.signal,
     );
-    const sessionRef = state?.sessionFile ?? input.session.ref ?? undefined;
+    const sessionRef = state?.sessionFile ?? srv.activeSessionRef ?? input.session.ref ?? undefined;
     if (sessionRef) srv.activeSessionRef = sessionRef;
 
     if (deferredCallId !== null) {

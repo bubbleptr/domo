@@ -56,12 +56,36 @@ function domoFrontRuntime(config: DomoConfig, m: ModelConfig, apiKey: string | u
   });
 }
 
+function vaultKeyNames(home: string, rawConfig?: Partial<DomoConfig>): string[] {
+  const fileEnv: Record<string, string | undefined> = {};
+  try {
+    loadEnvFile(join(home, "env"), fileEnv);
+  } catch {
+    // Ignore mode errors while collecting key names to strip from child environments.
+  }
+  const cfgKeys = rawConfig?.models
+    ? configKeyNames({
+        ...rawConfig,
+        models: rawConfig.models,
+        teammates: rawConfig.teammates ?? [],
+        codex: { ...DEFAULTS.codex, ...rawConfig.codex },
+      } as DomoConfig)
+    : [
+        ...Object.values((rawConfig as { models?: Record<string, ModelConfig | undefined> } | undefined)?.models ?? {}).map((m) => m?.apiKeyEnv),
+        ...((rawConfig as { teammates?: Array<{ runtime?: string; model?: ModelConfig }> } | undefined)?.teammates ?? []).map((t) =>
+          t.runtime === "pi" ? t.model?.apiKeyEnv : undefined,
+        ),
+        rawConfig?.codex?.auth === "apiKey" ? (rawConfig.codex.apiKeyEnv ?? DEFAULTS.codex.apiKeyEnv) : undefined,
+      ].filter((n): n is string => typeof n === "string" && n.trim() !== "");
+  return [...new Set([...Object.keys(fileEnv), ...cfgKeys])];
+}
+
 /**
  * Kitchen Pi for the running domod: one persistent local `pi --mode rpc` runtime per Pi teammate reading live
  * config on each turn, and `GET /pi` status probing user's local `pi` models.
  */
 export function piParts(config: DomoConfig): PiParts {
-  const status = piStatus({ settings: () => config.pi });
+  const status = piStatus({ settings: () => config.pi, stripKeys: () => vaultKeyNames(config.home, config) });
   const settingsFor = (name: string) => () => {
     const tm = config.teammates.find((t) => t.name === name);
     const legacyModel = tm?.model ? `${tm.model.provider}/${tm.model.modelId}` : undefined;
@@ -74,7 +98,7 @@ export function piParts(config: DomoConfig): PiParts {
       ...(thinking !== undefined ? { thinking } : {}),
       denyPaths: [config.home, join(config.workspacesDir, "domo")],
       codexHome: codexHomeOf(config.workspacesDir),
-      stripKeys: configKeyNames(config),
+      stripKeys: vaultKeyNames(config.home, config),
       appendSystemPrompt: PI_CODER_PROMPT,
     };
   };
@@ -220,7 +244,6 @@ function run(home: string, d: Served, stop: () => Promise<void>) {
 async function main() {
   const home = defaultHome();
   const shellEnv = { ...process.env };
-  loadEnvFile(join(home, "env"));
   mkdirSync(home, { recursive: true, mode: 0o700 });
   /** Keys as a restart would read them: the shell's first, then the env file's. Never put back into process.env. */
   const envNow = () => {
@@ -232,18 +255,19 @@ async function main() {
   const setup = needsSetup(home);
   if (setup) {
     console.error(`domod: ${setup}; serving Settings only until it is set up.`);
-    const readSetupFile = () => {
+    const readSetupFile = (): Partial<DomoConfig> => {
       const file = join(home, "config.json");
-      return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as { pi?: Partial<PiConfig>; codex?: Partial<CodexConfig> }) : {};
+      return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Partial<DomoConfig>) : {};
     };
     const fileCodex = (): CodexConfig => ({ ...DEFAULTS.codex, ...readSetupFile().codex });
     const filePi = (): PiConfig => ({ ...DEFAULTS.pi, ...readSetupFile().pi });
     const broker = brokerFor();
     const codex = codexStatus({ settings: fileCodex, keySet: (n) => keyNow(n) !== undefined, broker: broker.get });
-    const pi = piStatus({ settings: filePi });
-    run(home, setupDomod(home, setup, new Set(Object.keys(process.env)), codex, pi), broker.stop);
+    const pi = piStatus({ settings: filePi, stripKeys: () => vaultKeyNames(home, readSetupFile()) });
+    run(home, setupDomod(home, setup, new Set(Object.keys(shellEnv)), codex, pi), broker.stop);
     return;
   }
+  loadEnvFile(join(home, "env"));
   const config = loadConfig(home);
   const keysAtStart = new Set(Object.keys(shellEnv));
   takeKeys({

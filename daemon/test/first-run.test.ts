@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SettingsView } from "../src/app/settings.ts";
@@ -155,5 +155,51 @@ test("a Codex-only roster starts cleanly without models.coder", async () => {
   } finally {
     second.p.kill("SIGTERM");
     await second.p.exited;
+  }
+});
+
+test("setup mode does not inject Vault env keys into GET /pi probe subprocesses", async () => {
+  const root = mkdtempSync(join(tmpdir(), "domo-setup-pi-isolation-"));
+  dirs.push(root);
+  const home = join(root, "home");
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const envFile = join(home, "env");
+  writeFileSync(envFile, "DOMO_VAULT_SECRET=super-secret-canary\n", { mode: 0o600 });
+  chmodSync(envFile, 0o600);
+
+  const fakePi = join(root, "fake-pi.mjs");
+  writeFileSync(
+    fakePi,
+    `#!${process.execPath}
+const rl = require("node:readline").createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const cmd = JSON.parse(line);
+  if (process.env.DOMO_VAULT_SECRET) {
+    process.stdout.write(JSON.stringify({ type: "response", id: cmd.id, command: cmd.type, success: false, error: "leaked DOMO_VAULT_SECRET" }) + "\\n");
+    return;
+  }
+  const data = cmd.type === "get_available_models"
+    ? { models: [{ provider: "radius", id: "balanced" }] }
+    : { model: { provider: "radius", id: "balanced" } };
+  process.stdout.write(JSON.stringify({ type: "response", id: cmd.id, command: cmd.type, success: true, data }) + "\\n");
+});
+`,
+    { mode: 0o755 },
+  );
+  chmodSync(fakePi, 0o755);
+  writeFileSync(
+    join(home, "config.json"),
+    JSON.stringify({ teammates: [], pi: { bin: fakePi }, codex: { bin: "/nope/codex" } }),
+  );
+
+  const { p, call } = await start(home);
+  try {
+    const res = await call("/pi");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: "ready", models: ["radius/balanced"], defaultModel: "radius/balanced" });
+  } finally {
+    p.kill("SIGTERM");
+    await p.exited;
   }
 });
