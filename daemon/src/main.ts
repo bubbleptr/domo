@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { piRuntime } from "@aoa-dev/sdk/pi";
 import { ANTHROPIC_AUTH_TOKEN_ENV, findEnvKeys } from "@earendil-works/pi-ai/compat";
 import { sqliteStore } from "@aoa-dev/sdk";
+import { frontRuntime } from "./front/index.ts";
 import { DEFAULTS, codexHomeOf, defaultHome, loadConfig, loadEnvFile, needsSetup, type CodexConfig, type DomoConfig, type ModelConfig } from "./config.ts";
 import { createDomod, type CodexParts } from "./app/domod.ts";
 import { domoBashClassifier } from "./app/domo-bash.ts";
@@ -31,7 +31,7 @@ function runtimeFor(config: DomoConfig, role: string, m: ModelConfig, systemProm
   const dir = join(config.home, "pi", role);
   mkdirSync(join(dir, "sessions"), { recursive: true });
   const cwd = role === "domo" ? join(config.workspacesDir, "domo") : join(config.workspacesDir, "agents", role);
-  return piRuntime({
+  return frontRuntime({
     provider: m.provider,
     modelId: m.modelId,
     ...(apiKey ? { apiKey } : {}),
@@ -39,6 +39,7 @@ function runtimeFor(config: DomoConfig, role: string, m: ModelConfig, systemProm
     sessionsDir: join(dir, "sessions"),
     cwd,
     systemPrompt,
+    loadAgentResources: role === "domo",
   });
 }
 
