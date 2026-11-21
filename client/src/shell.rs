@@ -231,7 +231,7 @@ fn review_inbox_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> 
         sub_parts.push(ago(now, tv.updated_at));
     }
     let summary = tv.summary.as_deref().map(str::trim).filter(|sum| !sum.is_empty()).unwrap_or("Ready for your review.");
-    let mut body = vec![text(summary.to_owned()).font(k.ty.body).color(c.text_base).wrap()];
+    let mut body = vec![text(summary.to_owned()).font(k.ty.body).color(c.text_base).wrap_anywhere()];
     if !tv.artifacts.is_empty() {
         body.extend(ui::artifact_elements(s, &tv.id, &tv.artifacts, t, scale));
     }
@@ -413,7 +413,7 @@ fn pulse(t: &TaskView, p: &TaskPulse, theme: &Theme, now: f64) -> El {
     }
     let mut block = col().key(format!("pulse:{}", t.id)).w_full().gap(space::XXS).child(line.child(text(counts(p)).font(theme.mono_small()).color(c.text_muted)));
     if let Some(e) = &p.last_error {
-        block = block.child(text(format!("Last run failed: {e}")).font(k.ty.small).color(theme.tone(Tone::Danger).fg).wrap());
+        block = block.child(text(format!("Last run failed: {e}")).font(k.ty.small).color(theme.tone(Tone::Danger).fg).wrap_anywhere());
     }
     block
 }
@@ -509,7 +509,7 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
         sub.push(ago(now, tv.updated_at));
     }
     let decision = is_open(tv.status).then(|| open_decision(s, &tv.id)).flatten();
-    let mut card = design::surface_card(t)
+    let mut card = design::surface_card(t).clip_rounded(k.radius.lg)
         .gap(space::SM)
         .py(space::MD)
         .child(
@@ -528,10 +528,10 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     } else if tv.status == TaskStatus::Dead
         && let Some(err) = tv.pulse.as_ref().and_then(|p| p.last_error.as_ref())
     {
-        card = card.child(text(format!("Last run failed: {err}")).font(k.ty.small).color(t.tone(Tone::Danger).fg).wrap());
+        card = card.child(text(format!("Last run failed: {err}")).font(k.ty.small).color(t.tone(Tone::Danger).fg).wrap_anywhere());
     }
     if let Some(summary) = tv.summary.as_deref().filter(|s| !s.trim().is_empty()) {
-        card = card.child(text(summary.to_owned()).font(k.ty.small).color(c.text_base).wrap());
+        card = card.child(text(summary.to_owned()).font(k.ty.small).color(c.text_base).wrap_anywhere());
     }
     if !tv.artifacts.is_empty() {
         card = card.children(ui::artifact_elements(s, &tv.id, &tv.artifacts, t, scale));
@@ -544,12 +544,12 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
             DecisionEvidence::Generic { summary, .. } => {
                 let prompt = summary.as_deref().filter(|p| !p.trim().is_empty()).unwrap_or(item.body.as_str());
                 if !prompt.trim().is_empty() {
-                    card = card.child(text(prompt.to_owned()).font(k.ty.small).color(c.text_muted).wrap());
+                    card = card.child(text(prompt.to_owned()).font(k.ty.small).color(c.text_muted).wrap_anywhere());
                 }
             }
             DecisionEvidence::Other => {
                 if !item.body.trim().is_empty() {
-                    card = card.child(text(item.body.clone()).font(k.ty.small).color(c.text_muted).wrap());
+                    card = card.child(text(item.body.clone()).font(k.ty.small).color(c.text_muted).wrap_anywhere());
                 }
             }
         }
@@ -753,11 +753,11 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
         .center_y()
         .child(text(tv.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink());
     let head = ui::folding(s, head, key, tv.title.clone(), t);
-    let mut card = design::surface_card(t).px(space::MD).py(space::MD).gap(space::SM).child(head);
+    let mut card = design::surface_card(t).clip_rounded(k.radius.lg).px(space::MD).py(space::MD).gap(space::SM).child(head);
     let summary = board_summary(s, tv);
     if let Some(line) = summary.clone() {
-        let line = text(line).font(k.ty.small).color(c.text_muted);
-        card = card.child(if open { line.wrap() } else { line.max_lines(2) });
+        let line = text(line).font(k.ty.small).color(c.text_muted).wrap_anywhere();
+        card = card.child(if open { line } else { line.max_lines(2) });
     }
     if !open {
         return card.child(board_status(tv, open_dec, t, now)).key(format!("task:{}", tv.id));
@@ -766,7 +766,7 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     if let Some(task_summary) = tv.summary.as_deref().filter(|s| !s.trim().is_empty())
         && summary.as_deref() != Some(task_summary.trim())
     {
-        card = card.child(text(task_summary.trim().to_owned()).font(k.ty.small).color(c.text_base).wrap());
+        card = card.child(text(task_summary.trim().to_owned()).font(k.ty.small).color(c.text_base).wrap_anywhere());
     }
     if let Some(w) = &tv.worker {
         card = card.child(text(w.clone()).font(t.mono_small()).color(c.text_faint).truncate());
@@ -777,7 +777,7 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     if let Some(e) = tv.pulse.as_ref().and_then(|p| p.last_error.as_ref()).filter(|_| tv.status != TaskStatus::Dead)
         && !summary.as_deref().is_some_and(|l| l.contains(e.as_str()))
     {
-        card = card.child(text(format!("Last run failed: {e}")).font(k.ty.small).color(t.tone(Tone::Danger).fg).wrap());
+        card = card.child(text(format!("Last run failed: {e}")).font(k.ty.small).color(t.tone(Tone::Danger).fg).wrap_anywhere());
     }
     if !tv.artifacts.is_empty() {
         card = card.children(ui::artifact_elements(s, &tv.id, &tv.artifacts, t, scale));
@@ -2129,3 +2129,6 @@ pub fn on_key(s: &mut Ui, ev: &rune::KeyEvent, _: &mut Tx) -> bool {
     }
     false
 }
+
+#[cfg(test)]
+mod overflow_tests;

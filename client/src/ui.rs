@@ -739,7 +739,8 @@ fn thumbnail(image: &rune::image::Image, max_h: f32, max_w: f32, scale: f32, t: 
     }
     let ratio = w as f32 / h as f32;
     let max_w = (w as f32 / scale).min(max_w).min(max_h * ratio);
-    Some(el().aspect_fit(ratio).max_w(max_w).max_h(max_h).radius(t.kit.radius.sm).pixels_fit(image.pixels(), SurfaceFit::Fill))
+    // Chips take the natural fitted width. Message and task images request w_full within the same cap.
+    Some(el().w(max_w).max_w(max_w).radius(t.kit.radius.sm).pixels_fit(image.pixels(), SurfaceFit::Fill))
 }
 
 /// The files on a user's message: images as thumbnails that open in the default viewer, other files by name and size.
@@ -752,7 +753,7 @@ fn attachments_view(s: &Ui, item: &FeedItem, t: &Theme, scale: f32) -> El {
         let entry = match (thumb, images::image_extension(&a.mime)) {
             (Some(thumb), Some(extension)) => {
                 let id = a.id.clone();
-                thumb.role("button").cursor(Cursor::Pointer).on_press(move |s: &mut Ui| s.api.open_upload(&id, extension))
+                thumb.w_full().role("button").cursor(Cursor::Pointer).on_press(move |s: &mut Ui| s.api.open_upload(&id, extension))
             }
             _ => row().gap(space::SM).center_y()
                 .child(text(a.name.clone()).font(t.kit.ty.small_medium).color(t.user_bubble_ink).truncate().shrink())
@@ -795,7 +796,7 @@ fn feed_item(s: &Ui, item: &FeedItem, run: Run, t: &Theme, scale: f32) -> El {
         FeedKind::User => {
             let mut content = col().gap(space::SM);
             if !item.body.is_empty() {
-                content = content.child(text(item.body.clone()).font(t.kit.ty.body).color(t.user_bubble_ink).wrap()
+                content = content.child(text(item.body.clone()).font(t.kit.ty.body).color(t.user_bubble_ink).wrap_anywhere()
                     .selectable(true).selection_color(t.kit.selection()));
             }
             if !item.attachments.is_empty() {
@@ -843,6 +844,13 @@ fn notice_line(body: &str, t: &Theme) -> El {
 /// Model-written Markdown: paragraphs, lists, links, and code blocks with a copy button keyed `copy:<at>:<n>`. Code
 /// is plain monospace whatever its language, a diff fence included: this is a chat, not a code viewer (spec §1.2).
 fn markdown_text(src: &str, at: &str, color: Color, t: &Theme) -> El {
+    // An unstyled paragraph can use Rune's emergency word breaks directly.
+    if let [rune_kit::markdown::Block::Para(p)] = rune_kit::markdown::parse_cached(src).as_slice()
+        && p.spans.is_empty() && p.links.is_empty() && p.text == src
+    {
+        return text(p.text.clone()).font(t.kit.ty.body).color(color).wrap_anywhere()
+            .exact_lines().selectable(true).selection_color(t.kit.selection()).dir_by_paragraph();
+    }
     let style = t.markdown_style(color);
     let at = at.to_owned();
     let layer_01 = t.kit.c.layer_01;
@@ -889,7 +897,7 @@ fn bubble_row(mine: bool, run: Run, content: El, t: &Theme) -> El {
     // Top-left, top-right, bottom-right, bottom-left.
     let corners = if mine { [round, top, bottom, round] } else { [top, round, round, bottom] };
     let bubble = col().max_w(layout::BUBBLE_MAX_W).shrink().px(space::MD).py(space::SM)
-        .corners(corners).fill(fill).border(0.5, border)
+        .corners(corners).clip_corners(corners).fill(fill).border(0.5, border)
         .child(content.shrink());
     let mut r = row().w_full();
     if run.after {
@@ -911,7 +919,7 @@ pub(crate) fn call_evidence(tool: &str, args: &Value, t: &Theme) -> El {
     let k = &t.kit;
     let mono = |s: String| text(s).font(k.ty.mono).color(k.c.text_base).wrap().wrap_anywhere();
     let muted = |s: String| text(s).font(t.mono_small()).color(k.c.text_muted).wrap().wrap_anywhere();
-    let mut call = design::code_well(t).child(text(tool.to_owned()).font(k.ty.small_medium).color(k.c.text_muted));
+    let mut call = design::code_well(t).child(text(tool.to_owned()).font(k.ty.small_medium).color(k.c.text_muted).wrap_anywhere());
     let command = args.get("command").and_then(Value::as_str);
     let moves = args.get("moves").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
     let moved = |p: &Value| moves.iter().any(|m| m["from"] == *p);
@@ -980,20 +988,13 @@ fn artifact_link(scope_id: &str, index: usize, a: &Artifact, content: El) -> El 
 fn screenshot(s: &Ui, scope_id: &str, index: usize, a: &Artifact, t: &Theme, scale: f32) -> El {
     let k = &t.kit;
     let c = &k.c;
-    let caption = text(a.label.clone()).font(k.ty.small).color(c.text_muted).truncate();
+    let caption = text(a.label.clone()).font(k.ty.small).color(c.text_muted).wrap_anywhere();
     let image = s.images.get(&a.path);
-    let picture = match image.map(|i| (i.size(), i.error().is_some())) {
-        Some((Some([w, h]), false)) if w > 0 && h > 0 => {
-            let image = image.expect("matched above");
-            let ratio = w as f32 / h as f32;
-            let max_w = (w as f32 / scale).min(layout::THUMB_MAX_H * ratio);
-            let thumb = el().aspect_fit(ratio).max_w(max_w).max_h(layout::THUMB_MAX_H).shrink().min_w(0.0)
-                .radius(k.radius.sm).border(0.5, c.border_base).pixels_fit(image.pixels(), SurfaceFit::Fill);
-            return col().gap(space::XS).shrink().min_w(0.0).child(artifact_link(scope_id, index, a, thumb)).child(caption);
-        }
-        Some((_, false)) => "loading image…",
-        _ => "image unavailable",
-    };
+    if let Some(thumb) = image.and_then(|i| thumbnail(i, layout::THUMB_MAX_H, f32::INFINITY, scale, t)) {
+        let thumb = artifact_link(scope_id, index, a, thumb.w_full().border(0.5, c.border_base));
+        return col().gap(space::XS).shrink().min_w(0.0).child(thumb).child(caption);
+    }
+    let picture = if image.is_some_and(|i| i.error().is_none()) { "loading image…" } else { "image unavailable" };
     let line = row().gap(space::SM).shrink().min_w(0.0).child(caption.shrink()).child(text(picture).font(k.ty.small).color(c.text_muted));
     artifact_link(scope_id, index, a, line)
 }
@@ -1009,7 +1010,7 @@ pub(crate) fn artifact_elements(s: &Ui, scope_id: &str, artifacts: &[Artifact], 
         let mut list = row().gap(space::SM).flex_wrap().center_y().shrink().min_w(0.0)
             .child(text("Artifacts").font(k.ty.small).color(k.c.text_muted));
         for (i, a) in files {
-            list = list.child(artifact_link(scope_id, i, a, text(a.label.clone()).font(t.mono_small()).color(k.c.text_accent)));
+            list = list.child(artifact_link(scope_id, i, a, text(a.label.clone()).font(t.mono_small()).color(k.c.text_accent).wrap_anywhere().shrink()));
         }
         out.push(list);
     }
