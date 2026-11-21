@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { createHost, dirMemory, systemClock, type Agent, type Clock, type HarnessRuntime, type Memory } from "@aoa-dev/sdk";
+import { createHost, dirMemory, systemClock, type Agent, type AgentRuntime, type Clock, type HarnessRuntime, type Memory } from "@aoa-dev/sdk";
 import type { SqliteStore } from "@aoa-dev/sdk";
 import type { DomoConfig } from "../config.ts";
 import type { Origin } from "../domain/task.ts";
@@ -147,11 +147,17 @@ export function createDomod(o: DomodOptions) {
   const canvas = new Canvas(ctx);
   const bash = new DomoBashManager(ctx, canvas, o.bash);
 
+  let typing = "";
   ctx.domo = host.agent({
     name: DOMO_INBOX,
     description: "The front of house: talks with the user and directs kitchen teammates.",
     inbox: DOMO_INBOX,
-    runtime: replyFallback(models.runtimes.domo),
+    // Text domo streams but never sends (say, after its notify) must not stay on screen as typing.
+    runtime: afterRun(replyFallback(models.runtimes.domo), () => {
+      if (typing === "") return;
+      typing = "";
+      feed.emit({ type: "typing_end" });
+    }),
     tools: (builtins) => domoTools(ctx, builtins, domoBashTools(ctx, bash, () => models.classify)),
     policy: { rules: [protectBrowseHome(o.config.home, o.config.workspacesDir)] },
     session: {
@@ -173,7 +179,6 @@ export function createDomod(o: DomodOptions) {
   ctx.coders = coderSpecs(ctx, { pi: pi.runtime, codex: codex.runtime }, legacy).map((spec) => host.agent(spec));
   const sync = new Sync(ctx, canvas);
 
-  let typing = "";
   // Registered before any client, so a reply clears the line before it reaches them.
   feed.subscribe((e) => {
     if (e.type === "feed" && e.item.kind === "domo") {
@@ -332,4 +337,11 @@ export function createDomod(o: DomodOptions) {
       host.close();
     },
   };
+}
+
+/** Calls `done` when each run ends, however it ends. */
+function afterRun(inner: AgentRuntime, done: () => void): AgentRuntime {
+  return inner.kind === "harness"
+    ? { kind: "harness", run: (input) => inner.run(input).finally(done) }
+    : { kind: "kernel", run: (input) => inner.run(input).finally(done) };
 }

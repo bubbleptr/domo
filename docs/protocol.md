@@ -222,7 +222,7 @@ type ServerEvent =
 - `FeedItem.artifacts`、`TaskView.artifacts` 与 `DecisionEvidence.artifacts` 中的路径均为 `domod` 所在机器上的快照文件（`~/.domo/artifacts/...`）：图片（png/jpg/gif/webp）在 `domo` 聊天气泡、Tasks 卡片与决策卡片内直接内联显示缩略图并可点击用系统默认程序打开；其他文件列出标签并支持点击打开。
 - 窗口聚焦时用 `?focused=1` 连接：此时 `domod` 不发 `notify`。焦点变化时重连。
 - `notify` 由窗口以 `Domo.app` 的身份发成系统通知（macOS 是 UNUserNotificationCenter，第一次会请求权限），通知标识用事件的 `id`，同一个 app 开了几个窗口也只弹一条；点通知把窗口带到前台、切到 Chat。`domod` 自己不弹通知：没有窗口连着时没人收，消息都在 feed 里。会发 `notify` 的有：`domo` 的消息、决策卡片（如 `Question`）、连续失败三次后停下的任务。
-- `typing` 增量在下一条 `kind: "domo"` 的 `feed` 到达时清空。
+- `typing` 增量在下一条 `kind: "domo"` 的 `feed` 到达时清空；domo 一轮 run 结束（含失败、打断）时若仍有未成气泡的文字，推 `typing_end` 并清空快照里的 `typing`。
 - `activity` 是聊天里 `domo` 回话前的一行临时状态，收到 `label: null` 或 `kind: "domo"` 的 `feed` 时清掉。
 - 不认识的事件类型、字段照常忽略：协议只加不删。
 - `tasks` 只在列表 JSON 变了时发：`pulse` 在工具调用开始、结束和 run 结束时变，不随 token 变。
