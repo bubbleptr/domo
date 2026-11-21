@@ -33,6 +33,16 @@ pub mod space {
     pub const FIELD_CONTROL_TOP: f32 = 24.0;
 }
 
+/// Chat header visual parameters, painted weakest first. Each band reveals the one
+/// beneath it during its last 12 pt. The tuples are (height pt, sigma pt, tint alpha).
+pub(crate) const CHAT_BLUR_BANDS: [(f32, f32, f32); 4] = [
+    (48.0, 1.0, 0.04),
+    (36.0, 3.0, 0.06),
+    (24.0, 6.0, 0.09),
+    (12.0, 10.0, 0.16),
+];
+pub(crate) const CHAT_BLUR_FADE: f32 = 12.0;
+
 /// Shared layout metrics across Chat, Tasks, Agents, Settings, and thumbnails.
 pub mod layout {
     pub const PAGE_MAX_W: f32 = 720.0;

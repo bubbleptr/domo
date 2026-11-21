@@ -163,17 +163,68 @@ fn chat_replaces_the_title_with_a_draggable_connection_capsule() {
 }
 
 #[test]
-fn chat_paints_only_the_two_header_blurs_in_each_theme() {
+fn chat_paints_four_blurs_across_the_header_and_none_below_it() {
     use rune::render::KIND_BACKDROP_BLUR;
 
     for dark in [true, false] {
         for scene in [Ui::load_fixture, domo::paper_chat] {
             let (rt, _) = runtime_themed(scene, dark);
-            let sigmas: Vec<_> = rt.instances.iter().filter(|i| i.params[1] == KIND_BACKDROP_BLUR)
-                .map(|i| i.params[0] / SCALE).collect();
-            assert_eq!(sigmas, [2.0, 8.0]);
-            assert!(sigmas.len() < rune::MAX_BACKDROP_BLURS);
+            let [left, top, width, _] = rt.presented("chat").unwrap().0;
+            let blurs: Vec<_> = rt.instances.iter().filter(|i| i.params[1] == KIND_BACKDROP_BLUR).collect();
+            assert_eq!(blurs.len(), 4);
+            assert!(blurs.len() <= rune::MAX_BACKDROP_BLURS);
+            for (blur, (height, sigma)) in blurs.iter().zip([(48.0, 1.0), (36.0, 3.0), (24.0, 6.0), (12.0, 10.0)]) {
+                assert_eq!(blur.rect, [left, top, width, height].map(|v| v * SCALE));
+                assert_eq!(blur.params[0], sigma * SCALE);
+            }
         }
+    }
+}
+
+#[test]
+fn chat_header_loses_blur_gradually_between_pixel_rows() {
+    use rune::render::{Instance, KIND_BACKDROP_BLUR, KIND_RECT, NO_CLIP};
+
+    let (mut rt, _) = runtime_themed(Ui::load_fixture, false);
+    let [left, top, width, _] = rt.presented("chat").unwrap().0.map(|v| (v * SCALE) as usize);
+    let stride = (domo::SIZE.0 * SCALE) as usize;
+    let stripe = (8.0 * SCALE) as usize;
+    let bars = (0..width.div_ceil(stripe)).map(|n| {
+        let gray = if n % 2 == 0 { 0.1 } else { 0.6 };
+        Instance {
+            rect: [(left + n * stripe) as f32, top as f32, stripe as f32, 160.0],
+            fill: [gray, gray, gray, 1.0], params: [0.0, KIND_RECT, 0.0, 0.0],
+            radii: [0.0; 4], border: [0.0; 4], uv: [0.0; 4], clip: NO_CLIP, fade: [0; 4],
+        }
+    });
+    // Give every row the same input detail. Leave the real header and all its paint records in place.
+    let first = rt.instances.iter().position(|i| i.params[1] == KIND_BACKDROP_BLUR).unwrap();
+    let mut instances = rt.instances.clone();
+    instances.splice(first..first, bars);
+    let mut draw = common::frame_renderer((stride as u32, (domo::SIZE.1 * SCALE) as u32));
+    let frame = draw(&mut rt, Some(&instances));
+    instances.retain(|i| i.params[1] != KIND_BACKDROP_BLUR);
+    let tint_only = draw(&mut rt, Some(&instances));
+    // Four complete stripe periods, away from the sidebar, window edges and the status capsule.
+    let contrast = |frame: &[u8], y: usize| {
+        let (pixels, _) = frame.as_chunks::<4>();
+        let start = (top + y) * stride + left + 4 * stripe;
+        pixels[start..start + 8 * stripe].chunks_exact(stripe).enumerate()
+            .map(|(n, bar)| {
+                let sign = if n % 2 == 0 { -1.0 } else { 1.0 };
+                sign * bar.iter().map(|px| f32::from(px[0])).sum::<f32>()
+            }).sum::<f32>() / (4 * stripe) as f32
+    };
+    let strength: Vec<_> = (0..=(50.0 * SCALE) as usize).map(|y| {
+        let reference = contrast(&tint_only, y);
+        assert!(reference > 50.0, "tint-only contrast at row {y}: {reference}");
+        1.0 - contrast(&frame, y) / reference
+    }).collect();
+    assert!(strength[0] > 0.9, "top should suppress the stripes");
+    assert_eq!(strength[(48.0 * SCALE) as usize], 0.0);
+    for (y, rows) in strength.windows(2).enumerate() {
+        let step = (rows[1] - rows[0]).abs();
+        assert!(step < 0.04, "blur strength step {step:.4} at device row {}", y + 1);
     }
 }
 

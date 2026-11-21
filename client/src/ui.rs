@@ -582,8 +582,13 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         .on_drop_hover(|s: &mut Ui, over, _| s.drop_over = over)
         // Keep the clip on the moving midpoint while the input grows between pixels.
         .child(col().key("viewport").pixel_snap(false).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream))
-        .children([(space::XXL, 2.0, 0.10), (space::MD, 8.0, 0.24)].map(|(height, sigma, alpha)| {
-            el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(height).backdrop_blur(sigma).fill(c.bg_base.alpha(alpha)).a11y_hidden()
+        .children(design::CHAT_BLUR_BANDS.map(|(height, sigma, alpha)| {
+            // The gradient paints the tint. The parent's linear clip fades the blur composite itself.
+            el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(height).a11y_hidden()
+                .clip_fade_linear(0.0, 0.0, 0.0, design::CHAT_BLUR_FADE)
+                .child(el().w_full().h_full().backdrop_blur(sigma).linear_gradient(
+                    std::f32::consts::PI, [(0.0, c.bg_base.alpha(alpha)), (1.0, c.bg_base.alpha(0.0))],
+                ))
         }))
         .child(chat_capsule(s.conn, compact, t))
         .child(dock)
