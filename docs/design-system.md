@@ -26,7 +26,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 在此之上，客户端通过 `ThemePreset` 提供可在 `Settings → General → Theme` 实时切换的策展主题（存入本机 `prefs.json` 的 `"theme"` 键，未知或损坏值自动回落至 `Monochrome`）：
 
 - **`ThemePreset::Monochrome`（默认）**：纯中性黑白墨色，主按钮对比度 `≥ 10:1`。
-- **`ThemePreset::WarmPaper`**：轻暖棉纸表面阶梯与柔和圆角、淡赤陶主按钮（对比度门限 `≥ 4.5:1`，经 `design::tests` 单元测试锁定），常规 UI、对话气泡与按钮维持 `SF Pro` + `SF Mono`，仅在空状态与插画区域使用 `Iowan Old Style` 衬线，并搭配 `design::illustrations::*` 的双色自适应（`ColorAndCurrent`）SVG 插画与印章。
+- **`ThemePreset::WarmPaper`**：轻暖棉纸表面阶梯与柔和圆角、淡赤陶主按钮（对比度门限 `≥ 4.5:1`，经 `design::tests` 单元测试锁定），常规 UI、对话气泡与按钮维持 `SF Pro` + `SF Mono`，仅在空状态与插画区域使用 `Iowan Old Style` 衬线，并搭配 `design::illustrations::*` 的双色自适应（`ColorAndCurrent`）SVG 插画与印章：插画统一 160 视框、3px 圆头墨线、单一主体与错位颜料色块；Chat 空状态按连接状态切换（domod 未运行 → `DOMO_RESTING`，首次运行待配置 → `VAULT_KEYS` + Open Vault，其余 → `WRITING_DESK`），Inbox / Tasks / Schedules 分别使用 `ARCHIVAL_LEDGER` / `KITCHEN_POT` / `SCHEDULE_CALENDAR`。
 
 ---
 
@@ -109,7 +109,7 @@ Chat、Inbox 和 Tasks 共享决策卡的提交状态。点击后立即禁用决
    cargo run -- --snap /tmp/design-dark.png --scene design-system --theme dark
    cargo run -- --snap /tmp/design-light.png --scene design-system --theme light
    ```
-   如需核对主对话、内联产物、Tasks 三列看板或 Settings 弹窗，可使用 `--scene fixture`、`task-artifacts`、`tasks-board`、`inbox`、`agents`、`settings-computer`、`settings-vault` 检查；针对 `WarmPaper` 预设可使用 `--scene paper-gallery`、`paper-chat`、`paper-welcome`、`paper-tasks`、`paper-tasks-empty`、`paper-agents`、`paper-inbox`、`paper-inbox-empty`。**禁止将临时 `.png` 提交或覆盖 `client/fixtures/shot.png`**（`a9.rs` 依赖该夹具的 `800×520` 尺寸）。
+   如需核对主对话、内联产物、Tasks 三列看板或 Settings 弹窗，可使用 `--scene fixture`、`task-artifacts`、`tasks-board`、`inbox`、`agents`、`settings-computer`、`settings-vault` 检查；针对 `WarmPaper` 预设可使用 `--scene paper-gallery`、`paper-chat`、`paper-welcome`、`paper-offline`、`paper-setup`、`paper-tasks`、`paper-tasks-empty`、`paper-schedules-empty`、`paper-agents`、`paper-inbox`、`paper-inbox-empty`。**禁止将临时 `.png` 提交或覆盖 `client/fixtures/shot.png`**（`a9.rs` 依赖该夹具的 `800×520` 尺寸）。
 2. **禁止双轨 Token**：`client/` 业务代码不得引入 `rune::tok` 或散落的硬编码 `oklch(...)`、魔法字号和魔法间距；新元素颜色、圆角、间距必须从 `design::{Theme, space, layout}` 与 `t.kit` 读取。
 3. **无头测试契约**：所有可交互控件必须保留稳定的 `.key(...)` 与可访问 `.label(...)`（例如 `reply:<decisionId>`、`stop:<taskId>`、`continue:<taskId>`、`artifact:<scopeId>:<index>`、`vault-status:<name>`），且主夹具的关键按钮必须在 `900×720` 默认窗口首屏可点击。
 4. **运行完整测试与静态检查**：

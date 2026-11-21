@@ -365,7 +365,7 @@ fn tasks(s: &Ui, t: &Theme, board: bool, scale: f32) -> El {
                 .pb(space::XL)
                 .items_center()
                 .gap(space::MD)
-                .child(icon(&design::illustrations::ARCHIVAL_LEDGER, 116.0).color(c.text_base))
+                .child(icon(&design::illustrations::KITCHEN_POT, 116.0).color(c.text_base))
                 .child(text("The kitchen is quiet").font(t.editorial_display()).color(c.text_base))
                 .child(text("No tasks yet. Ask domo for something in Chat.").key("tasks-empty").font(t.editorial_italic()).color(c.text_muted))
         } else {
@@ -853,7 +853,7 @@ fn schedules(s: &Ui, t: &Theme) -> El {
                 .pb(space::XL)
                 .items_center()
                 .gap(space::MD)
-                .child(icon(&design::illustrations::ARCHIVAL_LEDGER, 116.0).color(c.text_base))
+                .child(icon(&design::illustrations::SCHEDULE_CALENDAR, 116.0).color(c.text_base))
                 .child(text("Nothing scheduled").font(t.editorial_display()).color(c.text_base))
                 .child(
                     text("Ask domo in Chat to set a reminder or recurring check-in.")

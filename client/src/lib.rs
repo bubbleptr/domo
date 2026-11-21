@@ -80,6 +80,14 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             ("design-system", design_system),
             ("paper-chat", paper_chat),
             ("paper-welcome", paper_welcome),
+            ("paper-offline", |s| {
+                paper_welcome(s);
+                s.conn = ui::Conn::Down;
+            }),
+            ("paper-setup", |s| {
+                paper_welcome(s);
+                s.settings.setup = Some("No config at /Users/me/.domo/config.json".into());
+            }),
             ("paper-tasks", |s| {
                 live_tasks(s);
                 s.page = ui::Page::Tasks;

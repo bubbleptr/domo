@@ -140,88 +140,141 @@ pub mod icons {
 pub mod illustrations {
     use rune::Icon;
 
-    /// Open stitched ledger notebook, poised fountain pen, stoneware teacup, and olive sprig.
+    /// A tilted note card with a resting pencil: leave a note and domo takes it from there.
     pub static WRITING_DESK: Icon = Icon {
         name: "domo-ill-writing-desk",
         view: 160.0,
         body: concat!(
-            r##"<circle cx="114" cy="48" r="28" fill="#C96442" fill-opacity="0.13"/>"##,
-            r##"<path d="M22 128 V76 A44 44 0 0 1 110 76 V128 Z" fill="#C4A882" fill-opacity="0.13"/>"##,
-            r##"<path d="M26 68 A58 58 0 0 1 134 62" fill="none" stroke="currentColor" stroke-width="1.1" stroke-opacity="0.32" stroke-dasharray="3 4" stroke-linecap="round"/>"##,
-            r##"<path d="M36 74 Q34 54 44 34" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"##,
-            r##"<path d="M36 62 C25 58 22 48 31 44 C37 49 38 56 36 62 Z" fill="#6F9474" fill-opacity="0.21" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"##,
-            r##"<path d="M38 50 C48 48 53 40 46 34 C40 38 38 44 38 50 Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"##,
-            r##"<path d="M44 34 C41 26 45 21 51 24 C50 30 47 33 44 34 Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"##,
-            r##"<path d="M20 84 Q43 78 66 86 V132 Q43 124 20 130 Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>"##,
-            r##"<path d="M66 86 Q89 78 112 84 V130 Q89 124 66 132 Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>"##,
-            r##"<path d="M16 130 Q41 127 66 135 Q91 127 116 130" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"##,
-            r##"<path d="M66 92 V97 M66 104 V109 M66 116 V121" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"##,
-            r##"<path d="M28 96 Q43 93 57 96 M28 105 Q41 102 54 105 M28 114 Q39 112 49 114" fill="none" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.6" stroke-linecap="round"/>"##,
-            r##"<path d="M75 99 L79 103 L87 94" fill="none" stroke="#C96442" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"##,
-            r##"<path d="M92 97 Q99 96 104 97 M75 111 Q90 108 104 110 M75 120 Q87 118 98 119" fill="none" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.6" stroke-linecap="round"/>"##,
-            r##"<path d="M84 82 L89 69 L99 71 L97 79 Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>"##,
-            r##"<line x1="84" y1="82" x2="93" y2="73" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>"##,
-            r##"<circle cx="93" cy="73" r="1.4" fill="currentColor"/>"##,
-            r##"<path d="M95 69 L120 38 Q124 34 128 37 Q131 40 127 45 L101 75" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"##,
-            r##"<circle cx="81" cy="86" r="1.8" fill="#C96442"/>"##,
-            r##"<path d="M120 112 H140 V121 A10 10 0 0 1 120 121 Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>"##,
-            r##"<path d="M140 114 C146 114 146 122 140 122" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"##,
-            r##"<line x1="116" y1="131" x2="144" y2="131" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"##,
-            r##"<path d="M127 106 Q124 100 128 95 M134 105 Q137 99 133 94" fill="none" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.55" stroke-linecap="round"/>"##,
-            r##"<line x1="14" y1="137" x2="146" y2="137" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.3" stroke-linecap="round"/>"##,
-            r##"<path d="M22 30 H28 M25 27 V33" fill="none" stroke="#C96442" stroke-width="1.3" stroke-linecap="round"/>"##,
+            r##"<circle cx="112" cy="46" r="26" fill="#C96442" fill-opacity="0.24"/>"##,
+            r##"<rect x="46" y="50" width="72" height="86" rx="8" transform="rotate(-6 76 87)" fill="#C4A882" fill-opacity="0.34"/>"##,
+            r##"<g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"##,
+            r##"<g transform="rotate(-6 76 87)"><rect x="40" y="44" width="72" height="86" rx="8"/><path d="M54 64 H96"/><path d="M54 78 H90" stroke-opacity="0.5"/><path d="M54 92 H80" stroke-opacity="0.5"/></g>"##,
+            r##"<line x1="20" y1="140" x2="140" y2="140" stroke-opacity="0.3"/>"##,
+            r##"</g>"##,
+            r##"<g transform="rotate(-50 117 108)" stroke-linejoin="round" stroke-linecap="round">"##,
+            r##"<rect x="130" y="101" width="8" height="14" rx="3" fill="#C96442" fill-opacity="0.45"/>"##,
+            r##"<path d="M96 101 H135 a3 3 0 0 1 3 3 V112 a3 3 0 0 1 -3 3 H96 L82 108 Z M130 101 V115 M96 101 V115" fill="none" stroke="currentColor" stroke-width="3"/>"##,
+            r##"<path d="M82 108 L87 105.5 V110.5 Z" fill="currentColor"/>"##,
+            r##"</g>"##,
         ),
     };
 
-    /// Stacked archival verification slips with dog-eared corner, wax check seal, and botanical sprig.
+    /// An open letter tray with one checked slip: the Inbox is caught up.
     pub static ARCHIVAL_LEDGER: Icon = Icon {
         name: "domo-ill-archival-ledger",
         view: 160.0,
         body: concat!(
-            r##"<circle cx="108" cy="64" r="34" fill="#C96442" fill-opacity="0.12"/>"##,
-            r##"<rect x="36" y="34" width="76" height="98" rx="6" transform="rotate(-5 74 83)" fill="#C4A882" fill-opacity="0.16"/>"##,
-            r##"<circle cx="104" cy="112" r="14" fill="#6F9474" fill-opacity="0.20"/>"##,
-            r##"<rect x="36" y="34" width="76" height="98" rx="5" transform="rotate(-5 74 83)" fill="none" stroke="currentColor" stroke-width="1.4" stroke-opacity="0.55"/>"##,
-            r##"<path d="M46 34 A6 6 0 0 1 52 28 H106 L122 44 V122 A6 6 0 0 1 116 128 H52 A6 6 0 0 1 46 122 Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>"##,
-            r##"<path d="M106 28 V44 H122" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>"##,
-            r##"<line x1="58" y1="48" x2="94" y2="48" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"##,
-            r##"<line x1="58" y1="58" x2="108" y2="58" stroke="currentColor" stroke-width="1.1" stroke-opacity="0.45" stroke-linecap="round"/>"##,
-            r##"<path d="M58 72 L61 75 L66 69" fill="none" stroke="#5E8C6A" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"##,
-            r##"<line x1="72" y1="72" x2="108" y2="72" stroke="currentColor" stroke-width="1.3" stroke-opacity="0.65" stroke-linecap="round"/>"##,
-            r##"<path d="M58 84 L61 87 L66 81" fill="none" stroke="#5E8C6A" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"##,
-            r##"<line x1="72" y1="84" x2="102" y2="84" stroke="currentColor" stroke-width="1.3" stroke-opacity="0.65" stroke-linecap="round"/>"##,
-            r##"<path d="M58 96 L61 99 L66 93" fill="none" stroke="#5E8C6A" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"##,
-            r##"<line x1="72" y1="96" x2="98" y2="96" stroke="currentColor" stroke-width="1.3" stroke-opacity="0.65" stroke-linecap="round"/>"##,
-            r##"<circle cx="104" cy="112" r="10" fill="none" stroke="currentColor" stroke-width="1.5"/>"##,
-            r##"<path d="M99 112 L103 116 L110 108" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"##,
-            r##"<path d="M26 116 Q22 86 30 56" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"##,
-            r##"<path d="M25 96 C16 92 15 82 23 80 C28 85 27 91 25 96 Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"##,
-            r##"<path d="M27 78 C36 74 37 64 29 62 C25 67 25 73 27 78 Z" fill="#C96442" fill-opacity="0.16" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"##,
-            r##"<line x1="20" y1="138" x2="140" y2="138" stroke="currentColor" stroke-width="1.2" stroke-opacity="0.3" stroke-linecap="round"/>"##,
+            r##"<circle cx="114" cy="42" r="22" fill="#C96442" fill-opacity="0.24"/>"##,
+            r##"<path transform="translate(6 -5)" d="M24 104 H48 L56 116 H104 L112 104 H136 V130 a6 6 0 0 1 -6 6 H30 a6 6 0 0 1 -6 -6 Z" fill="#6F9474" fill-opacity="0.3"/>"##,
+            r##"<circle cx="80" cy="86" r="11" fill="#C96442" fill-opacity="0.3"/>"##,
+            r##"<g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"##,
+            r##"<path d="M48 104 V47 a7 7 0 0 1 7 -7 H105 a7 7 0 0 1 7 7 V104"/>"##,
+            r##"<path d="M60 56 H92"/><path d="M60 68 H100" stroke-opacity="0.5"/>"##,
+            r##"<path d="M75 86 L79 90 L86 82"/>"##,
+            r##"<path d="M24 104 H48 L56 116 H104 L112 104 H136 V130 a6 6 0 0 1 -6 6 H30 a6 6 0 0 1 -6 -6 Z"/>"##,
+            r##"</g>"##,
         ),
     };
 
-    /// Three studio arches representing front-desk domo and named kitchen teammates.
+    /// Three dome-shaped figures, domo flanked by two teammates, each with its own pigment wash.
     pub static ATELIER_WORKSHOP: Icon = Icon {
         name: "domo-ill-atelier-workshop",
         view: 160.0,
         body: concat!(
-            r##"<path d="M20 130 V74 A16 16 0 0 1 52 74 V130 Z" fill="#C96442" fill-opacity="0.13" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>"##,
-            r##"<circle cx="36" cy="84" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/>"##,
-            r##"<circle cx="34" cy="84" r="1.1" fill="currentColor"/>"##,
-            r##"<circle cx="38" cy="84" r="1.1" fill="currentColor"/>"##,
-            r##"<path d="M28 112 H44 M31 112 A5 5 0 0 1 41 112 M36 105 V107" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"##,
-            r##"<path d="M62 130 V62 A18 18 0 0 1 98 62 V130 Z" fill="#C4A882" fill-opacity="0.16" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>"##,
-            r##"<path d="M80 68 L70 104 M80 68 L90 104 M73 92 H87" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"##,
-            r##"<circle cx="80" cy="68" r="2.8" fill="none" stroke="currentColor" stroke-width="1.5"/>"##,
-            r##"<path d="M108 130 V74 A16 16 0 0 1 140 74 V130 Z" fill="#5E8C6A" fill-opacity="0.13" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>"##,
-            r##"<circle cx="124" cy="90" r="9" fill="none" stroke="currentColor" stroke-width="1.5"/>"##,
-            r##"<path d="M120 90 L123 93 L129 86" fill="none" stroke="#5E8C6A" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"##,
-            r##"<path d="M36 52 C48 26 66 26 80 40 C94 26 112 26 124 52" fill="none" stroke="#C96442" stroke-width="1.5" stroke-dasharray="3 3" stroke-linecap="round"/>"##,
-            r##"<circle cx="36" cy="52" r="2.2" fill="#C96442"/>"##,
-            r##"<circle cx="80" cy="40" r="2.5" fill="currentColor"/>"##,
-            r##"<circle cx="124" cy="52" r="2.2" fill="#5E8C6A"/>"##,
-            r##"<line x1="14" y1="130" x2="146" y2="130" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"##,
+            r##"<path transform="translate(5 -5)" d="M22 134 V94 a16 16 0 0 1 32 0 V134 Z" fill="#C4A882" fill-opacity="0.38"/>"##,
+            r##"<path transform="translate(5 -5)" d="M58 134 V70 a22 22 0 0 1 44 0 V134 Z" fill="#C96442" fill-opacity="0.3"/>"##,
+            r##"<path transform="translate(5 -5)" d="M106 134 V94 a16 16 0 0 1 32 0 V134 Z" fill="#6F9474" fill-opacity="0.32"/>"##,
+            r##"<g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"##,
+            r##"<path d="M22 134 V94 a16 16 0 0 1 32 0 V134"/>"##,
+            r##"<path d="M58 134 V70 a22 22 0 0 1 44 0 V134"/>"##,
+            r##"<path d="M106 134 V94 a16 16 0 0 1 32 0 V134"/>"##,
+            r##"<path d="M14 134 H146"/>"##,
+            r##"</g>"##,
+            r##"<path d="M124 22 Q126 31 135 33 Q126 35 124 44 Q122 35 113 33 Q122 31 124 22 Z" fill="#C96442"/>"##,
+            r##"<g fill="currentColor">"##,
+            r##"<ellipse cx="71.5" cy="76" rx="3.6" ry="5.2"/><ellipse cx="88.5" cy="76" rx="3.6" ry="5.2"/>"##,
+            r##"<ellipse cx="35" cy="98" rx="3" ry="4.4"/><ellipse cx="46" cy="98" rx="3" ry="4.4"/>"##,
+            r##"<ellipse cx="114" cy="98" rx="3" ry="4.4"/><ellipse cx="125" cy="98" rx="3" ry="4.4"/>"##,
+            r##"</g>"##,
+        ),
+    };
+
+
+
+
+
+    /// Domo dozing under its dome with a drift of `z`s: domod is not running, so there is no one to take a note yet.
+    pub static DOMO_RESTING: Icon = Icon {
+        name: "domo-ill-domo-resting",
+        view: 160.0,
+        body: concat!(
+            r##"<path transform="translate(5 -5)" d="M52 134 V82 a28 28 0 0 1 56 0 V134 Z" fill="#C96442" fill-opacity="0.3"/>"##,
+            r##"<g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"##,
+            r##"<path d="M52 134 V82 a28 28 0 0 1 56 0 V134"/>"##,
+            r##"<path d="M65 88 q5 5 10 0 M85 88 q5 5 10 0"/>"##,
+            r##"<path d="M28 134 H132"/>"##,
+            r##"</g>"##,
+            r##"<path d="M114 50 h12 l-12 13 h12 M132 30 h8 l-8 9 h8" fill="none" stroke="#C96442" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>"##,
+        ),
+    };
+
+    /// A key with a terracotta tag: first run, waiting for model keys in the Vault.
+    pub static VAULT_KEYS: Icon = Icon {
+        name: "domo-ill-vault-keys",
+        view: 160.0,
+        body: concat!(
+            r##"<circle cx="64" cy="66" r="26" fill="#C4A882" fill-opacity="0.38"/>"##,
+            r##"<rect x="30" y="104" width="34" height="22" rx="5" transform="rotate(-10 47 115)" fill="#C96442" fill-opacity="0.32"/>"##,
+            r##"<g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"##,
+            r##"<circle cx="58" cy="72" r="20"/>"##,
+            r##"<circle cx="58" cy="72" r="6"/>"##,
+            r##"<path d="M76 81 L128 105 M110 97 L105 108 M122 102 L117 113"/>"##,
+            r##"<path d="M48 90 Q44 98 46 104"/>"##,
+            r##"<rect x="30" y="104" width="34" height="22" rx="5" transform="rotate(-10 47 115)"/>"##,
+            r##"<path d="M20 138 H140" stroke-opacity="0.3"/>"##,
+            r##"</g>"##,
+            r##"<circle cx="40" cy="113" r="2.4" transform="rotate(-10 47 115)" fill="currentColor"/>"##,
+            r##"<path d="M120 28 Q122 37 131 39 Q122 41 120 50 Q118 41 109 39 Q118 37 120 28 Z" fill="#C96442"/>"##,
+        ),
+    };
+
+    /// A wall calendar with one marked day beside a clock: nothing scheduled yet.
+    pub static SCHEDULE_CALENDAR: Icon = Icon {
+        name: "domo-ill-schedule-calendar",
+        view: 160.0,
+        body: concat!(
+            r##"<rect transform="translate(6 -5)" x="30" y="42" width="72" height="90" rx="8" fill="#C4A882" fill-opacity="0.36"/>"##,
+            r##"<circle transform="translate(5 -5)" cx="124" cy="112" r="20" fill="#6F9474" fill-opacity="0.34"/>"##,
+            r##"<circle cx="66" cy="98" r="10" fill="#C96442" fill-opacity="0.4"/>"##,
+            r##"<g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"##,
+            r##"<rect x="30" y="42" width="72" height="90" rx="8"/>"##,
+            r##"<path d="M30 62 H102 M48 34 V50 M84 34 V50"/>"##,
+            r##"<circle cx="124" cy="112" r="20"/>"##,
+            r##"<path d="M124 100 V112 L132 118"/>"##,
+            r##"<path d="M14 138 H146" stroke-opacity="0.3"/>"##,
+            r##"</g>"##,
+            r##"<g fill="currentColor">"##,
+            r##"<circle cx="46" cy="80" r="3" fill-opacity="0.5"/><circle cx="66" cy="80" r="3" fill-opacity="0.5"/><circle cx="86" cy="80" r="3" fill-opacity="0.5"/>"##,
+            r##"<circle cx="46" cy="98" r="3" fill-opacity="0.5"/><circle cx="66" cy="98" r="3.4"/><circle cx="86" cy="98" r="3" fill-opacity="0.5"/>"##,
+            r##"<circle cx="46" cy="116" r="3" fill-opacity="0.5"/><circle cx="66" cy="116" r="3" fill-opacity="0.5"/>"##,
+            r##"</g>"##,
+        ),
+    };
+
+    /// A lidded pot with no steam: the kitchen is quiet, no tasks yet.
+    pub static KITCHEN_POT: Icon = Icon {
+        name: "domo-ill-kitchen-pot",
+        view: 160.0,
+        body: concat!(
+            r##"<circle cx="116" cy="50" r="22" fill="#C96442" fill-opacity="0.24"/>"##,
+            r##"<path transform="translate(6 -5)" d="M38 92 H122 V118 a14 14 0 0 1 -14 14 H52 a14 14 0 0 1 -14 -14 Z" fill="#C4A882" fill-opacity="0.38"/>"##,
+            r##"<g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"##,
+            r##"<path d="M38 92 H122 V118 a14 14 0 0 1 -14 14 H52 a14 14 0 0 1 -14 -14 Z"/>"##,
+            r##"<path d="M38 102 H26 M122 102 H134"/>"##,
+            r##"<path d="M42 86 a38 20 0 0 1 76 0 Z"/>"##,
+            r##"<path d="M73 66 V61 H87 V66"/>"##,
+            r##"<path d="M14 138 H146" stroke-opacity="0.3"/>"##,
+            r##"</g>"##,
         ),
     };
 
@@ -1227,7 +1280,7 @@ pub fn gallery(t: &Theme) -> El {
     let artwork_card = |key: &str,
                         title: &str,
                         desc: &str,
-                        tiles: [(&'static rune::Icon, &str); 3],
+                        rows: [&[(&'static rune::Icon, &str)]; 2],
                         label_style: TextStyle,
                         mark: &'static rune::Icon,
                         strip_label: &str,
@@ -1250,7 +1303,7 @@ pub fn gallery(t: &Theme) -> El {
         surface_card(t)
             .key(key.to_owned())
             .child(section_head(title, desc, t))
-            .child(row().w_full().gap(space::SM).children(tiles.into_iter().map(tile)))
+            .children(rows.into_iter().map(|tiles| row().w_full().gap(space::SM).children(tiles.iter().copied().map(tile))))
             .child(
                 row()
                     .w_full()
@@ -1275,9 +1328,13 @@ pub fn gallery(t: &Theme) -> El {
             "Humanist SVG Illustrations & Seals",
             "Two-tone risograph washes paired with adaptive ink linework.",
             [
-                (&illustrations::WRITING_DESK, "Desk"),
-                (&illustrations::ARCHIVAL_LEDGER, "Ledger"),
-                (&illustrations::ATELIER_WORKSHOP, "Atelier"),
+                &[(&illustrations::WRITING_DESK, "Desk"), (&illustrations::ARCHIVAL_LEDGER, "Ledger"), (&illustrations::ATELIER_WORKSHOP, "Atelier")],
+                &[
+                    (&illustrations::DOMO_RESTING, "Resting"),
+                    (&illustrations::VAULT_KEYS, "Keys"),
+                    (&illustrations::SCHEDULE_CALENDAR, "Calendar"),
+                    (&illustrations::KITCHEN_POT, "Pot"),
+                ],
             ],
             t.editorial_italic(),
             &illustrations::DOMO_CREST,
