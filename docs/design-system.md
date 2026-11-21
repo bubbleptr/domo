@@ -81,7 +81,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 - **原生物理动效与共享元素（全主题通用）**：
   - 发送起飞（`Tx::launch`）：输入胶囊提交后立即生成乐观气泡（`pending-send:<id>`），文字从 `composer` 沿弹簧曲线无裁切飞入对话流，待 `domod` 广播回对应 `User` 记录后无缝消解去重。
   - 任务卡片共享元素（`El::matched`）：`Tasks` 页每张任务卡绑定 `task-card:<id>`，在四列看板与列表视图切换或跨列流转时自动平滑滑行形变。
-  - 产物截图灯箱（`preview:<scope>:<idx>`）：保留点击缩略图（`artifact:<scope>:<idx>`）直接用 Finder 打开的原有契约，并在图注右侧提供放大按钮触发全窗磨砂灯箱（`lightbox:<scope>:<idx>`），支持共享元素弹簧缩放与 `Esc` / 点击遮罩关闭。
+  - 图片默认灯箱（`lightbox:<scope>:<idx>`）：已解码的产物截图缩略图（`artifact:<scope>:<idx>`）与用户上传图片（`attachment:<scope>:<idx>`）默认点击即在全窗磨砂灯箱中放大预览，支持自适应视口尺寸、共享元素弹簧缩放与 `Esc` / 点击遮罩关闭，并在灯箱头部提供 `Open in Finder` / `Open` 操作按钮（未就绪/缺失图片及非图片产物仍保持直接打开文件）。
 
 ### 5.2 Domo 专属原语与操作层级
 基础表单控件直接使用 `rune-kit`（`Button`、`TextInput`、`Select`、`Combobox`、`Switch`、`SegmentedControl`、`Toast`、`Sidebar`、`SplitView`、`Toolbar`），Domo 专属布局与凭据一律使用 `design.rs` 导出原语：

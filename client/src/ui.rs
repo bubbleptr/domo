@@ -64,9 +64,17 @@ pub struct PendingSend {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LightboxSource {
+    /// Local artifact image decoded by path (`Ui::images.get`).
+    File(String),
+    /// User-attached uploaded image decoded by upload id (`Ui::images.upload`).
+    Upload { id: String, extension: &'static str },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lightbox {
     pub id: String,
-    pub path: String,
+    pub source: LightboxSource,
     pub label: String,
 }
 
@@ -217,6 +225,16 @@ impl Ui {
         true
     }
 
+    fn reconcile_pending_user_item(&mut self, item: &FeedItem) {
+        if let Some(pos) = self.pending_sends.iter().position(|p| {
+            p.text == item.body
+                && p.attachments.len() == item.attachments.len()
+                && p.attachments.iter().zip(&item.attachments).all(|(a, b)| a.id == b.id)
+        }) {
+            self.pending_sends.remove(pos);
+        }
+    }
+
     /// Merges a `/state` snapshot and starts decoding any new artifact screenshots.
     pub fn load(&mut self, snapshot: StateSnapshot) {
         // Only the change moves the page: every reconnect reloads, and the user may have gone elsewhere since.
@@ -232,12 +250,24 @@ impl Ui {
             }
             _ => self.settings.setup = setup,
         }
-        let prev_max_seq = self.model.feed.last().map_or(0, |f| f.seq);
+        let newly_added_user_items: Vec<FeedItem> = if self.pending_sends.is_empty() {
+            Vec::new()
+        } else {
+            let mut seen = HashSet::new();
+            snapshot
+                .feed
+                .iter()
+                .filter(|i| {
+                    i.kind == FeedKind::User
+                        && seen.insert(i.seq)
+                        && self.model.feed.binary_search_by_key(&i.seq, |f| f.seq).is_err()
+                })
+                .cloned()
+                .collect()
+        };
         self.model.load(snapshot);
-        for item in self.model.feed.iter().filter(|i| i.seq > prev_max_seq && i.kind == FeedKind::User) {
-            if let Some(pos) = self.pending_sends.iter().position(|p| p.text == item.body && p.attachments.len() == item.attachments.len()) {
-                self.pending_sends.remove(pos);
-            }
+        for item in &newly_added_user_items {
+            self.reconcile_pending_user_item(item);
         }
         self.cancelling_schedules.retain(|id| self.model.schedules.iter().any(|sc| &sc.id == id));
         self.sync_pending_decision();
@@ -245,13 +275,20 @@ impl Ui {
     }
 
     pub fn apply(&mut self, ev: ServerEvent) {
-        if let ServerEvent::Feed { item } = &ev
-            && item.kind == FeedKind::User
-            && let Some(pos) = self.pending_sends.iter().position(|p| p.text == item.body && p.attachments.len() == item.attachments.len())
-        {
-            self.pending_sends.remove(pos);
-        }
+        let new_user_item = match &ev {
+            ServerEvent::Feed { item }
+                if !self.pending_sends.is_empty()
+                    && item.kind == FeedKind::User
+                    && self.model.feed.binary_search_by_key(&item.seq, |f| f.seq).is_err() =>
+            {
+                Some(item.clone())
+            }
+            _ => None,
+        };
         self.model.apply(ev);
+        if let Some(item) = &new_user_item {
+            self.reconcile_pending_user_item(item);
+        }
         self.cancelling_schedules.retain(|id| self.model.schedules.iter().any(|sc| &sc.id == id));
         self.sync_pending_decision();
         self.sync_images();
@@ -311,7 +348,27 @@ impl Ui {
         }
         self.pending_sends.push(PendingSend { id, text: text.clone(), attachments: staged_metas });
         self.fx_burst_seq = self.fx_burst_seq.wrapping_add(1);
-        self.post(Request::Send { text, attachments });
+        self.error = None;
+        self.api.post_with(
+            Request::Send { text, attachments },
+            Box::new(move |s: &mut Ui, answer, _| {
+                let err = match answer {
+                    Ok((status, _)) if status < 300 => None,
+                    Ok((status, body)) => {
+                        let reason = body["error"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| format!("HTTP {status}"));
+                        Some(format!("/send: {reason}"))
+                    }
+                    Err(e) => Some(e),
+                };
+                if let Some(reason) = err {
+                    s.pending_sends.retain(|p| p.id != id);
+                    s.error = Some(reason);
+                }
+            }),
+        );
         self.chat_floor = None;
         self.composer.clear();
         // Only the files: local ids keep counting, so a late answer for a removed file finds no chip to land on.
@@ -831,7 +888,7 @@ fn thumbnail(image: &rune::image::Image, max_h: f32, max_w: f32, scale: f32, t: 
     Some(el().w(max_w).max_w(max_w).radius(t.kit.radius.sm).pixels_fit(image.pixels(), SurfaceFit::Fill))
 }
 
-/// The files on a user's message: images as thumbnails that open in the default viewer, other files by name and size.
+/// The files on a user's message: images as thumbnails that open in the lightbox, other files by name and size.
 /// Those are only listed: their bytes are on domod's machine, for domo and the coders.
 fn attachments_view_for(s: &Ui, scope: &str, attachments: &[Attachment], t: &Theme, scale: f32) -> El {
     let mut list = col().gap(space::XS);
@@ -841,7 +898,21 @@ fn attachments_view_for(s: &Ui, scope: &str, attachments: &[Attachment], t: &The
         let entry = match (thumb, images::image_extension(&a.mime)) {
             (Some(thumb), Some(extension)) => {
                 let id = a.id.clone();
-                thumb.w_full().role("button").cursor(Cursor::Pointer).on_press(move |s: &mut Ui| s.api.open_upload(&id, extension))
+                let label = a.name.clone();
+                let lb_id = format!("lightbox:attachment:{scope}:{i}");
+                let mut el = thumb.w_full().role("button").cursor(Cursor::Pointer).on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
+                    tx.unclipped_flights();
+                    s.lightbox = Some(Lightbox {
+                        id: lb_id.clone(),
+                        source: LightboxSource::Upload { id: id.clone(), extension },
+                        label: label.clone(),
+                    });
+                });
+                let lb_match = format!("lightbox:attachment:{scope}:{i}");
+                if s.lightbox.as_ref().is_none_or(|lb| lb.id != lb_match) {
+                    el = el.matched(lb_match);
+                }
+                el
             }
             _ => row().gap(space::SM).center_y()
                 .child(text(a.name.clone()).font(t.kit.ty.small_medium).color(t.user_bubble_ink).truncate().shrink())
@@ -1074,7 +1145,8 @@ fn artifact_link(scope_id: &str, index: usize, a: &Artifact, content: El) -> El 
 }
 
 /// A screenshot fitted to its container, at most 220 pt tall and never above its own size, its label under it.
-/// While it decodes, or when the file is missing or isn't an image, the label stands in with a muted line.
+/// Clicking a decoded screenshot opens it in the frosted lightbox by default; while it decodes or when the file
+/// is missing, the label stands in with a muted line that opens the path directly.
 fn screenshot(s: &Ui, scope_id: &str, index: usize, a: &Artifact, t: &Theme, scale: f32) -> El {
     let k = &t.kit;
     let c = &k.c;
@@ -1082,34 +1154,28 @@ fn screenshot(s: &Ui, scope_id: &str, index: usize, a: &Artifact, t: &Theme, sca
     let image = s.images.get(&a.path);
     if let Some(thumb) = image.and_then(|i| thumbnail(i, layout::THUMB_MAX_H, f32::INFINITY, scale, t)) {
         let lb_id = format!("lightbox:{scope_id}:{index}");
-        let mut thumb = artifact_link(scope_id, index, a, thumb.w_full().border(0.5, c.border_base));
-        if s.lightbox.as_ref().is_none_or(|lb| lb.id != lb_id) {
-            thumb = thumb.matched(lb_id.clone());
-        }
-        let preview_path = a.path.clone();
-        let preview_label = a.label.clone();
-        let preview_btn = el()
-            .key(format!("preview:{scope_id}:{index}"))
+        let open_id = lb_id.clone();
+        let open_path = a.path.clone();
+        let open_label = a.label.clone();
+        let mut thumb = thumb
+            .w_full()
+            .border(0.5, c.border_base)
+            .key(format!("artifact:{scope_id}:{index}"))
             .role("button")
-            .label(format!("Preview {}", a.label))
-            .focusable(true)
-            .focus_ring(2.0, 1.5, c.border_focus)
+            .label(a.label.clone())
             .cursor(Cursor::Pointer)
-            .size(20.0, 20.0)
-            .center()
-            .radius(k.radius.sm)
-            .hover(c.hover)
             .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
                 tx.unclipped_flights();
-                s.lightbox = Some(Lightbox { id: lb_id.clone(), path: preview_path.clone(), label: preview_label.clone() });
-            })
-            .child(icon(&icons::EXPAND, 12.0).color(c.icon_muted).a11y_hidden());
-        return col()
-            .gap(space::XS)
-            .shrink()
-            .min_w(0.0)
-            .child(thumb)
-            .child(row().w_full().gap(space::XS).center_y().child(caption.grow(1.0).shrink()).child(preview_btn));
+                s.lightbox = Some(Lightbox {
+                    id: open_id.clone(),
+                    source: LightboxSource::File(open_path.clone()),
+                    label: open_label.clone(),
+                });
+            });
+        if s.lightbox.as_ref().is_none_or(|lb| lb.id != lb_id) {
+            thumb = thumb.matched(lb_id);
+        }
+        return col().gap(space::XS).shrink().min_w(0.0).child(thumb).child(caption);
     }
     let picture = if image.is_some_and(|i| i.error().is_none()) { "loading image…" } else { "image unavailable" };
     let line = row().gap(space::SM).shrink().min_w(0.0).child(caption.shrink()).child(text(picture).font(k.ty.small).color(c.text_muted));

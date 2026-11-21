@@ -230,6 +230,8 @@ fn in_review_task_renders_summary_artifacts_and_complete_action_in_board_and_lis
     assert!(rt.find("complete:task:c57a3762").is_some());
     assert!(rt.find("stop:task:c57a3762").is_some());
     click(&mut rt, "artifact:task:c57a3762:0");
+    click(&mut rt, "lightbox-open");
+    click(&mut rt, "lightbox-close");
     click(&mut rt, "artifact:task:c57a3762:2");
     click(&mut rt, "complete:task:c57a3762");
 
@@ -237,6 +239,8 @@ fn in_review_task_renders_summary_artifacts_and_complete_action_in_board_and_lis
     assert!(rt.presented("artifact:task:c57a3762:0").is_some());
     assert!(rt.find("complete:task:c57a3762").is_some());
     click(&mut rt, "artifact:task:c57a3762:0");
+    click(&mut rt, "lightbox-open");
+    click(&mut rt, "lightbox-close");
 
     let shot = fixtures.join("shot.png").display().to_string();
     let log = fixtures.join("checks.log").display().to_string();

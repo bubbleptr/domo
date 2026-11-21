@@ -77,44 +77,67 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
         settings_dialog(s, &t, at, &mut layer);
     }
     if let Some(lb) = &s.lightbox {
-        lightbox_dialog(s, lb, &t, scale, &mut layer);
+        lightbox_dialog(s, lb, &t, scale, cx, &mut layer);
     }
     rune_kit::root(split, layer)
 }
 
-fn lightbox_dialog(s: &Ui, lb: &ui::Lightbox, t: &Theme, scale: f32, layer: &mut Vec<El>) {
+fn lightbox_dialog(s: &Ui, lb: &ui::Lightbox, t: &Theme, scale: f32, cx: &Cx<Ui>, layer: &mut Vec<El>) {
     let k = &t.kit;
     let c = &k.c;
-    let body = if let Some(image) = s.images.get(&lb.path)
+    let (vw, vh) = cx.layout_with("kit-root", |r| (r[2], r[3])).unwrap_or(crate::MIN_SIZE);
+    // Keep the frosted overlay and its header buttons inside any viewport down to MIN_SIZE (640x480).
+    let max_w = (vw - 2.0 * space::XXL - 2.0 * space::LG - 4.0).clamp(160.0, 720.0);
+    let max_h = (vh - 2.0 * space::XXL - 2.0 * space::LG - space::MD - 40.0).clamp(120.0, 480.0);
+    let image = match &lb.source {
+        ui::LightboxSource::File(path) => s.images.get(path),
+        ui::LightboxSource::Upload { id, .. } => s.images.upload(id),
+    };
+    let body = if let Some(image) = image
         && let Some([w, h]) = image.size()
         && w > 0
         && h > 0
     {
         let ratio = w as f32 / h as f32;
-        let mut dw = (w as f32 / scale).min(720.0);
+        let mut dw = (w as f32 / scale).min(max_w);
         let mut dh = dw / ratio;
-        if dh > 480.0 {
-            dh = 480.0;
+        if dh > max_h {
+            dh = max_h;
             dw = dh * ratio;
         }
-        el().matched(lb.id.clone()).w(dw).h(dh).radius(k.radius.md).pixels_fit(image.pixels(), rune::SurfaceFit::Fill)
+        row()
+            .w_full()
+            .justify_center()
+            .child(
+                el().key("lightbox-image")
+                    .matched(lb.id.clone())
+                    .w(dw)
+                    .h(dh)
+                    .radius(k.radius.md)
+                    .pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
+            )
     } else {
         text("Loading image…").font(k.ty.small).color(c.text_muted)
     };
-    let path = lb.path.clone();
+    let open_btn = match lb.source.clone() {
+        ui::LightboxSource::File(path) => Button::new("Open in Finder")
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut Ui| s.api.open_path(&path))
+            .build(k),
+        ui::LightboxSource::Upload { id, extension } => Button::new("Open")
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut Ui| s.api.open_upload(&id, extension))
+            .build(k),
+    }
+    .key("lightbox-open");
     let header = row()
         .w_full()
         .gap(space::SM)
         .center_y()
         .child(text(lb.label.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink())
-        .child(
-            Button::new("Open in Finder")
-                .variant(ButtonVariant::Outline)
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut Ui| s.api.open_path(&path))
-                .build(k)
-                .key("lightbox-open"),
-        )
+        .child(open_btn)
         .child(
             IconButton::new(k.glyph.close)
                 .variant(IconButtonVariant::Ghost)

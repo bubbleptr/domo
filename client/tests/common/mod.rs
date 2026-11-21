@@ -26,11 +26,16 @@ pub struct Recorder {
     /// History fetches (`GET /feed…`), apart from `calls`: the chat makes them whenever its oldest items show.
     pub history: Mutex<Vec<String>>,
     replies: Mutex<Vec<(String, Reply)>>,
+    post_replies: Mutex<Vec<Reply>>,
 }
 
 impl Api for Recorder {
     fn post(&self, req: Request) {
         self.posts.lock().unwrap().push(req);
+    }
+    fn post_with(&self, req: Request, reply: Reply) {
+        self.posts.lock().unwrap().push(req);
+        self.post_replies.lock().unwrap().push(reply);
     }
     fn open_path(&self, path: &str) {
         self.opened.lock().unwrap().push(path.to_owned());
@@ -86,6 +91,13 @@ impl Recorder {
     /// Answers the oldest `GET /feed` still waiting.
     pub fn answer_history(&self, rt: &mut Runtime<Ui>, answer: Answer) {
         self.answer_where(rt, answer, |path| path.starts_with("/feed"));
+    }
+
+    /// Answers the oldest `post_with` still waiting (e.g. `POST /send`).
+    pub fn answer_post(&self, rt: &mut Runtime<Ui>, answer: Answer) {
+        let reply = self.post_replies.lock().unwrap().remove(0);
+        rt.update(move |s, tx| reply(s, answer, tx));
+        settle(rt);
     }
 
     fn answer_where(&self, rt: &mut Runtime<Ui>, answer: Answer, which: fn(&str) -> bool) {

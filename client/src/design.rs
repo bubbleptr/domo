@@ -161,11 +161,6 @@ pub mod icons {
         view: 24.0,
         body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></g>"#,
     };
-    pub static EXPAND: Icon = Icon {
-        name: "lucide-maximize-2",
-        view: 24.0,
-        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></g>"#,
-    };
 }
 
 /// Handcrafted two-tone editorial SVG illustrations for the `WarmPaper` theme.
@@ -1467,7 +1462,7 @@ mod tests {
     #[test]
     fn every_icon_draws_ink() {
         use icons::*;
-        for i in [&DOMO, &PLUS, &ARROW_UP, &CHEVRON_RIGHT, &CHEVRON_DOWN, &ALERT, &CHAT, &INBOX, &TASKS, &CLOCK, &AGENTS, &SLIDERS, &CHECK, &CROSS, &DIFF, &EXPAND] {
+        for i in [&DOMO, &PLUS, &ARROW_UP, &CHEVRON_RIGHT, &CHEVRON_DOWN, &ALERT, &CHAT, &INBOX, &TASKS, &CLOCK, &AGENTS, &SLIDERS, &CHECK, &CROSS, &DIFF] {
             let ink = rune::text::icon_coverage(i, 32).iter().filter(|&&a| a > 0).count();
             assert!(ink > 20, "{} draws {ink} px", i.name);
         }
