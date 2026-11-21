@@ -181,18 +181,33 @@ test("append_task resumes an in_review or completed task in its persistent works
   });
 
   w.d.send("build report");
+  await w.d.domo.step.worker();
+  w.clock.advance(5_000);
   await w.settle();
   const domoSession = w.runtimes.domo.runs[0]!.input.session.id;
   const d1Id = dispatchId(domoSession, "d1");
   expect(w.d.ctx.ledger.get(d1Id)).toMatchObject({ status: "in_review", summary: "v1" });
 
-  // Mark completed via human confirmation, then verify append_task still resumes a completed task.
+  const notices = () => w.d.state().feed.filter((item) => item.kind === "notice").map((item) => item.body);
+  const dispatched = "Dispatched · Build report · coder-1";
+  const firstDone = "Done · Build report · 12s";
+  expect(notices()).toEqual([dispatched]);
+  w.clock.advance(7_000);
   await w.d.completeTask(d1Id);
   expect(w.d.ctx.ledger.get(d1Id)!.status).toBe("completed");
 
+  expect(notices()).toEqual([dispatched, firstDone]);
+  w.clock.advance(3_600_000);
   w.d.send("add a chart section to it");
+  await w.d.domo.step.worker();
+  w.clock.advance(60_000);
   await w.settle();
   expect(w.d.ctx.ledger.get(d1Id)).toMatchObject({ status: "in_review", summary: "v2 with chart", worker: "coder-1" });
+  expect(notices()).toEqual([dispatched, firstDone]);
+  w.clock.advance(18_000);
+  await w.d.completeTask(d1Id);
+  await expect(w.d.completeTask(d1Id)).rejects.toThrow("only tasks in review");
+  expect(notices()).toEqual([dispatched, firstDone, "Done · Build report · 1m18s"]);
   expect(existsSync(join(w.config.workspacesDir, "agents", "coder-1", "report.md"))).toBe(true);
   expect(existsSync(join(w.config.workspacesDir, "agents", "coder-1", "chart.png"))).toBe(true);
 

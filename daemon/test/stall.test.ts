@@ -41,13 +41,15 @@ test("silent exit nudges a stranded task once after stallNudgeMs and escalates o
 
   // Second run also ended silently: escalate once with a notice and do not loop.
   const notices = () => w.d.ctx.feed.recent().filter((i) => i.kind === "notice");
-  expect(notices()).toHaveLength(1);
-  expect(notices()[0]!.body).toContain("Build report paused without completing the task");
+  expect(notices().map((item) => item.body)).toEqual([
+    "Dispatched · Build report · coder-1",
+    expect.stringContaining("Build report paused without completing the task"),
+  ]);
 
   w.clock.advance(60_000);
   await w.settle();
   expect(w.runtimes.coders[0]!.runs).toHaveLength(2);
-  expect(notices()).toHaveLength(1);
+  expect(notices()).toHaveLength(2);
 });
 
 test("POST /tasks/:id/continue resumes stalled tasks and returns 409 for active, queued, awaiting, retrying, completed, or closed tasks", async () => {
