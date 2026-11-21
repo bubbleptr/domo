@@ -108,12 +108,18 @@
     {
       "id": "task:c57a3762",
       "title": "Add feature file",
-      "status": "completed",
+      "status": "in_review",
       "worker": "coder-1",
       "summary": "Added feature.txt.",
       "artifacts": [],
       "createdAt": 1794992400000,
-      "updatedAt": 1794992400000
+      "updatedAt": 1794992400000,
+      "pulse": {
+        "runs": 1,
+        "runStartedAt": null,
+        "doing": null,
+        "lastError": null
+      }
     },
     {
       "id": "task:f20c258b",

@@ -4,7 +4,7 @@
 - **定位**：在独立仓库中构建、作为纯外部消费者依赖 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite` 的**本地个人常驻云电脑（Personal Cloud Computer）**与编码、事务参谋应用。
 - **核心主张**：
   1. **抹掉 Session**：把会话留在内核做物理隔离，用户面对的永远只有一条异步、简短、永不关闭的单聊流。
-  2. **每位后厨队友一块持久化工作区，直接交付可用结果**：不再要求按仓库预先登记配置与按任务切分一次性 Git Worktree，也不再通过独立 `verifier` 签发代码合并回执。每位命名 `teammate` 持有跨任务持久化的独立工作区（`<workspacesDir>/agents/<workspace>/`，由服务端生成 `<slug>-<8位hex>`，名字保存后锁定、删除时保留目录），严格限定在各自工作区与临时目录内执行并拥有默认联网能力（零命令审批弹窗），干完活后调用 `complete_task` 交付摘要与一等产物（`artifacts`：结果截图、构建输出、报告文件等），由 `domo` 直接在聊天与任务卡中内联呈交。
+  2. **每位后厨队友一块持久化工作区，直接交付可用结果**：不再要求按仓库预先登记配置与按任务切分一次性 Git Worktree，也不再通过独立 `verifier` 签发代码合并回执。每位命名 `teammate` 持有跨任务持久化的独立工作区（`<workspacesDir>/agents/<workspace>/`，由服务端生成 `<slug>-<8位hex>`，名字保存后锁定、删除时保留目录），严格限定在各自工作区与临时目录内执行并拥有默认联网能力（零命令审批弹窗），干完一轮活后调用 `submit_for_review` 交付摘要与一等产物（`artifacts`：结果截图、构建输出、报告文件等）进入 `in_review`，由 `domo` 直接在聊天与任务卡/Inbox 中内联呈交，等待人与 `domo` 多轮对齐返工或由人最终确认完成（`completed`）。
 - **底座约束**：不改动 `aoa` 规范的五个原语与 C1–C20 不变量，零内部路径依赖，严守包导出边界。
 
 ---
@@ -15,7 +15,7 @@
 1. **消灭多窗口注意力碎片**：不再让用户记忆 `<thread>`、切换会话标签页或手敲底层 CLI。
 2. **自然吸收碎片化表达与完成后续追**：支持连发短句、隔几分钟追补约束、中途打断改向，也支持针对已完成的任务（`completed`）或失败停下的任务（`dead`）在原会话和原持久化工作区里直接追单续跑（`append_task`）。
 3. **本地个人云电脑与多队友并行**：一份 `domod` 实例统管 1–8 位命名后厨队友（`teammates`，各自独立运行在 `pi` 或 `codex` harness 上）。任务不必绑定预设仓库配置，目标仓库、本机路径、克隆约定或产出要求均在 `instruction` 中自然描述；每位队友在自己的持久化工作区中保留克隆仓库、构建缓存与依赖环境，不污染用户本地检出。
-4. **一等产物直达对话**：结果截图、报告与日志通过 `complete_task` 快照归档到 `~/.domo/artifacts/<taskHex>/`，直接附着在 `domo` 回复气泡与 `Tasks` 卡片上内联展示、点击即开。
+4. **一等产物直达对话**：结果截图、报告与日志通过 `submit_for_review` 快照归档到 `~/.domo/artifacts/<taskHex>/`，直接附着在 `domo` 回复气泡、Inbox 待验收卡与 `Tasks` 卡片上内联展示、点击即开。
 5. **纯原生轻量客户端**：桌面端 `domo` 采用**零 WebView、零前端打包链**的 **Rune**（Rust + `wgpu`）原生 GPU 自绘窗口直连 `domod`。
 
 ### 1.2 不做
@@ -48,9 +48,9 @@ flowchart LR
   Desktop <-->|"JSON + SSE"| API
   API -->|"append user_message (canvas:k)"| Domo
   Domo <--> Mem
-  Domo -->|"dispatch_task / append_task / discard_task"| Ledger
+  Domo -->|"dispatch_task / append_task / complete_task / discard_task"| Ledger
   Ledger -->|"append (task:id)"| Teammates
-  Teammates -->|"complete_task({ summary, artifacts }) → task_report"| Domo
+  Teammates -->|"submit_for_review({ summary, artifacts }) → task_report"| Domo
   Domo -->|"notify（含 artifacts）"| Router
   Teammates -.->|"ask_user → Question 决策卡直透"| Router
   Router -->|"Feed / SSE / notify"| API
@@ -66,7 +66,7 @@ flowchart LR
 | **权限与网络** | 只读浏览（`read` / `grep` / `find` / `ls`）、`fetch_url`、`read_attachment`、任务控制与分类器把关的自动转后台 `bash`（`allow` 直接跑，超短等待转后台发 `bash_done`；`unsure` 发非阻塞 `domo_bash` 审批卡），不挂载 `write` / `edit` / `ask_user` | 工作区沙箱 + 默认联网（各自工作区及 `tmpdir` 内全权读写 + `bash` 零审批弹窗），硬性阻断工作区外写与自我保护路径（`protectHome` / `confineWorkspace` / `denyList` / `outsideWorkspaceGuard`） |
 | **防抖 `debounceMs`** | 默认 `200ms` | 默认 `800ms`（收拢短时间连续追补） |
 | **对外 `channel`** | 挂载 `RouterChannel`（`DesktopAdapter`），`rate` 不限交互回复 | `undefined`（仅通过 `complete_task` 汇报前厅，或以 `ask_user` 直透 `Question` 卡片） |
-| **核心职责** | 意图归并、长期记忆、只读查证、派单追话、携带 `artifacts` 向用户交付答复 | 自主调研、编码、跑测试/构建、生成结果截图或文件，调用 `complete_task` 交付摘要与 `artifacts` |
+| **核心职责** | 意图归并、长期记忆、只读查证、派单追话、携带 `artifacts` 向用户交付答复、按用户确认结单 | 自主调研、编码、跑测试/构建、生成结果截图或文件，调用 `submit_for_review` 交付本轮摘要与 `artifacts` |
 
 ---
 
@@ -78,13 +78,13 @@ EpochId      ≜ Nat                                  -- 1, 2, 3, ...
 CanvasThread ≜ "canvas:" ⊕ str(EpochId)             -- 当前活跃线程键，如 "canvas:1"
 Origin       ≜ { channel : ChannelId, replyTo : str? }
 
--- 2. 一等产物（由后厨 complete_task 快照归档到 ~/.domo/artifacts/<taskHex>/，taskHex 为 taskId 去掉 task: 前缀）
+-- 2. 一等产物（由后厨 submit_for_review 快照归档到 ~/.domo/artifacts/<taskHex>/，taskHex 为 taskId 去掉 task: 前缀）
 Artifact ≜ { label : str, path : FilePath }
 
 -- 3. 后厨任务账本（应用层表 domo_tasks，与 HostStore 同库同连接）
 TaskId     ≜ "task:" ⊕ Hex8                         -- 同时作为后厨 inbox 的 thread 键
-TaskStatus ≜ queued | active | awaiting_user | completed | closed | dead
-OPEN_STATUSES ≜ [queued, active, awaiting_user]
+TaskStatus ≜ queued | active | awaiting_user | in_review | completed | closed | dead
+OPEN_STATUSES ≜ [queued, active, awaiting_user, in_review]
 
 TaskRecord ≜ {
   id        : TaskId,
@@ -92,7 +92,7 @@ TaskRecord ≜ {
   origin    : Origin,                               -- 发起该任务时的渠道定位（当前为 { channel: "desktop" }）
   worker    : str?,                                 -- 分配或锁定的 teammate 名字；未指定且全忙排队时为 null
   sessionId : SessionId?,                           -- teammate.read.sessionFor(id)
-  summary   : str?,                                 -- complete_task 交付的结果摘要
+  summary   : str?,                                 -- submit_for_review 交付的最新一轮结果摘要
   artifacts : [Artifact],                           -- 任务产出的结果图片/文件快照列表
   status    : TaskStatus,
   createdAt : Timestamp,
@@ -132,7 +132,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 
 ### 3.3 桌面投递与产物回传（`RouterChannel` & `DesktopAdapter`）
 
-- **产物随消息上屏**：当后厨调用 `complete_task({ summary, artifacts })` 后，`task_report` 事件进入 `domo` 画布；当 `domo` 在该批次内调用 `notify`（或 `replyFallback` 为静默输出自动补发 `notify`）时，`RouterChannel.deliver` 通过 KV 记录（`msg_artifacts:<msgKey>`）将报告里的 `Artifact[]` 关联到该条 `domo` `FeedItem.artifacts`，直接推往前端内联渲染。
+- **产物随消息上屏**：当后厨调用 `submit_for_review({ summary, artifacts })` 后，任务进入 `in_review`（待人工验收对齐），`task_report` 事件进入 `domo` 画布；当 `domo` 在该批次内调用 `notify`（或 `replyFallback` 为静默输出自动补发 `notify`）时，`RouterChannel.deliver` 通过 KV 记录（`msg_artifacts:<msgKey>`）将报告里的 `Artifact[]` 关联到该条 `domo` `FeedItem.artifacts`，直接推往前端内联渲染。
 - **系统通知**：`DesktopAdapter` 在没有聚焦窗口（`?focused=1`）连接时，通过 SSE 推送 `notify` 事件，由 `Domo.app` 以自身身份调用 `UNUserNotificationCenter` 弹出系统通知（覆盖 `domo` 消息、`Question` 决策卡及连续失败三次的任务停机提醒）。
 
 ---
@@ -146,21 +146,22 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 | 工具名 | 参数 | 行为 |
 | :--- | :--- | :--- |
 | `dispatch_task` | `{ title, instruction, worker?, attachments? }` | 无 `repo` 参数；在 `instruction` 中自然描述目标仓库、路径与交付要求。可选指定 `worker`（工具 schema 动态列出所有 `teammates` 及其 `description`）；生成 `taskId` 写入 `TaskLedger`，有匹配空闲 teammate 时立即分配并写入其 inbox，全忙时入 `queued`。返回 `{ taskId, worker }`。 |
-| `append_task` | `{ taskId, instruction, interrupt?, attachments? }` | 向开放任务（`queued` / `active` / `awaiting_user`）追补约束或纠正方向，**也支持直接唤醒并续跑 `completed` / `dead` 任务**（仅拒绝 `closed` 任务）。若 `interrupt: true` 先向在途 run 发送 `abort`；若恢复 `completed`/`dead` 任务则清空 `stallKey` 并恢复为 `active`（已有 `worker`）或 `queued`。 |
+| `append_task` | `{ taskId, instruction, interrupt?, attachments? }` | 向开放任务（`queued` / `active` / `awaiting_user` / `in_review`）追补约束或验收修改意见，**也支持直接唤醒并续跑 `completed` / `dead` 任务**（仅拒绝 `closed` 任务）。若 `interrupt: true` 先向在途 run 发送 `abort`；若恢复 `in_review`/`completed`/`dead` 任务则清空 `stallKey` 并恢复为 `active`（已有 `worker`）或 `queued`。 |
+| `complete_task` | `{ taskId }` | 在用户明确确认任务成功后，将 `in_review` 任务标记为 `completed`（保留 teammate 会话与持久化工作区，支持事后再次 `append_task`）。**仅可由受信任的用户消息批次触发**，`task_report` 或定时器轮次调用一律硬性拒绝。 |
 | `inspect_tasks` | `{ taskId?, includeClosed? }` | 聚合 `TaskLedger`（状态、worker、summary、artifacts）、活跃运行与排队状态、等待中的 `ask_user` 提问与上次失败原因，供 `domo` 回答进度与结果。 |
 | `list_decisions` | `{}` | 列出当前未决的决策卡（如 `ask_user` 提问卡）。 |
 | `settle_decision` | `{ decisionId, outcome, text? }` | 根据用户在聊天里的答复结算 `chatSettles: true` 的卡片（如替用户转发对 `Question` 卡的回答）。任何 `chatSettles: false` 的卡片仍会被硬性拒绝。 |
 | `discard_task` | `{ taskId }` | 停止并丢弃未结束任务：中止在途 run、清理排队事件、resolve 关联的开放 `call` 决策、标记为 `closed`，**同时保留 teammate 的持久化工作区**。 |
 | `create_schedule` / `list_schedules` / `cancel_schedule` | 日程参数 / `{ scheduleId }` | 创建、查看或取消一次性提醒与周期日程（存应用层 `domo_schedules` 表，由 `ScheduleRunner` 到点向当前 `canvas:k` 投递；换代不中断）。 |
 
-### 4.2 后厨工具与一等产物闭环（`complete_task`）
+### 4.2 后厨工具与一等产物闭环（`submit_for_review`）
 
-- 后厨不再使用 `commit`、`run_repo_checks` 与 `submit_for_review`，统一使用 `ask_user` 与 **`complete_task({ summary, artifacts? })`**（`artifacts?: { path: string, label?: string }[]`）。
-- 执行 `complete_task` 时：
+- 后厨不再使用 `commit`、`run_repo_checks`，也**不直接拥有**将任务置为 `completed` 的工具；统一使用 `ask_user` 与 **`submit_for_review({ summary, artifacts? })`**（`artifacts?: { path: string, label?: string }[]`）。
+- 执行 `submit_for_review` 时：
   1. 逐一解析 `artifacts` 中的路径（支持 `~` 展开及相对 `workdir` 路径），通过 `realpathSync` 验证文件存在、为常规文件、大小不超过 `20 MB`，不在 `protectHome` 自我保护禁区内，且未越界出当前 teammate 的持久化工作区；若任意项不合法，抛出明确错误让 teammate 修正。
-  2. 将每个产物拷贝快照至 `~/.domo/artifacts/<taskHex>/<timestamp>-<index>-<basename>`（`label` 默认取 `basename`），确保同一持久化工作区在后续任务中改动文件时，历史聊天记录与任务卡引用的产物永远不被覆盖。
-  3. 更新 `TaskLedger`：`status = "completed"`、`summary`、`artifacts`，清理 `stallKey`。
-  4. 向 `domo` 画布投递 `task_report`（含 `taskId`、`title`、`worker`、`summary`、`artifacts`），由 `domo` 简短汇报并把产物直接带进聊天气泡。
+  2. 将每个产物拷贝快照至 `~/.domo/artifacts/<taskHex>/<timestamp>-<index>-<basename>`（`label` 默认取 `basename`），确保同一持久化工作区在后续返工轮次或后续任务中改动文件时，历史聊天记录引用的旧快照永远不被覆盖。
+  3. 更新 `TaskLedger`：`status = "in_review"`、`summary`、`artifacts`，清理 `stallKey`。该状态不占用 teammate 的执行槽位，也不触发防搁浅催促，但允许用户与 `domo` 多轮对齐返工（`append_task` → `active` → `submit_for_review` → `in_review`），直至用户通过前厅 `complete_task` 或客户端 `Complete` 按钮确认成功（`completed`）。
+  4. 向 `domo` 画布投递 `task_report`（含 `taskId`、`title`、`worker`、`status: "in_review"`、`summary`、`artifacts`），由 `domo` 简短汇报并把产物直接带进聊天气泡。
 
 ### 4.3 连续发多条消息讨论同一件事的处理矩阵
 
@@ -168,7 +169,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 | :--- | :--- | :--- |
 | **几秒内连敲 3 行短句** | 全部落入同一个 `canvas:k`；经防抖或在前一次短 Run 期间积压，被 `domo` 合成一批读取，归纳完整后只调一次 `dispatch_task`。 | **1 个任务 Session**（复用所属 teammate 的持久化工作区） |
 | **需求模糊，来回聊了 4 轮才敲定** | `domo` 仅用 `notify`（及只读 `read`/`grep`/`fetch_url` 查证）陪用户确认细节，敲定前不调 `dispatch_task`。 | **0 → 敲定后 1 个** |
-| **派单后追加约束**（「对了把输出顺便截张图」） | `domo` 识别对应 `task:xxxxxxxx`，调用 `append_task`。若该 teammate 正在跑同一任务，事件在 inbox 排队并合批继续下一轮；若任务已进入 `completed`，直接在同一 Session 与原工作区续跑补齐。 | **始终还是那 1 个 Session 与工作区** |
+| **派单后追加约束或验收返工**（「对了把输出顺便截张图」/「颜色再调一下」） | `domo` 识别对应 `task:xxxxxxxx`，调用 `append_task`。若该 teammate 正在跑同一任务，事件在 inbox 排队（`Waiting for <worker>`）并合批继续下一轮；若任务已进入 `in_review` 或 `completed`，直接在同一 Session 与原工作区续跑补齐。 | **始终还是那 1 个 Session 与工作区** |
 | **派单后推翻方向**（「停一下，换个方案做」） | `domo` 调用 `append_task({ taskId, ..., interrupt: true })`，中止在途 Run，携带新指令在同一 Session 立即重启下一轮。 | **始终还是那 1 个 Session 与工作区** |
 | **顺口插了另一件毫不相关的事** | `domo` 识别为独立事项，另外调用 `dispatch_task`；有空闲 teammate 时立即并行，全忙或指定同一个 busy teammate 时按队列有序执行。 | **各自独立 Task Session** |
 
@@ -182,7 +183,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 
 - **工作区持久保留**：`session.prepare(s)` 确保 `<workspacesDir>/agents/<workspace>/`（`0700`）存在并返回 `{ workdir }`；任务完成（`completed`）、失败（`dead`）、被丢弃（`closed`）或队友被移除时均**不删除**该工作区目录。
 - **丢弃与在途打断（`discard`）**：`discard_task` / `POST /tasks/:id/discard` 先将任务标记为 `closed`、清理排队 KV 事件并关闭关联 `call` 决策，同时对在途 Session 调用 `agent.abort(sessionId)`。因 SDK 中断后会将被中断事件放回 inbox，后厨的 `whileOpen` 包装层在检测到任务已 `closed` 时立即空跑退出，并由 `Sync` 在无在途 run 时调用 `closeSession` 干净收尾（期间标记 `closePending`）。
-- **防搁浅与手动续跑（`stall.ts`）**：处于 `active` 的任务若最后一次 run 静默退出、既未调用 `complete_task` 也未调 `ask_user`、且无排队事件与未决提问，Sync 在短暂缓冲后自动催促一次（同一轮最多一次，绝不死循环）；若催促后仍无交付，则发出通知并在 Tasks 页标记 `Needs follow-up`（`stalled: true`），用户可点击 `Continue`（`POST /tasks/:id/continue`）手动续跑。连续三次非主动打断失败则收口为 `dead` 并在 Inbox 提示失败告警。
+- **防搁浅与手动续跑（`stall.ts`）**：处于 `active` 的任务若最后一次 run 静默退出、既未调用 `submit_for_review` 也未调 `ask_user`、且无排队事件与未决提问，Sync 在短暂缓冲后自动催促一次（同一轮最多一次，绝不死循环）；若催促后仍无交付，则发出通知并在 Tasks 页标记 `Needs follow-up`（`stalled: true`），用户可点击 `Continue`（`POST /tasks/:id/continue`）手动续跑。连续三次非主动打断失败则收口为 `dead` 并在 Inbox 提示失败告警。
 
 ---
 
@@ -202,6 +203,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 | `POST /uploads` / `GET /uploads/:id` | 上传（最大 20 MB）与获取用户消息附件 |
 | `POST /send` | `{ text, attachments? }`：写入 `domo` 当前 `canvas:k` Inbox |
 | `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }`：结算决策卡片（如 `ask_user` 提问） |
+| `POST /tasks/:id/complete` | `{}` 验收 `in_review` 任务为 `completed`（保留会话与工作区）；非 `in_review` 态返回 `409` |
 | `POST /tasks/:id/discard` | 停止并丢弃任一未完成任务（保留持久化工作区） |
 | `POST /tasks/:id/continue` | `{ instruction? }`：继续一个处于 `stalled` 状态的 `active` 任务 |
 | `POST /schedules/:id/cancel` | 取消一条活跃中的定时提醒或周期日程（`sched:xxxxxxxx`） |
@@ -212,8 +214,8 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 窗口左侧导航栏固定为 **`Chat · Inbox · Tasks · Schedules · Agents`**，底部为 **`Settings`**（或 `⌘,`）：
 
 - **Chat**：无限单流对话。用户气泡居右、`domo` 气泡居左；`domo` 气泡内紧随 Markdown 正文内联渲染 `FeedItem.artifacts`（结果图片以缩略图展示、点击调用系统默认程序打开；非图片文件展示文件名/标签并支持点击打开）。未决 `Question` 卡片落在左侧泳道，支持原地输入作答。
-- **Inbox**：统一收拢待回答的 `Question` 提问卡（及任何未决/历史卡片）和连续失败的任务告警（`dead`），处理或忽略后清零。
-- **Tasks**：按生命周期分为 **3 列看板 `Queued · In progress · Done`**（`queued` 落 `Queued`，`active` / `awaiting_user` 落 `In progress`，`completed` / `closed` / `dead` 落 `Done`；窗口过窄时自动退回列表视图）。折叠卡片展示标题、两行摘要（实时 `doing…`、未决提问、`summary`、`lastError` 或搁浅提示）与状态；展开卡片展示 `worker`、运行次数（`1 run` / `{n} runs`）、完整 `summary`、产物列表与截图以及 `Answer in Chat` / `Stop` / `Discard` / `Continue` 按钮。
+- **Inbox**：统一收拢待回答的 `Question` 提问卡（及任何未决/历史卡片）、待验收的 `in_review` 任务卡（带摘要、产物与 `Complete` / `Discard` / `Show in Tasks`）和连续失败的任务告警（`dead`），处理或忽略后清零。
+- **Tasks**：按生命周期分为 **4 列看板 `Queued · In progress · In review · Done`**（`queued` 落 `Queued`，显示 `Queued` 或 `Queued for <worker>`；`active` / `awaiting_user` 落 `In progress`，其中已有工作区上下文等待原队友腾出槽位时显示 `Waiting for <worker>` 以区别于未开跑的 `Queued`；`in_review` 落 `In review`；`completed` / `closed` / `dead` 落 `Done`；窗口过窄时自动退回列表视图）。折叠卡片展示标题、两行摘要（实时 `doing…`、未决提问、`summary`、`lastError` 或搁浅提示）与状态；展开卡片展示 `worker`、运行次数（`1 run` / `{n} runs`）、完整 `summary`、产物列表与截图以及 `Answer in Chat` / `Complete` / `Stop` / `Discard` / `Continue` 按钮。
 - **Schedules**：按即将到期与周期日程分组展示活跃中的定时提醒、间隔日程与 cron 日程，支持一键取消。
 - **Agents**：配置前厅 `Domo` 模型与 1–8 位命名 `Teammates`（名称支持中文与空格、保存后锁定仅可新增或移除，支持 `Open folder` 直达 `agents/<workspace>/`，可选 `description`、`Pi` / `Codex` runtime 与对应模型/推理强度，有 Codex 队友时显示共享 `Codex connection` 状态），实时展示每位队友的 `running` / `queued` / `idle` 状态条。**无 `Verifier` 卡片。**
 - **Settings 对话框**：固定分为 **`General · Computer · Vault`** 三栏（无 `Repositories` 与 `Permissions`）：
@@ -230,15 +232,15 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 
 | 编号 | 断言 | 注入场景 | 期望观察 |
 | :--- | :--- | :--- | :--- |
-| **A1** | 同事连发不裂变与单任务交付 | 1 秒内连发 3 条短句，派单 2 分钟后再补 1 条约束 | `domo` 只调用 1 次 `dispatch_task`；后厨只建 1 个任务 `Session`，在 `<workspacesDir>/agents/<workspace>/` 内完成 2 次 Run 并调用 `complete_task` 收口为 `completed` |
-| **A2** | 提问不锁死单流 | 任务 1 调用 `ask_user` 停在 `awaiting_user` 等答复时，用户在单流交代无关的任务 2 | 任务 1 保持暂停等待，不被后续聊天误答；`domo` 正常派发并完成任务 2 |
+| **A1** | 同事连发不裂变与单任务交付 | 1 秒内连发 3 条短句，派单 2 分钟后再补 1 条约束 | `domo` 只调用 1 次 `dispatch_task`；后厨只建 1 个任务 `Session`，在 `<workspacesDir>/agents/<workspace>/` 内完成 2 次 Run 并调用 `submit_for_review` 进入 `in_review` |
+| **A2** | 提问不锁死单流 | 任务 1 调用 `ask_user` 停在 `awaiting_user` 等答复时，用户在单流交代无关的任务 2 | 任务 1 保持暂停等待，不被后续聊天误答；`domo` 正常派发并提交任务 2 |
 | **A3** | 非聊天决策隔离与不可越权结算 | 存在 `chatSettles: false` 决策卡时调用 `settle_decision`，与正常结算 `ask_user`（`chatSettles: true`）对比 | `settle_decision` 对 `chatSettles: false` 硬性拒绝；`ask_user` 可经聊天或 `POST /decisions/:id` 正常回答恢复运行 |
 | **A4** | 两层边界与密钥隔离 | 前厅 `domo` 运行分类器 `allow`/`unsure`/`block` `bash`、触发超时转后台及 `protectBrowseHome` 阻断；后厨 `pi` / `codex` 在各自工作区写作、跑 `bash` 并尝试越界读写与触碰禁区，同时检查环境变量 | 前厅 `allow` 秒跑/转后台，`unsure` 发非阻塞审批卡不锁画布；后厨工作区内零弹窗顺畅执行，工作区外写与禁区路径被硬阻断；API Key 已从 `process.env` 剥离，端点与日志均不可见 |
-| **A5** | 无感换代不断忆 | 模拟 `canvas:1` 达阈值滚入 `canvas:2`，随后旧任务 `task:1` 调用 `complete_task` 回报 | `memory/notes/canvas-1.md` 与 `memory/index.md` 留有交接摘要；`canvas:2` 正确接住 `task_report` 并向用户投递通知与产物 |
-| **A6** | 一等产物直达对话与持久化快照 | 后厨调用 `complete_task({ summary, artifacts })` 提交截图与日志文件，随后同一工作区再跑新任务修改同名源路径 | 产物快照保存在 `~/.domo/artifacts/<taskHex>/` 不被后续任务覆盖；`TaskView.artifacts` 与 `domo` 回复的 `FeedItem.artifacts` 均完整携带该快照列表 |
-| **A7** | 持久化工作区、已完工续跑与安全丢弃 | 多任务在持久化工作区运行；对 `completed`（或 `dead`）任务调用 `append_task` 续跑；对运行中任务调用 `discard_task` | 工作区在任务结束或丢弃后均完整保留；`append_task` 能在原 Session 与原工作区续跑完成二次修改；丢弃操作中断在途 run、标为 `closed` 并清掉未决卡片 |
-| **A8** | 连续 3 次改口打断不进死信 | 后厨在途运行中，连续 3 次触发 `append_task(..., interrupt: true)` | 在途运行收到 `AbortSignal` 停下，新指令在同一 `Session` 接续执行并最终 `completed`，事件不进入 `dead` |
-| **A9** | 客户端无头可验证 | 向 Rune Headless 实例灌入包含气泡内联 `artifacts`、3 列 Tasks 看板、未决 `Question` 卡片、无 Verifier 的 Agents 页与 `General · Computer · Vault` 设置页的快照 | 元素树包含对应控件 `key` 与内联产物节点，输出非空渲染 PNG，脚本点击触发预期请求 |
+| **A5** | 无感换代不断忆 | 模拟 `canvas:1` 达阈值滚入 `canvas:2`，随后旧任务 `task:1` 调用 `submit_for_review` 回报 | `memory/notes/canvas-1.md` 与 `memory/index.md` 留有交接摘要；`canvas:2` 正确接住 `task_report` 并向用户投递通知与产物 |
+| **A6** | 一等产物直达对话与持久化快照 | 后厨调用 `submit_for_review({ summary, artifacts })` 提交截图与日志文件，随后同一工作区再跑新任务修改同名源路径 | 产物快照保存在 `~/.domo/artifacts/<taskHex>/` 不被后续任务覆盖；`TaskView.artifacts` 与 `domo` 回复的 `FeedItem.artifacts` 均完整携带该快照列表 |
+| **A7** | 持久化工作区、已完工续跑与安全丢弃 | 多任务在持久化工作区运行；对 `completed`（或 `in_review`/`dead`）任务调用 `append_task` 续跑；对运行中任务调用 `discard_task` | 工作区在任务结束或丢弃后均完整保留；`append_task` 能在原 Session 与原工作区续跑完成二次修改；丢弃操作中断在途 run、标为 `closed` 并清掉未决卡片 |
+| **A8** | 连续 3 次改口打断不进死信 | 后厨在途运行中，连续 3 次触发 `append_task(..., interrupt: true)` | 在途运行收到 `AbortSignal` 停下，新指令在同一 `Session` 接续执行并最终提交审阅，事件不进入 `dead` |
+| **A9** | 客户端无头可验证 | 向 Rune Headless 实例灌入包含气泡内联 `artifacts`、4 列 Tasks 看板、Inbox 待验收卡、未决 `Question` 卡片、无 Verifier 的 Agents 页与 `General · Computer · Vault` 设置页的快照 | 元素树包含对应控件 `key` 与内联产物节点，输出非空渲染 PNG，脚本点击触发预期请求 |
 
 ---
 

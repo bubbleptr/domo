@@ -71,7 +71,7 @@ test("after rollover, the new canvas session sees recent history and task_report
   w.d.coders[0]!.append({ source: "agent_message", dedupeKey: "go", thread: task!.id, payload: { text: "go" }, trusted: true });
   await w.settle();
 
-  expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("completed");
+  expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("in_review");
   const lastDomo = w.runtimes.domo.runs.at(-1)!;
   expect(lastDomo.input.session.id).toBe(w.d.domo.read.sessionFor("canvas:2")!);
   expect(lastDomo.input.events[0]!.payload).toMatchObject({ type: "task_report", taskId: task!.id, summary: "wrote feature.txt" });

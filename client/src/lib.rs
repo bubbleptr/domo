@@ -258,7 +258,7 @@ pub fn live_tasks(s: &mut ui::Ui) {
     s.apply(protocol::ServerEvent::Tasks { tasks });
 }
 
-/// [`live_tasks`] plus tasks spanning all three columns (`Queued`, `In progress`, `Done`).
+/// [`live_tasks`] plus tasks spanning all four columns (`Queued`, `In progress`, `In review`, `Done`).
 pub fn board_tasks(s: &mut ui::Ui) {
     live_tasks(s);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64);
@@ -266,6 +266,8 @@ pub fn board_tasks(s: &mut ui::Ui) {
     let more = serde_json::json!([
         { "id": "task:queue001", "title": "Add dark mode toggle", "status": "queued",
           "worker": null, "summary": null, "artifacts": [], "createdAt": now - 10_000.0, "updatedAt": now - 10_000.0 },
+        { "id": "task:done0001", "title": "Ship release notes", "status": "completed",
+          "worker": "coder-2", "summary": "Published changelog for v0.9.", "artifacts": [], "createdAt": now - 1_800_000.0, "updatedAt": now - 1_200_000.0 },
         { "id": "task:dead0001", "title": "Rename the feed table", "status": "dead",
           "worker": "coder-1", "summary": null, "artifacts": [], "updatedAt": now - 3_600_000.0,
           "pulse": { "runs": 3, "runStartedAt": null, "doing": null, "lastError": "exit code 1" } },
@@ -363,7 +365,7 @@ pub fn with_artifacts(s: &mut ui::Ui) {
     if let Some(msg) = snapshot.feed.iter_mut().find(|i| i.kind == protocol::FeedKind::Domo) {
         msg.artifacts = artifacts.clone();
     }
-    if let Some(task) = snapshot.tasks.iter_mut().find(|t| t.status == protocol::TaskStatus::Completed) {
+    if let Some(task) = snapshot.tasks.iter_mut().find(|t| matches!(t.status, protocol::TaskStatus::InReview | protocol::TaskStatus::Completed)) {
         task.artifacts = artifacts;
     }
     s.load(snapshot);

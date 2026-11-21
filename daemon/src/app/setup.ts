@@ -33,6 +33,7 @@ export function setupDomod(
     upload: refuse,
     attachment: () => null,
     decide: async () => refuse(),
+    completeTask: async () => refuse(),
     discardTask: async () => refuse(),
     continueTask: async () => refuse(),
     cancelSchedule: async () => refuse(),

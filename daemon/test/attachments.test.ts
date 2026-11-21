@@ -59,7 +59,7 @@ test("a screenshot sent with a message reaches domo as an image and its teammate
   expect(forwarded(kitchen.input)[0]!.path).toBe(`.domo-attachments/${shot.id}/shot.png`);
   expect(kitchen.results.map((r) => r.status)).toEqual(["ok"]);
   const task = w.d.ctx.ledger.list({ includeClosed: true })[0]!;
-  expect(task.status).toBe("completed");
+  expect(task.status).toBe("in_review");
   expect(readFileSync(join(w.config.workspacesDir, "agents", task.worker!, ".domo-attachments", ".gitignore"), "utf8")).toBe("*\n");
 });
 

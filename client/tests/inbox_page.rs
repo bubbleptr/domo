@@ -23,12 +23,13 @@ fn reveal(rt: &mut rune::Runtime<Ui>, key: &str) {
 #[test]
 fn sidebar_counts_open_decisions_and_undismissed_failures_and_inbox_renders_them_all() {
     let (mut rt, api) = runtime_with(domo::inbox_scene);
-    // 2 open decisions (call:q1, custom:deploy-1) + 1 dead task alert (task:dead0001).
-    assert!(texts_in(&rt, "page-inbox").iter().any(|t| t == "3"), "{:?}", texts_in(&rt, "page-inbox"));
+    // 2 open decisions (call:q1, custom:deploy-1) + 1 in_review task (task:c57a3762) + 1 dead task alert (task:dead0001).
+    assert!(texts_in(&rt, "page-inbox").iter().any(|t| t == "4"), "{:?}", texts_in(&rt, "page-inbox"));
 
     for key in [
         "inbox-decision:call:q1",
         "inbox-decision:custom:deploy-1",
+        "inbox-review:task:c57a3762",
         "inbox-dead:task:dead0001",
     ] {
         assert!(rt.find(key).is_some(), "missing {key}");
@@ -74,7 +75,30 @@ fn sidebar_counts_open_decisions_and_undismissed_failures_and_inbox_renders_them
     api.answer(&mut rt, Ok((200, json!({ "status": "answered" }))));
     resolve(&mut rt, seq_q1);
     assert!(rt.find("inbox-decision:call:q1").is_none());
-    assert!(texts_in(&rt, "page-inbox").iter().any(|t| t == "1"), "{:?}", texts_in(&rt, "page-inbox"));
+    assert!(texts_in(&rt, "page-inbox").iter().any(|t| t == "2"), "{:?}", texts_in(&rt, "page-inbox"));
+}
+
+#[test]
+fn review_tasks_in_inbox_offer_complete_discard_and_show_in_tasks() {
+    let (mut rt, api) = runtime_with(domo::inbox_scene);
+    let rev_texts = texts_in(&rt, "inbox-review:task:c57a3762");
+    assert!(rev_texts.iter().any(|t| t == "Added feature.txt."), "{rev_texts:?}");
+
+    reveal(&mut rt, "inbox-complete:task:c57a3762");
+    click(&mut rt, "inbox-complete:task:c57a3762");
+    click(&mut rt, "inbox-discard:task:c57a3762");
+    assert_eq!(
+        api.wire(),
+        [
+            ("/tasks/task:c57a3762/complete".to_owned(), json!({})),
+            ("/tasks/task:c57a3762/discard".to_owned(), json!({})),
+        ]
+    );
+
+    reveal(&mut rt, "inbox-task:task:c57a3762");
+    click(&mut rt, "inbox-task:task:c57a3762");
+    assert_eq!(rt.state.page, Page::Tasks);
+    assert!(rt.state.unfolded.contains("expand:task:c57a3762"));
 }
 
 #[test]
@@ -95,7 +119,7 @@ fn dead_alerts_link_to_tasks_and_dismiss_persistently() {
     click(&mut rt, "inbox-dismiss:task:dead0001");
     assert!(rt.find("inbox-dead:task:dead0001").is_none());
     assert!(domo::prefs::dismissed(&rt.state.prefs).contains("task:dead0001"));
-    assert!(texts_in(&rt, "page-inbox").iter().any(|t| t == "2"));
+    assert!(texts_in(&rt, "page-inbox").iter().any(|t| t == "3"));
 }
 
 #[test]
@@ -170,7 +194,7 @@ fn empty_inbox_renders_inbox_zero_in_both_themes() {
             s.page = Page::Inbox;
         }, dark);
         assert!(rt.find("inbox-empty").is_some(), "dark={dark}");
-        assert!(texts(&rt).iter().any(|t| t == "All caught up. Questions and alerts will land here."), "dark={dark}");
+        assert!(texts(&rt).iter().any(|t| t == "All caught up. Questions, reviews, and alerts will land here."), "dark={dark}");
 
         let (paper, _) = runtime_themed(|s| {
             s.conn = domo::ui::Conn::Up;
@@ -179,6 +203,6 @@ fn empty_inbox_renders_inbox_zero_in_both_themes() {
         }, dark);
         assert!(paper.find("inbox-empty-editorial").is_some(), "paper dark={dark}");
         assert!(paper.find("inbox-empty").is_some(), "paper dark={dark}");
-        assert!(texts(&paper).iter().any(|t| t == "Questions and alerts will land here."), "paper dark={dark}");
+        assert!(texts(&paper).iter().any(|t| t == "Questions, reviews, and alerts will land here."), "paper dark={dark}");
     }
 }

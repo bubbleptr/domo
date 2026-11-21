@@ -1,10 +1,10 @@
 /** Where a message came from, so the answer goes back there. */
 export type Origin = { channel: string; replyTo?: string };
 
-/** A file snapshot delivered by a teammate on task completion (`<home>/artifacts/...`). */
+/** A file snapshot delivered by a teammate on task submission (`<home>/artifacts/...`). */
 export type Artifact = { label: string; path: string };
 
-export type TaskStatus = "queued" | "active" | "awaiting_user" | "completed" | "closed" | "dead";
+export type TaskStatus = "queued" | "active" | "awaiting_user" | "in_review" | "completed" | "closed" | "dead";
 
 export type TaskId = `task:${string}`;
 
@@ -23,7 +23,7 @@ export type TaskRecord = {
 };
 
 /** Statuses a task can still be worked on in. */
-export const OPEN_STATUSES: readonly TaskStatus[] = ["queued", "active", "awaiting_user"];
+export const OPEN_STATUSES: readonly TaskStatus[] = ["queued", "active", "awaiting_user", "in_review"];
 
 export const isOpen = (t: TaskRecord) => OPEN_STATUSES.includes(t.status);
 

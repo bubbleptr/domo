@@ -34,6 +34,8 @@ export function toolLabel(tool: string, args: unknown): string | null {
       return "Checking a background command";
     case "bash_kill":
       return "Stopping a background command";
+    case "submit_for_review":
+      return "Submitting for review";
     case "complete_task":
       return "Completing the task";
     case "dispatch_task":

@@ -86,13 +86,13 @@ const turnText = (fake: FakeCodex) => fake.calls("turn/start").at(-1)!.input[0].
 test("a session with no ref starts a thread with the run's tools and instructions, and returns its id and final reply", async () => {
   const { rt, fake, spawned, input, activity } = setup();
   fake.turns.push(replay("5-after-interrupt.jsonl"));
-  const complete = tool("complete_task");
+  const complete = tool("submit_for_review");
   const result = await rt.run(input({ tools: [complete] }));
 
   expect(result).toEqual({ end: { kind: "silent" }, sessionRef: THREAD, reply: "ok" });
   const start = fake.calls("thread/start")[0];
   expect(start).toMatchObject({ cwd: WS, developerInstructions: "You are a domo teammate." });
-  expect(start.dynamicTools).toEqual([{ type: "function", name: "complete_task", description: "the complete_task tool", inputSchema: complete.schema }]);
+  expect(start.dynamicTools).toEqual([{ type: "function", name: "submit_for_review", description: "the submit_for_review tool", inputSchema: complete.schema }]);
   expect(turnText(fake)).toContain("fix the flaky test");
   expect(activity).toContainEqual({ kind: "text", delta: "ok" });
   expect(activity.filter((a) => a.kind === "tool_start")).toEqual([]);
@@ -187,7 +187,7 @@ test("a call to a tool the run does not have is refused, and the run goes on", a
       await f.request("item/tool/call", { threadId: THREAD, turnId: "t-unknown", callId: "c1", namespace: null, tool: "rm_rf", arguments: {} });
     }),
   );
-  const result = await rt.run(input({ tools: [tool("complete_task")] }));
+  const result = await rt.run(input({ tools: [tool("submit_for_review")] }));
   expect(fake.replies[0]!.result.success).toBe(false);
   expect(result.end).toEqual({ kind: "silent" });
 });

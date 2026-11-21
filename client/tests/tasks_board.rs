@@ -1,5 +1,5 @@
-//! The Tasks page as a three-column lifecycle board: Queued, In progress, and Done, each card folded to its
-//! title, a two-line summary and its status until opened.
+//! The Tasks page as a four-column lifecycle board: Queued, In progress, In review, and Done, each card folded
+//! to its title, a two-line summary and its status until opened.
 
 mod common;
 
@@ -18,7 +18,7 @@ fn column_of(rt: &Runtime<Ui>, task: &str) -> &'static str {
     let (card, _) = rt
         .presented(&format!("task:{task}"))
         .unwrap_or_else(|| panic!("task:{task} is drawn"));
-    ["queued", "in-progress", "done"]
+    ["queued", "in-progress", "in-review", "done"]
         .into_iter()
         .find(|c| {
             rt.presented(&format!("column:{c}"))
@@ -28,15 +28,16 @@ fn column_of(rt: &Runtime<Ui>, task: &str) -> &'static str {
 }
 
 #[test]
-fn each_task_sits_in_its_three_column_lifecycle_lane() {
+fn each_task_sits_in_its_four_column_lifecycle_lane() {
     let (mut rt, _) = runtime_with(board);
-    assert!(rt.find("column:review").is_none(), "no Review column");
+    assert!(rt.find("column:in-review").is_some(), "In review column present");
     for (task, column) in [
         ("task:queue001", "queued"),      // queued
         ("task:f20c258b", "in-progress"), // awaiting_user
         ("task:9b1c04aa", "in-progress"), // active
         ("task:3f2e7d10", "in-progress"), // active
-        ("task:c57a3762", "done"),        // completed
+        ("task:c57a3762", "in-review"),   // in_review
+        ("task:done0001", "done"),        // completed
         ("task:dead0001", "done"),        // dead
         ("task:closed01", "done"),        // closed
     ] {
@@ -53,7 +54,7 @@ fn each_task_sits_in_its_three_column_lifecycle_lane() {
 }
 
 #[test]
-fn legacy_task_statuses_map_onto_the_three_columns() {
+fn legacy_task_statuses_map_onto_the_four_columns() {
     let (rt, _) = runtime_with(|s| {
         s.conn = domo::ui::Conn::Up;
         s.page = Page::Tasks;
@@ -68,7 +69,7 @@ fn legacy_task_statuses_map_onto_the_three_columns() {
     });
     assert_eq!(column_of(&rt, "task:v1"), "in-progress");
     assert_eq!(column_of(&rt, "task:r1"), "done");
-    assert_eq!(column_of(&rt, "task:i1"), "done");
+    assert_eq!(column_of(&rt, "task:i1"), "in-review");
     assert_eq!(column_of(&rt, "task:m1"), "done");
 }
 
@@ -175,7 +176,7 @@ fn done_shows_the_ten_newest_until_asked_for_all() {
             .filter(|e| {
                 e.key.as_deref().is_some_and(|k| {
                     k.starts_with("expand:task:old")
-                        || k == "expand:task:c57a3762"
+                        || k == "expand:task:done0001"
                         || k == "expand:task:closed01"
                         || k == "expand:task:dead0001"
                 })
@@ -200,7 +201,7 @@ fn list_view_is_the_cards_unfolded_and_the_choice_is_remembered() {
 }
 
 #[test]
-fn a_window_too_narrow_for_three_columns_shows_the_list() {
+fn a_window_too_narrow_for_four_columns_shows_the_list() {
     let (mut rt, _) = runtime_with(board);
     rt.set_viewport(domo::MIN_SIZE, common::SCALE);
     common::settle(&mut rt);
@@ -214,26 +215,33 @@ fn a_window_too_narrow_for_three_columns_shows_the_list() {
 }
 
 #[test]
-fn completed_task_renders_summary_and_artifacts_in_board_and_list_views() {
+fn in_review_task_renders_summary_artifacts_and_complete_action_in_board_and_list_views() {
     let (mut rt, api) = runtime_with(|s| {
         domo::with_artifacts(s);
         s.page = Page::Tasks;
     });
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-    assert_eq!(column_of(&rt, "task:c57a3762"), "done");
+    assert_eq!(column_of(&rt, "task:c57a3762"), "in-review");
+    assert!(rt.find("complete:task:c57a3762").is_none(), "folded card hides actions");
+
     click(&mut rt, "expand:task:c57a3762");
     assert!(common::texts(&rt).iter().any(|t| t == "Added feature.txt."));
     assert!(rt.presented("artifact:task:c57a3762:0").is_some());
+    assert!(rt.find("complete:task:c57a3762").is_some());
+    assert!(rt.find("stop:task:c57a3762").is_some());
     click(&mut rt, "artifact:task:c57a3762:0");
     click(&mut rt, "artifact:task:c57a3762:2");
+    click(&mut rt, "complete:task:c57a3762");
 
     click(&mut rt, "tasks-view/segment1");
     assert!(rt.presented("artifact:task:c57a3762:0").is_some());
+    assert!(rt.find("complete:task:c57a3762").is_some());
     click(&mut rt, "artifact:task:c57a3762:0");
 
     let shot = fixtures.join("shot.png").display().to_string();
     let log = fixtures.join("checks.log").display().to_string();
     assert_eq!(*api.opened.lock().unwrap(), [shot.clone(), log, shot]);
+    assert_eq!(api.wire(), [("/tasks/task:c57a3762/complete".to_owned(), serde_json::json!({}))]);
 }
 
 /// A decision on a task, keyed `call:<n>`, at `seq`.
@@ -279,25 +287,62 @@ fn a_wide_window_centers_the_board_at_its_max_width() {
 }
 
 #[test]
-fn an_active_task_with_a_queued_inbox_turn_shows_queued_on_the_board() {
-    let (rt, _) = runtime_with(|s| {
+fn queued_and_waiting_for_worker_states_are_clearly_distinguished() {
+    let (mut rt, _) = runtime_with(|s| {
         s.load_fixture();
         s.page = Page::Tasks;
-        let queued_active: domo::protocol::TaskView = serde_json::from_value(serde_json::json!({
-            "id": "task:inboxq1",
-            "title": "Rework the schema",
-            "status": "active",
-            "worker": "alice",
-            "createdAt": 1.0,
-            "updatedAt": 1.0,
-            "pulse": { "runs": 1, "runStartedAt": null, "doing": null, "lastError": null, "queuedOn": "alice" }
-        }))
+        let tasks: Vec<domo::protocol::TaskView> = serde_json::from_value(serde_json::json!([
+            {
+                "id": "task:inboxq1",
+                "title": "Rework the schema",
+                "status": "active",
+                "worker": "alice",
+                "createdAt": 1.0,
+                "updatedAt": 3.0,
+                "pulse": { "runs": 1, "runStartedAt": null, "doing": null, "lastError": null, "queuedOn": "alice" }
+            },
+            {
+                "id": "task:pinnedq1",
+                "title": "Pinned queued task",
+                "status": "queued",
+                "worker": "alice",
+                "createdAt": 1.0,
+                "updatedAt": 2.0
+            },
+            {
+                "id": "task:unpinnedq1",
+                "title": "Unpinned queued task",
+                "status": "queued",
+                "worker": null,
+                "createdAt": 1.0,
+                "updatedAt": 1.0
+            }
+        ]))
         .unwrap();
-        s.apply(domo::protocol::ServerEvent::Tasks { tasks: vec![queued_active] });
+        s.apply(domo::protocol::ServerEvent::Tasks { tasks });
     });
     assert_eq!(column_of(&rt, "task:inboxq1"), "in-progress");
+    assert_eq!(column_of(&rt, "task:pinnedq1"), "queued");
+    assert_eq!(column_of(&rt, "task:unpinnedq1"), "queued");
+
     let texts = common::texts(&rt);
+    assert!(texts.iter().any(|t| t == "Waiting for alice"), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Queued for alice"), "{texts:?}");
     assert!(texts.iter().any(|t| t == "Queued"), "{texts:?}");
+    // task:inboxq1 is Waiting for alice, not running -> offers Discard when expanded.
+    click(&mut rt, "expand:task:inboxq1");
+    let stop_label = rt
+        .elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some("stop:task:inboxq1"))
+        .and_then(|e| e.label.clone());
+    assert_eq!(stop_label.as_deref(), Some("Discard"));
+
+    click(&mut rt, "tasks-view/segment1");
+    let list_texts = common::texts(&rt);
+    assert!(list_texts.iter().any(|t| t == "waiting for alice"), "{list_texts:?}");
+    assert!(list_texts.iter().any(|t| t == "queued for alice"), "{list_texts:?}");
+    assert!(list_texts.iter().any(|t| t == "queued"), "{list_texts:?}");
 }
 
 #[test]

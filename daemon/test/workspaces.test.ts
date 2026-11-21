@@ -105,7 +105,7 @@ test("each named teammate gets one persistent workspace that survives task compl
           run(input) {
             readBack = readFileSync(join(input.session.workdir!, "note.txt"), "utf8");
           },
-          calls: [{ tool: "complete_task", callId: "done2", args: { summary: "found note.txt" } }],
+          calls: [{ tool: "submit_for_review", callId: "done2", args: { summary: "found note.txt" } }],
         },
         {
           gate: undefined,

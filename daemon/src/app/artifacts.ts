@@ -5,7 +5,7 @@ import { codexHomeOf } from "../config.ts";
 import type { Artifact } from "../domain/task.ts";
 import { isProtectedPath, isWithinRoots, protectedRoots } from "./protect.ts";
 
-/** Maximum size for an artifact snapshot returned by `complete_task`. */
+/** Maximum size for an artifact snapshot returned by `submit_for_review`. */
 export const MAX_ARTIFACT_BYTES = 20 * 1024 * 1024;
 
 export type ArtifactInput = { path: string; label?: string };

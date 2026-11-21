@@ -329,12 +329,12 @@ export default function domoBridgeExtension(pi) {
   }
 
   pi.registerTool({
-    name: "complete_task",
-    label: "Complete Task",
+    name: "submit_for_review",
+    label: "Submit For Review",
     description:
-      "Finish the task and report the result back to Domo. Provide a concise summary of what you built or found, " +
-      "plus any output files or PNG screenshots in artifacts so Domo can surface them inline.",
-    promptSnippet: "Finish the assigned task and deliver a summary plus output artifacts back to Domo.",
+      "Submit your current work for the user to review and align on (in_review). Provide a concise summary of what you built or found, " +
+      "plus any output files or PNG screenshots in artifacts so Domo can surface them inline. The user decides when the task is complete.",
+    promptSnippet: "Submit the current work and output artifacts for user review.",
     parameters: {
       type: "object",
       properties: {
@@ -350,14 +350,14 @@ export default function domoBridgeExtension(pi) {
             required: ["path"],
             additionalProperties: false,
           },
-          description: "Output files or PNG screenshots to snapshot and attach to the result.",
+          description: "Output files or PNG screenshots to snapshot and attach to the review report.",
         },
       },
       required: ["summary"],
       additionalProperties: false,
     },
     async execute(toolCallId, params, signal, _onUpdate, ctx) {
-      return invokeDomoTool(ctx, "complete_task", toolCallId, params, signal);
+      return invokeDomoTool(ctx, "submit_for_review", toolCallId, params, signal);
     },
   });
 
@@ -382,7 +382,7 @@ export default function domoBridgeExtension(pi) {
   });
 
   pi.on("tool_call", (event, ctx) => {
-    if (event.toolName === "complete_task" || event.toolName === "ask_user") return;
+    if (event.toolName === "submit_for_review" || event.toolName === "ask_user") return;
 
     const workspace = String(pi.getFlag("domo-workspace") || ctx.cwd || "");
     const denyDirs = parseJsonArray(pi.getFlag("domo-deny-dirs"));

@@ -80,7 +80,7 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
     expect((await s.req("GET", `/uploads/${attachment.id}`)).status).toBe(200);
     expect((await s.req("GET", "/uploads/0000000000000000")).status).toBe(404);
 
-    // 2. Send triggers task 1 (completes) and task 2 (pauses on ask_user q1).
+    // 2. Send triggers task 1 (submits for review) and task 2 (pauses on ask_user q1).
     expect((await s.json("POST", "/send", { text: "add a feature file and clean the build", attachments: [attachment.id] })).status).toBe(202);
     await s.w.settle();
 
@@ -91,12 +91,13 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
     expect(parsed.tasks.find((t) => t.title === "Add feature file")).toEqual({
       id: "task:c57a3762",
       title: "Add feature file",
-      status: "completed",
+      status: "in_review",
       worker: "coder-1",
       summary: "Added feature.txt.",
       artifacts: [],
       createdAt: 1794992400000,
       updatedAt: 1794992400000,
+      pulse: { runs: 1, runStartedAt: null, doing: null, lastError: null },
     });
     expect(parsed.tasks.find((t) => t.title === "Clean build")).toEqual({
       id: "task:f20c258b",
@@ -136,7 +137,8 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
       }
     }
 
-    // 3. Answering call:q1 resumes Clean build -> completes with artifact attached on TaskView AND FeedItem.
+    // 3. Answering call:q1 resumes Clean build -> submits for review with artifact attached on TaskView AND FeedItem,
+    //    then POST /tasks/:id/complete accepts it into completed (and rejects non-in_review tasks with 409).
     const decRes = await s.json("POST", "/decisions/call:q1", { outcome: "reply", text: "yes remove it" });
     expect(decRes.status).toBe(200);
     await s.w.settle();
@@ -144,7 +146,7 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
 
     const after = (await s.json<StateSnapshot>("GET", "/state")).body;
     const cleanTask = after.tasks.find((t) => t.title === "Clean build")!;
-    expect(cleanTask.status).toBe("completed");
+    expect(cleanTask.status).toBe("in_review");
     expect(cleanTask.summary).toBe("Cleaned build.");
     expect(cleanTask.artifacts).toEqual([expect.objectContaining({ label: "Clean Log" })]);
     expect(after.feed.at(-1)).toMatchObject({
@@ -152,6 +154,13 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
       body: "**Clean build** is done.",
       artifacts: [expect.objectContaining({ label: "Clean Log" })],
     } satisfies Partial<FeedItem>);
+
+    expect((await s.json("POST", "/tasks/bad-id/complete", {})).status).toBe(404);
+    const compRes = await s.json("POST", `/tasks/${cleanTask.id}/complete`, {});
+    expect(compRes).toEqual({ status: 200, body: { status: "completed" } });
+    expect((await s.json("POST", `/tasks/${cleanTask.id}/complete`, {})).status).toBe(409);
+    const completedSnap = (await s.json<StateSnapshot>("GET", "/state")).body;
+    expect(completedSnap.tasks.find((t) => t.id === cleanTask.id)!.status).toBe("completed");
 
     // 4. Feed paging & discard.
     const page1 = (await s.json<FeedPage>("GET", "/feed?limit=2")).body;

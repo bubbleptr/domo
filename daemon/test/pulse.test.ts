@@ -18,6 +18,7 @@ test("toolLabel names the current tool step without revealing secrets or file bo
   expect(toolLabel("bash", { command: "curl -H 'Authorization: secret' https://api.example" })).toBe("Running a command");
   expect(toolLabel("bash_status", { jobId: "bash:1234" })).toBe("Checking a background command");
   expect(toolLabel("bash_kill", { jobId: "bash:1234" })).toBe("Stopping a background command");
+  expect(toolLabel("submit_for_review", { summary: "done" })).toBe("Submitting for review");
   expect(toolLabel("complete_task", { summary: "done" })).toBe("Completing the task");
   expect(toolLabel("dispatch_task", { title: "Build report" })).toBe("Dispatching Build report");
   expect(toolLabel("append_task", {})).toBe("Passing word to a task");
@@ -93,6 +94,6 @@ test("TaskView omits commits/baseAhead, shows live doing/queuedOn, and discard m
   await w.settle();
 
   expect(w.d.ctx.ledger.get(tA)!.status).toBe("closed");
-  expect(w.d.ctx.ledger.get(tB)!.status).toBe("completed");
+  expect(w.d.ctx.ledger.get(tB)!.status).toBe("in_review");
   expect(existsSync(join(w.config.workspacesDir, "agents", "coder-1"))).toBe(true);
 });

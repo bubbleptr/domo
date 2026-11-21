@@ -231,7 +231,8 @@ pub enum TaskStatus {
     #[serde(alias = "verifying")]
     Active,
     AwaitingUser,
-    #[serde(alias = "ready_to_merge", alias = "in_review", alias = "merged")]
+    InReview,
+    #[serde(alias = "ready_to_merge", alias = "merged")]
     Completed,
     Closed,
     Dead,
@@ -368,6 +369,7 @@ pub enum Request {
     /// `attachments`: upload ids.
     Send { text: String, attachments: Vec<String> },
     Decide { id: String, outcome: DecisionOutcome, text: Option<String> },
+    CompleteTask { task_id: String },
     DiscardTask { task_id: String },
     ContinueTask { task_id: String },
     CancelSchedule { schedule_id: String },
@@ -378,6 +380,7 @@ impl Request {
         match self {
             Request::Send { .. } => "/send".into(),
             Request::Decide { id, .. } => format!("/decisions/{id}"),
+            Request::CompleteTask { task_id } => format!("/tasks/{task_id}/complete"),
             Request::DiscardTask { task_id } => format!("/tasks/{task_id}/discard"),
             Request::ContinueTask { task_id } => format!("/tasks/{task_id}/continue"),
             Request::CancelSchedule { schedule_id } => format!("/schedules/{schedule_id}/cancel"),
@@ -393,7 +396,7 @@ impl Request {
                 if let Some(text) = text { b["text"] = text.as_str().into(); }
                 b
             }
-            Request::DiscardTask { .. } | Request::ContinueTask { .. } | Request::CancelSchedule { .. } => serde_json::json!({}),
+            Request::CompleteTask { .. } | Request::DiscardTask { .. } | Request::ContinueTask { .. } | Request::CancelSchedule { .. } => serde_json::json!({}),
         };
         if let Value::Object(map) = &mut body { map.retain(|_, v| !v.is_null()); }
         body
@@ -666,11 +669,11 @@ mod tests {
         assert!(q.chat_settles);
         assert!(matches!(&q.evidence, DecisionEvidence::Generic { summary: Some(sum), .. } if sum == "Should build/ be removed permanently?"));
 
-        let completed = s.tasks.iter().find(|t| t.id == "task:c57a3762").expect("completed task");
-        assert_eq!(completed.status, TaskStatus::Completed);
-        assert_eq!(completed.worker.as_deref(), Some("coder-1"));
-        assert_eq!(completed.summary.as_deref(), Some("Added feature.txt."));
-        assert!(completed.artifacts.is_empty());
+        let in_review = s.tasks.iter().find(|t| t.id == "task:c57a3762").expect("in_review task");
+        assert_eq!(in_review.status, TaskStatus::InReview);
+        assert_eq!(in_review.worker.as_deref(), Some("coder-1"));
+        assert_eq!(in_review.summary.as_deref(), Some("Added feature.txt."));
+        assert!(in_review.artifacts.is_empty());
 
         let waiting = s.tasks.iter().find(|t| t.id == "task:f20c258b").expect("awaiting task");
         assert_eq!(waiting.status, TaskStatus::AwaitingUser);
@@ -760,7 +763,7 @@ mod tests {
         for (raw, expected) in [
             ("verifying", TaskStatus::Active),
             ("ready_to_merge", TaskStatus::Completed),
-            ("in_review", TaskStatus::Completed),
+            ("in_review", TaskStatus::InReview),
             ("merged", TaskStatus::Completed),
             ("completed", TaskStatus::Completed),
             ("closed", TaskStatus::Closed),

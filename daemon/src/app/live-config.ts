@@ -88,7 +88,7 @@ export function liveSettings(
 
   /**
    * Blocks moving `workspacesDir` or removing/renaming/switching runtime of a teammate with an open task
-   * (`queued | active | awaiting_user`).
+   * (`queued | active | awaiting_user | in_review`).
    */
   const inUse = (c: EditableConfig): SettingsError[] => {
     const openTasks = ctx.ledger.list();

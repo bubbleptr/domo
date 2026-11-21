@@ -15,7 +15,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
-test("bridge-extension registers complete_task/ask_user and blocks protected paths & outside writes via tool_call", async () => {
+test("bridge-extension registers submit_for_review/ask_user and blocks protected paths & outside writes via tool_call", async () => {
   const root = tempDir("/var/tmp/domo-bridge-");
   const workspace = join(root, "ws");
   const domoHome = join(root, "domo-home");
@@ -49,7 +49,7 @@ test("bridge-extension registers complete_task/ask_user and blocks protected pat
   flags.set("domo-workspace", workspace);
   flags.set("domo-deny-dirs", JSON.stringify([domoHome]));
 
-  expect([...tools.keys()].sort()).toEqual(["ask_user", "complete_task"]);
+  expect([...tools.keys()].sort()).toEqual(["ask_user", "submit_for_review"]);
 
   const uiCalls: any[] = [];
   const ctx = {
@@ -61,11 +61,11 @@ test("bridge-extension registers complete_task/ask_user and blocks protected pat
       },
     },
   };
-  const ctRes = await tools.get("complete_task").execute("call-1", { summary: "done" }, undefined, undefined, ctx);
+  const ctRes = await tools.get("submit_for_review").execute("call-1", { summary: "done" }, undefined, undefined, ctx);
   expect(ctRes.content[0].text).toBe("bridge-ok");
   expect(uiCalls[0]).toEqual({
     title: "__domo_bridge__:nonce-xyz",
-    placeholder: JSON.stringify({ tool: "complete_task", callId: "call-1", args: { summary: "done" } }),
+    placeholder: JSON.stringify({ tool: "submit_for_review", callId: "call-1", args: { summary: "done" } }),
   });
 
   const guard = handlers.tool_call!;
@@ -80,7 +80,7 @@ test("bridge-extension registers complete_task/ask_user and blocks protected pat
 
   expect(guard({ toolName: "write", input: { path: "src/app.ts", content: "ok" } }, ctx)).toBeUndefined();
   expect(guard({ toolName: "bash", input: { command: "bun test" } }, ctx)).toBeUndefined();
-  expect(guard({ toolName: "complete_task", input: { summary: "done" } }, ctx)).toBeUndefined();
+  expect(guard({ toolName: "submit_for_review", input: { summary: "done" } }, ctx)).toBeUndefined();
 });
 
 test("sandboxedPiArgv enforces OS Seatbelt confinement on macOS (read-only fake ~/.pi, blocked domo home, workspace-confined writes)", () => {

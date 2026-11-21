@@ -6,7 +6,7 @@ import { cleanup, implement, world } from "./support.ts";
 
 afterEach(cleanup);
 
-test("live daemon runs complete_task with artifacts end-to-end and discards in-flight tasks without removing persistent workspaces", async () => {
+test("live daemon runs submit_for_review with artifacts end-to-end and discards in-flight tasks without removing persistent workspaces", async () => {
   let releaseHang = () => {};
   const gateHang = new Promise<void>((r) => (releaseHang = r));
   const w = await world({

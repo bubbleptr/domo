@@ -431,6 +431,10 @@ impl Ui {
         self.decide(seq, id, DecisionOutcome::Reply, (!text.is_empty()).then_some(text));
     }
 
+    pub(crate) fn complete_task(&mut self, task_id: &str) {
+        self.post(Request::CompleteTask { task_id: task_id.to_owned() });
+    }
+
     pub(crate) fn discard_task(&mut self, task_id: &str) {
         self.post(Request::DiscardTask { task_id: task_id.to_owned() });
     }

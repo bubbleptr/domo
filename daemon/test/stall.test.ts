@@ -37,7 +37,7 @@ test("silent exit nudges a stranded task once after stallNudgeMs and escalates o
   w.clock.advance(1);
   await w.settle();
   expect(w.runtimes.coders[0]!.runs).toHaveLength(2);
-  expect((w.runtimes.coders[0]!.runs[1]!.input.events[0]!.payload as { text: string }).text).toContain("complete_task");
+  expect((w.runtimes.coders[0]!.runs[1]!.input.events[0]!.payload as { text: string }).text).toContain("submit_for_review");
 
   // Second run also ended silently: escalate once with a notice and do not loop.
   const notices = () => w.d.ctx.feed.recent().filter((i) => i.kind === "notice");
@@ -84,7 +84,7 @@ test("POST /tasks/:id/continue resumes stalled tasks and returns 409 for active,
         ...(body === undefined ? {} : { body: typeof body === "string" ? body : JSON.stringify(body), headers: { "content-type": "application/json" } }),
       });
 
-    // 1. Stalled task -> 200 continue with custom instruction -> completes -> 409 on completed.
+    // 1. Stalled task -> 200 continue with custom instruction -> submits for review -> 409 on in_review.
     w.d.send("start stalled");
     await w.settle();
     const domoSession = w.runtimes.domo.runs[0]!.input.session.id;
@@ -95,7 +95,7 @@ test("POST /tasks/:id/continue resumes stalled tasks and returns 409 for active,
     const ok = await req(`/tasks/${stalledId}/continue`, { instruction: "please finish up" });
     expect(ok.status).toBe(200);
     await w.settle();
-    expect(w.d.ctx.ledger.get(stalledId)!.status).toBe("completed");
+    expect(w.d.ctx.ledger.get(stalledId)!.status).toBe("in_review");
     expect((w.runtimes.coders[0]!.runs[1]!.input.events[0]!.payload as { text: string }).text).toBe("please finish up");
     expect((await req(`/tasks/${stalledId}/continue`)).status).toBe(409);
 
@@ -191,6 +191,13 @@ test("three failures mark a task dead with a notice, and append_task can resume 
   await w.settle();
 
   const resumed = w.d.ctx.ledger.get(task!.id)!;
-  expect(resumed.status).toBe("completed");
+  expect(resumed.status).toBe("in_review");
   expect(resumed.summary).toBe("recovered");
+
+  // An in_review task must never trigger stall nudges or escalate while waiting for human sign-off.
+  const runsBefore = w.runtimes.coders[0]!.runs.length;
+  w.clock.advance(120_000);
+  await w.settle();
+  expect(w.runtimes.coders[0]!.runs).toHaveLength(runsBefore);
+  expect(w.d.state().tasks.find((t) => t.id === task!.id)!.pulse?.stalled).toBeUndefined();
 });

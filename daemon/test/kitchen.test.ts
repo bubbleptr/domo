@@ -84,7 +84,7 @@ test("teammates cannot reach domo's home, domo's workspace, or .codex-home, and 
   }
 });
 
-test("Pi and Codex teammates expose the same minimal domain tools (ask_user + complete_task) and complete with artifacts", async () => {
+test("Pi and Codex teammates expose the same minimal domain tools (ask_user + submit_for_review) and submit for review with artifacts", async () => {
   const w = await world({
     domo: [dispatch],
     coders: [
@@ -94,7 +94,7 @@ test("Pi and Codex teammates expose the same minimal domain tools (ask_user + co
             writeFileSync(join(input.session.workdir!, "feature.txt"), "world\n");
           },
           calls: [
-            { tool: "complete_task", callId: "ct", args: { summary: "built feature.txt", artifacts: [{ path: "feature.txt", label: "Feature Output" }] } },
+            { tool: "submit_for_review", callId: "ct", args: { summary: "built feature.txt", artifacts: [{ path: "feature.txt", label: "Feature Output" }] } },
           ],
         },
       ],
@@ -106,11 +106,11 @@ test("Pi and Codex teammates expose the same minimal domain tools (ask_user + co
 
   expect(w.d.ctx.decisions.open({ kind: "call" })).toEqual([]);
   const run = w.runtimes.coders[0]!.runs[0]!;
-  expect(run.input.tools.map((t) => t.name)).toEqual(["ask_user", "complete_task"]);
+  expect(run.input.tools.map((t) => t.name)).toEqual(["ask_user", "submit_for_review"]);
   expect(run.results.every((r) => r.status === "ok")).toBe(true);
 
   const [task] = w.d.ctx.ledger.list({ includeClosed: true });
-  expect(task!.status).toBe("completed");
+  expect(task!.status).toBe("in_review");
   expect(task!.summary).toBe("built feature.txt");
   expect(task!.artifacts).toHaveLength(1);
   expect(task!.artifacts[0]).toMatchObject({
@@ -120,7 +120,7 @@ test("Pi and Codex teammates expose the same minimal domain tools (ask_user + co
   expect(readFileSync(task!.artifacts[0]!.path, "utf8")).toBe("world\n");
 });
 
-test("complete_task snapshots artifacts into domo home so future tasks in the persistent workspace cannot overwrite them", async () => {
+test("submit_for_review snapshots artifacts into domo home so future tasks in the persistent workspace cannot overwrite them", async () => {
   const w = await world({
     config: { coders: 1 },
     domo: [
@@ -133,13 +133,13 @@ test("complete_task snapshots artifacts into domo home so future tasks in the pe
           run(input) {
             writeFileSync(join(input.session.workdir!, "report.txt"), "version 1\n");
           },
-          calls: [{ tool: "complete_task", callId: "c1", args: { summary: "v1", artifacts: [{ path: "report.txt" }] } }],
+          calls: [{ tool: "submit_for_review", callId: "c1", args: { summary: "v1", artifacts: [{ path: "report.txt" }] } }],
         },
         {
           run(input) {
             writeFileSync(join(input.session.workdir!, "report.txt"), "version 2\n");
           },
-          calls: [{ tool: "complete_task", callId: "c2", args: { summary: "v2", artifacts: [{ path: "report.txt" }] } }],
+          calls: [{ tool: "submit_for_review", callId: "c2", args: { summary: "v2", artifacts: [{ path: "report.txt" }] } }],
         },
       ],
     ],
@@ -159,7 +159,7 @@ test("complete_task snapshots artifacts into domo home so future tasks in the pe
   expect(readFileSync(join(w.config.workspacesDir, "agents", "coder-1", "report.txt"), "utf8")).toBe("version 2\n");
 });
 
-test("complete_task refuses missing or protected artifact paths so the teammate can recover", async () => {
+test("submit_for_review refuses missing or protected artifact paths so the teammate can recover", async () => {
   let leaked = "";
   const w = await world({
     domo: [dispatch],
@@ -167,8 +167,8 @@ test("complete_task refuses missing or protected artifact paths so the teammate 
       [
         {
           calls: [
-            { tool: "complete_task", callId: "c-miss", args: { summary: "bad", artifacts: [{ path: "missing.png" }] } },
-            { tool: "complete_task", callId: "c-home", args: () => ({ summary: "leak", artifacts: [{ path: leaked }] }) },
+            { tool: "submit_for_review", callId: "c-miss", args: { summary: "bad", artifacts: [{ path: "missing.png" }] } },
+            { tool: "submit_for_review", callId: "c-home", args: () => ({ summary: "leak", artifacts: [{ path: leaked }] }) },
           ],
         },
       ],
@@ -183,6 +183,92 @@ test("complete_task refuses missing or protected artifact paths so the teammate 
   expect(rMiss).toMatchObject({ status: "error", error: expect.stringContaining("not found") });
   expect(rHome).toMatchObject({ status: "error", error: expect.stringContaining("protected") });
   expect(w.d.ctx.ledger.list()[0]!.status).toBe("active");
+});
+
+test("multi-round in_review alignment preserves artifact snapshots, and domo complete_task requires a trusted user message", async () => {
+  let taskId = "";
+  const w = await world({
+    domo: [
+      dispatch,
+      // Round 1 report arrives on task_report batch: domo tries to self-complete -> refused!
+      {
+        calls: [
+          { tool: "complete_task", callId: "self-complete", args: () => ({ taskId }) },
+          { tool: "notify", callId: "n-r1", args: { body: "Round 1 ready for review." } },
+        ],
+      },
+      // Timer batch also cannot call complete_task.
+      {
+        calls: [{ tool: "complete_task", callId: "timer-complete", args: () => ({ taskId }) }],
+      },
+      // User requests revision -> append_task returns in_review -> active.
+      {
+        calls: [{ tool: "append_task", callId: "rev-1", args: () => ({ taskId, instruction: "polish output" }) }],
+      },
+      {
+        calls: [{ tool: "notify", callId: "n-r2", args: { body: "Round 2 ready for review." } }],
+      },
+      // User confirms -> domo calls complete_task -> completed.
+      {
+        calls: [
+          { tool: "complete_task", callId: "user-complete", args: () => ({ taskId }) },
+          { tool: "notify", callId: "n-done", args: { body: "Marked complete." } },
+        ],
+      },
+    ],
+    coders: [
+      [
+        {
+          run(input) {
+            writeFileSync(join(input.session.workdir!, "draft.txt"), "round 1\n");
+          },
+          calls: [{ tool: "submit_for_review", callId: "s1", args: { summary: "round 1", artifacts: [{ path: "draft.txt", label: "Draft" }] } }],
+        },
+        {
+          run(input) {
+            writeFileSync(join(input.session.workdir!, "draft.txt"), "round 2\n");
+          },
+          calls: [{ tool: "submit_for_review", callId: "s2", args: { summary: "round 2", artifacts: [{ path: "draft.txt", label: "Draft" }] } }],
+        },
+      ],
+    ],
+  });
+
+  w.d.send("write draft");
+  await w.settle();
+  taskId = w.d.ctx.ledger.list({ includeClosed: true })[0]!.id;
+
+  // Domo cannot complete_task on task_report batch.
+  expect(w.runtimes.domo.runs[1]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("Only the user") });
+  expect(w.d.ctx.ledger.get(taskId)!.status).toBe("in_review");
+  const r1Msg = w.d.ctx.feed.recent().find((i) => i.body === "Round 1 ready for review.")!;
+  expect(readFileSync(r1Msg.artifacts![0]!.path, "utf8")).toBe("round 1\n");
+
+  // Timer batch also cannot call complete_task.
+  w.d.domo.append({
+    source: "timer",
+    dedupeKey: "timer:test",
+    thread: w.d.canvas.current(),
+    payload: { type: "schedule", scheduleId: "sched:00000001", title: "check", prompt: "check" },
+    trusted: true,
+  });
+  await w.settle();
+  expect(w.runtimes.domo.runs[2]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("Only the user") });
+  expect(w.d.ctx.ledger.get(taskId)!.status).toBe("in_review");
+
+  // Trusted user revision flow moves in_review -> active -> in_review with preserved snapshots.
+  w.d.send("please polish output");
+  await w.settle();
+  expect(w.d.ctx.ledger.get(taskId)).toMatchObject({ status: "in_review", summary: "round 2" });
+  const r2Msg = w.d.ctx.feed.recent().find((i) => i.body === "Round 2 ready for review.")!;
+  expect(readFileSync(r1Msg.artifacts![0]!.path, "utf8")).toBe("round 1\n");
+  expect(readFileSync(r2Msg.artifacts![0]!.path, "utf8")).toBe("round 2\n");
+  expect(w.d.coders[0]!.read.sessions()).toHaveLength(1);
+
+  w.d.send("looks good, complete it");
+  await w.settle();
+  expect(w.runtimes.domo.runs.at(-1)!.results[0]).toEqual({ status: "ok", output: { status: "completed" } });
+  expect(w.d.ctx.ledger.get(taskId)!.status).toBe("completed");
 });
 
 test("kitchen prompts name only domain tools and share unified harness guidance", () => {

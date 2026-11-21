@@ -21,7 +21,7 @@ import { domoTools } from "./domo-tools.ts";
 import { coderSpecs, legacyDrainWorkers } from "./kitchen.ts";
 import { protectBrowseHome } from "./protect.ts";
 import { Sync } from "./sync.ts";
-import { continueTask, discardTask } from "./tasks.ts";
+import { completeTask, continueTask, discardTask } from "./tasks.ts";
 import { ensureWorkspaces } from "./workspaces.ts";
 import { liveModels, liveSettings, type Models, type Runtimes } from "./live-config.ts";
 import { ScheduleNotFound } from "./schedules.ts";
@@ -245,6 +245,13 @@ export function createDomod(o: DomodOptions) {
     /** Settles any open decision card (`POST /decisions/:id`). */
     async decide(id: string, answer: DecideBody, via = "domo-ui"): Promise<unknown> {
       const r = await decisions.settle(id, answer, { via });
+      await sync.pass();
+      return r;
+    },
+
+    /** Completes an `in_review` task (`POST /tasks/:id/complete`). */
+    async completeTask(taskId: string): Promise<unknown> {
+      const r = completeTask(ctx, taskId);
       await sync.pass();
       return r;
     },
