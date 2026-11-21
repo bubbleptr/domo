@@ -98,7 +98,21 @@ test("migrate upgrades legacy pre-refactor domo_tasks and domo_feed schemas with
   ).run("task:old00002", "app", "Verifying PR", JSON.stringify({ channel: "desktop" }), "coder-2", 1, "domo/old00002", "s:2", "verifying", null, 0, 100, 200);
   db.query(
     "INSERT INTO domo_tasks (id, repo, title, origin, worker, trusted, branch, session_id, status, receipt, close_pending, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-  ).run("task:rev00003", "app", "Review round", JSON.stringify({ channel: "desktop" }), "coder-1", 1, "domo/rev00003", "s:3", "in_review", null, 0, 100, 200);
+  ).run(
+    "task:rev00003",
+    "app",
+    "Review round",
+    JSON.stringify({ channel: "desktop" }),
+    "coder-1",
+    1,
+    "domo/rev00003",
+    "s:3",
+    "in_review",
+    JSON.stringify({ summary: "Ready for alignment", artifacts: [{ label: "shot.png", path: "/tmp/shot.png" }] }),
+    0,
+    100,
+    200,
+  );
 
   db.query("INSERT INTO domo_feed (key, at, kind, body, data, resolved) VALUES (?, ?, ?, ?, ?, ?)").run(
     "ap:q1",
@@ -127,7 +141,10 @@ test("migrate upgrades legacy pre-refactor domo_tasks and domo_feed schemas with
 
   const t2 = ledger.get("task:old00002")!;
   expect(t2.status).toBe("active");
-  expect(ledger.get("task:rev00003")!.status).toBe("in_review");
+  const t3 = ledger.get("task:rev00003")!;
+  expect(t3.status).toBe("in_review");
+  expect(t3.summary).toBe("Ready for alignment");
+  expect(t3.artifacts).toEqual([{ label: "shot.png", path: "/tmp/shot.png" }]);
 
   // Legacy NOT NULL columns (`repo`, `trusted`, `branch`) must not reject inserts after migration.
   const fresh = ledger.insert({ id: "task:new00003", title: "New task", worker: "coder-1", origin: { channel: "desktop" }, status: "active" });

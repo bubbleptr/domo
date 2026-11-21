@@ -82,7 +82,7 @@ function migrateLegacyTasks(db: Database, taskColumns: string[]): void {
   if (taskColumns.includes("receipt")) {
     const legacyRows = db
       .query<{ id: string; summary: string | null; artifacts: string | null; receipt: string | null }, []>(
-        "SELECT id, summary, artifacts, receipt FROM domo_tasks WHERE status IN ('merged', 'ready_to_merge')",
+        "SELECT id, summary, artifacts, receipt FROM domo_tasks WHERE receipt IS NOT NULL AND status IN ('merged', 'ready_to_merge', 'in_review') AND (summary IS NULL OR artifacts IS NULL)",
       )
       .all();
     for (const row of legacyRows) {
@@ -97,11 +97,10 @@ function migrateLegacyTasks(db: Database, taskColumns: string[]): void {
           // Malformed legacy receipt JSON leaves summary/artifacts unchanged.
         }
       }
-      db.query("UPDATE domo_tasks SET status = 'completed', summary = ?, artifacts = ? WHERE id = ?").run(summary, artifacts, row.id);
+      db.query("UPDATE domo_tasks SET summary = ?, artifacts = ? WHERE id = ?").run(summary, artifacts, row.id);
     }
-  } else {
-    db.run("UPDATE domo_tasks SET status = 'completed' WHERE status IN ('merged', 'ready_to_merge')");
   }
+  db.run("UPDATE domo_tasks SET status = 'completed' WHERE status IN ('merged', 'ready_to_merge')");
   db.run("UPDATE domo_tasks SET status = 'active' WHERE status = 'verifying'");
 }
 

@@ -132,13 +132,14 @@ export class Pulse {
     for (const id of this.doing.keys()) if (!live.has(id)) this.doing.delete(id);
   }
 
-  /** The task list as clients see it: the last 50 tasks, open ones with their pulse. */
+  /** The task list as clients see it: all open tasks (with their pulse) plus the last 50 finished tasks. */
   views(): TaskView[] {
     const runs = this.runs();
     const readyPending = this.readyPendingByAgent();
-    return this.ctx.ledger
-      .list({ includeClosed: true })
-      .slice(-50)
+    const all = this.ctx.ledger.list({ includeClosed: true });
+    const recentClosed = new Set(all.filter((t) => !isOpen(t)).slice(-50).map((t) => t.id));
+    return all
+      .filter((t) => isOpen(t) || recentClosed.has(t.id))
       .map((t) => {
         const view = taskView(t);
         if (!isOpen(t)) return view;

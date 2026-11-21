@@ -192,6 +192,29 @@ test("a call to a tool the run does not have is refused, and the run goes on", a
   expect(result.end).toEqual({ kind: "silent" });
 });
 
+test("a resumed codex thread calling legacy complete_task maps cleanly to submit_for_review", async () => {
+  const { rt, fake, input } = setup();
+  const submit = tool("submit_for_review", { status: "ok", output: { status: "in_review" } });
+  fake.turns.push(
+    turn("t-legacy", async (f) => {
+      const r = await f.request("item/tool/call", {
+        threadId: THREAD,
+        turnId: "t-legacy",
+        callId: "c-legacy",
+        namespace: null,
+        tool: "complete_task",
+        arguments: { summary: "legacy done", artifacts: [{ path: "out.txt" }] },
+      });
+      expect(r.result.success).toBe(true);
+    }),
+  );
+  const result = await rt.run(input({ ref: THREAD, tools: [submit] }));
+  expect(result.end).toEqual({ kind: "silent" });
+  expect(submit.calls).toEqual([
+    { callId: "c-legacy", args: { summary: "legacy done", artifacts: [{ path: "out.txt" }] } },
+  ]);
+});
+
 test("residual approval RPCs allow immediately when safe, and refuse without asking when touching denyList", async () => {
   const { rt, fake, input, asks } = setup();
   const inWorkspace = (m: any) =>
