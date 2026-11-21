@@ -248,7 +248,7 @@ fn sidebar(s: &Ui, t: &Theme) -> El {
             .h_full()
             .min_h(0.0)
             .child(
-                crate::fx::slot(crate::fx::MARK_SIDEBAR, 3.0, 0.90, 0.0, 0)
+                crate::fx::slot(crate::fx::MARK_SIDEBAR, 3.0, 0.90, 0.0)
                     .pin(Some(-18.0), Some(-80.0), Some(-10.0), Some(0.0)),
             )
             .child(nav);
@@ -617,7 +617,7 @@ fn task_card_fx_slot(tv: &TaskView, t: &Theme) -> Option<El> {
         TaskStatus::AwaitingUser | TaskStatus::InReview => (0.72, 0.50),
         _ => return None,
     };
-    Some(crate::fx::slot(crate::fx::MARK_CARD, 1.0, energy, seed, 0).radius(t.kit.radius.lg))
+    Some(crate::fx::slot(crate::fx::MARK_CARD, 1.0, energy, seed).radius(t.kit.radius.lg))
 }
 
 fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {

@@ -1096,7 +1096,7 @@ fn build_ticket_card(head: TicketHeader<'_>, t: &Theme, body: impl IntoIterator<
             _ => 0.15,
         };
         header = header.child(
-            crate::fx::slot(crate::fx::MARK_CARD, 1.0, 0.72, seed, 0).corners([inner_r, inner_r, 0.0, 0.0]),
+            crate::fx::slot(crate::fx::MARK_CARD, 1.0, 0.72, seed).corners([inner_r, inner_r, 0.0, 0.0]),
         );
     }
     header = header.child(title_row);

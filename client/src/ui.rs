@@ -141,10 +141,11 @@ pub struct Ui {
     /// Optimistically shown messages flying from the composer before domod echoes them back.
     pub pending_sends: Vec<PendingSend>,
     next_pending_send_id: u64,
+    /// Retains the `pending-send:<id>` element key for reconciled launched user messages so
+    /// Rune keeps the `NodeId` and finishes the `Tx::launch` flight uninterrupted across echoes.
+    launched_keys: HashMap<u64, u64>,
     /// Open screenshot preview lightbox.
     pub lightbox: Option<Lightbox>,
-    /// Monotonic counter bumped on send/complete/approve to pulse `PixelGlow` GPU effects.
-    pub fx_burst_seq: u32,
     /// Optional fixed typing-cadence override (`0.0..=1.0`) for headless preview scenes.
     pub fx_cadence_preview: Option<f32>,
 }
@@ -205,8 +206,8 @@ impl Ui {
             last_schedule_tick: None,
             pending_sends: Vec::new(),
             next_pending_send_id: 1,
+            launched_keys: HashMap::new(),
             lightbox: None,
-            fx_burst_seq: 0,
             fx_cadence_preview: None,
         }
     }
@@ -231,7 +232,10 @@ impl Ui {
                 && p.attachments.len() == item.attachments.len()
                 && p.attachments.iter().zip(&item.attachments).all(|(a, b)| a.id == b.id)
         }) {
-            self.pending_sends.remove(pos);
+            let removed = self.pending_sends.remove(pos);
+            if !removed.text.is_empty() {
+                self.launched_keys.insert(item.seq, removed.id);
+            }
         }
     }
 
@@ -347,7 +351,6 @@ impl Ui {
             tx.launch("composer", format!("pending-send:{id}"));
         }
         self.pending_sends.push(PendingSend { id, text: text.clone(), attachments: staged_metas });
-        self.fx_burst_seq = self.fx_burst_seq.wrapping_add(1);
         self.error = None;
         self.api.post_with(
             Request::Send { text, attachments },
@@ -510,9 +513,6 @@ impl Ui {
         }
         let req = Request::Decide { id: id.to_owned(), outcome, text };
         self.pending = Some(PendingDecision { id: id.to_owned(), seq, outcome, confirmed: false });
-        if matches!(outcome, DecisionOutcome::Approve | DecisionOutcome::Reply) {
-            self.fx_burst_seq = self.fx_burst_seq.wrapping_add(1);
-        }
         self.error = None;
         self.api.call("POST", &req.path(), Some(req.body()), Box::new(move |s, answer, _| {
             // The event stream may already have resolved this card and moved on to another.
@@ -540,7 +540,6 @@ impl Ui {
     }
 
     pub(crate) fn complete_task(&mut self, task_id: &str) {
-        self.fx_burst_seq = self.fx_burst_seq.wrapping_add(1);
         self.post(Request::CompleteTask { task_id: task_id.to_owned() });
     }
 
@@ -707,7 +706,7 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         })
         .on_drop_hover(|s: &mut Ui, over, _| s.drop_over = over);
     if t.is_pixel_glow() {
-        root = root.child(crate::fx::slot(crate::fx::MARK_AMBIENT, 2.0, 0.35, 0.0, 0));
+        root = root.child(crate::fx::slot(crate::fx::MARK_AMBIENT, 2.0, 0.35, 0.0));
     }
     root
         // Keep the clip on the moving midpoint while the input grows between pixels.
@@ -806,7 +805,7 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         } else {
             0.28
         };
-        bar = bar.child(crate::fx::slot(crate::fx::MARK_COMPOSER, 0.0, energy, 0.0, s.fx_burst_seq).radius(space::XXL));
+        bar = bar.child(crate::fx::slot(crate::fx::MARK_COMPOSER, 0.0, energy, 0.0).radius(space::XXL));
     }
     bar = bar
         // + first, as Tab reaches it; pinned, it takes no room in the column.
@@ -956,7 +955,10 @@ fn bubble_sender(item: &FeedItem) -> Option<bool> {
 }
 
 fn feed_item(s: &Ui, item: &FeedItem, run: Run, t: &Theme, scale: f32) -> El {
-    let key = format!("item:{}", item.seq);
+    let key = s
+        .launched_keys
+        .get(&item.seq)
+        .map_or_else(|| format!("item:{}", item.seq), |id| format!("pending-send:{id}"));
     if let Some(card) = item.decision() {
         if item.resolved {
             return resolved_line("Decided", &item.body, t).key(key);

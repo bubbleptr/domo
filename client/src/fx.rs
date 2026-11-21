@@ -23,10 +23,10 @@ const MAX_SLOTS: usize = 64;
 const UNIFORM_STRIDE: u64 = 256;
 
 /// Places an effect slot covering its parent container's bounds (`pin(0, 0, 0, 0)`).
-pub fn slot(mark: u32, mode: f32, energy: f32, seed: f32, burst_seq: u32) -> El {
+pub fn slot(mark: u32, mode: f32, energy: f32, seed: f32) -> El {
     el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .effect(mark)
-        .effect_data([mode, energy, seed, f32::from_bits(burst_seq)])
+        .effect_data([mode, energy, seed, 0.0])
         .a11y_hidden()
 }
 
@@ -41,7 +41,7 @@ struct SlotUniform {
     target: [f32; 4],
     /// `[ptr_x_pt, ptr_y_pt, ptr_valid (0.0 or 1.0), time_sec]`.
     pointer: [f32; 4],
-    /// `[mode, smoothed_energy, seed, burst_age_0_to_1]`.
+    /// `[mode, smoothed_energy, seed, 0.0]`.
     params: [f32; 4],
     /// `[cadence_0_to_1, key_kick_0_to_1, continuous_wave_phase, 0.0]`.
     cadence: [f32; 4],
@@ -191,7 +191,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let mode = u.params.x;
     let energy = clamp(u.params.y, 0.0, 1.0);
     let seed = u.params.z;
-    let burst = u.params.w;
     let time = u.pointer.w;
 
     // Pointer position in slot-local logical points
@@ -278,21 +277,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let rim_strength = 0.05 + 0.14 * ptr_near + (0.08 * eff_energy + 0.05 * cad) * smoothstep(size.y * 0.35, size.y, in.local_pt.y);
         let rim_col = mix(vec3<f32>(0.78, 0.84, 0.95), spec, 0.45);
 
-        // Send / confirm expanding pixel ripple burst
-        var burst_light = 0.0;
-        var burst_col = vec3<f32>(1.0);
-        if burst > 0.001 && burst < 0.999 {
-            let origin = vec2<f32>(size.x * 0.5, size.y * 0.85);
-            let r_target = burst * size.x * 0.72;
-            let ring_d = abs(length((in.local_pt - origin) * vec2<f32>(0.55, 1.0)) - r_target);
-            let ring = exp(-ring_d * 0.09) * (1.0 - burst) * smoothstep(0.0, 0.10, burst);
-            burst_light = ring * (0.35 + 0.65 * cell_mask) * 0.65;
-            burst_col = mix(spec, vec3<f32>(0.85, 0.96, 1.0), 0.45);
-        }
-
         let wave_alpha = clamp(pixel_lit * mix(0.68, 0.98, eff_energy) + bloom, 0.0, 0.95);
-        out_rgb = px_col * (pixel_lit * (mix(0.85, 1.32, eff_energy) + 0.18 * kick) + bloom * 0.75) + rim_col * (rim * rim_strength) + burst_col * burst_light;
-        out_alpha = clamp(max(wave_alpha, rim * rim_strength) + burst_light, 0.0, 1.0);
+        out_rgb = px_col * (pixel_lit * (mix(0.85, 1.32, eff_energy) + 0.18 * kick) + bloom * 0.75) + rim_col * (rim * rim_strength);
+        out_alpha = clamp(max(wave_alpha, rim * rim_strength), 0.0, 1.0);
     } else if mode < 1.5 {
         // MODE 1: Refined header/top-edge pixel shimmer + pointer rim on active Task / Decision cards
         let y_top = max(0.0, in.local_pt.y);
@@ -577,8 +564,6 @@ pub struct DomoCompositor {
     gpu: Option<GpuResources>,
     composer_energy: f32,
     cadence: TypingCadence,
-    last_burst_seq: u32,
-    burst_elapsed: f32,
     active: bool,
     animating: bool,
 }
@@ -590,8 +575,6 @@ impl DomoCompositor {
             gpu: None,
             composer_energy: 0.28,
             cadence: TypingCadence::new(),
-            last_burst_seq: 0,
-            burst_elapsed: 0.0,
             active: false,
             animating: false,
         }
@@ -642,18 +625,6 @@ impl Compositor<Ui> for DomoCompositor {
             self.composer_energy += (target_energy - self.composer_energy) * alpha;
         }
 
-        let burst_seq = f.rt.state.fx_burst_seq;
-        if burst_seq != self.last_burst_seq {
-            self.last_burst_seq = burst_seq;
-            self.burst_elapsed = if dt > 0.0 { 0.001 } else { 0.22 };
-        } else if self.burst_elapsed > 0.0 {
-            self.burst_elapsed += dt;
-            if self.burst_elapsed >= 0.85 {
-                self.burst_elapsed = 0.0;
-            }
-        }
-        let burst_age = if self.burst_elapsed > 0.0 { (self.burst_elapsed / 0.85).clamp(0.0, 1.0) } else { 0.0 };
-
         let time_sec = if f.rt.reduced_motion { 2.4 } else { f.rt.t as f32 + 2.4 };
         let (shown, _) = f.rt.state.composer.display();
         let (mut cad, mut kick, wave_phase) = self.cadence.update(&shown, dt, f.rt.reduced_motion);
@@ -702,7 +673,7 @@ impl Compositor<Ui> for DomoCompositor {
                 radii,
                 target: [target_w, target_h, s, if site.srgb_blend { 1.0 } else { 0.0 }],
                 pointer: [ptr_x, ptr_y, ptr_valid, time_sec],
-                params: [mode, energy, seed, if site.mark == MARK_COMPOSER { burst_age } else { 0.0 }],
+                params: [mode, energy, seed, 0.0],
                 cadence: if site.mark == MARK_COMPOSER { [cad, kick, wave_phase, 0.0] } else { [0.0; 4] },
                 _pad: [0.0; 40],
             };
