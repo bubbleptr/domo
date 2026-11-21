@@ -56,6 +56,20 @@ struct PendingDecision {
     confirmed: bool,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingSend {
+    pub id: u64,
+    pub text: String,
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lightbox {
+    pub id: String,
+    pub path: String,
+    pub label: String,
+}
+
 pub struct Ui {
     pub model: Model,
     pub conn: Conn,
@@ -116,6 +130,15 @@ pub struct Ui {
     pub cancelling_schedules: HashSet<String>,
     /// Last 15s bucket drawn while Schedules sits idle so relative `Next: in ...` labels stay fresh.
     last_schedule_tick: Option<i64>,
+    /// Optimistically shown messages flying from the composer before domod echoes them back.
+    pub pending_sends: Vec<PendingSend>,
+    next_pending_send_id: u64,
+    /// Open screenshot preview lightbox.
+    pub lightbox: Option<Lightbox>,
+    /// Monotonic counter bumped on send/complete/approve to pulse `PixelGlow` GPU effects.
+    pub fx_burst_seq: u32,
+    /// Optional fixed typing-cadence override (`0.0..=1.0`) for headless preview scenes.
+    pub fx_cadence_preview: Option<f32>,
 }
 
 pub struct Daemon {
@@ -172,6 +195,11 @@ impl Ui {
             done_all: false,
             cancelling_schedules: HashSet::new(),
             last_schedule_tick: None,
+            pending_sends: Vec::new(),
+            next_pending_send_id: 1,
+            lightbox: None,
+            fx_burst_seq: 0,
+            fx_cadence_preview: None,
         }
     }
 
@@ -204,13 +232,25 @@ impl Ui {
             }
             _ => self.settings.setup = setup,
         }
+        let prev_max_seq = self.model.feed.last().map_or(0, |f| f.seq);
         self.model.load(snapshot);
+        for item in self.model.feed.iter().filter(|i| i.seq > prev_max_seq && i.kind == FeedKind::User) {
+            if let Some(pos) = self.pending_sends.iter().position(|p| p.text == item.body && p.attachments.len() == item.attachments.len()) {
+                self.pending_sends.remove(pos);
+            }
+        }
         self.cancelling_schedules.retain(|id| self.model.schedules.iter().any(|sc| &sc.id == id));
         self.sync_pending_decision();
         self.sync_images();
     }
 
     pub fn apply(&mut self, ev: ServerEvent) {
+        if let ServerEvent::Feed { item } = &ev
+            && item.kind == FeedKind::User
+            && let Some(pos) = self.pending_sends.iter().position(|p| p.text == item.body && p.attachments.len() == item.attachments.len())
+        {
+            self.pending_sends.remove(pos);
+        }
         self.model.apply(ev);
         self.cancelling_schedules.retain(|id| self.model.schedules.iter().any(|sc| &sc.id == id));
         self.sync_pending_decision();
@@ -253,7 +293,7 @@ impl Ui {
         self.api.post(req);
     }
 
-    fn send_composer(&mut self) {
+    fn send_composer(&mut self, tx: &mut Tx) {
         let Some(attachments) = self.staging.ready() else {
             self.error = Some(WAIT_FOR_UPLOADS.into());
             return;
@@ -263,6 +303,14 @@ impl Ui {
         if text.trim().is_empty() && attachments.is_empty() {
             return;
         }
+        let staged_metas: Vec<Attachment> = self.staging.files.iter().filter_map(|f| f.uploaded.clone()).collect();
+        let id = self.next_pending_send_id;
+        self.next_pending_send_id += 1;
+        if !text.is_empty() {
+            tx.launch("composer", format!("pending-send:{id}"));
+        }
+        self.pending_sends.push(PendingSend { id, text: text.clone(), attachments: staged_metas });
+        self.fx_burst_seq = self.fx_burst_seq.wrapping_add(1);
         self.post(Request::Send { text, attachments });
         self.chat_floor = None;
         self.composer.clear();
@@ -405,6 +453,9 @@ impl Ui {
         }
         let req = Request::Decide { id: id.to_owned(), outcome, text };
         self.pending = Some(PendingDecision { id: id.to_owned(), seq, outcome, confirmed: false });
+        if matches!(outcome, DecisionOutcome::Approve | DecisionOutcome::Reply) {
+            self.fx_burst_seq = self.fx_burst_seq.wrapping_add(1);
+        }
         self.error = None;
         self.api.call("POST", &req.path(), Some(req.body()), Box::new(move |s, answer, _| {
             // The event stream may already have resolved this card and moved on to another.
@@ -432,6 +483,7 @@ impl Ui {
     }
 
     pub(crate) fn complete_task(&mut self, task_id: &str) {
+        self.fx_burst_seq = self.fx_burst_seq.wrapping_add(1);
         self.post(Request::CompleteTask { task_id: task_id.to_owned() });
     }
 
@@ -549,8 +601,13 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     }
     let shown = &s.model.feed[start..];
     let typing = !s.model.typing.is_empty();
-    // Who sent each bubble in the stream, domo's typing last, so a run from one sender joins at its seams.
-    let senders: Vec<Option<bool>> = shown.iter().map(bubble_sender).chain(typing.then_some(Some(false))).collect();
+    // Who sent each bubble in the stream, pending sends after feed and domo's typing last, so a run from one sender joins at its seams.
+    let senders: Vec<Option<bool>> = shown
+        .iter()
+        .map(bubble_sender)
+        .chain(s.pending_sends.iter().map(|_| Some(true)))
+        .chain(typing.then_some(Some(false)))
+        .collect();
     let run = |i: usize| Run {
         after: i > 0 && senders[i].is_some() && senders[i - 1] == senders[i],
         before: senders.get(i + 1).is_some_and(|&next| senders[i].is_some() && next == senders[i]),
@@ -558,8 +615,16 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     for (i, item) in shown.iter().enumerate() {
         stream = stream.child(feed_item(s, item, run(i), t, scale));
     }
+    for (offset, pending) in s.pending_sends.iter().enumerate() {
+        let i = shown.len() + offset;
+        let scope = format!("pending:{}", pending.id);
+        stream = stream.child(
+            user_bubble(s, &scope, &pending.text, &pending.attachments, run(i), t, scale)
+                .key(format!("pending-send:{}", pending.id)),
+        );
+    }
     if typing {
-        let i = shown.len();
+        let i = shown.len() + s.pending_sends.len();
         stream = stream.child(bubble_row(false, run(i), markdown_text(&s.model.typing, "typing", c.text_muted, t), t).key("typing").opacity(0.6));
     }
     if let Some(label) = &s.model.activity {
@@ -577,13 +642,17 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     stream = stream.pb(overlap + resting_gap);
     let dock = col().key("chat-dock").w_full().mt(-overlap).child(composer(s, t, scale, cx));
     let compact = cx.layout_with("chat", |r| r[2] < 480.0).unwrap_or(false);
-    col().key("chat").w_full().h_full().no_window_drag()
+    let mut root = col().key("chat").w_full().h_full().no_window_drag()
         .on_drop_files(|s: &mut Ui, files, _| {
             for f in files {
                 s.attach(Upload::File(f.clone()));
             }
         })
-        .on_drop_hover(|s: &mut Ui, over, _| s.drop_over = over)
+        .on_drop_hover(|s: &mut Ui, over, _| s.drop_over = over);
+    if t.is_pixel_glow() {
+        root = root.child(crate::fx::slot(crate::fx::MARK_AMBIENT, 2.0, 0.35, 0.0, 0));
+    }
+    root
         // Keep the clip on the moving midpoint while the input grows between pixels.
         .child(col().key("viewport").pixel_snap(false).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream))
         .children(design::CHAT_BLUR_BANDS.map(|(height, sigma, alpha)| {
@@ -638,15 +707,15 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         .placeholder("Message domo", c.text_faint)
         .on_edit(|s: &mut Ui| &mut s.composer)
         // ⌘Return sends whichever key is set; plain Return sends or breaks the line as set.
-        .on_input_key(|s: &mut Ui, ev, _| {
+        .on_input_key(|s: &mut Ui, ev, tx| {
             let send = ev.key == rune::Key::Enter && ev.mods.cmd;
             if send {
-                s.send_composer();
+                s.send_composer(tx);
             }
             send
         })
-        .on_submit(|s: &mut Ui, _| match s.send_key {
-            crate::prefs::SendKey::Enter => s.send_composer(),
+        .on_submit(|s: &mut Ui, tx| match s.send_key {
+            crate::prefs::SendKey::Enter => s.send_composer(tx),
             crate::prefs::SendKey::CommandEnter => s.composer.insert("\n"),
         })
         .on_input_paste(|s: &mut Ui, content, _| s.paste_files(content));
@@ -660,7 +729,7 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         });
     let send = round_button("send", "Send", &icons::ARROW_UP, c.bg_contrast, c.text_contrast, t)
         .opacity(if ready { 1.0 } else { 0.40 })
-        .on_press(|s: &mut Ui| s.send_composer());
+        .on_press_tx(|s: &mut Ui, tx: &mut Tx| s.send_composer(tx));
     let bar_fill = if t.is_editorial() && !t.dark { t.card_bg } else { c.layer_01 };
     // One tree for both layouts, so the field keeps focus, caret and composition: + and send stay pinned to the
     // bottom corners and only the field's insets change, which the bar's height springs with.
@@ -671,7 +740,18 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         .child(rune::auto_grow(input, 1, 8));
     let mut bar = col().key("composer-box").w_full().min_h(48.0).padding(space::SM).gap(space::SM)
         .radius(space::XXL).fill(bar_fill).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color)
-        .on_background_press_tx(|_: &mut Ui, tx| tx.focus("composer", false))
+        .on_background_press_tx(|_: &mut Ui, tx| tx.focus("composer", false));
+    if t.is_pixel_glow() {
+        let energy = if !s.model.typing.is_empty() || s.model.activity.is_some() || s.drop_over {
+            1.0
+        } else if ready {
+            0.85
+        } else {
+            0.28
+        };
+        bar = bar.child(crate::fx::slot(crate::fx::MARK_COMPOSER, 0.0, energy, 0.0, s.fx_burst_seq).radius(space::XXL));
+    }
+    bar = bar
         // + first, as Tab reaches it; pinned, it takes no room in the column.
         .child(attach.pin(Some(space::SM), None, None, Some(space::SM)))
         .children(error_line(s, t));
@@ -753,10 +833,10 @@ fn thumbnail(image: &rune::image::Image, max_h: f32, max_w: f32, scale: f32, t: 
 
 /// The files on a user's message: images as thumbnails that open in the default viewer, other files by name and size.
 /// Those are only listed: their bytes are on domod's machine, for domo and the coders.
-fn attachments_view(s: &Ui, item: &FeedItem, t: &Theme, scale: f32) -> El {
+fn attachments_view_for(s: &Ui, scope: &str, attachments: &[Attachment], t: &Theme, scale: f32) -> El {
     let mut list = col().gap(space::XS);
-    for (i, a) in item.attachments.iter().enumerate() {
-        let key = format!("attachment:{}:{i}", item.seq);
+    for (i, a) in attachments.iter().enumerate() {
+        let key = format!("attachment:{scope}:{i}");
         let thumb = s.images.upload(&a.id).and_then(|image| thumbnail(image, layout::THUMB_MAX_H, layout::THUMB_MAX_W, scale, t));
         let entry = match (thumb, images::image_extension(&a.mime)) {
             (Some(thumb), Some(extension)) => {
@@ -770,6 +850,18 @@ fn attachments_view(s: &Ui, item: &FeedItem, t: &Theme, scale: f32) -> El {
         list = list.child(entry.key(key).label(a.name.clone()));
     }
     list
+}
+
+fn user_bubble(s: &Ui, scope: &str, body: &str, attachments: &[Attachment], run: Run, t: &Theme, scale: f32) -> El {
+    let mut content = col().gap(space::SM);
+    if !body.is_empty() {
+        content = content.child(text(body.to_owned()).font(t.kit.ty.body).color(t.user_bubble_ink).wrap_anywhere()
+            .selectable(true).selection_color(t.kit.selection()));
+    }
+    if !attachments.is_empty() {
+        content = content.child(attachments_view_for(s, scope, attachments, t, scale));
+    }
+    bubble_row(true, run, content, t)
 }
 
 fn size_label(bytes: u64) -> String {
@@ -801,17 +893,7 @@ fn feed_item(s: &Ui, item: &FeedItem, run: Run, t: &Theme, scale: f32) -> El {
         return decision_card(s, item, &card, t, scale, CardPlacement::Chat).key(key);
     }
     match item.kind {
-        FeedKind::User => {
-            let mut content = col().gap(space::SM);
-            if !item.body.is_empty() {
-                content = content.child(text(item.body.clone()).font(t.kit.ty.body).color(t.user_bubble_ink).wrap_anywhere()
-                    .selectable(true).selection_color(t.kit.selection()));
-            }
-            if !item.attachments.is_empty() {
-                content = content.child(attachments_view(s, item, t, scale));
-            }
-            bubble_row(true, run, content, t)
-        }
+        FeedKind::User => user_bubble(s, &item.seq.to_string(), &item.body, &item.attachments, run, t, scale),
         FeedKind::Domo => {
             let content = if item.artifacts.is_empty() {
                 markdown_text(&item.body, &item.seq.to_string(), t.kit.c.text_base, t)
@@ -999,8 +1081,35 @@ fn screenshot(s: &Ui, scope_id: &str, index: usize, a: &Artifact, t: &Theme, sca
     let caption = text(a.label.clone()).font(k.ty.small).color(c.text_muted).wrap_anywhere();
     let image = s.images.get(&a.path);
     if let Some(thumb) = image.and_then(|i| thumbnail(i, layout::THUMB_MAX_H, f32::INFINITY, scale, t)) {
-        let thumb = artifact_link(scope_id, index, a, thumb.w_full().border(0.5, c.border_base));
-        return col().gap(space::XS).shrink().min_w(0.0).child(thumb).child(caption);
+        let lb_id = format!("lightbox:{scope_id}:{index}");
+        let mut thumb = artifact_link(scope_id, index, a, thumb.w_full().border(0.5, c.border_base));
+        if s.lightbox.as_ref().is_none_or(|lb| lb.id != lb_id) {
+            thumb = thumb.matched(lb_id.clone());
+        }
+        let preview_path = a.path.clone();
+        let preview_label = a.label.clone();
+        let preview_btn = el()
+            .key(format!("preview:{scope_id}:{index}"))
+            .role("button")
+            .label(format!("Preview {}", a.label))
+            .focusable(true)
+            .focus_ring(2.0, 1.5, c.border_focus)
+            .cursor(Cursor::Pointer)
+            .size(20.0, 20.0)
+            .center()
+            .radius(k.radius.sm)
+            .hover(c.hover)
+            .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
+                tx.unclipped_flights();
+                s.lightbox = Some(Lightbox { id: lb_id.clone(), path: preview_path.clone(), label: preview_label.clone() });
+            })
+            .child(icon(&icons::EXPAND, 12.0).color(c.icon_muted).a11y_hidden());
+        return col()
+            .gap(space::XS)
+            .shrink()
+            .min_w(0.0)
+            .child(thumb)
+            .child(row().w_full().gap(space::XS).center_y().child(caption.grow(1.0).shrink()).child(preview_btn));
     }
     let picture = if image.is_some_and(|i| i.error().is_none()) { "loading image…" } else { "image unavailable" };
     let line = row().gap(space::SM).shrink().min_w(0.0).child(caption.shrink()).child(text(picture).font(k.ty.small).color(c.text_muted));
