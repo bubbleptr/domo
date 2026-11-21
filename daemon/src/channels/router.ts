@@ -2,7 +2,7 @@ import type { Channel, OutMsg } from "@aoa-dev/sdk";
 import type { Artifact, Origin } from "../domain/task.ts";
 import type { Kv } from "../infra/tables.ts";
 import type { Feed } from "../infra/feed.ts";
-import type { DecisionCard, FeedItem } from "../protocol.ts";
+import type { FeedItem } from "../protocol.ts";
 
 /** One way out to the user: the desktop, or another adapter. */
 export interface Adapter {
@@ -75,11 +75,8 @@ export class RouterChannel implements Channel {
     }
   }
 
-  /** Puts a decision card in the feed and in front of the user where the work came from; once per key. */
-  async card(key: string, body: string, data: DecisionCard, origin: Origin): Promise<FeedItem | null> {
-    const item = this.feed.add(key, "decision", body, { data, origin });
-    if (item) await this.adapterFor(origin).card(item, origin);
-    return item;
+  async card(item: FeedItem, origin: Origin): Promise<void> {
+    await this.adapterFor(origin).card(item, origin);
   }
 
   /** Puts a notice in the feed and, the first time for `key`, raises it on the desktop. */

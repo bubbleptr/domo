@@ -120,7 +120,7 @@ export function createDomod(o: DomodOptions) {
   const timeZone = o.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const desktop = new DesktopAdapter((title, body) => feed.emit({ type: "notify", id: crypto.randomUUID(), title, body }));
   const router = new RouterChannel(feed, kv, [desktop, ...(o.adapters ?? [])]);
-  const decisions = new Decisions(feed, router);
+  const decisions = new Decisions({ feed, router, store: o.store, kv, clock, log });
   const host = createHost({ store: o.store, clock, log });
   const memory = o.memory ?? dirMemory(join(o.config.home, "memory"));
 
@@ -176,7 +176,11 @@ export function createDomod(o: DomodOptions) {
   let typing = "";
   // Registered before any client, so a reply clears the line before it reaches them.
   feed.subscribe((e) => {
-    if (e.type === "feed" && e.item.kind === "domo") sync.setActivity(null);
+    if (e.type === "feed" && e.item.kind === "domo") {
+      sync.setActivity(null);
+      // Let every subscriber receive the bubble before publishing a card on the same stream.
+      queueMicrotask(() => decisions.flush());
+    }
   });
   ctx.domo.activity((a) => {
     sync.front(a);
@@ -324,6 +328,7 @@ export function createDomod(o: DomodOptions) {
       await bash.stop();
       await host.stop();
       await Promise.all([pi.stop(), codex.stop()]);
+      decisions.stop();
       host.close();
     },
   };

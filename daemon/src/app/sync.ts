@@ -168,15 +168,12 @@ export class Sync {
                 evidence: { kind: "call", callKind: p.kind === "harness" ? "harness" : "approval", tool: p.tool, args: p.args },
               };
         const origin = task?.origin ?? ctx.kv.get<Origin>(LAST_ORIGIN) ?? { channel: "desktop" };
-        await ctx.decisions.raise({ card, body: cardBody(p, task?.title ?? null), origin });
+        ctx.decisions.raise({ card, body: cardBody(p, task?.title ?? null), origin });
         if (task && task.status === "active") ctx.ledger.update(task.id, { status: "awaiting_user" });
       }
     }
-    for (const item of ctx.decisions.open({ kind: "call" })) {
-      const callId = item.data.id.startsWith("call:") ? item.data.id.slice("call:".length) : item.data.id;
-      if (pendingIds.has(callId)) continue;
-      ctx.decisions.resolve(item.data.id);
-    }
+    ctx.decisions.resolveWhere((card) => card.kind === "call" && !pendingIds.has(card.id.replace(/^call:/, "")));
+    ctx.decisions.flush();
     for (const task of ctx.ledger.list()) {
       const coder = task.worker === null ? undefined : ctx.coders.find((c) => c.name === task.worker);
       if (!coder) continue;
