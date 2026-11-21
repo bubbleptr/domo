@@ -515,11 +515,12 @@ fn chat_empty(s: &Ui, t: &Theme) -> El {
     )
 }
 
-/// The chat page: the stream of bubbles and cards above the composer.
+/// The stream fills the pane. Its insets scroll away while the capsule and composer stay put.
 pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     let k = &t.kit;
     let c = &k.c;
-    let mut stream = col().key("stream").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).py(space::MD).gap(space::MD);
+    let mut stream = col().key("stream").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD)
+        .pt(rune_kit::shell::TOOLBAR_HEIGHT).gap(space::MD);
     if s.model.feed.is_empty() && s.model.typing.is_empty() && s.model.activity.is_none() && t.is_editorial() {
         stream = stream.child(chat_empty(s, t));
     }
@@ -555,28 +556,53 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     }
     if let Some(label) = &s.model.activity {
         // Where domo's reply will appear, until it does.
-        let crest = if t.is_editorial() { &design::illustrations::DOMO_CREST } else { &icons::DOMO };
         stream = stream.child(
             row().key("activity").w_full().gap(space::SM).center_y()
-                .child(icon(crest, 24.0).color(c.icon_base))
+                .child(domo_avatar(t, space::XXL))
                 .child(text(format!("{label}…")).font(k.ty.small).color(c.text_muted).truncate().shrink()),
         );
     }
 
-    let mut root = col().key("chat").w_full().h_full()
+    // Read the entire dock, including wrapped attachment chips, errors and the growing input.
+    let dock_height = cx.layout_with("chat-dock", |r| r[3]).unwrap_or(120.0);
+    stream = stream.child(el().key("chat-bottom-spacer").h(dock_height).a11y_hidden());
+    let dock = col().key("chat-dock").pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .children(error_line(s, t).map(|line| line.fill(c.bg_base))).child(composer(s, t, scale, cx));
+    let compact = cx.layout_with("chat", |r| r[2] < 480.0).unwrap_or(false);
+    col().key("chat").w_full().h_full().no_window_drag()
         .on_drop_files(|s: &mut Ui, files, _| {
             for f in files {
                 s.attach(Upload::File(f.clone()));
             }
         })
-        .on_drop_hover(|s: &mut Ui, over, _| s.drop_over = over);
-    root = root.child(
-        col().key("viewport").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream),
-    );
-    if let Some(error) = error_line(s, t) {
-        root = root.child(error);
-    }
-    root.child(composer(s, t, scale, cx))
+        .on_drop_hover(|s: &mut Ui, over, _| s.drop_over = over)
+        .child(col().key("viewport").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream))
+        .children([(space::XXL, 2.0, 0.10), (space::MD, 8.0, 0.24)].map(|(height, sigma, alpha)| {
+            el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(height).backdrop_blur(sigma).fill(c.bg_base.alpha(alpha)).a11y_hidden()
+        }))
+        .child(chat_capsule(s.conn, compact, t))
+        .child(dock)
+}
+
+fn domo_avatar(t: &Theme, size: f32) -> El {
+    let crest = if t.is_editorial() { &design::illustrations::DOMO_CREST } else { &icons::DOMO };
+    icon(crest, size).color(t.kit.c.icon_base).a11y_hidden()
+}
+
+fn chat_capsule(conn: Conn, compact: bool, t: &Theme) -> El {
+    let k = &t.kit;
+    let (label, tone) = match conn {
+        Conn::Up => ("Domo, connected", Tone::Pass),
+        Conn::Down => ("Domo, disconnected", Tone::Danger),
+        Conn::Connecting => ("Domo, connecting", Tone::Muted),
+    };
+    row().key("chat-capsule").role("status").label(label).window_drag()
+        .pin(None, Some(space::XXS), None, None).self_center().center_y()
+        .px(space::SM).py(space::XS).gap(space::SM).radius(space::XXL)
+        .fill(k.c.layer_01).shadow(space::XXS, space::SM, t.shadow_color)
+        .child(domo_avatar(t, space::XXL))
+        .children((!compact).then(|| text("Domo").key("chat-capsule-name").font(k.ty.ui_medium).color(k.c.text_base).a11y_hidden()))
+        .child(el().size(6.0, 6.0).radius(3.0).fill(t.tone(tone).fg).a11y_hidden())
 }
 
 pub(crate) fn error_line(s: &Ui, t: &Theme) -> Option<El> {
@@ -630,7 +656,8 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         .pl(if wide { space::XS } else { beside }).pr(if wide { space::XS } else { beside }).pb(if wide { 6.0 + beside } else { 6.0 })
         .child(rune::auto_grow(input, 1, 8));
     let bar = col().key("composer-box").w_full().min_h(48.0).padding(space::SM)
-        .radius(24.0).fill(bar_fill).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color)
+        .radius(space::XXL).backdrop_blur(12.0).fill(bar_fill.alpha(0.82)).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color)
+        .on_background_press_tx(|_: &mut Ui, tx| tx.focus("composer", false))
         // + first, as Tab reaches it; pinned, it takes no room in the column.
         .child(attach.pin(Some(space::SM), None, None, Some(space::SM)))
         .child(field)

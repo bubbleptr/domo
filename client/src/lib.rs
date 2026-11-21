@@ -31,6 +31,7 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
     rune::AppSpec {
         scenes: &[
             ("fixture", |s| s.load_fixture()),
+            ("chat", markdown_chat),
             ("busy", busy),
             ("task-artifacts", task_artifacts),
             ("markdown", markdown_chat),

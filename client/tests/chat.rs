@@ -126,6 +126,58 @@ fn two_bubbles(s: &mut Ui) {
     s.conn = domo::ui::Conn::Up;
 }
 
+#[test]
+fn chat_replaces_the_title_with_a_draggable_connection_capsule() {
+    use domo::ui::Conn;
+
+    let (mut rt, _) = runtime_with(two_bubbles);
+    assert!(rt.find("title").is_none());
+    assert!(rt.find("chat-capsule-name").is_some());
+    let rect = |rt: &Runtime<Ui>, key: &str| rt.presented(key).expect(key).0;
+    let [left, top, width, _] = rect(&rt, "viewport");
+    let (x, y) = rt.find("chat-capsule").unwrap();
+    assert!((x - (left + width / 2.0)).abs() < 1.0);
+    assert!(top < 12.0 && (8.0..=12.0).contains(&rect(&rt, "chat-capsule")[1]));
+    rt.pointer_down(x, y);
+    assert_eq!(rt.take_titlebar_action(), Some(rune::TitlebarAction::Drag));
+    rt.pointer_up(x, y);
+
+    rt.set_viewport(domo::MIN_SIZE, SCALE);
+    for (conn, label) in [(Conn::Up, "Domo, connected"), (Conn::Connecting, "Domo, connecting"), (Conn::Down, "Domo, disconnected")] {
+        rt.update(move |s, _| s.conn = conn);
+        settle(&mut rt);
+        let capsule = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("chat-capsule")).unwrap();
+        assert_eq!(capsule.label.as_deref(), Some(label));
+        assert!(rt.find("chat-capsule-name").is_none());
+        let toggle = rect(&rt, "sidebar-toggle");
+        assert!(toggle[0] + toggle[2] < capsule.rect[0]);
+    }
+
+    for (key, title) in [("page-inbox", "Inbox"), ("page-tasks", "Tasks"), ("page-schedules", "Schedules"), ("page-agents", "Agents")] {
+        click(&mut rt, key);
+        let toolbar = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("toolbar")).unwrap();
+        assert_eq!(toolbar.label.as_deref(), Some(title));
+        assert!(rt.find("chat-capsule").is_none());
+    }
+}
+
+#[test]
+fn chat_paints_two_header_blurs_and_one_composer_blur_in_each_theme() {
+    use rune::render::KIND_BACKDROP_BLUR;
+
+    for dark in [true, false] {
+        for scene in [Ui::load_fixture, domo::paper_chat] {
+            let (rt, _) = runtime_themed(scene, dark);
+            let sigmas: Vec<_> = rt.instances.iter().filter(|i| i.params[1] == KIND_BACKDROP_BLUR)
+                .map(|i| i.params[0] / SCALE).collect();
+            // Rune caps the paint list. Keep the expected count strictly below its cap so
+            // even a fourth visible blur fails here, before another one could be discarded.
+            assert_eq!(sigmas, [2.0, 8.0, 12.0]);
+            assert!(sigmas.len() < rune::MAX_BACKDROP_BLURS);
+        }
+    }
+}
+
 /// Drags across the text element showing `content` from its first to its last glyph, then copies.
 fn drag_copy(rt: &mut Runtime<Ui>, content: &str) -> Option<String> {
     let [x, y, w, h] = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(content))
@@ -222,6 +274,40 @@ fn long_history(s: &mut Ui) {
     let feed: Vec<serde_json::Value> = (1001..=1260).map(message).collect();
     s.load(serde_json::from_value(serde_json::json!({ "feed": feed, "tasks": [], "typing": "" })).unwrap());
     s.conn = domo::ui::Conn::Up;
+}
+
+#[test]
+fn last_message_clears_the_measured_dock_and_scrolls_under_the_pill() {
+    let (mut rt, _) = runtime_with(long_history);
+    rt.set_viewport(domo::MIN_SIZE, SCALE);
+    settle(&mut rt);
+    let rect = |rt: &Runtime<Ui>, key: &str| rt.presented(key).expect(key).0;
+    for multiline in [false, true] {
+        if multiline {
+            click(&mut rt, "composer");
+            rt.paste("1\n2\n3\n4\n5\n6\n7\n8");
+            rt.update(|s, _| {
+                s.staging.start("build.log");
+                s.error = Some("Upload pending".into());
+            });
+            settle(&mut rt);
+        }
+        let dock = rect(&rt, "chat-dock");
+        let viewport = rect(&rt, "viewport");
+        assert_eq!(rect(&rt, "chat-bottom-spacer")[3], dock[3]);
+        assert!((viewport[1] + viewport[3] - dock[1] - dock[3]).abs() < 1.0);
+        let last = rect(&rt, "item:1260");
+        assert!(last[1] >= viewport[1] && last[1] + last[3] <= dock[1], "{last:?} above {dock:?}");
+    }
+    let bar = rect(&rt, "composer-box");
+    let last = rect(&rt, "item:1260");
+    // Reveal older history until the last row lies inside the input's vertical bounds.
+    let offset = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("item:1260")).unwrap().scrolled[1];
+    rt.update(move |_, tx| tx.scroll_to_y("viewport", offset - (bar[1] - last[1] + last[3] / 2.0)));
+    settle(&mut rt);
+    let last = rect(&rt, "item:1260");
+    assert!(last[1] >= bar[1] && last[1] < bar[1] + bar[3]);
+    assert_eq!(rect(&rt, "composer-box"), bar);
 }
 
 fn page(from: u64, to: u64, more: bool) -> serde_json::Value {
