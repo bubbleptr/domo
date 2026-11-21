@@ -27,6 +27,13 @@ pub fn socket_path() -> PathBuf {
 pub const SIZE: (f32, f32) = (900.0, 720.0);
 pub const MIN_SIZE: (f32, f32) = (640.0, 480.0);
 
+/// Place the native traffic lights inside the shell's inset panel.
+pub const WINDOW_CHROME: rune::Chrome = rune::Chrome {
+    full_size_content: true,
+    traffic_lights: Some((16.0, 25.0)),
+    drag_regions: true,
+};
+
 pub fn spec() -> rune::AppSpec<ui::Ui> {
     rune::AppSpec {
         scenes: &[

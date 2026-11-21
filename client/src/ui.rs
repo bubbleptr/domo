@@ -515,7 +515,7 @@ fn chat_empty(s: &Ui, t: &Theme) -> El {
     )
 }
 
-/// The stream scrolls behind the capsule and ends at the top edge of the dock.
+/// The stream scrolls behind the capsule and clips at the composer’s vertical midpoint.
 pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     let k = &t.kit;
     let c = &k.c;
@@ -563,7 +563,12 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         );
     }
 
-    let dock = col().key("chat-dock").w_full().fill(c.bg_base).child(composer(s, t, scale, cx));
+    // Let history scroll behind the top half of the bar, but keep the last message
+    // fully readable when pinned. Standalone rows lack a bubble's bottom padding.
+    let overlap = cx.layout_with("composer-box", |bar| bar[3] / 2.0).unwrap_or_default();
+    let standalone = s.model.activity.is_none() && senders.last() == Some(&None);
+    stream = stream.pb(overlap + if standalone { space::SM } else { 0.0 });
+    let dock = col().key("chat-dock").w_full().mt(-overlap).child(composer(s, t, scale, cx));
     let compact = cx.layout_with("chat", |r| r[2] < 480.0).unwrap_or(false);
     col().key("chat").w_full().h_full().no_window_drag()
         .on_drop_files(|s: &mut Ui, files, _| {
@@ -572,7 +577,8 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
             }
         })
         .on_drop_hover(|s: &mut Ui, over, _| s.drop_over = over)
-        .child(col().key("viewport").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream))
+        // Keep the clip on the moving midpoint while the input grows between pixels.
+        .child(col().key("viewport").pixel_snap(false).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream))
         .children([(space::XXL, 2.0, 0.10), (space::MD, 8.0, 0.24)].map(|(height, sigma, alpha)| {
             el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(height).backdrop_blur(sigma).fill(c.bg_base.alpha(alpha)).a11y_hidden()
         }))
