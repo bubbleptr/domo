@@ -147,7 +147,9 @@ pub fn click(rt: &mut Runtime<Ui>, key: &str) {
 
 pub fn render(rt: &mut Runtime<Ui>) -> (u32, u32, Vec<u8>) {
     let gpu = Gpu::headless();
-    let size = ((domo::SIZE.0 * SCALE) as u32, (domo::SIZE.1 * SCALE) as u32);
+    let (w, h) = rt.window_viewport();
+    let scale = rt.window_scale();
+    let size = ((w * scale).round() as u32, (h * scale).round() as u32);
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, size.0, size.1);
     renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, &rt.instances, size);

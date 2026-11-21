@@ -162,7 +162,7 @@ fn chat_replaces_the_title_with_a_draggable_connection_capsule() {
 }
 
 #[test]
-fn chat_paints_two_header_blurs_and_one_composer_blur_in_each_theme() {
+fn chat_paints_only_the_two_header_blurs_in_each_theme() {
     use rune::render::KIND_BACKDROP_BLUR;
 
     for dark in [true, false] {
@@ -170,10 +170,50 @@ fn chat_paints_two_header_blurs_and_one_composer_blur_in_each_theme() {
             let (rt, _) = runtime_themed(scene, dark);
             let sigmas: Vec<_> = rt.instances.iter().filter(|i| i.params[1] == KIND_BACKDROP_BLUR)
                 .map(|i| i.params[0] / SCALE).collect();
-            // Rune caps the paint list. Keep the expected count strictly below its cap so
-            // even a fourth visible blur fails here, before another one could be discarded.
-            assert_eq!(sigmas, [2.0, 8.0, 12.0]);
+            assert_eq!(sigmas, [2.0, 8.0]);
             assert!(sigmas.len() < rune::MAX_BACKDROP_BLURS);
+        }
+    }
+}
+
+fn chat_snapshot(theme: domo::design::ThemePreset, dark: bool, size: (f32, f32), expanded: bool, scroll_back: bool) -> (Vec<u8>, usize) {
+    let (mut rt, _) = runtime_themed(domo::markdown_chat, dark);
+    rt.set_viewport(size, SCALE);
+    rt.update(move |s, _| {
+        s.theme = theme;
+        if expanded {
+            s.composer.insert("1\n2\n3\n4\n5\n6\n7\n8");
+            s.staging.start("build.log");
+            s.error = Some("Upload pending".into());
+        }
+    });
+    settle(&mut rt);
+    if scroll_back {
+        rt.update(|_, tx| tx.scroll_to_y("viewport", 0.0));
+        settle(&mut rt);
+    }
+    let first = if expanded { "error" } else { "composer-box" };
+    let y = rt.presented(first).expect(first).0[1];
+    let (width, _, pixels) = render(&mut rt);
+    let boundary = (y * SCALE).ceil() as usize * width as usize * 4;
+    (pixels, boundary)
+}
+
+#[test]
+fn scrolling_history_cannot_change_any_pixel_below_the_dock_face() {
+    use domo::design::ThemePreset::{Monochrome, WarmPaper};
+
+    for theme in [WarmPaper, Monochrome] {
+        for dark in [false, true] {
+            for size in [domo::MIN_SIZE, (1100.0, 560.0)] {
+                for expanded in [false, true] {
+                    let (bottom, boundary) = chat_snapshot(theme, dark, size, expanded, false);
+                    let (history, scrolled_boundary) = chat_snapshot(theme, dark, size, expanded, true);
+                    assert_eq!(boundary, scrolled_boundary);
+                    assert!(bottom[..boundary] != history[..boundary], "the feed must actually move");
+                    assert!(bottom[boundary..] == history[boundary..], "history leaked through {theme:?}, dark={dark}, {size:?}, expanded={expanded}");
+                }
+            }
         }
     }
 }
@@ -277,7 +317,7 @@ fn long_history(s: &mut Ui) {
 }
 
 #[test]
-fn last_message_clears_the_measured_dock_and_scrolls_under_the_pill() {
+fn last_message_clears_the_dock_as_the_composer_grows() {
     let (mut rt, _) = runtime_with(long_history);
     rt.set_viewport(domo::MIN_SIZE, SCALE);
     settle(&mut rt);
@@ -294,8 +334,10 @@ fn last_message_clears_the_measured_dock_and_scrolls_under_the_pill() {
         }
         let dock = rect(&rt, "chat-dock");
         let viewport = rect(&rt, "viewport");
-        assert_eq!(rect(&rt, "chat-bottom-spacer")[3], dock[3]);
-        assert!((viewport[1] + viewport[3] - dock[1] - dock[3]).abs() < 1.0);
+        assert!(rect(&rt, "chat-bottom-spacer")[3] > 0.0);
+        assert!((viewport[1] + viewport[3] - dock[1]).abs() < 1.0);
+        let first = if multiline { "error" } else { "composer-box" };
+        assert_eq!(dock[1], rect(&rt, first)[1]);
         let last = rect(&rt, "item:1260");
         assert!(last[1] >= viewport[1] && last[1] + last[3] <= dock[1], "{last:?} above {dock:?}");
     }

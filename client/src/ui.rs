@@ -515,7 +515,7 @@ fn chat_empty(s: &Ui, t: &Theme) -> El {
     )
 }
 
-/// The stream fills the pane. Its insets scroll away while the capsule and composer stay put.
+/// The stream scrolls behind the capsule and ends at the top edge of the dock.
 pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     let k = &t.kit;
     let c = &k.c;
@@ -563,11 +563,11 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         );
     }
 
-    // Read the entire dock, including wrapped attachment chips, errors and the growing input.
-    let dock_height = cx.layout_with("chat-dock", |r| r[3]).unwrap_or(120.0);
-    stream = stream.child(el().key("chat-bottom-spacer").h(dock_height).a11y_hidden());
-    let dock = col().key("chat-dock").pin(Some(0.0), None, Some(0.0), Some(0.0))
-        .children(error_line(s, t).map(|line| line.fill(c.bg_base))).child(composer(s, t, scale, cx));
+    stream = stream.child(el().key("chat-bottom-spacer").h(space::SM).a11y_hidden());
+    // Give the full-width dock its actual height in the column. The viewport then clips at
+    // its first control, even when attachments wrap or the composer grows between frames.
+    let dock = col().key("chat-dock").w_full().fill(c.bg_base).gap(space::SM)
+        .children(error_line(s, t)).child(composer(s, t, scale, cx));
     let compact = cx.layout_with("chat", |r| r[2] < 480.0).unwrap_or(false);
     col().key("chat").w_full().h_full().no_window_drag()
         .on_drop_files(|s: &mut Ui, files, _| {
@@ -656,13 +656,13 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         .pl(if wide { space::XS } else { beside }).pr(if wide { space::XS } else { beside }).pb(if wide { 6.0 + beside } else { 6.0 })
         .child(rune::auto_grow(input, 1, 8));
     let bar = col().key("composer-box").w_full().min_h(48.0).padding(space::SM)
-        .radius(space::XXL).backdrop_blur(12.0).fill(bar_fill.alpha(0.82)).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color)
+        .radius(space::XXL).fill(bar_fill).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color)
         .on_background_press_tx(|_: &mut Ui, tx| tx.focus("composer", false))
         // + first, as Tab reaches it; pinned, it takes no room in the column.
         .child(attach.pin(Some(space::SM), None, None, Some(space::SM)))
         .child(field)
         .child(send.pin(None, None, Some(space::SM), Some(space::SM)));
-    let mut dock = col().key("composer-row").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).pt(space::SM).pb(space::LG).gap(space::SM);
+    let mut dock = col().key("composer-row").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).pb(space::LG).gap(space::SM);
     if !s.staging.files.is_empty() {
         let mut chips = row().key("staged").w_full().gap(space::SM).flex_wrap();
         for f in &s.staging.files {
