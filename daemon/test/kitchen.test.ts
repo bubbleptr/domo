@@ -2,9 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { codingTools } from "@aoa-dev/sdk/tools/coding";
-import { CODEX_CODER_PROMPT, confineWorkspace, protectHome } from "../src/app/kitchen.ts";
-import { cleanup, implement, world } from "./support.ts";
+import { CODEX_CODER_PROMPT, PI_CODER_PROMPT, confineWorkspace, protectHome } from "../src/app/kitchen.ts";
+import { cleanup, world } from "./support.ts";
 
 afterEach(cleanup);
 
@@ -85,67 +84,16 @@ test("teammates cannot reach domo's home, domo's workspace, or .codex-home, and 
   }
 });
 
-test("Pi kitchen bash enforces OS-level workspace confinement and home protection on macOS", async () => {
-  if (process.platform !== "darwin") return;
-  const outsideDir = mkdtempSync("/var/tmp/domo-kitchen-sbx-");
-  const outsideBun = join(outsideDir, "bun-escaped.txt");
-  const outsideCd = join(outsideDir, "escaped.txt");
-  try {
-    const w = await world({
-      config: { coders: 1 },
-      domo: [dispatch],
-      coders: [
-        [
-          {
-            calls: [
-              { tool: "bash", callId: "b-ok", args: { command: "echo ok > inside.txt" } },
-              { tool: "bash", callId: "b-bun", args: { command: "bun ./escape.js" } },
-              { tool: "bash", callId: "b-cd", args: { command: `cd ${JSON.stringify(outsideDir)} && touch escaped.txt` } },
-              { tool: "bash", callId: "b-probe", args: { command: "sh ./probe.sh" } },
-              { tool: "complete_task", callId: "ct", args: { summary: "checked", artifacts: [{ path: "inside.txt" }] } },
-            ],
-          },
-        ],
-      ],
-    });
-
-    writeFileSync(join(w.config.home, "env"), "KITCHEN_SECRET_CANARY=topsecret\n");
-    const coderWs = join(w.config.workspacesDir, "agents", "coder-1");
-    mkdirSync(coderWs, { recursive: true });
-    writeFileSync(join(coderWs, "escape.js"), `require("node:fs").writeFileSync(${JSON.stringify(outsideBun)}, "escape");\n`);
-    writeFileSync(join(coderWs, "probe.sh"), `cat "${join(w.config.home, "env")}" 2>&1\n`);
-
-    w.d.send("run kitchen sandbox check");
-    await w.settle();
-
-    expect(w.d.ctx.decisions.open()).toEqual([]);
-    const [rOk, rBun, rCd, rProbe, rCt] = w.runtimes.coders[0]!.runs[0]!.results;
-    expect(rOk!.status).toBe("ok");
-    expect(readFileSync(join(coderWs, "inside.txt"), "utf8")).toBe("ok\n");
-    expect(rBun).toMatchObject({ status: "ok", output: { isError: true } });
-    expect(existsSync(outsideBun)).toBe(false);
-    expect(rCd!.status).toBe("error");
-    expect(existsSync(outsideCd)).toBe(false);
-    expect(rProbe).toMatchObject({ status: "ok", output: { isError: true } });
-    expect(JSON.stringify(rProbe)).not.toContain("KITCHEN_SECRET_CANARY");
-    expect(rCt!.status).toBe("ok");
-    await w.d.stop();
-  } finally {
-    rmSync(outsideDir, { recursive: true, force: true });
-  }
-});
-
-test("Pi teammates execute coding tools with full access and zero approval cards, then complete via complete_task", async () => {
+test("Pi and Codex teammates expose the same minimal domain tools (ask_user + complete_task) and complete with artifacts", async () => {
   const w = await world({
     domo: [dispatch],
     coders: [
       [
         {
+          run(input) {
+            writeFileSync(join(input.session.workdir!, "feature.txt"), "world\n");
+          },
           calls: [
-            { tool: "write", callId: "w1", args: { path: "feature.txt", content: "hello\n" } },
-            { tool: "edit", callId: "e1", args: { path: "feature.txt", edits: [{ oldText: "hello", newText: "world" }] } },
-            { tool: "bash", callId: "b1", args: { command: "cat feature.txt" } },
-            { tool: "read", callId: "r1", args: { path: "feature.txt" } },
             { tool: "complete_task", callId: "ct", args: { summary: "built feature.txt", artifacts: [{ path: "feature.txt", label: "Feature Output" }] } },
           ],
         },
@@ -157,9 +105,9 @@ test("Pi teammates execute coding tools with full access and zero approval cards
   await w.settle();
 
   expect(w.d.ctx.decisions.open({ kind: "call" })).toEqual([]);
-  const results = w.runtimes.coders[0]!.runs[0]!.results;
-  expect(results.every((r) => r.status === "ok")).toBe(true);
-  expect(results[2]).toMatchObject({ status: "ok", output: expect.objectContaining({ content: expect.anything() }) });
+  const run = w.runtimes.coders[0]!.runs[0]!;
+  expect(run.input.tools.map((t) => t.name)).toEqual(["ask_user", "complete_task"]);
+  expect(run.results.every((r) => r.status === "ok")).toBe(true);
 
   const [task] = w.d.ctx.ledger.list({ includeClosed: true });
   expect(task!.status).toBe("completed");
@@ -182,16 +130,16 @@ test("complete_task snapshots artifacts into domo home so future tasks in the pe
     coders: [
       [
         {
-          calls: [
-            { tool: "write", callId: "w1", args: { path: "report.txt", content: "version 1\n" } },
-            { tool: "complete_task", callId: "c1", args: { summary: "v1", artifacts: [{ path: "report.txt" }] } },
-          ],
+          run(input) {
+            writeFileSync(join(input.session.workdir!, "report.txt"), "version 1\n");
+          },
+          calls: [{ tool: "complete_task", callId: "c1", args: { summary: "v1", artifacts: [{ path: "report.txt" }] } }],
         },
         {
-          calls: [
-            { tool: "write", callId: "w2", args: { path: "report.txt", content: "version 2\n" } },
-            { tool: "complete_task", callId: "c2", args: { summary: "v2", artifacts: [{ path: "report.txt" }] } },
-          ],
+          run(input) {
+            writeFileSync(join(input.session.workdir!, "report.txt"), "version 2\n");
+          },
+          calls: [{ tool: "complete_task", callId: "c2", args: { summary: "v2", artifacts: [{ path: "report.txt" }] } }],
         },
       ],
     ],
@@ -237,6 +185,9 @@ test("complete_task refuses missing or protected artifact paths so the teammate 
   expect(w.d.ctx.ledger.list()[0]!.status).toBe("active");
 });
 
-test("the Codex coder's instructions name none of pi's coding tools, which Codex does not have", () => {
-  for (const { name } of codingTools()) expect(CODEX_CODER_PROMPT).not.toMatch(new RegExp(`\\b${name} (tool|command)s?\\b|\\(${name}\\)|\\bbash\\b`));
+test("kitchen prompts name only domain tools and share unified harness guidance", () => {
+  expect(PI_CODER_PROMPT).toBe(CODEX_CODER_PROMPT);
+  for (const name of ["read", "write", "edit", "grep", "find", "ls", "bash"]) {
+    expect(CODEX_CODER_PROMPT).not.toMatch(new RegExp(`\\b${name} (tool|command)s?\\b|\\(${name}\\)|\\bbash\\b`));
+  }
 });

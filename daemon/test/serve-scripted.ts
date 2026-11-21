@@ -5,7 +5,7 @@ import { createDomod } from "../src/app/domod.ts";
 import { DEFAULTS, type DomoConfig } from "../src/config.ts";
 import { serve } from "../src/transport/server.ts";
 import { sqliteStore } from "@aoa-dev/sdk";
-import { Scripted } from "./support.ts";
+import { Scripted, ScriptedHarness } from "./support.ts";
 
 const sock = process.argv[2] ?? join(tmpdir(), "domo-scripted.sock");
 const root = mkdtempSync(join(tmpdir(), "domo-live-"));
@@ -26,6 +26,7 @@ const config: DomoConfig = {
   rollover: { ...DEFAULTS.rollover, maxMessages: 50 },
   models: { domo: model, coder: model },
   coderRuntime: "pi",
+  pi: {},
   codex: { ...DEFAULTS.codex },
 };
 writeFileSync(join(home, "config.json"), JSON.stringify({ ...config, home: undefined }, null, 2));
@@ -48,13 +49,18 @@ const d = createDomod({
       },
       { calls: [{ tool: "notify", callId: "n2", args: { body: "Finished cleaning the build." } }] },
     ]),
-    coder: (name) => {
+  },
+  pi: {
+    runtime: (name) => {
       const id = name === "coder-1" ? "1" : "2";
-      return new Scripted([
+      return new ScriptedHarness([
         { calls: [{ tool: "ask_user", callId: `q${id}`, args: { question: name === "coder-1" ? "Remove dist/ too?" : "Remove build/ cache too?" } }] },
         { calls: [{ tool: "complete_task", callId: `ct${id}`, args: { summary: `Cleaned outputs on ${name}.` } }] },
       ]);
     },
+    status: { get: async () => ({ status: "ready", models: [], defaultModel: null }), invalidate: () => {} },
+    changed: () => {},
+    stop: async () => {},
   },
 });
 

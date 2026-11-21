@@ -8,22 +8,21 @@ afterEach(cleanup);
 const dsFlash = { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "DEEPSEEK_API_KEY" };
 const dsPro = { provider: "deepseek", modelId: "deepseek-v4-pro", apiKeyEnv: "DEEPSEEK_API_KEY" };
 
-test("hot-apply swaps models, descriptions, codex settings, and keys without restart; topology changes require restart", async () => {
+test("hot-apply swaps front-of-house models, descriptions, pi/codex settings, and keys without restart; topology changes require restart", async () => {
   const nextDomo = new Scripted([{ calls: [{ tool: "notify", callId: "n1", args: { body: "from rebuilt domo" } }] }]);
-  const nextCoder = new Scripted([implement("rebuilt.txt", "c-new")]);
 
   const w = await world({
     config: {
-      teammates: [{ name: "coder-1", description: "Initial", runtime: "pi", model: dsFlash }],
-      models: { domo: dsFlash, coder: dsFlash },
+      teammates: [{ name: "coder-1", description: "Initial", runtime: "pi", pi: { model: "deepseek/deepseek-flash" } }],
+      models: { domo: dsFlash },
     },
-    rebuild: () => ({ runtimes: { domo: nextDomo, coder: () => nextCoder } }),
+    rebuild: () => ({ runtimes: { domo: nextDomo } }),
   });
 
-  // 1. Model change with named apiKeyEnv applies live, keeping legacy workspace "coder-1".
+  // 1. Model change with named apiKeyEnv and teammate pi config change apply live, keeping legacy workspace "coder-1".
   expect(
     w.d.settings.save({
-      teammates: [{ name: "coder-1", description: "Updated specialty", runtime: "pi", model: dsPro }],
+      teammates: [{ name: "coder-1", description: "Updated specialty", runtime: "pi", pi: { model: "deepseek/deepseek-v4-pro", thinking: "high" } }],
       models: { domo: dsPro },
     }),
   ).toEqual({ errors: [], restartRequired: false });
@@ -32,6 +31,7 @@ test("hot-apply swaps models, descriptions, codex settings, and keys without res
   };
   expect(savedAfterHot.teammates[0]!.workspace).toBe("coder-1");
   expect(w.config.teammates[0]!.workspace).toBe("coder-1");
+  expect(w.config.teammates[0]!.pi).toEqual({ model: "deepseek/deepseek-v4-pro", thinking: "high" });
 
   expect(w.d.settings.setKey("DEEPSEEK_API_KEY", "sk-new")).toEqual({ restartRequired: false });
 
@@ -40,26 +40,26 @@ test("hot-apply swaps models, descriptions, codex settings, and keys without res
   expect(nextDomo.runs).toHaveLength(1);
   expect(w.d.ctx.feed.recent().some((i) => i.body === "from rebuilt domo")).toBe(true);
 
-  // 2. Switching to a model without apiKeyEnv refills env on restart -> restartRequired: true;
+  // 2. Switching front-of-house domo to a model without apiKeyEnv refills env on restart -> restartRequired: true;
   //    unrelated env keys need no restart.
   expect(
     w.d.settings.save({
-      teammates: [{ name: "coder-1", runtime: "pi", model: { provider: "deepseek", modelId: "deepseek-flash" } }],
-      models: { domo: dsPro },
+      teammates: [{ name: "coder-1", runtime: "pi", pi: { model: "deepseek/deepseek-flash" } }],
+      models: { domo: { provider: "deepseek", modelId: "deepseek-flash" } },
     }),
   ).toEqual({ errors: [], restartRequired: true });
   expect(w.d.settings.setKey("OTHER_KEY", "x")).toEqual({ restartRequired: false });
 
-  // Without a live rebuild hook, updating an active role's key requires a restart.
-  const noRebuild = await world({ config: { teammates: [{ name: "coder-1", runtime: "pi", model: dsFlash }], models: { domo: dsFlash } } });
+  // Without a live rebuild hook, updating an active front role's key requires a restart.
+  const noRebuild = await world({ config: { teammates: [{ name: "coder-1", runtime: "pi" }], models: { domo: dsFlash } } });
   expect(noRebuild.d.settings.setKey("DEEPSEEK_API_KEY", "sk-new")).toEqual({ restartRequired: true });
 
   // 3. Changing teammate count, name, or runtime writes config.json and requires restart.
   expect(
     w.d.settings.save({
       teammates: [
-        { name: "coder-1", runtime: "pi", model: dsPro },
-        { name: "coder-2", runtime: "pi", model: dsPro },
+        { name: "coder-1", runtime: "pi", pi: { model: "deepseek/deepseek-v4-pro" } },
+        { name: "coder-2", runtime: "pi", pi: { model: "deepseek/deepseek-v4-pro" } },
       ],
       models: { domo: dsPro },
     }),

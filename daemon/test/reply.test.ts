@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { replyFallback } from "../src/app/reply.ts";
 import { cleanup, world } from "./support.ts";
@@ -58,8 +60,10 @@ test("when domo replies with plain text to a task_report, replyFallback routes t
     coders: [
       [
         {
+          run(input) {
+            writeFileSync(join(input.session.workdir!, "chart.png"), "PNG");
+          },
           calls: [
-            { tool: "write", callId: "w1", args: { path: "chart.png", content: "PNG" } },
             { tool: "complete_task", callId: "ct", args: { summary: "Rendered chart.png", artifacts: [{ path: "chart.png", label: "Chart" }] } },
           ],
         },

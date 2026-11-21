@@ -21,37 +21,39 @@ const dsPro = { provider: "deepseek", modelId: "deepseek-v4-pro", apiKeyEnv: "DE
 
 test("validate checks models, workspacesDir, teammate names/workspaces/runtimes, and codex fields", () => {
   const { home } = tempHome();
-  expect(validate({ coders: 1, models: { domo: dsFlash, coder: dsPro } }, home)).toEqual([]);
+  expect(validate({ coders: 1, models: { domo: dsFlash } }, home)).toEqual([]);
   expect(
     validate(
       {
         teammates: [
-          { name: "alice.1_b-2", description: "Backend", runtime: "pi", model: dsFlash },
-          { name: "alice..1", workspace: "alice..1", runtime: "pi", model: dsFlash },
+          { name: "alice.1_b-2", description: "Backend", runtime: "pi", pi: { model: "deepseek/deepseek-flash", thinking: "high" } },
+          { name: "alice..1", workspace: "alice..1", runtime: "pi" },
           { name: "前端助手", runtime: "pi", model: dsFlash },
           { name: "iOS 工程师", workspace: "ios-a1b2c3d4", runtime: "codex", codex: { model: "gpt-5", effort: "xhigh" } },
         ],
+        pi: { model: "radius/balanced", thinking: "medium" },
         models: { domo: dsFlash },
       },
       home,
     ),
   ).toEqual([]);
 
-  const badWorkspaces = validate({ coders: 1, workspacesDir: join(home, "inside"), models: { domo: dsFlash, coder: dsPro } }, home);
+  const badWorkspaces = validate({ coders: 1, workspacesDir: join(home, "inside"), models: { domo: dsFlash } }, home);
   expect(badWorkspaces.map((e) => e.path)).toEqual(["workspacesDir"]);
 
   const badTeammates = validate(
     {
       teammates: [
-        { name: "domo", runtime: "pi", model: dsFlash },
-        { name: "bad/name", runtime: "pi" },
-        { name: "bad\\name", workspace: "../escape", runtime: "pi", model: dsFlash },
-        { name: ".", workspace: "domo", runtime: "pi", model: dsFlash },
-        { name: "..", runtime: "pi", model: dsFlash },
-        { name: "a\nb", runtime: "pi", model: dsFlash },
+        { name: "domo", runtime: "pi" },
+        { name: "bad/name", runtime: "pi", pi: { model: "   ", thinking: "ultra" as never } },
+        { name: "bad\\name", workspace: "../escape", runtime: "pi" },
+        { name: ".", workspace: "domo", runtime: "pi" },
+        { name: "..", runtime: "pi" },
+        { name: "a\nb", runtime: "pi" },
         { name: "Dup", workspace: "dup-ws", runtime: "codex", codex: { effort: "bogus" as never } },
         { name: "dup", workspace: "dup-ws", runtime: "codex", codex: { model: "   " } },
       ],
+      pi: { bin: "relative/pi", thinking: "bogus" as never },
       models: { domo: { provider: "nope", modelId: "x", apiKeyEnv: "bad-env" } },
     },
     home,
@@ -59,7 +61,8 @@ test("validate checks models, workspacesDir, teammate names/workspaces/runtimes,
   expect(badTeammates.map((e) => e.path)).toEqual([
     "teammates.0.name",
     "teammates.1.name",
-    "teammates.1.model",
+    "teammates.1.pi.model",
+    "teammates.1.pi.thinking",
     "teammates.2.name",
     "teammates.2.workspace",
     "teammates.3.name",
@@ -70,6 +73,8 @@ test("validate checks models, workspacesDir, teammate names/workspaces/runtimes,
     "teammates.7.name",
     "teammates.7.workspace",
     "teammates.7.codex.model",
+    "pi.thinking",
+    "pi.bin",
     "models.domo.provider",
     "models.domo.apiKeyEnv",
   ]);

@@ -30,7 +30,7 @@ async function start(home: string) {
 
 for (const [name, config] of [
   ["no config.json", null],
-  ["a config.json whose models are not all set", { models: { domo: { provider: "deepseek", modelId: "deepseek-flash" } }, codex: { bin: "/nope/codex" } }],
+  ["a config.json with an empty teammate roster", { teammates: [], models: { domo: { provider: "deepseek", modelId: "deepseek-flash" } }, pi: { bin: "/nope/pi" }, codex: { bin: "/nope/codex" } }],
 ] as const) {
   test(`with ${name}, domod still serves what the app needs to reach Settings, and stops on SIGTERM`, async () => {
     const root = mkdtempSync(join(tmpdir(), "domo-first-"));
@@ -53,7 +53,10 @@ for (const [name, config] of [
       expect(settings.status).toBe(200);
       expect(((await settings.json()) as SettingsView).providers.length).toBeGreaterThan(0);
 
-      if (config) expect(await (await call("/codex")).json()).toMatchObject({ status: "not_found", detail: expect.stringContaining("/nope/codex") });
+      if (config) {
+        expect(await (await call("/pi")).json()).toMatchObject({ status: "not_found", detail: expect.stringContaining("/nope/pi") });
+        expect(await (await call("/codex")).json()).toMatchObject({ status: "not_found", detail: expect.stringContaining("/nope/codex") });
+      }
 
       const send = await call("/send", { method: "POST", body: JSON.stringify({ text: "hi" }), headers: { "content-type": "application/json" } });
       expect(send.status).toBe(409);
@@ -96,15 +99,17 @@ test("once Settings saves the models, the restarted domod comes up whole", async
       return ((await r.json()) as { restartRequired: boolean }).restartRequired;
     };
     const flash = { ...model, modelId: "deepseek-v4-pro" };
-    expect(await put("/settings", { coders: 1, models: { domo: model, coder: model } })).toBe(false);
-    expect(await put("/settings", { coders: 1, models: { domo: model, coder: flash } })).toBe(false);
+    expect(await put("/settings", { coders: 1, models: { domo: model } })).toBe(false);
+    expect(await put("/settings", { coders: 1, models: { domo: flash } })).toBe(false);
     expect(await put("/settings/keys", { name: "DEEPSEEK_API_KEY", value: "sk-1" })).toBe(false);
+    expect(await put("/settings", { coders: 1, models: { domo: flash }, pi: { bin: "/nope/pi" } })).toBe(false);
+    expect(await (await second.call("/pi")).json()).toEqual({ status: "not_found", detail: expect.stringContaining("/nope/pi"), models: [], defaultModel: null });
     const codex = { bin: "/nope/codex", auth: "apiKey", apiKeyEnv: "CODEX_KEY" };
-    expect(await put("/settings", { coders: 1, models: { domo: model, coder: flash }, codex })).toBe(false);
+    expect(await put("/settings", { coders: 1, models: { domo: flash }, pi: { bin: "/nope/pi" }, codex })).toBe(false);
     expect(await (await second.call("/codex")).json()).toEqual({ status: "not_found", detail: expect.stringContaining("/nope/codex"), models: [], defaultModel: null });
     expect(await put("/settings/keys", { name: "CODEX_KEY", value: "sk-2" })).toBe(false);
-    expect(await put("/settings", { coders: 1, models: { domo: model, coder: flash }, coderRuntime: "codex", codex })).toBe(true);
-    expect(await put("/settings", { coders: 2, models: { domo: model, coder: flash } })).toBe(true);
+    expect(await put("/settings", { coders: 1, models: { domo: flash }, coderRuntime: "codex", codex })).toBe(true);
+    expect(await put("/settings", { coders: 2, models: { domo: flash } })).toBe(true);
   } finally {
     second.p.kill("SIGTERM");
     await second.p.exited;

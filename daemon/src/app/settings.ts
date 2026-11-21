@@ -5,6 +5,7 @@ import {
   CODEX_EFFORTS,
   DEFAULTS,
   MAX_TEAMMATES,
+  PI_THINKING_LEVELS,
   RESERVED_TEAMMATE_NAMES,
   deriveTeammates,
   generateTeammateWorkspace,
@@ -16,8 +17,10 @@ import {
   type CodexConfig,
   type CoderRuntime,
   type ModelConfig,
+  type PiConfig,
   type TeammateCodexConfig,
   type TeammateConfig,
+  type TeammatePiConfig,
 } from "../config.ts";
 
 /** What the settings screen edits; non-editable config fields (e.g. `rollover`, `debounceMs`) are preserved. */
@@ -31,6 +34,8 @@ export type EditableConfig = {
   workspacesDir?: string;
   /** Legacy mirror of `teammates[0]?.runtime`; the view fills in `pi`. Absent on a save keeps the file's. */
   coderRuntime?: CoderRuntime;
+  /** Shared local `pi --mode rpc` settings (`model`, `thinking`, `bin`). */
+  pi?: Partial<PiConfig>;
   /** Shared Codex CLI settings (`auth`, `apiKeyEnv`, `bin`) and fallback model/effort. */
   codex?: Partial<CodexConfig>;
 };
@@ -82,8 +87,8 @@ function writeAtomic(path: string, content: string, mode?: number): void {
 
 /** `c` with what a client may send for "unset" left out: null/blank optional fields on teammates, `coderRuntime`, or `codex`. */
 function withoutBlanks(c: EditableConfig): EditableConfig {
-  const { coderRuntime, codex, teammates, ...rest } = c;
-  const blank = (k: string, v: unknown) => v == null || ((k === "model" || k === "bin") && v === "");
+  const { coderRuntime, pi, codex, teammates, ...rest } = c;
+  const blank = (k: string, v: unknown) => v == null || ((k === "model" || k === "bin" || k === "thinking") && v === "");
   const cleanModel = (m: ModelConfig | null | undefined): ModelConfig | undefined => {
     if (m == null) return undefined;
     return {
@@ -106,6 +111,10 @@ function withoutBlanks(c: EditableConfig): EditableConfig {
           ? tm.description.trim()
           : tm.description;
     const model = cleanModel(tm.model);
+    const tmPi =
+      tm.pi == null
+        ? undefined
+        : (Object.fromEntries(Object.entries(tm.pi).filter(([k, v]) => !blank(k, v))) as TeammatePiConfig);
     const tmCodex =
       tm.codex == null
         ? undefined
@@ -115,6 +124,7 @@ function withoutBlanks(c: EditableConfig): EditableConfig {
       ...(workspace !== undefined ? { workspace } : {}),
       ...(desc !== undefined ? { description: desc } : {}),
       runtime: tm.runtime,
+      ...(tmPi && Object.keys(tmPi).length > 0 ? { pi: tmPi } : {}),
       ...(model ? { model } : {}),
       ...(tmCodex && Object.keys(tmCodex).length > 0 ? { codex: tmCodex } : {}),
     };
@@ -123,6 +133,7 @@ function withoutBlanks(c: EditableConfig): EditableConfig {
     ...rest,
     ...(teammates == null ? {} : { teammates: Array.isArray(teammates) ? teammates.map(cleanTeammate) : teammates }),
     ...(coderRuntime == null ? {} : { coderRuntime }),
+    ...(pi == null ? {} : { pi: Object.fromEntries(Object.entries(pi).filter(([k, v]) => !blank(k, v))) }),
     ...(codex == null ? {} : { codex: Object.fromEntries(Object.entries(codex).filter(([k, v]) => !blank(k, v))) }),
   };
 }
@@ -173,8 +184,15 @@ export function validate(sent: EditableConfig, home: string): SettingsError[] {
         if (tm?.runtime !== "pi" && tm?.runtime !== "codex") {
           err(`${at}.runtime`, "pi or codex");
         } else if (tm.runtime === "pi") {
-          if (!tm.model) err(`${at}.model`, "required");
-          else validateModel(tm.model, `${at}.model`);
+          if (tm.model) validateModel(tm.model, `${at}.model`);
+          if (tm.pi !== undefined) {
+            if (tm.pi.model !== undefined && (typeof tm.pi.model !== "string" || tm.pi.model.trim() === "")) {
+              err(`${at}.pi.model`, "a model name");
+            }
+            if (tm.pi.thinking !== undefined && !(PI_THINKING_LEVELS as readonly unknown[]).includes(tm.pi.thinking)) {
+              err(`${at}.pi.thinking`, PI_THINKING_LEVELS.join(", "));
+            }
+          }
         } else if (tm.codex !== undefined) {
           if (tm.codex.model !== undefined && (typeof tm.codex.model !== "string" || tm.codex.model.trim() === "")) {
             err(`${at}.codex.model`, "a model name");
@@ -192,6 +210,15 @@ export function validate(sent: EditableConfig, home: string): SettingsError[] {
     if (c.coderRuntime !== undefined && c.coderRuntime !== "pi" && c.coderRuntime !== "codex") err("coderRuntime", "pi or codex");
   }
 
+  if (c.pi !== undefined) {
+    const p = c.pi;
+    if (p.model !== undefined && (typeof p.model !== "string" || p.model.trim() === "")) err("pi.model", "a model name");
+    if (p.thinking !== undefined && !(PI_THINKING_LEVELS as readonly unknown[]).includes(p.thinking)) {
+      err("pi.thinking", PI_THINKING_LEVELS.join(", "));
+    }
+    if (p.bin !== undefined && (typeof p.bin !== "string" || !isAbsolute(p.bin))) err("pi.bin", "an absolute path");
+  }
+
   if (c.codex !== undefined) {
     const x = c.codex;
     if (x.auth !== undefined && x.auth !== "chatgpt" && x.auth !== "apiKey") err("codex.auth", "chatgpt or apiKey");
@@ -204,8 +231,7 @@ export function validate(sent: EditableConfig, home: string): SettingsError[] {
   for (const role of ROLES) {
     const m = c.models?.[role];
     if (m == null) {
-      const needCoder = role === "coder" && c.teammates === undefined && (c.coderRuntime ?? DEFAULTS.coderRuntime) === "pi";
-      if (role === "domo" || needCoder) err(`models.${role}`, "required");
+      if (role === "domo") err(`models.${role}`, "required");
       continue;
     }
     validateModel(m, `models.${role}`);
@@ -225,7 +251,8 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
   return {
     view(): SettingsView {
       const hasConfig = existsSync(configFile);
-      const r = raw() as Partial<EditableConfig> & { codex?: Partial<CodexConfig> };
+      const r = raw() as Partial<EditableConfig> & { pi?: Partial<PiConfig>; codex?: Partial<CodexConfig> };
+      const pi = { ...DEFAULTS.pi, ...r.pi };
       const codex = { ...DEFAULTS.codex, ...r.codex };
       const teammates = deriveTeammates(r).map((tm) => (hasConfig ? { ...tm, workspace: teammateWorkspaceName(tm) } : tm));
       const firstPiModel = teammates.find((tm) => tm.runtime === "pi")?.model;
@@ -241,6 +268,7 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
         models,
         workspacesDir: r.workspacesDir ?? workspacesDirOf(home, undefined),
         coderRuntime: teammates[0]?.runtime ?? r.coderRuntime ?? DEFAULTS.coderRuntime,
+        pi,
         codex,
       };
       const saved = readEnvFile(envFile);
@@ -280,6 +308,7 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
       };
       const kept = {
         ...(c.workspacesDir === undefined ? {} : { workspacesDir: c.workspacesDir }),
+        ...(c.pi === undefined ? {} : { pi: c.pi }),
         ...(c.codex === undefined ? {} : { codex: c.codex }),
       };
       if (c.teammates !== undefined) {
@@ -315,6 +344,7 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
             workspace,
             ...(description ? { description } : {}),
             runtime: "pi",
+            ...(tm.pi ? { pi: tm.pi } : {}),
             ...(tm.model ? { model: tm.model } : {}),
           };
         });
