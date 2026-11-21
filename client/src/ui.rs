@@ -563,11 +563,7 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         );
     }
 
-    stream = stream.child(el().key("chat-bottom-spacer").h(space::SM).a11y_hidden());
-    // Give the full-width dock its actual height in the column. The viewport then clips at
-    // its first control, even when attachments wrap or the composer grows between frames.
-    let dock = col().key("chat-dock").w_full().fill(c.bg_base).gap(space::SM)
-        .children(error_line(s, t)).child(composer(s, t, scale, cx));
+    let dock = col().key("chat-dock").w_full().fill(c.bg_base).child(composer(s, t, scale, cx));
     let compact = cx.layout_with("chat", |r| r[2] < 480.0).unwrap_or(false);
     col().key("chat").w_full().h_full().no_window_drag()
         .on_drop_files(|s: &mut Ui, files, _| {
@@ -615,7 +611,7 @@ pub(crate) fn error_line(s: &Ui, t: &Theme) -> Option<El> {
 /// The composer: one rounded bar with + (pick files) on the left and send on the right; once the text needs more than
 /// one line between them it moves above them, across the whole bar. Enter sends and Shift+Enter
 /// starts a new line, or with ⌘↵ set in Settings, ⌘Enter sends and Enter starts one; it grows with its lines up to eight, then scrolls. Files picked, pasted into it, or dropped anywhere on
-/// the chat wait above it as chips.
+/// the chat wait inside the bar as chips.
 fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     let k = &t.kit;
     let c = &k.c;
@@ -655,22 +651,21 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     let field = el().key("composer-field").w_full().min_h(32.0).py(6.0).center_y()
         .pl(if wide { space::XS } else { beside }).pr(if wide { space::XS } else { beside }).pb(if wide { 6.0 + beside } else { 6.0 })
         .child(rune::auto_grow(input, 1, 8));
-    let bar = col().key("composer-box").w_full().min_h(48.0).padding(space::SM)
+    let mut bar = col().key("composer-box").w_full().min_h(48.0).padding(space::SM).gap(space::SM)
         .radius(space::XXL).fill(bar_fill).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color)
         .on_background_press_tx(|_: &mut Ui, tx| tx.focus("composer", false))
         // + first, as Tab reaches it; pinned, it takes no room in the column.
         .child(attach.pin(Some(space::SM), None, None, Some(space::SM)))
-        .child(field)
-        .child(send.pin(None, None, Some(space::SM), Some(space::SM)));
-    let mut dock = col().key("composer-row").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).pb(space::LG).gap(space::SM);
+        .children(error_line(s, t));
     if !s.staging.files.is_empty() {
         let mut chips = row().key("staged").w_full().gap(space::SM).flex_wrap();
         for f in &s.staging.files {
             chips = chips.child(staged_chip(s, f, t, scale));
         }
-        dock = dock.child(chips);
+        bar = bar.child(chips);
     }
-    dock.child(bar)
+    let bar = bar.child(field).child(send.pin(None, None, Some(space::SM), Some(space::SM)));
+    col().key("composer-row").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).pb(space::LG).child(bar)
 }
 
 /// The composer's + and send buttons, in points.

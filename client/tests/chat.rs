@@ -176,42 +176,130 @@ fn chat_paints_only_the_two_header_blurs_in_each_theme() {
     }
 }
 
-fn chat_snapshot(theme: domo::design::ThemePreset, dark: bool, size: (f32, f32), expanded: bool, scroll_back: bool) -> (Vec<u8>, usize) {
-    let (mut rt, _) = runtime_themed(domo::markdown_chat, dark);
-    rt.set_viewport(size, SCALE);
-    rt.update(move |s, _| {
-        s.theme = theme;
-        if expanded {
-            s.composer.insert("1\n2\n3\n4\n5\n6\n7\n8");
-            s.staging.start("build.log");
-            s.error = Some("Upload pending".into());
-        }
-    });
-    settle(&mut rt);
-    if scroll_back {
-        rt.update(|_, tx| tx.scroll_to_y("viewport", 0.0));
-        settle(&mut rt);
+const EDGE_LINE: &str = "至于具体怎么连过去的，这属于我内部的实现，就不展开了。";
+
+fn edge_chat(s: &mut Ui) {
+    domo::markdown_chat(s);
+    let body = format!(
+        "区别主要在影响范围：\n\n- **我的电脑**：一台云上的 Linux 机器，是我自己的工作环境，随便折腾不影响你，装工具、下大文件、跑脚本都优先放这儿。\n\n\
+        - **你的电脑**：命令真的在你 Mac 上跑，能碰到你的文件、登录状态和账号，所以会先过安全审查，有风险的要你批准。只有确实需要你本机的东西时我才在那边执行。\n\n{EDGE_LINE}"
+    );
+    s.apply(serde_json::from_value(serde_json::json!({
+        "type": "feed", "item": { "seq": 8, "at": 0, "kind": "domo", "body": body }
+    })).unwrap());
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ComposerCase {
+    multiline: bool,
+    attachment: bool,
+    error: bool,
+}
+
+impl ComposerCase {
+    fn all() -> impl Iterator<Item = Self> {
+        [false, true].into_iter().flat_map(|multiline| [false, true].into_iter().flat_map(move |attachment| {
+            [false, true].map(|error| Self { multiline, attachment, error })
+        }))
     }
-    let first = if expanded { "error" } else { "composer-box" };
-    let y = rt.presented(first).expect(first).0[1];
-    let (width, _, pixels) = render(&mut rt);
-    let boundary = (y * SCALE).ceil() as usize * width as usize * 4;
-    (pixels, boundary)
+
+    fn apply(self, rt: &mut Runtime<Ui>) {
+        rt.update(move |s, _| {
+            s.composer.clear();
+            if self.multiline { s.composer.insert("1\n2\n3\n4\n5\n6\n7\n8"); }
+            s.staging.files.clear();
+            if self.attachment { s.staging.start("build.log"); }
+            s.error = self.error.then(|| "Upload pending".into());
+        });
+    }
+}
+
+/// Find at least four glyph-ink pixels in the reference paragraph within 1pt of the edge.
+fn last_ink_row(crossing: &[u8], background: &[u8], width: usize, edge: usize, line: [f32; 4]) -> Option<usize> {
+    let (ink, _) = crossing.as_chunks::<4>();
+    let (bare, _) = background.as_chunks::<4>();
+    let left = (line[0] * SCALE).ceil() as usize;
+    let right = ((line[0] + line[2].min(180.0)) * SCALE).floor() as usize;
+    (edge - SCALE as usize..edge).rev().find(|&row| {
+        let range = row * width + left..row * width + right;
+        ink[range.clone()].iter().zip(&bare[range]).filter(|(a, b)| a[1].abs_diff(b[1]) >= 32).count() >= 4
+    })
 }
 
 #[test]
-fn scrolling_history_cannot_change_any_pixel_below_the_dock_face() {
+fn crossing_text_reaches_the_last_point_above_the_pill_and_never_paints_below_it() {
     use domo::design::ThemePreset::{Monochrome, WarmPaper};
+    use rune::render::KIND_GLYPH;
 
     for theme in [WarmPaper, Monochrome] {
         for dark in [false, true] {
             for size in [domo::MIN_SIZE, (1100.0, 560.0)] {
-                for expanded in [false, true] {
-                    let (bottom, boundary) = chat_snapshot(theme, dark, size, expanded, false);
-                    let (history, scrolled_boundary) = chat_snapshot(theme, dark, size, expanded, true);
-                    assert_eq!(boundary, scrolled_boundary);
-                    assert!(bottom[..boundary] != history[..boundary], "the feed must actually move");
-                    assert!(bottom[boundary..] == history[boundary..], "history leaked through {theme:?}, dark={dark}, {size:?}, expanded={expanded}");
+                let (mut rt, _) = runtime_themed(edge_chat, dark);
+                rt.set_viewport(size, SCALE);
+                rt.update(move |s, _| s.theme = theme);
+                let pixels = ((size.0 * SCALE) as u32, (size.1 * SCALE) as u32);
+                let mut draw = common::frame_renderer(pixels);
+                let stride = pixels.0 as usize * 4;
+                for case in ComposerCase::all() {
+                    case.apply(&mut rt);
+                    settle(&mut rt);
+                    rt.update(|_, tx| tx.scroll_to_bottom_instant("viewport"));
+                    settle(&mut rt);
+                    let bottom = draw(&mut rt.text.atlas, &rt.instances);
+                    let edge = rt.presented("composer-box").unwrap().0[1];
+                    let line = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(EDGE_LINE)).expect("reference paragraph");
+                    // Let the pill cover the bottom of the first line, as in the reference.
+                    let offset = line.scrolled[1] + line.rect[1] + 14.0 - edge;
+                    rt.update(move |_, tx| tx.scroll_to_y("viewport", offset));
+                    settle(&mut rt);
+                    let cut_line = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(EDGE_LINE)).unwrap();
+                    assert!(cut_line.rect[1] < edge && edge < cut_line.rect[1] + cut_line.rect[3]);
+                    let crossing = draw(&mut rt.text.atlas, &rt.instances);
+                    let row = (edge * SCALE).ceil() as usize;
+                    let boundary = row * stride;
+                    assert!(bottom[..boundary] != crossing[..boundary], "the feed must actually move");
+                    assert!(bottom[boundary..] == crossing[boundary..], "history leaked through {theme:?} dark={dark} {size:?} {case:?}");
+
+                    // Render this exact frame without glyphs. Only text can change a pixel
+                    // between these two images, including where it crosses the bubble's shadow.
+                    let without_glyphs: Vec<_> = rt.instances.iter().copied().filter(|i| i.params[1] != KIND_GLYPH).collect();
+                    let background = draw(&mut rt.text.atlas, &without_glyphs);
+                    let ink_row = last_ink_row(&crossing, &background, pixels.0 as usize, row, cut_line.rect)
+                        .unwrap_or_else(|| panic!("missing glyph ink at {edge}pt: {theme:?} dark={dark} {size:?} {case:?}"));
+                    let ink_y = ink_row as f32 / SCALE;
+                    assert!((0.0..=1.0).contains(&(edge - ink_y)), "ink={ink_y}, composer={edge}");
+
+                    if theme == Monochrome && !dark && size.0 == 1100.0 && !case.multiline && case.attachment == case.error {
+                        let name = if case.attachment { "chat-input-edge-accessories.png" } else { "chat-input-edge.png" };
+                        write_png(&PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name), pixels.0, pixels.1, &crossing).unwrap();
+                        println!("{name}: scroll={offset}pt, last glyph row={ink_y}pt, composer top={edge}pt");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn feed_clip_tracks_the_input_edge_on_every_frame() {
+    use domo::design::ThemePreset::{Monochrome, WarmPaper};
+
+    for size in [domo::MIN_SIZE, (1100.0, 560.0)] {
+        for (theme, dark) in [(Monochrome, true), (WarmPaper, true), (Monochrome, false), (WarmPaper, false)] {
+            let (mut rt, _) = runtime_themed(edge_chat, dark);
+            rt.set_viewport(size, SCALE);
+            rt.update(move |s, _| s.theme = theme);
+            settle(&mut rt);
+            // Also shrink from the tallest composer back to a single empty line.
+            for case in ComposerCase::all().chain(ComposerCase::all().take(1)) {
+                case.apply(&mut rt);
+                rt.update(move |_, tx| tx.scroll_to("viewport", 0.0, if case.error { 100.0 } else { 240.0 }));
+                for frame in 0..90 {
+                    rt.frame(1.0 / 60.0);
+                    let stream = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("stream")).unwrap();
+                    let clip = stream.visible[1] + stream.visible[3];
+                    let edge = rt.presented("composer-box").unwrap().0[1];
+                    assert!((clip - edge).abs() <= 1.0, "{theme:?} {size:?} {case:?} frame {frame}: stream ends at {clip}, pill at {edge}");
                 }
             }
         }
@@ -334,12 +422,11 @@ fn last_message_clears_the_dock_as_the_composer_grows() {
         }
         let dock = rect(&rt, "chat-dock");
         let viewport = rect(&rt, "viewport");
-        assert!(rect(&rt, "chat-bottom-spacer")[3] > 0.0);
         assert!((viewport[1] + viewport[3] - dock[1]).abs() < 1.0);
-        let first = if multiline { "error" } else { "composer-box" };
-        assert_eq!(dock[1], rect(&rt, first)[1]);
+        assert_eq!(dock[1], rect(&rt, "composer-box")[1]);
         let last = rect(&rt, "item:1260");
         assert!(last[1] >= viewport[1] && last[1] + last[3] <= dock[1], "{last:?} above {dock:?}");
+        assert!((last[1] + last[3] - dock[1]).abs() <= 1.0, "no trailing spacer after {last:?}");
     }
     let bar = rect(&rt, "composer-box");
     let last = rect(&rt, "item:1260");
