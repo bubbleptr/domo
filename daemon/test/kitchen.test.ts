@@ -3,48 +3,135 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { codingTools } from "@aoa-dev/sdk/tools/coding";
-import { CODEX_CODER_PROMPT, protectHome } from "../src/app/kitchen.ts";
+import { CODEX_CODER_PROMPT, confineWorkspace, protectHome } from "../src/app/kitchen.ts";
 import { cleanup, implement, world } from "./support.ts";
 
 afterEach(cleanup);
 
 const dispatch = { calls: [{ tool: "dispatch_task", callId: "d1", args: { title: "feature", instruction: "add feature.txt" } }] };
 
-test("teammates cannot reach domo's home, domo's workspace, or .codex-home (including via ~, relative, or symlinks), but work freely elsewhere", () => {
+test("teammates cannot reach domo's home, domo's workspace, or .codex-home, and confineWorkspace blocks outside access", () => {
   const root = mkdtempSync(join(tmpdir(), "domo-protect-"));
   try {
     const home = join(root, "home");
     const workspacesDir = join(root, "workspaces");
     const agentDir = join(workspacesDir, "agents", "coder-1");
+    const outsideDir = join(root, "outside");
     const codexHome = join(workspacesDir, ".codex-home");
     const domoWs = join(workspacesDir, "domo");
     mkdirSync(home, { recursive: true });
     mkdirSync(agentDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
     mkdirSync(codexHome, { recursive: true });
     mkdirSync(domoWs, { recursive: true });
     symlinkSync(home, join(agentDir, "home-link"));
+    symlinkSync(outsideDir, join(agentDir, "outside-link"));
 
-    const rule = protectHome(home, workspacesDir);
-    const ctx = { tainted: false, workdir: agentDir } as Parameters<typeof rule.match>[1];
-    const m = (tool: string, args: object) => rule.match({ tool, args }, ctx);
+    const homeRule = protectHome(home, workspacesDir);
+    const wsRule = confineWorkspace();
+    const ctx = { tainted: false, workdir: agentDir } as Parameters<typeof homeRule.match>[1];
+    const mh = (tool: string, args: object) => homeRule.match({ tool, args }, ctx);
+    const mw = (tool: string, args: object) => wsRule.match({ tool, args }, ctx);
 
-    expect(m("bash", { command: `sqlite3 ${home}/domo.db 'update deferred'` })).toBe("block");
-    expect(m("write", { path: `${home}/memory/index.md`, content: "x" })).toBe("block");
-    expect(m("write", { path: "src/a.ts", content: `${home} in docs is fine` })).toBeNull();
+    expect(mh("bash", { command: `sqlite3 ${home}/domo.db 'update deferred'` })).toBe("block");
+    expect(mh("write", { path: `${home}/memory/index.md`, content: "x" })).toBe("block");
+    expect(mh("write", { path: "src/a.ts", content: `${home} in docs is fine` })).toBeNull();
     // No subpath of the home is open.
-    expect(m("read", { path: "../../domo/notes.md" })).toBe("block");
-    expect(m("read", { path: `${domoWs}/notes.md` })).toBe("block");
-    expect(m("bash", { command: `cat ${codexHome}/auth.json` })).toBe("block");
-    expect(m("read", { path: "../../.codex-home/auth.json" })).toBe("block");
-    expect(m("read", { path: "home-link/config.json" })).toBe("block");
-    expect(m("read", { path: `@${home}/domo.db` })).toBe("block");
-    expect(m("read", { path: `file://${home}/domo.db` })).toBe("block");
+    expect(mh("read", { path: "../../domo/notes.md" })).toBe("block");
+    expect(mh("read", { path: `${domoWs}/notes.md` })).toBe("block");
+    expect(mh("bash", { command: `cat ${codexHome}/auth.json` })).toBe("block");
+    expect(mh("read", { path: "../../.codex-home/auth.json" })).toBe("block");
+    expect(mh("read", { path: "home-link/config.json" })).toBe("block");
+    expect(mh("read", { path: `@${home}/domo.db` })).toBe("block");
+    expect(mh("read", { path: `file://${home}/domo.db` })).toBe("block");
 
-    expect(m("read", { path: "src/a.ts" })).toBeNull();
-    expect(m("bash", { command: `bun test ${agentDir}/test && curl -s https://example.com` })).toBeNull();
-    expect(m("read", { path: "/tmp/public-file.txt" })).toBeNull();
+    // confineWorkspace keeps file tools inside agentDir (including symlinks, globs, and ..) and blocks out-of-workspace bash writes/cwd.
+    expect(mw("read", { path: "src/a.ts" })).toBeNull();
+    expect(mw("write", { path: "src/a.ts", content: "ok" })).toBeNull();
+    expect(mw("edit", { path: "src/a.ts", edits: [] })).toBeNull();
+    expect(mw("grep", { pattern: "foo", path: "src", glob: "*.ts" })).toBeNull();
+    expect(mw("find", { path: ".", pattern: "*.ts" })).toBeNull();
+    expect(mw("ls", { path: "." })).toBeNull();
+
+    expect(mw("read", { path: `${outsideDir}/secret.txt` })).toBe("block");
+    expect(mw("write", { path: "../../outside/x.txt", content: "x" })).toBe("block");
+    expect(mw("edit", { path: "outside-link/file.txt", edits: [] })).toBe("block");
+    expect(mw("ls", { path: "~/Downloads" })).toBe("block");
+    expect(mw("grep", { pattern: "x", path: ".", glob: `${outsideDir}/*` })).toBe("block");
+    expect(mw("find", { path: ".", pattern: "../../../outside/*" })).toBe("block");
+
+    expect(mw("bash", { command: `bun test ${agentDir}/test && curl -s https://example.com` })).toBeNull();
+    expect(mw("bash", { command: `bun test >/dev/null 2>&1` })).toBeNull();
+    expect(mw("bash", { command: `echo ok > ${join(tmpdir(), "scratch.txt")}` })).toBeNull();
+    expect(mw("bash", { command: `cd ${outsideDir} && git status` })).toBeNull();
+
+    const extDir = "/opt/domo-outside";
+    expect(mw("bash", { command: "ls", cwd: outsideDir })).toBe("block");
+    expect(mw("bash", { command: `echo bad > ${extDir}/x.txt` })).toBe("block");
+    expect(mw("bash", { command: `cd ${extDir} && echo bad > y.txt` })).toBe("block");
+    expect(mw("bash", { command: `rm -rf ${extDir}/file` })).toBe("block");
+    expect(mw("bash", { command: `touch ~/outside.txt` })).toBe("block");
+    expect(mw("bash", { command: `sed -i '' 's/a/b/' ${extDir}/f.txt` })).toBe("block");
+    expect(mw("bash", { command: `dd if=/dev/zero of=${extDir}/disk.img` })).toBe("block");
+    expect(mw("bash", { command: `sh -c "mv a.txt ${extDir}/b.txt"` })).toBe("block");
+
+    // Relative `..` escapes out of a non-tmpdir workspace (e.g. ~/.domo-workspaces/agents/coder-1) are also blocked.
+    const realisticCtx = { tainted: false, workdir: "/Users/me/.domo-workspaces/agents/coder-1" } as Parameters<typeof wsRule.match>[1];
+    expect(wsRule.match({ tool: "bash", args: { command: "echo bad >> ../other.txt" } }, realisticCtx)).toBe("block");
+    expect(wsRule.match({ tool: "bash", args: { command: 'cd "$HOME/Documents" && touch escaped.txt' } }, realisticCtx)).toBe("block");
+    expect(wsRule.match({ tool: "bash", args: { command: "echo ok > src/out.txt" } }, realisticCtx)).toBeNull();
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Pi kitchen bash enforces OS-level workspace confinement and home protection on macOS", async () => {
+  if (process.platform !== "darwin") return;
+  const outsideDir = mkdtempSync("/var/tmp/domo-kitchen-sbx-");
+  const outsideBun = join(outsideDir, "bun-escaped.txt");
+  const outsideCd = join(outsideDir, "escaped.txt");
+  try {
+    const w = await world({
+      config: { coders: 1 },
+      domo: [dispatch],
+      coders: [
+        [
+          {
+            calls: [
+              { tool: "bash", callId: "b-ok", args: { command: "echo ok > inside.txt" } },
+              { tool: "bash", callId: "b-bun", args: { command: "bun ./escape.js" } },
+              { tool: "bash", callId: "b-cd", args: { command: `cd ${JSON.stringify(outsideDir)} && touch escaped.txt` } },
+              { tool: "bash", callId: "b-probe", args: { command: "sh ./probe.sh" } },
+              { tool: "complete_task", callId: "ct", args: { summary: "checked", artifacts: [{ path: "inside.txt" }] } },
+            ],
+          },
+        ],
+      ],
+    });
+
+    writeFileSync(join(w.config.home, "env"), "KITCHEN_SECRET_CANARY=topsecret\n");
+    const coderWs = join(w.config.workspacesDir, "agents", "coder-1");
+    mkdirSync(coderWs, { recursive: true });
+    writeFileSync(join(coderWs, "escape.js"), `require("node:fs").writeFileSync(${JSON.stringify(outsideBun)}, "escape");\n`);
+    writeFileSync(join(coderWs, "probe.sh"), `cat "${join(w.config.home, "env")}" 2>&1\n`);
+
+    w.d.send("run kitchen sandbox check");
+    await w.settle();
+
+    expect(w.d.ctx.decisions.open()).toEqual([]);
+    const [rOk, rBun, rCd, rProbe, rCt] = w.runtimes.coders[0]!.runs[0]!.results;
+    expect(rOk!.status).toBe("ok");
+    expect(readFileSync(join(coderWs, "inside.txt"), "utf8")).toBe("ok\n");
+    expect(rBun).toMatchObject({ status: "ok", output: { isError: true } });
+    expect(existsSync(outsideBun)).toBe(false);
+    expect(rCd!.status).toBe("error");
+    expect(existsSync(outsideCd)).toBe(false);
+    expect(rProbe).toMatchObject({ status: "ok", output: { isError: true } });
+    expect(JSON.stringify(rProbe)).not.toContain("KITCHEN_SECRET_CANARY");
+    expect(rCt!.status).toBe("ok");
+    await w.d.stop();
+  } finally {
+    rmSync(outsideDir, { recursive: true, force: true });
   }
 });
 

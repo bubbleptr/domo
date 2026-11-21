@@ -6,6 +6,7 @@ import { ANTHROPIC_AUTH_TOKEN_ENV, findEnvKeys } from "@earendil-works/pi-ai/com
 import { sqliteStore } from "@aoa-dev/sdk";
 import { DEFAULTS, codexHomeOf, defaultHome, loadConfig, loadEnvFile, needsSetup, type CodexConfig, type DomoConfig, type ModelConfig } from "./config.ts";
 import { createDomod, type CodexParts } from "./app/domod.ts";
+import { domoBashClassifier } from "./app/domo-bash.ts";
 import type { Models } from "./app/live-config.ts";
 import { DOMO_PROMPT } from "./app/domo-tools.ts";
 import { setupDomod } from "./app/setup.ts";
@@ -185,21 +186,30 @@ async function main() {
   takeKeys({
     domo: config.models.domo.apiKeyEnv,
     coder: config.models.coder?.apiKeyEnv,
+    classifier: config.models.classifier?.apiKeyEnv,
     codex: config.codex.auth === "apiKey" ? config.codex.apiKeyEnv : undefined,
   });
   for (const tm of config.teammates) {
     if (tm.runtime === "pi" && tm.model?.apiKeyEnv) delete process.env[tm.model.apiKeyEnv];
   }
-  const models = (c: DomoConfig, key: (m: ModelConfig | undefined) => string | undefined): Models => ({
-    runtimes: {
-      domo: runtimeFor(c, "domo", c.models.domo, DOMO_PROMPT, key(c.models.domo)),
-      coder: (name) => {
-        const tm = c.teammates.find((t) => t.name === name);
-        const m = tm?.model ?? c.models.coder ?? c.teammates.find((t) => t.runtime === "pi")?.model ?? c.models.domo;
-        return runtimeFor(c, name, m, CODER_PROMPT, key(m));
+  const models = (c: DomoConfig, key: (m: ModelConfig | undefined) => string | undefined): Models => {
+    const cm = c.models.classifier ?? c.models.domo;
+    const cmKey = key(cm);
+    return {
+      classify: domoBashClassifier(
+        { provider: cm.provider, modelId: cm.modelId, ...(cmKey ? { apiKey: cmKey } : {}) },
+        join(c.workspacesDir, "domo"),
+      ),
+      runtimes: {
+        domo: runtimeFor(c, "domo", c.models.domo, DOMO_PROMPT, key(c.models.domo)),
+        coder: (name) => {
+          const tm = c.teammates.find((t) => t.name === name);
+          const m = tm?.model ?? c.models.coder ?? c.teammates.find((t) => t.runtime === "pi")?.model ?? c.models.domo;
+          return runtimeFor(c, name, m, CODER_PROMPT, key(m));
+        },
       },
-    },
-  });
+    };
+  };
   const keyOf = (m: ModelConfig | undefined) => (m ? roleKey(m, envNow()) : undefined);
   ensureWorkspaces(config.workspacesDir, config.teammates);
   const atStart = models(config, keyOf);
@@ -208,10 +218,11 @@ async function main() {
     store,
     config,
     keysAtStart,
+    ...(atStart.classify ? { classify: atStart.classify } : {}),
     runtimes: atStart.runtimes,
     codex: codexParts(config, keyNow),
     rebuild: (c) => {
-      for (const m of [c.models.domo, c.models.coder, ...c.teammates.map((t) => t.model)]) {
+      for (const m of [c.models.domo, c.models.coder, c.models.classifier, ...c.teammates.map((t) => t.model)]) {
         if (m?.apiKeyEnv) delete process.env[m.apiKeyEnv];
       }
       return models(c, keyOf);

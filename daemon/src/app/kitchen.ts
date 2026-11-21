@@ -1,17 +1,90 @@
-import { chmodSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AgentRuntime, AgentSpec, RunResult, ToolDef } from "@aoa-dev/sdk";
 import { codingTools } from "@aoa-dev/sdk/tools/coding";
-import { teammateWorkspaceDir, type CoderRuntime } from "../config.ts";
+import { createBashTool, type BashOperations, type BashToolInput } from "@earendil-works/pi-coding-agent";
+import { codexHomeOf, configKeyNames, teammateWorkspaceDir, type CoderRuntime } from "../config.ts";
 import { isOpen } from "../domain/task.ts";
 import { collectArtifacts, type ArtifactInput } from "./artifacts.ts";
 import { withAttachments } from "./attachments.ts";
 import { Canvas } from "./canvas.ts";
 import { closePendingKey, stallKey, taskOfSession, type Ctx } from "./context.ts";
-import { protectHome } from "./protect.ts";
+import { confineWorkspace, protectHome } from "./protect.ts";
+import { isProcessGroupAlive, nonLoginShell, readStreamChunks, sanitizedEnv, signalProcessGroup, wrapWithSandbox } from "./sandbox.ts";
 
-export { protectHome };
+export { confineWorkspace, protectHome };
 
 const obj = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false });
+const STREAM_DRAIN_MS = 200;
+const BASH_KILL_GRACE_MS = 2_000;
+
+function sandboxedKitchenBashOperations(o: {
+  denyDirs: readonly string[];
+  allowWriteDirs: readonly string[];
+  stripKeys: readonly string[];
+}): BashOperations {
+  return {
+    async exec(command, cwd, { onData, signal, timeout, env }) {
+      if (signal?.aborted) throw new Error("aborted");
+      if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
+        throw new Error(`Working directory does not exist: ${cwd}`);
+      }
+      const timeoutMs = timeout !== undefined && Number.isFinite(timeout) && timeout > 0 ? timeout * 1000 : undefined;
+      const argv = wrapWithSandbox([...nonLoginShell(), command], {
+        denyDirs: o.denyDirs,
+        allowWriteDirs: o.allowWriteDirs,
+      });
+      const proc = Bun.spawn(argv, {
+        cwd,
+        detached: true,
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        env: sanitizedEnv(o.stripKeys, env ?? process.env),
+      });
+
+      let timedOut = false;
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+      const terminate = () => {
+        if (!proc.pid) return;
+        signalProcessGroup(proc.pid, "SIGTERM");
+        if (isProcessGroupAlive(proc.pid) && !killTimer) {
+          killTimer = setTimeout(() => {
+            killTimer = undefined;
+            if (proc.pid && isProcessGroupAlive(proc.pid)) signalProcessGroup(proc.pid, "SIGKILL");
+          }, BASH_KILL_GRACE_MS);
+        }
+      };
+      const onAbort = () => terminate();
+      if (signal) signal.addEventListener("abort", onAbort, { once: true });
+      if (timeoutMs !== undefined) {
+        timeoutTimer = setTimeout(() => {
+          timedOut = true;
+          terminate();
+        }, timeoutMs);
+      }
+
+      const outPump = readStreamChunks(proc.stdout, (c) => onData(Buffer.from(c)));
+      const errPump = readStreamChunks(proc.stderr, (c) => onData(Buffer.from(c)));
+      try {
+        const exitCode = await proc.exited;
+        await Promise.race([Promise.allSettled([outPump, errPump]), Bun.sleep(STREAM_DRAIN_MS)]);
+        if (signal?.aborted) throw new Error("aborted");
+        if (timedOut) throw new Error(`timeout:${timeout}`);
+        return { exitCode };
+      } finally {
+        if (timeoutTimer) clearTimeout(timeoutTimer);
+        if (signal) signal.removeEventListener("abort", onAbort);
+        if (killTimer && (!proc.pid || !isProcessGroupAlive(proc.pid))) {
+          clearTimeout(killTimer);
+          killTimer = undefined;
+        }
+      }
+    },
+  };
+}
 
 function requireTask(ctx: Ctx, agentName: string, sessionId: string) {
   const agent = ctx.coders.find((a) => a.name === agentName)!;
@@ -156,9 +229,30 @@ function coderSpec(
     debounceMs: ctx.config.debounceMs.coder,
     tools: codex
       ? (builtins) => [...builtins.filter((t) => t.name === "ask_user"), completeTask]
-      : (builtins) => [...builtins.filter((t) => t.name === "ask_user"), ...codingTools(), completeTask],
+      : (builtins) => [
+          ...builtins.filter((t) => t.name === "ask_user"),
+          ...codingTools().map((t): ToolDef =>
+            t.name !== "bash"
+              ? t
+              : {
+                  ...t,
+                  async execute(args, c) {
+                    if (c.workdir === null) {
+                      throw new Error("bash needs a working directory, and this session has none");
+                    }
+                    const ops = sandboxedKitchenBashOperations({
+                      denyDirs: [ctx.config.home, join(ctx.config.workspacesDir, "domo"), codexHomeOf(ctx.config.workspacesDir)],
+                      allowWriteDirs: [c.workdir, tmpdir()],
+                      stripKeys: configKeyNames(ctx.config),
+                    });
+                    return createBashTool(c.workdir, { operations: ops }).execute(c.callId, args as BashToolInput, c.signal);
+                  },
+                },
+          ),
+          completeTask,
+        ],
     policy: {
-      rules: [protectHome(ctx.config.home, ctx.config.workspacesDir)],
+      rules: [protectHome(ctx.config.home, ctx.config.workspacesDir), confineWorkspace()],
       ...(!codex ? { risk: { bash: "low" as const } } : {}),
     },
     session: {
@@ -176,17 +270,17 @@ function coderSpec(
   } satisfies AgentSpec;
 }
 
-export const CODER_PROMPT = `You operate in your own persistent workspace (your current working directory under <workspacesDir>/agents/) with full local and network access.
-- You may clone or work on repositories cleanly inside your workspace (or act directly on target paths requested by the user) without dirtying other tasks. Keep your workspace tidy across tasks.
-- Never touch ~/.domo, <workspacesDir>/domo, or .codex-home.
-- Verify your work before finishing, then call complete_task({ summary, artifacts }). Whenever visual or file output helps the user (UI previews, charts, generated files), produce PNG screenshots or output files and include them in artifacts.
+export const CODER_PROMPT = `You operate strictly inside your own persistent workspace (your current working directory under <workspacesDir>/agents/) with network access and zero approval popups inside it.
+- Clone repositories, install dependencies, build, test, and produce output files inside your workspace. Keep your workspace tidy across tasks.
+- Do not access or modify files outside your workspace, and never touch ~/.domo, <workspacesDir>/domo, or .codex-home.
+- Verify your work before finishing, then call complete_task({ summary, artifacts }). Whenever visual or file output helps the user (UI previews, charts, generated files), produce PNG screenshots or output files inside your workspace and include them in artifacts.
 - Call ask_user only when you cannot proceed without the user.`;
 
 /**
  * The Codex teammate's developer instructions: CODER_PROMPT without naming pi's coding tools, which Codex does not use.
  */
-export const CODEX_CODER_PROMPT = `You operate in your own persistent workspace (your current working directory under <workspacesDir>/agents/) with full local and network access.
-- You may clone or work on repositories cleanly inside your workspace (or act directly on target paths requested by the user) without dirtying other tasks. Keep your workspace tidy across tasks.
-- Never touch ~/.domo, <workspacesDir>/domo, or .codex-home.
-- Verify your work before finishing, then call complete_task({ summary, artifacts }). Whenever visual or file output helps the user (UI previews, charts, generated files), produce PNG screenshots or output files and include them in artifacts.
+export const CODEX_CODER_PROMPT = `You operate strictly inside your own persistent workspace (your current working directory under <workspacesDir>/agents/) with network access and zero approval popups inside it.
+- Clone repositories, install dependencies, build, test, and produce output files inside your workspace. Keep your workspace tidy across tasks.
+- Do not modify or escape outside your workspace, and never touch ~/.domo, <workspacesDir>/domo, or .codex-home.
+- Verify your work before finishing, then call complete_task({ summary, artifacts }). Whenever visual or file output helps the user (UI previews, charts, generated files), produce PNG screenshots or output files inside your workspace and include them in artifacts.
 - Put any question for the user through the ask_user tool, and only when you cannot proceed without them.`;

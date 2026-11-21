@@ -79,6 +79,8 @@ test("complete_task rejects missing, directory, oversized, and protected-directo
             { tool: "complete_task", callId: "bad-home", args: { summary: "s", artifacts: [{ path: "leak-home.txt" }] } },
             { tool: "complete_task", callId: "bad-domo-ws", args: { summary: "s", artifacts: [{ path: "leak-domo.txt" }] } },
             { tool: "complete_task", callId: "bad-codex", args: { summary: "s", artifacts: [{ path: "leak-codex.txt" }] } },
+            { tool: "complete_task", callId: "bad-outside", args: () => ({ summary: "s", artifacts: [{ path: "../coder-2/outside.txt" }] }) },
+            { tool: "complete_task", callId: "bad-outside-link", args: { summary: "s", artifacts: [{ path: "leak-outside.txt" }] } },
           ],
         },
       ],
@@ -88,6 +90,12 @@ test("complete_task rejects missing, directory, oversized, and protected-directo
   const ws = join(w.config.workspacesDir, "agents", "coder-1");
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "big.bin"), Buffer.alloc(MAX_ARTIFACT_BYTES + 1));
+
+  const otherWs = join(w.config.workspacesDir, "agents", "coder-2");
+  mkdirSync(otherWs, { recursive: true });
+  const outsideFile = join(otherWs, "outside.txt");
+  writeFileSync(outsideFile, "outside");
+  symlinkSync(outsideFile, join(ws, "leak-outside.txt"));
 
   const homeSecret = join(w.config.home, "secret.txt");
   writeFileSync(homeSecret, "secret");
@@ -115,6 +123,8 @@ test("complete_task rejects missing, directory, oversized, and protected-directo
   expect((results[3] as { error: string }).error).toContain("protected directory");
   expect((results[4] as { error: string }).error).toContain("protected directory");
   expect((results[5] as { error: string }).error).toContain("protected directory");
+  expect((results[6] as { error: string }).error).toContain("outside the workspace");
+  expect((results[7] as { error: string }).error).toContain("outside the workspace");
 
   const [task] = w.d.ctx.ledger.list();
   expect(task!.status).toBe("active");

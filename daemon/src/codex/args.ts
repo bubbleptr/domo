@@ -20,12 +20,14 @@ export function denyList(denyPaths: string[], codexHome: string): string[] {
 
 /**
  * The worker app-server's argv. Everything domo relies on is pinned here, so nothing in a config file can loosen it:
- * the `domo` permission profile with full local write + network access (excluding `denyList`), `approval_policy="never"`,
- * the model and reasoning effort, and no MCP servers, web search, apps or plugins.
+ * the `domo` permission profile (read anywhere except `denyList`, write confined to `:workspace_roots` and `:tmpdir`,
+ * network enabled, `approval_policy="never"`), the model and reasoning effort, and no MCP servers, web search, apps or plugins.
  */
 export function appServerArgv(a: AppServerArgs): string[] {
   const filesystem = [
-    `":root"="write"`,
+    `":root"="read"`,
+    `":workspace_roots"="write"`,
+    `":tmpdir"="write"`,
     ...denyList(a.denyPaths, a.codexHome).map((p) => `${toml(p)}="deny"`),
   ].join(",");
   const c = (kv: string) => ["-c", kv];

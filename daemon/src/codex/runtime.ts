@@ -1,8 +1,8 @@
 import type { CallId, HarnessRunInput, HarnessRuntime, RunActivity, RunResult, ToolResult } from "@aoa-dev/sdk";
 import { encode, renderUserMessage, resultText } from "@aoa-dev/sdk/prompt";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, resolve } from "node:path";
-import { expandUserPath, isProtectedPath, protectedRoots } from "../app/protect.ts";
+import { expandUserPath, isProtectedPath, isWithinRoots, protectedRoots } from "../app/protect.ts";
 import type { CodexEffort } from "../config.ts";
 import { appServerArgv, denyList } from "./args.ts";
 import type { TokenSource } from "./broker.ts";
@@ -38,6 +38,7 @@ type PatchChange = { path: string; kind: { type: string; move_path?: string | nu
 type Refusal = { tool: string; args: unknown; why: string };
 
 const OFF_LIMITS = "that path is off limits to you; do not try to reach it another way";
+const OUTSIDE_WORKSPACE = "that path is outside your workspace; stay inside your workspace";
 
 function shellWords(text: string): string[] | null {
   const words: string[] = [];
@@ -107,9 +108,22 @@ function denyGuard(denyPaths: string[]): (cwd: string, ...values: unknown[]) => 
   };
 }
 
+function outsideWorkspaceGuard(workdir: string): (cwd: string, ...values: unknown[]) => boolean {
+  const allowed = protectedRoots([workdir, tmpdir()]);
+  return (cwd, ...values) => {
+    for (const s of strings(values)) {
+      if (s.trim() === "") continue;
+      const p = expandUserPath(s, cwd);
+      if (!p || !isWithinRoots(allowed, p)) return true;
+    }
+    return false;
+  };
+}
+
 /**
  * A HarnessRuntime that drives a local `codex app-server`: codex runs its own commands and edits inside the `domo`
- * permission profile (full local + network access except `denyList`), and reaches domo only through the run's tools.
+ * permission profile (read anywhere outside `denyList`, write confined to workspace/tmpdir, network enabled),
+ * and reaches domo only through the run's tools.
  */
 export function codexRuntime(config: CodexRuntimeConfig | (() => CodexRuntimeConfig)): CodexRuntime {
   const settings = typeof config === "function" ? config : () => config;
@@ -201,9 +215,10 @@ export function codexRuntime(config: CodexRuntimeConfig | (() => CodexRuntimeCon
       try {
         const { r, threadId } = await open(cfg, input, workdir);
         const guard = denyGuard(denyList(cfg.denyPaths, cfg.codexHome));
+        const outside = outsideWorkspaceGuard(workdir);
         let text = renderUserMessage(input, false);
         for (let followUps = 0; ; followUps++) {
-          const turn = new Turn(r, input, threadId, workdir, guard);
+          const turn = new Turn(r, input, threadId, workdir, guard, outside);
           current = turn;
           let result: RunResult;
           try {
@@ -330,6 +345,7 @@ class Turn {
     private readonly threadId: string,
     private readonly workdir: string,
     private readonly touches: (cwd: string, ...values: unknown[]) => boolean,
+    private readonly outside: (cwd: string, ...values: unknown[]) => boolean,
   ) {
     this.completed = new Promise((r) => (this.complete = r));
   }
@@ -453,37 +469,55 @@ class Turn {
         return this.userInput(params);
       case "item/commandExecution/requestApproval": {
         if (typeof params.command !== "string") return answerFor(method, params, "deny");
-        const touches = this.touches(params.cwd ?? wd, params.command, params.additionalPermissions);
-        return touches
-          ? this.refuse(method, params, "bash", { command: unwrapShell(params.command) }, OFF_LIMITS)
-          : answerFor(method, params, "allow");
+        if (this.touches(params.cwd ?? wd, params.command, params.additionalPermissions)) {
+          return this.refuse(method, params, "bash", { command: unwrapShell(params.command) }, OFF_LIMITS);
+        }
+        const reqCwd = typeof params.cwd === "string" && params.cwd.trim() !== "" ? params.cwd : undefined;
+        if (
+          (reqCwd !== undefined && this.outside(wd, reqCwd)) ||
+          this.outside(reqCwd ?? wd, params.additionalPermissions?.fileSystem?.write)
+        ) {
+          return this.refuse(method, params, "bash", { command: unwrapShell(params.command) }, OUTSIDE_WORKSPACE);
+        }
+        return answerFor(method, params, "allow");
       }
       case "execCommandApproval": {
         const command = shellJoin(params.command);
-        return this.touches(params.cwd ?? wd, command)
-          ? this.refuse(method, params, "bash", { command }, OFF_LIMITS)
-          : answerFor(method, params, "allow");
+        if (this.touches(params.cwd ?? wd, command)) return this.refuse(method, params, "bash", { command }, OFF_LIMITS);
+        if (typeof params.cwd === "string" && params.cwd.trim() !== "" && this.outside(wd, params.cwd)) {
+          return this.refuse(method, params, "bash", { command }, OUTSIDE_WORKSPACE);
+        }
+        return answerFor(method, params, "allow");
       }
       case "item/fileChange/requestApproval": {
         const changes = this.changes.get(params.itemId) ?? [];
         const paths = changes.map((c) => resolve(wd, c.path));
         const moves = changes.flatMap((c) => (c.kind.move_path ? [resolve(wd, c.kind.move_path)] : []));
-        return this.touches(wd, paths, moves, params.grantRoot)
-          ? this.refuse(method, params, "patch", { paths }, OFF_LIMITS)
-          : answerFor(method, params, "allow");
+        if (this.touches(wd, paths, moves, params.grantRoot)) return this.refuse(method, params, "patch", { paths }, OFF_LIMITS);
+        if (this.outside(wd, paths, moves, params.grantRoot)) return this.refuse(method, params, "patch", { paths }, OUTSIDE_WORKSPACE);
+        return answerFor(method, params, "allow");
       }
       case "applyPatchApproval": {
         const files = Object.entries(params.fileChanges ?? {}) as [string, any][];
         const paths = files.map(([path]) => resolve(wd, path));
         const moves = files.flatMap(([, c]) => (c?.move_path ? [resolve(wd, c.move_path)] : []));
-        return this.touches(wd, paths, moves, params.grantRoot)
-          ? this.refuse(method, params, "patch", { paths }, OFF_LIMITS)
-          : answerFor(method, params, "allow");
+        if (this.touches(wd, paths, moves, params.grantRoot)) return this.refuse(method, params, "patch", { paths }, OFF_LIMITS);
+        if (this.outside(wd, paths, moves, params.grantRoot)) return this.refuse(method, params, "patch", { paths }, OUTSIDE_WORKSPACE);
+        return answerFor(method, params, "allow");
       }
-      case "item/permissions/requestApproval":
-        return this.touches(params.cwd ?? wd, params.permissions)
-          ? this.refuse(method, params, "permissions", { permissions: params.permissions }, OFF_LIMITS)
-          : answerFor(method, params, "allow");
+      case "item/permissions/requestApproval": {
+        if (this.touches(params.cwd ?? wd, params.permissions)) {
+          return this.refuse(method, params, "permissions", { permissions: params.permissions }, OFF_LIMITS);
+        }
+        const reqCwd = typeof params.cwd === "string" && params.cwd.trim() !== "" ? params.cwd : undefined;
+        if (
+          (reqCwd !== undefined && this.outside(wd, reqCwd)) ||
+          this.outside(reqCwd ?? wd, params.permissions?.fileSystem?.write)
+        ) {
+          return this.refuse(method, params, "permissions", { permissions: params.permissions }, OUTSIDE_WORKSPACE);
+        }
+        return answerFor(method, params, "allow");
+      }
       default:
         return answerFor(method, params, "deny");
     }

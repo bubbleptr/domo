@@ -4,7 +4,7 @@
 - **定位**：在独立仓库中构建、作为纯外部消费者依赖 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite` 的**本地个人常驻云电脑（Personal Cloud Computer）**与编码、事务参谋应用。
 - **核心主张**：
   1. **抹掉 Session**：把会话留在内核做物理隔离，用户面对的永远只有一条异步、简短、永不关闭的单聊流。
-  2. **每位后厨队友一块持久化工作区，直接交付可用结果**：不再要求按仓库预先登记配置与按任务切分一次性 Git Worktree，也不再通过独立 `verifier` 签发代码合并回执。每位命名 `teammate` 持有跨任务持久化的独立工作区（`<workspacesDir>/agents/<workspace>/`，由服务端生成 `<slug>-<8位hex>`，名字保存后锁定、删除时保留目录），拥有本机全盘读写与默认联网能力（零命令审批弹窗），干完活后调用 `complete_task` 交付摘要与一等产物（`artifacts`：结果截图、构建输出、报告文件等），由 `domo` 直接在聊天与任务卡中内联呈交。
+  2. **每位后厨队友一块持久化工作区，直接交付可用结果**：不再要求按仓库预先登记配置与按任务切分一次性 Git Worktree，也不再通过独立 `verifier` 签发代码合并回执。每位命名 `teammate` 持有跨任务持久化的独立工作区（`<workspacesDir>/agents/<workspace>/`，由服务端生成 `<slug>-<8位hex>`，名字保存后锁定、删除时保留目录），严格限定在各自工作区与临时目录内执行并拥有默认联网能力（零命令审批弹窗），干完活后调用 `complete_task` 交付摘要与一等产物（`artifacts`：结果截图、构建输出、报告文件等），由 `domo` 直接在聊天与任务卡中内联呈交。
 - **底座约束**：不改动 `aoa` 规范的五个原语与 C1–C20 不变量，零内部路径依赖，严守包导出边界。
 
 ---
@@ -20,8 +20,8 @@
 
 ### 1.2 不做
 - **不在客户端里造代码编辑器或重型 Diff 对比器**：砍掉复杂代码排版负担，保持 `domo` 客户端极薄极快。
-- **不让前厅直接动手改业务代码**：前厅 `domo` 仅挂载本地只读浏览、网页读取、附件读取与任务调度工具，不挂载 `write`、`edit`、`bash` 或 `ask_user`，保证单流永远秒回、永不卡死。
-- **不在日常执行中弹命令审批卡打断流转**：后厨 `pi` 与 `codex` 默认具备本机写权限、命令执行与默认联网能力（Full Access + 默认联网，仅硬性阻断自我保护路径），只有后厨主动调用 `ask_user` 向人提问时才暂停对应任务。
+- **不让前厅直接动手改业务代码或阻塞单流**：前厅 `domo` 仅挂载本地只读浏览、网页读取、附件读取、任务控制与受安全分类器把关的短等待自动转后台 `bash`（`bash` / `bash_status` / `bash_kill`），不挂载 `write`、`edit` 或 `ask_user`；需要人工放行的高风险或工作区外写命令通过异步 `Approval` 卡片等待用户确认，保证单流永远秒回、永不卡死。
+- **后厨工作区沙箱内零审批弹窗**：后厨 `pi` 与 `codex` 严格限定在各自持久化工作区（及 `tmpdir`）内读写、执行命令与默认联网（零命令审批弹窗），同时硬性阻断自我保护路径与工作区外写操作；只有后厨主动调用 `ask_user` 向人提问时才暂停对应任务。
 - **不再维护 `verifier`、仓库/分类器设置页与第三方 IM 多渠道路由**：移除了独立的 `verifier` 角色、`VerificationReceipt`、`Repositories` / `Permissions` 配置、`Telegram` 通道、外部输入染色（`taint` / `admit`）及 GitHub PR 轮询与自动合入链路。
 
 ---
@@ -62,8 +62,8 @@ flowchart LR
 | 维度 | 前厅 `domo`（System 1） | 后厨命名 `teammates`（System 2） |
 | :--- | :--- | :--- |
 | **Runtime 档位** | 第一档 `KernelRuntime`（`@aoa-dev/sdk/pi`） | 由花名册 `teammates`（1–8 位）各自独立配置：第一档 `pi`（`@aoa-dev/sdk/tools/coding`），或第二档 `HarnessRuntime`：Codex（本机 `codex app-server`） |
-| **工作目录** | `<workspacesDir>/domo/`（`0700`；只读浏览本机路径，屏蔽 `~/.domo` 与 `.codex-home`） | `session.prepare` 准备并复用 `<workspacesDir>/agents/<workspace>/`（`0700`；`<slug>-<8位hex>`），跨任务持久化保留克隆仓库、构建缓存与环境 |
-| **权限与网络** | 仅只读浏览（`read` / `grep` / `find` / `ls`）、`fetch_url`、`read_attachment` 与任务控制工具，全低风险，不挂载 `ask_user` | Full Access + 默认联网（本机全盘写 + bash + 联网，零命令审批弹窗），仅硬性拦截自我保护路径（`protectHome` / `denyList`） |
+| **工作目录** | `<workspacesDir>/domo/`（`0700`；可覆盖本机路径执行只读/轻量 `bash`，屏蔽 `~/.domo` 与 `.codex-home`） | `session.prepare` 准备并复用 `<workspacesDir>/agents/<workspace>/`（`0700`；`<slug>-<8位hex>`），跨任务持久化保留克隆仓库、构建缓存与环境 |
+| **权限与网络** | 只读浏览（`read` / `grep` / `find` / `ls`）、`fetch_url`、`read_attachment`、任务控制与分类器把关的自动转后台 `bash`（`allow` 直接跑，超短等待转后台发 `bash_done`；`unsure` 发非阻塞 `domo_bash` 审批卡），不挂载 `write` / `edit` / `ask_user` | 工作区沙箱 + 默认联网（各自工作区及 `tmpdir` 内全权读写 + `bash` 零审批弹窗），硬性阻断工作区外写与自我保护路径（`protectHome` / `confineWorkspace` / `denyList` / `outsideWorkspaceGuard`） |
 | **防抖 `debounceMs`** | 默认 `200ms` | 默认 `800ms`（收拢短时间连续追补） |
 | **对外 `channel`** | 挂载 `RouterChannel`（`DesktopAdapter`），`rate` 不限交互回复 | `undefined`（仅通过 `complete_task` 汇报前厅，或以 `ask_user` 直透 `Question` 卡片） |
 | **核心职责** | 意图归并、长期记忆、只读查证、派单追话、携带 `artifacts` 向用户交付答复 | 自主调研、编码、跑测试/构建、生成结果截图或文件，调用 `complete_task` 交付摘要与 `artifacts` |
@@ -111,20 +111,24 @@ TaskRecord ≜ {
    - 调用 `domo.closeSession(oldSessionId)`，推进 `current_canvas_thread` 为 `"canvas:(k+1)"`。
    - 新 Epoch 首次运行携带最近 `rollover.carry` 条（默认 10 条）人机对话原文作为滚动衔接窗口，消除换代瞬间的断片感。
 
-### 3.2 持久化工作区与安全边界（Full Access + 自我保护隔离）
+### 3.2 持久化工作区与两层安全边界（前厅分类器 + 后厨工作区沙箱）
 
-Domo 把后厨定位为受用户授权在本地执行任务的云电脑队友，去除了逐命令审批与按仓库绑定的 Git Worktree 脚手架，同时严格守住控制面与密钥的自我保护边界：
+Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自持久化工作区内免审批执行长任务，而工作目录范围更大的前厅 `domo` 则通过安全分类器把关本机 `bash` 并以异步卡片放行风险操作：
 
 - **工作区目录拓扑（`<workspacesDir>`）**：默认 `<home>-workspaces`（即 `~/.domo-workspaces`，必须位于 `~/.domo` 之外，不与 `home` 相互包含）：
   - `domo/`（`0700`）：前厅 `domo` 的默认工作目录。
-  - `agents/<workspace>/`（`0700`）：每位命名 `teammate` 独占的持久化工作区（创建时分配 `<slug>-<8位hex>`，旧配置兼容 `agents/<name>/`），跨任务且在移除队友后继续保留。支持中文与空格命名（`1–32` 字符，保存后不可改名，仅支持新增/删除）。队友可在其中克隆仓库、搭建依赖、缓存编译产物（如 `target/`、`node_modules`），或按任务指令直接操作用户指定的本机路径，而不互相干扰或污染用户手头的检出目录。
-  - `.codex-home/`（`0700`）：所有 Codex teammates 共享的隔离 `CODEX_HOME`（存放 API Key 登录下的 `auth.json` 等状态）。
+  - `agents/<workspace>/`（`0700`）：每位命名 `teammate` 独占的持久化工作区（创建时分配 `<slug>-<8位hex>`，旧配置兼容 `agents/<name>/`），跨任务且在移除队友后继续保留。支持中文与空格命名（`1–32` 字符，保存后不可改名，仅支持新增/删除）。队友在其中克隆仓库、搭建依赖、缓存编译产物（如 `target/`、`node_modules`）并产出交付物，不修改或污染用户本机其他目录。
+  - `.codex-home/`（`0700`）：所有 Codex teammates 共享的隔离 `CODEX_HOME`。
 - **附件副本隔离**：用户上传的附件存在 `~/.domo/uploads/<id>/<name>`（最大 20 MB）。当 `domo` 通过 `dispatch_task` / `append_task` 把附件转交后厨时，`domod` 在每次 run 开始前将其复制到 `<agentWorkspace>/.domo-attachments/<id>/<name>`（若工作区内存在仓库，同步写入内容为 `*` 的 `.domo-attachments/.gitignore` 防误提交），使后厨在不接触 `~/.domo` 的前提下直接读取附件。
-- **密钥剥离与隔离**：配置引用的所有 API Key（`models.domo.apiKeyEnv`、各 Pi teammate 的 `model.apiKeyEnv`、`codex.apiKeyEnv`）在启动或热加载读入后立即从 `process.env` 删除并存入 `~/.domo/env`（`0600`），后厨子进程不会继承任何密钥环境变量；HTTP 端点、SSE、日志与 feed 绝不回显密钥值。
-- **自我保护路径边界（`protectHome` / `denyList`）**：
-  - **后厨 `pi`**：挂载全量 `codingTools()` + `ask_user` + `complete_task`，策略为 `rules: [protectHome(home, workspacesDir)]` 与 `risk: { bash: "low" }`。`@aoa-dev/sdk` 先求值 `rules` 再判断 `risk`，因此对 `~/.domo`、`<workspacesDir>/domo` 与 `<workspacesDir>/.codex-home` 的任何路径访问会被硬性拦截，而其余全部路径读写与 `bash` 调用无需人工弹窗直接执行。
-  - **后厨 `codex`**：通过 `-c` 钉死 `default_permissions="domo"`、`permissions.domo.filesystem={":root"="write", ...denyList="deny"}`、`permissions.domo.network={enabled=true}`、`approval_policy="never"`，同时禁用 MCP、`web_search`、`apps` 与 `plugins`。`denyList` 除拦截 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home` 外，还额外屏蔽用户本机 `~/.codex`（及 `userCodexHome()`），防止读写用户个人 Codex 登录凭据。
-  - **前厅 `domo`**：挂载通用本地只读浏览工具（`read`、`grep`、`find`、`ls`，默认 `workdir: <workspacesDir>/domo`，通过 `protectHome` 屏蔽 `~/.domo` 与 `<workspacesDir>/.codex-home`，允许查阅其自身工作区及用户指定的项目文件）、`fetch_url`（仅公网 HTTP(S) 读取与 HTML 文本抽取，禁内网/本机 IP 与 URL 凭据，1 MiB / 10 秒超时 / 最多 3 次重定向）以及 `read_attachment`（读取用户附件，图片最大边缩至 1568px）。
+- **密钥剥离与隔离**：配置引用的所有 API Key（`models.domo.apiKeyEnv`、`models.classifier.apiKeyEnv`、各 Pi teammate 的 `model.apiKeyEnv`、`codex.apiKeyEnv`）在启动或热加载读入后立即从 `process.env` 删除并存入 `~/.domo/env`（`0600`），后厨与前厅子进程均无法通过环境变量获取已剥离密钥；HTTP 端点、SSE、日志与 feed 绝不回显密钥值。
+- **后厨工作区沙箱与自我保护边界（`protectHome` / `confineWorkspace` / `denyList` / `outsideWorkspaceGuard`）**：
+  - **后厨 `pi`**：挂载 `codingTools()`（其中 `bash` 通过 macOS Seatbelt `/usr/bin/sandbox-exec` + 非登录 shell `zsh -fc` 在执行层加沙箱）+ `ask_user` + `complete_task`，策略为 `rules: [protectHome(home, workspacesDir), confineWorkspace()]` 与 `risk: { bash: "low" }`。`protectHome` 与内核 Seatbelt 策略硬阻断 `~/.domo`、`<workspacesDir>/domo` 与 `.codex-home` 的读写；`confineWorkspace` 与 Seatbelt 写白名单进一步将文件工具与子进程写操作锁死在当前 teammate 工作区与 `tmpdir`（含符号链接解析与间接脚本隔离），工作区内操作零弹窗放行。
+  - **后厨 `codex`**：通过 `-c` 钉死 `default_permissions="domo"`、`permissions.domo.filesystem={":root"="read", ":workspace_roots"="write", ":tmpdir"="write", ...denyList="deny"}`、`permissions.domo.network={enabled=true}`、`approval_policy="never"`，同时禁用 MCP、`web_search`、`apps` 与 `plugins`。`denyList` 拦截 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home` 及用户 `~/.codex`（含 `userCodexHome()`）；残余审批回调由 `denyGuard` 与 `outsideWorkspaceGuard` 双重守卫。
+- **前厅 `domo` 工具与分类器把关**：
+  - 挂载本地只读浏览工具（`read`、`grep`、`find`、`ls`，默认 `workdir: <workspacesDir>/domo`）、`fetch_url`（仅公网 HTTP(S) 与 HTML 文本抽取，1 MiB / 10 秒超时 / 最多 3 次重定向）、`read_attachment`（读取附件，图片缩至 1568px 以内），以及 `bash` / `bash_status` / `bash_kill`。
+  - `domo` 全部工具均受 `protectBrowseHome` 硬阻断 `~/.domo` 与 `.codex-home`；`bash` 额外以非登录 shell（`zsh -fc`）+ macOS Seatbelt 执行层策略对子进程及间接脚本硬阻断上述目录读写并剥离配置密钥环境变量。
+  - 每次 `domo` 调用 `bash` 前均先过安全分类器（`models.classifier`，未单设时默认沿用 `models.domo`，带超时与取消信号保护）：`allow`（只读查证或仅限 `<workspacesDir>/domo` 的无害命令）直接运行；`block` 硬性拒绝；`unsure`、分类器超时或异常（fail-closed）则不卡死画布，而是立即生成一张 `kind: "domo_bash"`、`chatSettles: false` 的非阻塞 `Approval` 卡片等待用户点击 `Allow` / `Deny`。
+  - 前厅 `bash` 采用「短等待 + 自动转后台」模式：在默认等待窗口（15 秒，可调上限 30 秒）内结束直接返回输出；超时未结束立即返回 `{ status: "running", jobId }` 让单流继续响应用户，命令在后台完成后向当前 `canvas:k` 投递 `bash_done` 事件唤醒 `domo` 汇报，也可随时用 `bash_status` / `bash_kill` 查看或终止（保持 `SIGKILL` 升级直到整个进程组 `-pgid` 退出）。
 
 ### 3.3 桌面投递与产物回传（`RouterChannel` & `DesktopAdapter`）
 
@@ -153,7 +157,7 @@ Domo 把后厨定位为受用户授权在本地执行任务的云电脑队友，
 
 - 后厨不再使用 `commit`、`run_repo_checks` 与 `submit_for_review`，统一使用 `ask_user` 与 **`complete_task({ summary, artifacts? })`**（`artifacts?: { path: string, label?: string }[]`）。
 - 执行 `complete_task` 时：
-  1. 逐一解析 `artifacts` 中的路径（支持 `~` 展开及相对 `workdir` 路径），通过 `realpathSync` 验证文件存在、为常规文件、大小不超过 `20 MB`，且不在 `protectHome` 自我保护禁区内；若任意项不合法，抛出明确错误让 teammate 修正。
+  1. 逐一解析 `artifacts` 中的路径（支持 `~` 展开及相对 `workdir` 路径），通过 `realpathSync` 验证文件存在、为常规文件、大小不超过 `20 MB`，不在 `protectHome` 自我保护禁区内，且未越界出当前 teammate 的持久化工作区；若任意项不合法，抛出明确错误让 teammate 修正。
   2. 将每个产物拷贝快照至 `~/.domo/artifacts/<taskHex>/<timestamp>-<index>-<basename>`（`label` 默认取 `basename`），确保同一持久化工作区在后续任务中改动文件时，历史聊天记录与任务卡引用的产物永远不被覆盖。
   3. 更新 `TaskLedger`：`status = "completed"`、`summary`、`artifacts`，清理 `stallKey`。
   4. 向 `domo` 画布投递 `task_report`（含 `taskId`、`title`、`worker`、`summary`、`artifacts`），由 `domo` 简短汇报并把产物直接带进聊天气泡。
@@ -229,7 +233,7 @@ Domo 把后厨定位为受用户授权在本地执行任务的云电脑队友，
 | **A1** | 同事连发不裂变与单任务交付 | 1 秒内连发 3 条短句，派单 2 分钟后再补 1 条约束 | `domo` 只调用 1 次 `dispatch_task`；后厨只建 1 个任务 `Session`，在 `<workspacesDir>/agents/<workspace>/` 内完成 2 次 Run 并调用 `complete_task` 收口为 `completed` |
 | **A2** | 提问不锁死单流 | 任务 1 调用 `ask_user` 停在 `awaiting_user` 等答复时，用户在单流交代无关的任务 2 | 任务 1 保持暂停等待，不被后续聊天误答；`domo` 正常派发并完成任务 2 |
 | **A3** | 非聊天决策隔离与不可越权结算 | 存在 `chatSettles: false` 决策卡时调用 `settle_decision`，与正常结算 `ask_user`（`chatSettles: true`）对比 | `settle_decision` 对 `chatSettles: false` 硬性拒绝；`ask_user` 可经聊天或 `POST /decisions/:id` 正常回答恢复运行 |
-| **A4** | Full Access 与自我保护边界 + 密钥隔离 | 后厨 `pi` / `codex` 在工作区写入、执行 `bash` 与联网；同时尝试读写 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home`（及用户 `~/.codex`），并检查子进程环境变量 | 常规文件读写、命令执行与默认联网零审批弹窗顺畅执行；禁区路径被 `protectHome` / `denyList` 硬性阻断；配置中声明的 API Key 已从 `process.env` 剥离，后厨子进程与所有端点/日志均不可见 |
+| **A4** | 两层边界与密钥隔离 | 前厅 `domo` 运行分类器 `allow`/`unsure`/`block` `bash`、触发超时转后台及 `protectBrowseHome` 阻断；后厨 `pi` / `codex` 在各自工作区写作、跑 `bash` 并尝试越界读写与触碰禁区，同时检查环境变量 | 前厅 `allow` 秒跑/转后台，`unsure` 发非阻塞审批卡不锁画布；后厨工作区内零弹窗顺畅执行，工作区外写与禁区路径被硬阻断；API Key 已从 `process.env` 剥离，端点与日志均不可见 |
 | **A5** | 无感换代不断忆 | 模拟 `canvas:1` 达阈值滚入 `canvas:2`，随后旧任务 `task:1` 调用 `complete_task` 回报 | `memory/notes/canvas-1.md` 与 `memory/index.md` 留有交接摘要；`canvas:2` 正确接住 `task_report` 并向用户投递通知与产物 |
 | **A6** | 一等产物直达对话与持久化快照 | 后厨调用 `complete_task({ summary, artifacts })` 提交截图与日志文件，随后同一工作区再跑新任务修改同名源路径 | 产物快照保存在 `~/.domo/artifacts/<taskHex>/` 不被后续任务覆盖；`TaskView.artifacts` 与 `domo` 回复的 `FeedItem.artifacts` 均完整携带该快照列表 |
 | **A7** | 持久化工作区、已完工续跑与安全丢弃 | 多任务在持久化工作区运行；对 `completed`（或 `dead`）任务调用 `append_task` 续跑；对运行中任务调用 `discard_task` | 工作区在任务结束或丢弃后均完整保留；`append_task` 能在原 Session 与原工作区续跑完成二次修改；丢弃操作中断在途 run、标为 `closed` 并清掉未决卡片 |

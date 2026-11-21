@@ -24,12 +24,11 @@ export function replyFallback(inner: AgentRuntime): AgentRuntime {
     };
     const result = await call({ ...input, tools, emit });
     const reply = text.trim();
-    const shouldReply = input.events.some(
-      (e) =>
-        e.source === "user_message" ||
-        e.source === "timer" ||
-        (e.payload as { type?: unknown } | null)?.type === "task_report",
-    );
+    const shouldReply = input.events.some((e) => {
+      if (e.source === "user_message" || e.source === "timer") return true;
+      const type = (e.payload as { type?: unknown } | null)?.type;
+      return type === "task_report" || type === "bash_done";
+    });
     if (!notified && result.end.kind === "silent" && reply && shouldReply) {
       await input.tools.find((t) => t.name === "notify")?.invoke(`reply-${input.runId}`, { body: reply });
     }

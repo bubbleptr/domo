@@ -16,10 +16,12 @@ function overrides(argv: string[]): Record<string, unknown> {
   return out;
 }
 
-test("full write access is granted under domo profile while every deny path and codex home is denied", () => {
+test("read-root and workspace-confined write access is granted under domo profile while every deny path and codex home is denied", () => {
   const fs = overrides(appServerArgv(config(["/Users/me/.domo", "/w/domo"])))["permissions.domo.filesystem"] as Record<string, string>;
   expect(fs).toEqual({
-    ":root": "write",
+    ":root": "read",
+    ":workspace_roots": "write",
+    ":tmpdir": "write",
     "/Users/me/.domo": "deny",
     "/w/domo": "deny",
     "/w/.codex-home": "deny",
@@ -38,7 +40,11 @@ test("the profile, network table, approval_policy=never, model and isolation fla
   expect(argv.slice(0, 2)).toEqual(["codex", "app-server"]);
   expect(overrides(argv)).toEqual({
     default_permissions: "domo",
-    "permissions.domo.filesystem": expect.objectContaining({ ":root": "write" }),
+    "permissions.domo.filesystem": expect.objectContaining({
+      ":root": "read",
+      ":workspace_roots": "write",
+      ":tmpdir": "write",
+    }),
     "permissions.domo.network": { enabled: true },
     approval_policy: "never",
     model: "gpt-5.6-luna",

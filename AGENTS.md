@@ -30,13 +30,15 @@ Domo 是一个常驻的本地个人云电脑与编码/事务参谋：`daemon/`�
 
 - **依赖边界**：严格通过 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite` 公开导出对接，不引用内部路径，不破坏底座 C1–C20 语义。
 - **密钥隔离**：`models.*.apiKeyEnv`、`teammates.*.model.apiKeyEnv`、`codex.apiKeyEnv` 等密钥读出后必须从 `process.env` 删除，后厨子进程不得继承；任何 HTTP 端点、SSE、日志、feed 都不得回显密钥值。
-- **Full Access 与自我保护边界（`protectHome` / `denyList`）**：后厨 `pi` 与 `codex` 默认具备本机全盘读写、`bash` 与联网能力（零命令审批弹窗），但必须硬性阻断所有对 `~/.domo`（`config.home`）、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home`（及 Codex 下的用户 `~/.codex`）的访问，以及产物收集越界读取。
+- **两层权限与自我保护边界（`protectHome` / `confineWorkspace` / `sandbox` / `denyList` / `domo_bash`）**：
+  - 后厨 `pi` 与 `codex` 严格限定在各自持久化工作区 `<workspacesDir>/agents/<workspace>/`（及 `tmpdir`）内读写、`bash`（Pi 在 macOS 经 `sandbox-exec` + 非登录 shell `zsh -fc` 在执行层约束）与默认联网（零命令审批弹窗），必须硬性阻断工作区外写及所有对 `~/.domo`（`config.home`）、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home`（及 Codex 下的用户 `~/.codex`）的访问，以及产物收集越界读取。
+  - 前厅 `domo` 可运行短等待自动转后台 `bash`（`bash` / `bash_status` / `bash_kill`），以非登录 shell `zsh -fc` + macOS `sandbox-exec` 执行层与 `protectBrowseHome` 硬阻断 `~/.domo` 与 `.codex-home`，并由带超时与取消保护的安全分类器（`models.classifier`，默认沿用 `models.domo`）把关；分类器判 `unsure`、超时或异常时只发非阻塞 `domo_bash` `Approval` 卡片（`chatSettles: false`），绝不暂停前厅单流。
 - **前厅单流与非阻塞提问（`I-PRM-2` / A2–A3）**：
-  - 前厅 `domo` 只有一个单流画布，不挂载 `ask_user`，不阻塞等答复，也不直接改业务代码。
-  - 仅后厨 `ask_user` 生成 `Question` 决策卡（`chatSettles: true`）暂停任务等待用户答复；等待期间前厅单流保持畅通。若存在 `chatSettles: false` 卡片，`settle_decision` 仍绝不可由前厅模型代批。
+  - 前厅 `domo` 只有一个单流画布，不挂载 `ask_user` / `write` / `edit`，不阻塞等答复，也不直接改业务代码。
+  - 仅后厨 `ask_user` 生成 `Question` 决策卡（`chatSettles: true`）暂停任务等待用户答复；等待期间前厅单流保持畅通。任何 `chatSettles: false` 卡片（含 `domo_bash` `Approval` 卡）绝不可由前厅模型通过 `settle_decision` 代批。
 - **持久化工作区、一等产物与任务生命周期（A6 / A7 / A8）**：
   - 每位 teammate 拥有跨任务持久化工作区 `<workspacesDir>/agents/<workspace>/`（`0700`；新建分配 `<slug>-<8位hex>`，旧配置兼容 `agents/<name>/`，名字保存后锁定），任务结束、失败、丢弃或移除队友时**不得删除**该工作区目录；丢弃仅中止在途 run、清理排队事件、标记 `closed` 并关闭关联任务 Session。
-  - `complete_task` 必须将声明产物快照复制到 `~/.domo/artifacts/<taskHex>/`（校验存在、常规文件、`<= 20 MB`、不在自我保护禁区）并同步传至 `TaskView.artifacts` 与 `domo` 回复的 `FeedItem.artifacts`，防止后续任务覆盖历史交付。
+  - `complete_task` 必须将声明产物快照复制到 `~/.domo/artifacts/<taskHex>/`（校验存在、常规文件、`<= 20 MB`、不在自我保护禁区且未越界出当前 teammate 工作区）并同步传至 `TaskView.artifacts` 与 `domo` 回复的 `FeedItem.artifacts`，防止后续任务覆盖历史交付。
   - `append_task` 既可向开放任务追补指令，也必须支持在原 Session 与原工作区续跑 `completed` / `dead` 任务；主动打断（`interrupt: true`）不得导致事件进入死信。
 
 ## 5. 协议与 Fixture 同步

@@ -10,7 +10,7 @@
 | `POST /uploads?name=<文件名>` | 文件原始字节 | `201 Attachment`；存进 `~/.domo/uploads/<id>/<name>`，名字只留最后一段、去掉控制字符。超过 20 MB 是 `413`，空文件或没给 `name` 是 `400` |
 | `GET /uploads/:id` | | 文件原始字节，`content-type` 是它的 `mime`，带 `x-content-type-options: nosniff`；不是图片的加 `content-disposition: attachment`。`id` 不是 16 位十六进制或不存在是 `404` |
 | `POST /send` | `{ text, attachments? }` | `202 { ok: true }`；`attachments` 是 `/uploads` 返回的 `id`，不认识的 id 是 `400`；带了附件时 `text` 可以为空 |
-| `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }` | `200` 和结果；`id` 是 `DecisionCard.id`（需做 URL 编码，或直接拼 path）。当前主要用于结算后厨 `ask_user` 提问卡（`reply`）及自定义/历史决策卡，直接调用等待中 `agent.answer(...)`。对正在结算或已解决的卡片、未被 `offers` 提供的 outcome、缺少必填 `text` 的 `reply` 返回 `409 { error }`；结构非法返回 `400` |
+| `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }` | `200` 和结果；`id` 是 `DecisionCard.id`（需做 URL 编码，或直接拼 path）。当前主要用于结算后厨 `ask_user` 提问卡（`reply`）、前厅 `domo_bash` 非阻塞命令审批卡（`approve` / `deny`）及自定义/历史决策卡，直接调用等待中 `agent.answer(...)` 或触发异步命令执行。对正在结算或已解决的卡片、未被 `offers` 提供的 outcome、缺少必填 `text` 的 `reply` 返回 `409 { error }`；结构非法返回 `400` |
 | `POST /tasks/:id/discard` | `{}` | `200 { status: "closed", busy }`；在 Tasks 页直接停止并丢弃任一未完成任务：中断在途 run、清理排队事件、resolve 该任务开放的 `call` 决策、标记为 `closed` 并安排关闭 Session，**保留** teammate 的持久化工作区；任务已结束返回 `409 { error }` |
 | `POST /tasks/:id/continue` | `{ instruction? }` | `200 { status: "active", queued: true }`；在 Tasks 页继续一个暂停滞留（`stalled`：无在途 run、无排队事件、无待批决策）的 `active` 任务（可不传请求体或传 `{}`，可选附 `instruction` 补充说明）；任务已结束、非 `active` 态或仍有在途/排队/等待中工作时返回 `409 { error }` |
 | `POST /schedules/:id/cancel` | `{}` | `200 { cancelled: true }`；取消一条处于活跃状态的定时提醒或周期日程（`sched:xxxxxxxx`）；不存在或 ID 格式不匹配返 `404`，已完成或已取消返 `409 { error }` |
@@ -23,9 +23,9 @@
 
 ## 设置
 
-Agents 页和设置对话框（`General · Computer · Vault`，其中 `General` 存在客户端本机 `prefs.json`）只编辑 `~/.domo/config.json` 里的 `teammates`（及兼容镜像 `coders` / `coderRuntime`）、`models`、`workspacesDir`、`codex`；其他手改字段（如 `rollover`、`debounceMs`）原样保留，旧版配置里遗留的未知字段（如 `repos`、`telegram`、`verifier`、`classifier`）安全忽略、不阻断读取与保存。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 `domod` 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
+Agents 页和设置对话框（`General · Computer · Vault`，其中 `General` 存在客户端本机 `prefs.json`）只编辑 `~/.domo/config.json` 里的 `teammates`（及兼容镜像 `coders` / `coderRuntime`）、`models`、`workspacesDir`、`codex`；其他手改字段（如 `rollover`、`debounceMs`）原样保留，`models.classifier` 可选配置前厅 `bash` 安全分类器模型（缺省时默认沿用 `models.domo`；客户端保存时不传此字段会保留原配置，传 `null` 可清除），旧版配置里遗留的未知字段（如 `repos`、`telegram`、`verifier`、顶层 `classifier`）安全忽略、不阻断读取与保存。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 `domod` 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
 
-- 立即生效（`restartRequired: false`）：前厅或 Pi teammate 的模型及其显式 `apiKeyEnv` key、teammate 的 `description`（立即更新前厅 `dispatch_task` schema），以及共享 `codex.*`（`auth`、`apiKeyEnv`、`bin`、`model`、`effort`）、各 Codex teammate 的 `codex.model`/`codex.effort`、`codex.auth` 为 `apiKey` 时 `codex.apiKeyEnv` 指的 key。Codex 的设置在每个 Codex teammate 下一次 run 开始时重读。
+- 立即生效（`restartRequired: false`）：前厅、`models.classifier` 或 Pi teammate 的模型及其显式 `apiKeyEnv` key、teammate 的 `description`（立即更新前厅 `dispatch_task` schema），以及共享 `codex.*`（`auth`、`apiKeyEnv`、`bin`、`model`、`effort`）、各 Codex teammate 的 `codex.model`/`codex.effort`、`codex.auth` 为 `apiKey` 时 `codex.apiKeyEnv` 指的 key。Codex 的设置在每个 Codex teammate 下一次 run 开始时重读。
 - 要重启（`restartRequired: true`，内存里一项都不改，文件已写好）：增删或改名 teammate、切换某个 teammate 的 `runtime`（即 `teammates` 拓扑变更），改 `workspacesDir`、手改过的 `rollover` / `debounceMs`，以及存在未写 `apiKeyEnv` 的 Pi 角色/teammate 时改模型或改 key（它读 provider 默认的变量，只有重启才会重新载入）。客户端在没有任务运行时自己重启 `domod`，有任务时提示用户。
 - 拒绝（`400`）：在仍有开放任务（`queued` / `active` / `awaiting_user`）或 `closePending` 任务时移动 `workspacesDir`，或者移除、改名、切换 `runtime` 给正在承担这类任务的 teammate（`teammates` 或 `teammates.<i>.runtime`）。
 
@@ -47,7 +47,7 @@ type TeammateConfig = {
 type EditableConfig = {
   teammates?: TeammateConfig[];        // 1..8 个命名 teammate；未传时兼容从 coders/coderRuntime/models.coder 推导
   coders?: number;                     // 兼容镜像：teammates.length（1..8）
-  models: { domo: ModelConfig; coder?: ModelConfig | null };
+  models: { domo: ModelConfig; coder?: ModelConfig | null; classifier?: ModelConfig | null };
   workspacesDir?: string;              // 绝对路径或 ~/…，必须在 home 外（不在里面也不包含它）；视图里未设时给默认的 <home>-workspaces，保存时缺省则不动
   coderRuntime?: "pi" | "codex";       // 兼容镜像：teammates[0]?.runtime；视图里默认 "pi"，保存时缺省则不动
   codex?: {                            // 共享 Codex CLI 连接配置（及 fallback effort/model）；视图里补齐 auth、apiKeyEnv、effort 的默认值
@@ -115,8 +115,8 @@ type DecisionReplyOffer = { label: string; submitLabel?: string; optional?: bool
 type DecisionOffers = { approve?: DecisionOffer; deny?: DecisionOffer; reply?: DecisionReplyOffer };
 
 type DecisionCard = {
-  id: string;                      // 稳定决策 ID（例如 "call:<callId>" 或自定义 ID）
-  kind: string;                    // 领域路由键："call" 或自定义类型
+  id: string;                      // 稳定决策 ID（例如 "call:<callId>"、"domo-bash:<jobId>" 或自定义 ID）
+  kind: string;                    // 领域路由键："call"、"domo_bash" 或自定义类型
   tag: string;                     // 卡片状态胶囊文案（如 "Question"）
   tone: DecisionTone;
   subject: string;                 // 决策一句话主题 / 任务标题

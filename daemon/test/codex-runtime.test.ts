@@ -194,7 +194,11 @@ test("a call to a tool the run does not have is refused, and the run goes on", a
 
 test("residual approval RPCs allow immediately when safe, and refuse without asking when touching denyList", async () => {
   const { rt, fake, input, asks } = setup();
-  fake.turns.push(replay("2-reissue-accept.jsonl"));
+  const inWorkspace = (m: any) =>
+    m.method === "item/commandExecution/requestApproval"
+      ? { ...m, params: { ...m.params, cwd: WS, command: "/bin/zsh -lc 'echo hi > in.txt'" } }
+      : m;
+  fake.turns.push(replay("2-reissue-accept.jsonl", { edit: inWorkspace }));
   const allowed = await rt.run(input());
   expect(asks).toEqual([]);
   expect(fake.replies[0]!.result).toEqual({ decision: "accept" });
@@ -243,7 +247,7 @@ test("residual fileChange and permissions approval RPCs allow safe targets and r
   expect(fake.replies[1]!.result).toEqual({ decision: "cancel" });
   expect(turnText(fake)).toContain("off limits");
 
-  const safePerm = { network: { enabled: true }, fileSystem: { read: null, write: ["/tmp/out"] } };
+  const safePerm = { network: { enabled: true }, fileSystem: { read: ["/Users/me/readable"], write: [join(tmpdir(), "out")] } };
   const badPerm = { network: null, fileSystem: { read: [DOMO_HOME], write: null } };
   fake.turns.push(
     turn("p1", async (f) => {
@@ -259,6 +263,91 @@ test("residual fileChange and permissions approval RPCs allow safe targets and r
   await rt.run(input({ ref: THREAD }));
   expect(fake.replies[3]!.result).toEqual({ permissions: {}, scope: "turn" });
   expect(turnText(fake)).toContain("off limits");
+});
+
+test("outsideWorkspaceGuard refuses fileChange, applyPatch, permissions, and commandExecution outside workdir/tmpdir", async () => {
+  const { rt, fake, input, asks } = setup();
+  fake.turns.push(
+    turn("fc-out", async (f) => {
+      const item = { type: "fileChange", id: "fc-out-1", changes: [{ path: "../outside.txt", kind: { type: "update" }, diff: "+x" }], status: "inProgress" };
+      f.notify("item/started", { threadId: THREAD, turnId: "fc-out", item });
+      await f.request("item/fileChange/requestApproval", { threadId: THREAD, turnId: "fc-out", itemId: "fc-out-1", startedAtMs: 0, reason: null });
+    }),
+    replay("5-after-interrupt.jsonl"),
+    turn("patch-out", async (f) => {
+      await f.request("applyPatchApproval", {
+        conversationId: THREAD,
+        callId: "p-out",
+        fileChanges: { "/outside/a.ts": { type: "update" } },
+      });
+    }),
+    replay("5-after-interrupt.jsonl"),
+    turn("perm-out", async (f) => {
+      await f.request("item/permissions/requestApproval", {
+        threadId: THREAD,
+        turnId: "perm-out",
+        itemId: "po-1",
+        cwd: WS,
+        permissions: { network: null, fileSystem: { read: null, write: ["/outside/dir"] } },
+      });
+    }),
+    replay("5-after-interrupt.jsonl"),
+    turn("cmd-out", async (f) => {
+      await f.request("item/commandExecution/requestApproval", {
+        threadId: THREAD,
+        turnId: "cmd-out",
+        itemId: "co-1",
+        command: "/bin/zsh -lc 'touch x'",
+        cwd: "/outside",
+      });
+    }),
+    replay("5-after-interrupt.jsonl"),
+    turn("cmd-add-write", async (f) => {
+      await f.request("item/commandExecution/requestApproval", {
+        threadId: THREAD,
+        turnId: "cmd-add-write",
+        itemId: "caw-1",
+        command: "/bin/zsh -lc 'echo hi'",
+        cwd: WS,
+        additionalPermissions: { fileSystem: { write: ["/outside/dir"] } },
+      });
+    }),
+    replay("5-after-interrupt.jsonl"),
+    turn("cmd-net-ok", async (f) => {
+      await f.request("item/commandExecution/requestApproval", {
+        threadId: THREAD,
+        turnId: "cmd-net-ok",
+        itemId: "cn-1",
+        command: "/bin/zsh -lc 'curl https://example.com'",
+        cwd: WS,
+        additionalPermissions: { network: { enabled: true }, fileSystem: null },
+      });
+    }),
+  );
+
+  await rt.run(input());
+  expect(fake.replies[0]!.result).toEqual({ decision: "cancel" });
+  expect(turnText(fake)).toContain("outside your workspace");
+
+  await rt.run(input({ ref: THREAD }));
+  expect(fake.replies[1]!.result).toEqual({ decision: "abort" });
+  expect(turnText(fake)).toContain("outside your workspace");
+
+  await rt.run(input({ ref: THREAD }));
+  expect(fake.replies[2]!.result).toEqual({ permissions: {}, scope: "turn" });
+  expect(turnText(fake)).toContain("outside your workspace");
+
+  await rt.run(input({ ref: THREAD }));
+  expect(fake.replies[3]!.result).toEqual({ decision: "cancel" });
+  expect(turnText(fake)).toContain("outside your workspace");
+
+  await rt.run(input({ ref: THREAD }));
+  expect(fake.replies[4]!.result).toEqual({ decision: "cancel" });
+  expect(turnText(fake)).toContain("outside your workspace");
+
+  await rt.run(input({ ref: THREAD }));
+  expect(fake.replies[5]!.result).toEqual({ decision: "accept" });
+  expect(asks).toEqual([]);
 });
 
 test("an escalation into the user's own codex home, wherever CODEX_HOME puts it, is refused without asking", async () => {

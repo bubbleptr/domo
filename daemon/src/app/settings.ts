@@ -26,7 +26,7 @@ export type EditableConfig = {
   teammates?: TeammateConfig[];
   /** Legacy mirror of `teammates.length`. */
   coders?: number;
-  models: { domo: ModelConfig; coder?: ModelConfig | null };
+  models: { domo: ModelConfig; coder?: ModelConfig | null; classifier?: ModelConfig | null };
   /** As config.json gives it (absolute or `~/…`); the view fills in the default. Absent on a save keeps the file's. */
   workspacesDir?: string;
   /** Legacy mirror of `teammates[0]?.runtime`; the view fills in `pi`. Absent on a save keeps the file's. */
@@ -54,7 +54,7 @@ export type SettingsPort = {
 };
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const ROLES = ["domo", "coder"] as const;
+const ROLES = ["domo", "coder", "classifier"] as const;
 
 /** The variable a provider's key usually lives in, as a starting point for the screen. */
 const keyEnvFor = (provider: string) => `${provider.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`;
@@ -233,6 +233,7 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
       const models = {
         ...(rawModels.domo ? { domo: rawModels.domo } : {}),
         ...(rawModels.coder ? { coder: rawModels.coder } : firstPiModel ? { coder: firstPiModel } : {}),
+        ...(rawModels.classifier ? { classifier: rawModels.classifier } : {}),
       } as EditableConfig["models"];
       const config: EditableConfig = {
         teammates,
@@ -257,13 +258,26 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
       const c = withoutBlanks(sent);
       const errors = [...validate(c, home), ...refused];
       if (errors.length) return errors;
-      const models: EditableConfig["models"] = {
-        domo: c.models.domo,
-        ...(c.models.coder ? { coder: c.models.coder } : {}),
-      };
       mkdirSync(home, { recursive: true });
       const hasConfig = existsSync(configFile);
       const { repos: _repos, telegram: _telegram, ...prev } = raw();
+      const prevModels = (prev.models ?? {}) as Record<string, ModelConfig | undefined>;
+      const cleanOptionalModel = (m: ModelConfig): ModelConfig => ({
+        provider: m.provider,
+        modelId: m.modelId,
+        ...(m.apiKeyEnv == null || m.apiKeyEnv === "" ? {} : { apiKeyEnv: m.apiKeyEnv }),
+      });
+      const classifier =
+        c.models.classifier === undefined
+          ? prevModels.classifier
+          : c.models.classifier === null
+            ? undefined
+            : cleanOptionalModel(c.models.classifier);
+      const models: EditableConfig["models"] = {
+        domo: c.models.domo,
+        ...(c.models.coder ? { coder: c.models.coder } : {}),
+        ...(classifier ? { classifier } : {}),
+      };
       const kept = {
         ...(c.workspacesDir === undefined ? {} : { workspacesDir: c.workspacesDir }),
         ...(c.codex === undefined ? {} : { codex: c.codex }),

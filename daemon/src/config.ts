@@ -126,7 +126,7 @@ export type DomoConfig = {
     /** Messages carried into the new epoch's first run. */
     carry: number;
   };
-  models: { domo: ModelConfig; coder?: ModelConfig };
+  models: { domo: ModelConfig; coder?: ModelConfig; classifier?: ModelConfig };
   coderRuntime: CoderRuntime;
   codex: CodexConfig;
 };
@@ -292,9 +292,11 @@ export function loadConfig(home = defaultHome()): DomoConfig {
     }
   }
   const firstPiModel = teammates.find((tm) => tm.runtime === "pi")?.model ?? raw.models.coder;
+  const classifierModel = cleanModel(raw.models.classifier);
   const models: DomoConfig["models"] = {
     domo: raw.models.domo,
     ...(firstPiModel ? { coder: firstPiModel } : {}),
+    ...(classifierModel ? { classifier: classifierModel } : {}),
   };
   return {
     home,
