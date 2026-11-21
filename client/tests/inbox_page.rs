@@ -79,22 +79,30 @@ fn sidebar_counts_open_decisions_and_undismissed_failures_and_inbox_renders_them
 }
 
 #[test]
-fn review_tasks_in_inbox_offer_complete_discard_and_show_in_tasks() {
+fn review_tasks_in_inbox_only_mark_read_and_leave_acceptance_to_tasks() {
     let (mut rt, api) = runtime_with(domo::inbox_scene);
     let rev_texts = texts_in(&rt, "inbox-review:task:c57a3762");
     assert!(rev_texts.iter().any(|t| t == "Added feature.txt."), "{rev_texts:?}");
+    // Reading a review must not accept or discard the task.
+    assert!(rt.find("inbox-complete:task:c57a3762").is_none());
+    assert!(rt.find("inbox-discard:task:c57a3762").is_none());
 
-    reveal(&mut rt, "inbox-complete:task:c57a3762");
-    click(&mut rt, "inbox-complete:task:c57a3762");
-    click(&mut rt, "inbox-discard:task:c57a3762");
-    assert_eq!(
-        api.wire(),
-        [
-            ("/tasks/task:c57a3762/complete".to_owned(), json!({})),
-            ("/tasks/task:c57a3762/discard".to_owned(), json!({})),
-        ]
-    );
+    reveal(&mut rt, "inbox-read:task:c57a3762");
+    click(&mut rt, "inbox-read:task:c57a3762");
+    assert_eq!(api.wire(), [("/tasks/task:c57a3762/read".to_owned(), json!({}))]);
 
+    // domod answers with the same task, still in review, now read: it leaves the Inbox and its count.
+    let mut tasks = rt.state.model.tasks.clone();
+    tasks.iter_mut().find(|t| t.id == "task:c57a3762").unwrap().review_read = true;
+    rt.update(move |s, _| s.apply(ServerEvent::Tasks { tasks }));
+    settle(&mut rt);
+    assert!(rt.find("inbox-review:task:c57a3762").is_none());
+    assert!(texts_in(&rt, "page-inbox").iter().any(|t| t == "3"), "{:?}", texts_in(&rt, "page-inbox"));
+}
+
+#[test]
+fn review_tasks_in_inbox_link_to_tasks() {
+    let (mut rt, _) = runtime_with(domo::inbox_scene);
     reveal(&mut rt, "inbox-task:task:c57a3762");
     click(&mut rt, "inbox-task:task:c57a3762");
     assert_eq!(rt.state.page, Page::Tasks);

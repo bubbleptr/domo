@@ -1,7 +1,7 @@
 import type { Event, RunActivity, RunRecord } from "@aoa-dev/sdk";
 import { isOpen, type TaskRecord } from "../domain/task.ts";
 import { taskView, type TaskPulse, type TaskView } from "../protocol.ts";
-import type { Ctx } from "./context.ts";
+import { reviewReadKey, type Ctx } from "./context.ts";
 import { stoppedError, taskIdleState } from "./stall.ts";
 
 const clip = (s: string, max: number) => (s.length > max ? `…${s.slice(-(max - 1))}` : s);
@@ -170,7 +170,8 @@ export class Pulse {
           ...(idle.kind === "retrying" ? { retrying: true } : {}),
           ...(idle.kind === "stalled" ? { stalled: true } : {}),
         };
-        return { ...view, pulse };
+        const read = t.status === "in_review" && this.ctx.kv.get<boolean>(reviewReadKey(t.id)) === true;
+        return { ...view, pulse, ...(read ? { reviewRead: true as const } : {}) };
       });
   }
 }
