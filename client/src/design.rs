@@ -555,25 +555,25 @@ impl Theme {
                 elevation_shadow: Color::BLACK.alpha(0.10),
                 success: StateColors {
                     bg: oklch(0.955, 0.03, 152.0),
-                    fg: oklch(0.42, 0.13, 152.0),
+                    fg: oklch(0.515, 0.13, 152.0),
                     border: oklch(0.86, 0.06, 152.0),
                     icon: oklch(0.48, 0.15, 152.0),
                 },
                 warning: StateColors {
-                    bg: oklch(0.955, 0.035, 80.0),
-                    fg: oklch(0.45, 0.12, 72.0),
-                    border: oklch(0.87, 0.07, 78.0),
-                    icon: oklch(0.55, 0.15, 75.0),
+                    bg: oklch(0.958, 0.035, 74.0),
+                    fg: oklch(0.54, 0.125, 58.0),
+                    border: oklch(0.87, 0.07, 74.0),
+                    icon: oklch(0.58, 0.14, 60.0),
                 },
                 info: StateColors {
                     bg: oklch(0.955, 0.028, 255.0),
-                    fg: oklch(0.45, 0.14, 255.0),
+                    fg: oklch(0.53, 0.14, 255.0),
                     border: oklch(0.86, 0.06, 255.0),
                     icon: oklch(0.52, 0.15, 255.0),
                 },
                 danger: StateColors {
                     bg: oklch(0.955, 0.03, 25.0),
-                    fg: oklch(0.47, 0.18, 25.0),
+                    fg: oklch(0.545, 0.18, 25.0),
                     border: oklch(0.86, 0.07, 25.0),
                     icon: oklch(0.54, 0.19, 25.0),
                 },
@@ -692,26 +692,26 @@ impl Theme {
                 shadow_color: shadow,
                 elevation_shadow: shadow,
                 success: StateColors {
-                    bg: oklch(0.960, 0.020, 152.0),
-                    fg: oklch(0.39, 0.10, 152.0),
+                    bg: oklch(0.960, 0.024, 152.0),
+                    fg: oklch(0.525, 0.11, 152.0),
                     border: oklch(0.88, 0.04, 152.0),
                     icon: oklch(0.45, 0.115, 152.0),
                 },
                 warning: StateColors {
-                    bg: oklch(0.962, 0.028, 84.0),
-                    fg: oklch(0.43, 0.11, 72.0),
-                    border: oklch(0.88, 0.055, 80.0),
-                    icon: oklch(0.52, 0.13, 74.0),
+                    bg: oklch(0.960, 0.028, 72.0),
+                    fg: oklch(0.54, 0.12, 58.0),
+                    border: oklch(0.88, 0.055, 72.0),
+                    icon: oklch(0.58, 0.13, 60.0),
                 },
                 info: StateColors {
-                    bg: oklch(0.960, 0.018, 245.0),
-                    fg: oklch(0.42, 0.10, 245.0),
+                    bg: oklch(0.960, 0.020, 245.0),
+                    fg: oklch(0.535, 0.11, 245.0),
                     border: oklch(0.88, 0.04, 245.0),
                     icon: oklch(0.48, 0.115, 245.0),
                 },
                 danger: StateColors {
-                    bg: oklch(0.960, 0.022, 22.0),
-                    fg: oklch(0.44, 0.145, 22.0),
+                    bg: oklch(0.960, 0.024, 22.0),
+                    fg: oklch(0.55, 0.15, 22.0),
                     border: oklch(0.88, 0.05, 22.0),
                     icon: oklch(0.50, 0.16, 22.0),
                 },
@@ -904,18 +904,14 @@ impl Theme {
 pub fn status_pill(label: impl Into<String>, tone: Tone, dot: bool, t: &Theme) -> El {
     let label = label.into();
     let sc = t.tone(tone);
-    let mut pill = row()
-        .role("status")
-        .label(label.clone())
-        .h(20.0)
-        .px(7.0)
-        .gap(5.0)
-        .center()
-        .radius(10.0)
-        .fill(sc.bg)
-        .border(0.5, sc.border);
+    let mut pill = row().role("status").label(label.clone()).h(20.0).px(8.0).gap(6.0).center().radius(6.0).fill(sc.bg);
     if dot {
-        pill = pill.child(el().size(5.0, 5.0).radius(2.5).fill(sc.icon).a11y_hidden());
+        let mut d = el().size(6.0, 6.0).radius(3.0).fill(sc.fg.alpha(0.6)).a11y_hidden();
+        // Live states (running, waiting on someone) breathe from full to faint; reduced motion holds full.
+        if matches!(tone, Tone::Active | Tone::Attention) {
+            d = d.looping(rune::LoopSpec::opacity(2.0, 0.0, 1.0, 0.4));
+        }
+        pill = pill.child(d);
     }
     pill.child(text(label).font(TextStyle { line_height: 12.0, ..t.kit.ty.small_medium }).color(sc.fg).a11y_hidden())
 }

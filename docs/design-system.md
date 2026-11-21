@@ -83,7 +83,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 - **`design::board_column(key, title, count, t, cards)`**：Tasks 看板的一列（`bg_deep` 下沉泳道 + 大写列名 + 计数），按工作生命周期分 **3 列 `Queued` / `In progress` / `Done`** 等宽，单列不窄于 `layout::COLUMN_MIN_W = 146.0`；页面放不下 3 列时 Tasks 自动退回列表视图。看板卡片默认折叠（标题、两行摘要、状态行），展开后显示 `worker`、运行次数、完整摘要、产物图片/文件与操作按钮。
 - **`design::left_lane(child)`**：将 Domo 侧决策卡或已消解留痕置入 Chat 左侧对话泳道，保证视觉上与用户右栏清楚分区。
 - **`design::ticket_card(tone, tag, title, mono_sub, t, body, footer)`** / **`design::wide_ticket_card(...)`**：三段式账本凭据卡（Header 含标题 + 右侧语义 `status_pill` + 等宽元信息行；纯白/高提亮 `card_bg` 的 Body；上方带 `0.5pt` 分割线且底色为浅灰 `card_footer_bg` 的 Footer 按钮区）；`ticket_card` 在 Chat 左侧泳道按 `CARD_MIN_W`–`CARD_MAX_W` 自适应伸缩，`wide_ticket_card` 铺满 `Inbox` 页的 `720pt` 内容列。
-- **`design::status_pill(label, tone, dot, t)`**：五级语义胶囊，内置 `role("status")` 与 `label` 供无障碍与无头测试读取。
+- **`design::status_pill(label, tone, dot, t)`**：五级语义徽标（`6pt` 小圆角、无描边、浅色 `tone.bg` 底与 `tone.fg` 字），可选 `6pt` 圆点取 `tone.fg` 的 60% 透明度；`Active` / `Attention`（进行中、等待回复）圆点以 2s 周期呼吸（减弱动态时保持实心），内置 `role("status")` 与 `label` 供无障碍与无头测试读取。
 - **`design::code_well(t)`**：内凹等宽代码块（`code_bg` + `0.5pt` `code_border`），用于兼容展示历史调用详情等结构化等宽内容。
 - **`design::section_head(title, desc, t)`**：卡片标题 + 自动折行副标题。
 - **`design::field_aligned(control)`**：替代魔法 `.mt(24.0)`，让同行操作按钮对齐 `Field` 控件区（`FIELD_CONTROL_TOP = 24.0`）。
