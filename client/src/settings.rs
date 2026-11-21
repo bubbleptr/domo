@@ -225,10 +225,8 @@ impl Draft {
                             workspace: tm.workspace.clone(),
                             description,
                             runtime: CoderRuntime::Pi,
-                            pi: (pi_model.is_some() || pi_thinking.is_some()).then(|| TeammatePiConfig {
-                                model: pi_model,
-                                thinking: pi_thinking,
-                            }),
+                            // Always emit `pi` (even as `{}`) so clearing to Default differs from legacy clients omitting `pi`.
+                            pi: Some(TeammatePiConfig { model: pi_model, thinking: pi_thinking }),
                             model: None,
                             codex: None,
                         }
@@ -249,8 +247,13 @@ impl Draft {
             })
             .collect();
         let first_runtime = teammates.first().map_or(self.coder_runtime, |t| t.runtime);
+        let has_pi_teammate = teammates.iter().any(|t| t.runtime == CoderRuntime::Pi);
         let first_codex = teammates.iter().find(|t| t.runtime == CoderRuntime::Codex);
-        let pi = PiConfig { model: None, thinking: None, bin: self.pi.bin.clone() };
+        let pi = PiConfig {
+            model: (!has_pi_teammate).then(|| self.pi.model.clone()).flatten(),
+            thinking: (!has_pi_teammate).then(|| self.pi.thinking.clone()).flatten(),
+            bin: self.pi.bin.clone(),
+        };
         let codex = CodexConfig {
             model: None,
             auth: self.codex.auth,
@@ -353,8 +356,8 @@ impl Draft {
         let (runtime, pi_model, pi_thinking, codex_model, codex_effort) = match self.teammates.last() {
             Some(t) => (
                 t.runtime,
-                t.pi_model.clone(),
-                t.pi_thinking.clone(),
+                if t.runtime == CoderRuntime::Pi { t.pi_model.clone() } else { self.pi.model.clone() },
+                if t.runtime == CoderRuntime::Pi { t.pi_thinking.clone() } else { self.pi.thinking.clone() },
                 t.codex_model.clone(),
                 t.codex_effort.clone(),
             ),
@@ -747,10 +750,20 @@ impl Ui {
         let had_pi = self.settings.has_pi();
         let had_codex = self.settings.has_codex();
         let Some(d) = self.settings.draft.as_mut() else { return };
+        let shared_pi_model = d.pi.model.clone();
+        let shared_pi_thinking = d.pi.thinking.clone();
         let Some(tm) = d.teammates.iter_mut().find(|t| t.id == id) else { return };
         let picked = tm.runtime != runtime;
         tm.runtime = runtime;
         if picked {
+            if runtime == CoderRuntime::Pi {
+                if tm.pi_model.is_none() {
+                    tm.pi_model = shared_pi_model;
+                }
+                if tm.pi_thinking.is_none() {
+                    tm.pi_thinking = shared_pi_thinking;
+                }
+            }
             match runtime {
                 CoderRuntime::Pi => {
                     if !had_pi || !matches!(self.settings.pi, PiCheck::Done(_)) {
@@ -1234,5 +1247,55 @@ mod tests {
     #[test]
     fn settings_categories_contain_only_general_computer_and_vault() {
         assert_eq!(Category::ALL, [Category::General, Category::Computer, Category::Vault]);
+    }
+
+    #[test]
+    fn switching_codex_teammate_to_pi_inherits_shared_defaults_and_codex_only_roster_preserves_them() {
+        // Mixed roster with shared `pi` defaults: switching the Codex teammate to Pi must inherit them.
+        let mixed: SettingsView = serde_json::from_value(json!({
+            "config": {
+                "teammates": [
+                    { "name": "coder-1", "runtime": "pi", "pi": { "model": "radius/fast" } },
+                    { "name": "codex-1", "runtime": "codex" }
+                ],
+                "models": { "domo": { "provider": "deepseek", "modelId": "deepseek-flash" } },
+                "pi": { "model": "radius/balanced", "thinking": "high" }
+            }
+        }))
+        .unwrap();
+        let mut ui = Ui::new(std::sync::Arc::new(crate::api::NoApi), "/tmp/domo-test.sock".into());
+        ui.settings.loaded(mixed);
+        assert!(!ui.settings.dirty());
+        let id2 = ui.settings.draft.as_ref().unwrap().teammates[1].id;
+        ui.set_teammate_runtime(id2, CoderRuntime::Pi);
+        let saved = ui.settings.draft.as_ref().unwrap().to_config();
+        let tm2 = &saved.teammates.as_ref().unwrap()[1];
+        assert_eq!(tm2.pi, Some(TeammatePiConfig { model: Some("radius/balanced".into()), thinking: Some("high".into()) }));
+
+        // Codex-only roster with shared `pi` defaults: saving unrelated edits keeps top-level `pi.model` / `pi.thinking`.
+        let codex_only: SettingsView = serde_json::from_value(json!({
+            "config": {
+                "teammates": [{ "name": "codex-1", "runtime": "codex" }],
+                "models": { "domo": { "provider": "deepseek", "modelId": "deepseek-flash" } },
+                "pi": { "model": "radius/balanced", "thinking": "high", "bin": "/opt/bin/pi" }
+            }
+        }))
+        .unwrap();
+        let mut ui2 = Ui::new(std::sync::Arc::new(crate::api::NoApi), "/tmp/domo-test.sock".into());
+        ui2.settings.loaded(codex_only);
+        assert!(!ui2.settings.dirty());
+        let codex_id = ui2.settings.draft.as_ref().unwrap().teammates[0].id;
+        ui2.settings.field(FieldRef::TeammateDescription(codex_id)).replace_text("Updated");
+        let saved_codex_only = ui2.settings.draft.as_ref().unwrap().to_config();
+        assert_eq!(saved_codex_only.pi.model.as_deref(), Some("radius/balanced"));
+        assert_eq!(saved_codex_only.pi.thinking.as_deref(), Some("high"));
+        assert_eq!(saved_codex_only.pi.bin.as_deref(), Some("/opt/bin/pi"));
+
+        // Pi teammate reset to Default emits explicit empty `pi: {}` object on the wire while staying clean when untouched.
+        let mut d = Draft::from_config(&saved);
+        d.teammates[1].pi_model = None;
+        d.teammates[1].pi_thinking = None;
+        let reset = serde_json::to_value(d.to_config()).unwrap();
+        assert_eq!(reset["teammates"][1]["pi"], json!({}));
     }
 }
