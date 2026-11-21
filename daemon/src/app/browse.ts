@@ -1,26 +1,29 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { ToolDef } from "@aoa-dev/sdk";
-import { codingTools } from "@aoa-dev/sdk/tools/coding";
+import { createFindTool, createGrepTool, createLsTool, createReadTool } from "@earendil-works/pi-coding-agent";
 import type { DomoConfig } from "../config.ts";
 
-const READ_ONLY = new Set(["read", "grep", "find", "ls"]);
+const READ_TOOLS = [createReadTool, createGrepTool, createFindTool, createLsTool] as const;
 
 /**
  * General local read-only browsing tools (`read`, `grep`, `find`, `ls`) for `domo`, defaulting to
  * `<workspacesDir>/domo` as their working directory and guarded by `protectBrowseHome` on `domo`'s policy.
  */
 export function browseTools(config: DomoConfig): ToolDef[] {
-  return codingTools()
-    .filter((t) => READ_ONLY.has(t.name))
-    .map((t): ToolDef => ({
-      ...t,
+  return READ_TOOLS.map((create): ToolDef => {
+    const template = create(".");
+    return {
+      name: template.name,
+      description: template.description,
+      schema: template.parameters,
       risk: "low",
       idempotent: true,
       async execute(args, ctx) {
         const workdir = ctx.workdir ?? join(config.workspacesDir, "domo");
         mkdirSync(workdir, { recursive: true, mode: 0o700 });
-        return t.execute(args, { ...ctx, workdir });
+        return create(workdir).execute(ctx.callId, args as never, ctx.signal);
       },
-    }));
+    };
+  });
 }

@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ToolDef } from "@aoa-dev/sdk";
-import { piCompletion, type PiClassifierConfig } from "@aoa-dev/sdk/pi";
 import { encode } from "@aoa-dev/sdk/prompt";
+import { frontCompletion, type FrontCompletionConfig } from "../front/index.ts";
 import { codexHomeOf, configKeyNames } from "../config.ts";
 import type { DecisionCard } from "../domain/decision.ts";
 import type { Origin } from "../domain/task.ts";
@@ -64,9 +64,9 @@ Answer "unsure" for everything else so the user decides via an approval card, in
 
 Reply with exactly one word: allow, block or unsure.`;
 
-/** Builds a fail-closed safety classifier for `domo`'s `bash` tool via `@aoa-dev/sdk/pi`. */
-export function domoBashClassifier(config: PiClassifierConfig, domoWorkspaceDir: string): DomoBashClassifier {
-  const complete = piCompletion(config);
+/** Builds a fail-closed safety classifier for `domo`'s `bash` tool via the custom front-of-house Pi completion client. */
+export function domoBashClassifier(config: FrontCompletionConfig, domoWorkspaceDir: string): DomoBashClassifier {
+  const complete = frontCompletion(config);
   const workspace = resolve(domoWorkspaceDir);
   return async (call, ctx) => {
     const body = `<call tool="bash" workspace=${encode(workspace)} tainted=${ctx.tainted}>\n${encode(call)}\n</call>`;
