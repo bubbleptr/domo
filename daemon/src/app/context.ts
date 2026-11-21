@@ -37,6 +37,7 @@ export const DEFAULT_STALL_NUDGE_MS = 15_000;
 export const DOMO_INBOX = "domo";
 
 export const stallKey = (taskId: string) => `stall:${taskId}`;
+export const resumedAtKey = (taskId: string) => `resumed_at:${taskId}`;
 export const queuedEventsKey = (taskId: string) => `queued_events:${taskId}`;
 export const closePendingKey = (taskId: string) => `close_pending:${taskId}`;
 export const deadAckKey = (taskId: string) => `dead_ack:${taskId}`;

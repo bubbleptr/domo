@@ -1,8 +1,9 @@
 import { AwaitingApproval } from "@aoa-dev/sdk";
 import { isOpen, type Origin, type TaskId, type TaskRecord } from "../domain/task.ts";
 import type { Forwarded } from "./attachments.ts";
-import { closePendingKey, queuedEventsKey, stallKey, workerOf, type Ctx } from "./context.ts";
+import { closePendingKey, queuedEventsKey, resumedAtKey, stallKey, workerOf, type Ctx } from "./context.ts";
 import { ackDeadEvents, buildContinuePrompt, taskIdleState } from "./stall.ts";
+import { elapsedTime, noticeTitle } from "./task-notice.ts";
 
 type QueuedEvent = { dedupeKey: string; payload: Record<string, unknown> };
 
@@ -117,7 +118,20 @@ export function dispatch(
   enqueueTaskEvent(ctx, a.id, initialEvent);
   scheduleQueued(ctx);
   const assigned = ctx.ledger.get(task.id)!;
+  const title = noticeTitle(assigned.title);
+  const body = assigned.status === "active"
+    ? `Dispatched · ${title} · ${assigned.worker}`
+    : `Queued · ${title}${assigned.worker ? ` · waiting for ${assigned.worker}` : ""}`;
+  ctx.feed.add(initialEvent.dedupeKey, "notice", body);
   return { taskId: assigned.id, worker: assigned.worker };
+}
+
+function reopenTask(ctx: Ctx, taskId: string, status: "queued" | "active"): void {
+  ctx.store.db.transaction(() => {
+    const resumed = ctx.ledger.update(taskId, { status });
+    ctx.kv.set(resumedAtKey(taskId), resumed.updatedAt);
+    ctx.kv.delete(stallKey(taskId));
+  })();
 }
 
 /**
@@ -141,8 +155,7 @@ export function appendTo(
 
   if (task.status === "queued" || task.worker === null) {
     if (task.status === "in_review" || task.status === "completed" || task.status === "dead") {
-      ctx.kv.delete(stallKey(task.id));
-      ctx.ledger.update(task.id, { status: "queued" });
+      reopenTask(ctx, task.id, "queued");
     }
     enqueueTaskEvent(ctx, task.id, { dedupeKey: a.key, payload });
     scheduleQueued(ctx);
@@ -154,8 +167,7 @@ export function appendTo(
     if (task.status === "dead") {
       ackDeadEvents(ctx, coder, task.id, coder.read.sessionFor(task.id), task.id);
     }
-    ctx.kv.delete(stallKey(task.id));
-    ctx.ledger.update(task.id, { status: "active" });
+    reopenTask(ctx, task.id, "active");
   }
 
   try {
@@ -257,14 +269,19 @@ export function continueTask(ctx: Ctx, taskId: string, instruction?: string): { 
  * teammate session and persistent workspace so follow-up `append_task` requests can still resume it.
  */
 export function completeTask(ctx: Ctx, taskId: string): { status: "completed" } {
-  const task = ctx.ledger.get(taskId);
-  if (!task) throw new Error(`No task ${taskId}.`);
-  if (task.status !== "in_review") {
-    throw new Error(`Task ${taskId} is ${task.status}; only tasks in review can be completed.`);
-  }
-  ctx.ledger.update(task.id, { status: "completed" });
-  ctx.kv.delete(stallKey(task.id));
-  ctx.decisions.resolveWhere((c) => c.taskId === task.id);
+  ctx.store.db.transaction(() => {
+    const task = ctx.ledger.get(taskId);
+    if (!task) throw new Error(`No task ${taskId}.`);
+    if (task.status !== "in_review") {
+      throw new Error(`Task ${taskId} is ${task.status}; only tasks in review can be completed.`);
+    }
+    const startedAt = ctx.kv.get<number>(resumedAtKey(task.id)) ?? task.createdAt;
+    const done = ctx.ledger.update(task.id, { status: "completed" });
+    ctx.kv.delete(resumedAtKey(task.id));
+    ctx.kv.delete(stallKey(task.id));
+    ctx.decisions.resolveWhere((c) => c.taskId === task.id);
+    ctx.feed.add(`done:${task.id}:${crypto.randomUUID()}`, "notice", `Done · ${noticeTitle(task.title)} · ${elapsedTime(done.updatedAt - startedAt)}`);
+  })();
   return { status: "completed" };
 }
 
@@ -278,6 +295,7 @@ export async function discardTask(ctx: Ctx, taskId: string): Promise<{ status: "
   if (task.status === "closed") throw new Error(`Task ${taskId} is already closed.`);
   ctx.ledger.update(task.id, { status: "closed" });
   ctx.kv.delete(queuedEventsKey(task.id));
+  ctx.kv.delete(resumedAtKey(task.id));
   ctx.kv.delete(stallKey(task.id));
   ctx.decisions.resolveWhere((c) => c.taskId === task.id);
 

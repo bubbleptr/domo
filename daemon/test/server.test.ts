@@ -123,6 +123,8 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
     } satisfies Partial<DecisionCard>);
     expect(parsed.feed.map((f) => [f.kind, f.body])).toEqual([
       ["user", "add a feature file and clean the build"],
+      ["notice", "Dispatched · Add feature file · coder-1"],
+      ["notice", "Dispatched · Clean build · coder-2"],
       ["domo", "Two tasks are underway."],
       ["decision", "Clean build: Should build/ be removed permanently?"],
       ["domo", "**Add feature file** is done: Added feature.txt."],
@@ -133,7 +135,20 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
     } else if (existsSync(FIXTURE)) {
       const existing = readFileSync(FIXTURE, "utf8").trimEnd();
       if (!existing.includes('"ready_to_merge"') && !existing.includes('"receipt"')) {
-        expect(stableText).toBe(existing);
+        const fixture = JSON.parse(existing) as StateSnapshot;
+        if (!fixture.feed.some((item) => item.kind === "notice")) {
+          // Compare the older client fixture with the same feed before task notices occupied sequence numbers.
+          const notices = parsed.feed.filter((item) => item.kind === "notice");
+          const oldSeq = (item: FeedItem) => ({ ...item, seq: item.seq - notices.filter((n) => n.seq < item.seq).length });
+          const legacySnapshot: StateSnapshot = {
+            ...parsed,
+            feed: parsed.feed.filter((item) => item.kind !== "notice").map(oldSeq),
+            openDecisions: parsed.openDecisions?.map(oldSeq),
+          };
+          expect(legacySnapshot).toEqual(fixture);
+        } else {
+          expect(parsed).toEqual(fixture);
+        }
       }
     }
 
@@ -161,6 +176,10 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
     expect((await s.json("POST", `/tasks/${cleanTask.id}/complete`, {})).status).toBe(409);
     const completedSnap = (await s.json<StateSnapshot>("GET", "/state")).body;
     expect(completedSnap.tasks.find((t) => t.id === cleanTask.id)!.status).toBe("completed");
+
+    expect(completedSnap.feed.filter((item) => item.kind === "notice" && item.body.startsWith("Done ·"))).toEqual([
+      expect.objectContaining({ body: "Done · Clean build · 0s" }),
+    ]);
 
     // 4. Feed paging & discard.
     const page1 = (await s.json<FeedPage>("GET", "/feed?limit=2")).body;
