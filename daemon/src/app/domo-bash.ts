@@ -3,12 +3,21 @@ import { join, resolve } from "node:path";
 import type { ToolDef } from "@aoa-dev/sdk";
 import { piCompletion, type PiClassifierConfig } from "@aoa-dev/sdk/pi";
 import { encode } from "@aoa-dev/sdk/prompt";
-import { codexHomeOf } from "../config.ts";
+import { codexHomeOf, configKeyNames } from "../config.ts";
 import type { DecisionCard } from "../domain/decision.ts";
 import type { Origin } from "../domain/task.ts";
 import type { Canvas } from "./canvas.ts";
 import { DOMO_INBOX, batchOf, batchTrusted, originOf, type Ctx } from "./context.ts";
 import { expandUserPath, hasProtectedCommandPath, isProtectedPath, protectedRoots } from "./protect.ts";
+import {
+  isProcessGroupAlive,
+  nonLoginShell,
+  readStreamChunks,
+  sanitizedEnv,
+  signalProcessGroup,
+  waitGroupGone,
+  wrapWithSandbox,
+} from "./sandbox.ts";
 
 export type DomoBashVerdict = "allow" | "block" | "unsure";
 export type DomoBashClassifier = (call: { command: string; cwd: string }, ctx: { tainted: boolean }) => Promise<DomoBashVerdict>;
@@ -19,6 +28,8 @@ export type DomoBashOptions = {
   maxBackgroundMs?: number;
   maxRunning?: number;
   maxCaptureBytes?: number;
+  classifyTimeoutMs?: number;
+  killGraceMs?: number;
 };
 
 export const DEFAULT_WAIT_MS = 15_000;
@@ -27,6 +38,7 @@ export const MAX_WAIT_MS = 30_000;
 export const MAX_BACKGROUND_MS = 30 * 60_000;
 export const MAX_RUNNING = 8;
 export const MAX_CAPTURE_BYTES = 64 * 1024;
+export const DEFAULT_CLASSIFY_TIMEOUT_MS = 10_000;
 const MAX_RECENT_JOBS = 20;
 const KILL_GRACE_MS = 2_000;
 const STREAM_DRAIN_GRACE_MS = 200;
@@ -112,7 +124,6 @@ type BashJob = {
   proc?: ReturnType<typeof Bun.spawn>;
   done?: Promise<void>;
   bgTimer?: ReturnType<typeof setTimeout>;
-  killTimer?: ReturnType<typeof setTimeout>;
 };
 
 type PendingApproval = {
@@ -126,33 +137,9 @@ type PendingApproval = {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-function shellCommand(): [string, string] {
-  return existsSync("/bin/zsh") ? ["/bin/zsh", "-lc"] : ["/bin/sh", "-c"];
-}
-
 function previewCommand(command: string): string {
   const single = command.replace(/\s+/g, " ").trim();
   return single.length > 260 ? `${single.slice(0, 257)}...` : single;
-}
-
-async function pumpStream(stream: ReadableStream<Uint8Array> | number | null | undefined, capture: ByteCapture): Promise<void> {
-  if (!stream || typeof stream === "number") return;
-  const reader = stream.getReader();
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value) capture.push(value);
-    }
-  } catch {
-    // Stream closed/aborted when subprocess terminated.
-  } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      // Ignore already released reader.
-    }
-  }
 }
 
 function summarizeJob(job: BashJob) {
@@ -182,8 +169,11 @@ export class DomoBashManager {
   private readonly maxBackgroundMs: number;
   private readonly maxRunning: number;
   private readonly maxCaptureBytes: number;
+  readonly classifyTimeoutMs: number;
+  private readonly killGraceMs: number;
   private readonly jobs = new Map<string, BashJob>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
+  private readonly terminatingGroups = new Map<number, ReturnType<typeof setTimeout>>();
   private stopped = false;
 
   constructor(
@@ -197,6 +187,8 @@ export class DomoBashManager {
     this.maxBackgroundMs = opts.maxBackgroundMs ?? MAX_BACKGROUND_MS;
     this.maxRunning = opts.maxRunning ?? MAX_RUNNING;
     this.maxCaptureBytes = opts.maxCaptureBytes ?? MAX_CAPTURE_BYTES;
+    this.classifyTimeoutMs = Math.max(1, opts.classifyTimeoutMs ?? DEFAULT_CLASSIFY_TIMEOUT_MS);
+    this.killGraceMs = Math.max(1, opts.killGraceMs ?? KILL_GRACE_MS);
   }
 
   forbiddenRoots(): string[] {
@@ -230,14 +222,28 @@ export class DomoBashManager {
     }
   }
 
-  private terminateProcessGroup(job: BashJob, force = false): void {
-    const pid = job.proc?.pid;
-    if (!pid) return;
-    try {
-      process.kill(-pid, force ? "SIGKILL" : "SIGTERM");
-    } catch {
-      // Process group already exited.
+  private clearGroupTimerIfGone(pid: number | undefined): void {
+    if (!pid || isProcessGroupAlive(pid)) return;
+    const timer = this.terminatingGroups.get(pid);
+    if (timer) {
+      clearTimeout(timer);
+      this.terminatingGroups.delete(pid);
     }
+  }
+
+  private terminateWithEscalation(pid: number | undefined): void {
+    if (!pid) return;
+    signalProcessGroup(pid, "SIGTERM");
+    if (!isProcessGroupAlive(pid)) {
+      this.clearGroupTimerIfGone(pid);
+      return;
+    }
+    if (this.terminatingGroups.has(pid)) return;
+    const timer = setTimeout(() => {
+      this.terminatingGroups.delete(pid);
+      if (isProcessGroupAlive(pid)) signalProcessGroup(pid, "SIGKILL");
+    }, this.killGraceMs);
+    this.terminatingGroups.set(pid, timer);
   }
 
   private startJob(params: { jobId?: string; command: string; cwd: string; origin: Origin; backgrounded: boolean }): BashJob {
@@ -251,14 +257,16 @@ export class DomoBashManager {
     }
 
     const jobId = params.jobId ?? `bash:${crypto.randomUUID().slice(0, 8)}`;
-    const [shell, flag] = shellCommand();
-    const proc = Bun.spawn([shell, flag, params.command], {
+    const argv = wrapWithSandbox([...nonLoginShell(), params.command], {
+      denyDirs: this.forbiddenRoots(),
+    });
+    const proc = Bun.spawn(argv, {
       cwd: params.cwd,
       detached: true,
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
-      env: process.env,
+      env: sanitizedEnv(configKeyNames(this.ctx.config)),
     });
 
     const job: BashJob = {
@@ -279,8 +287,8 @@ export class DomoBashManager {
     };
     this.jobs.set(jobId, job);
 
-    const outPump = pumpStream(proc.stdout, job.stdout);
-    const errPump = pumpStream(proc.stderr, job.stderr);
+    const outPump = readStreamChunks(proc.stdout, (c) => job.stdout.push(c));
+    const errPump = readStreamChunks(proc.stderr, (c) => job.stderr.push(c));
 
     if (params.backgrounded) {
       this.armBackgroundTimer(job);
@@ -293,10 +301,8 @@ export class DomoBashManager {
         clearTimeout(job.bgTimer);
         job.bgTimer = undefined;
       }
-      if (job.killTimer) {
-        clearTimeout(job.killTimer);
-        job.killTimer = undefined;
-      }
+      // Keep SIGKILL escalation armed while trapped descendants in `-pgid` remain alive.
+      this.clearGroupTimerIfGone(proc.pid);
       job.exitCode = code;
       job.endedAt = Date.now();
       if (!job.killed) job.status = "completed";
@@ -336,8 +342,7 @@ export class DomoBashManager {
       job.bgTimer = undefined;
       if (job.status !== "running") return;
       job.timedOut = true;
-      this.terminateProcessGroup(job, false);
-      job.killTimer = setTimeout(() => this.terminateProcessGroup(job, true), KILL_GRACE_MS);
+      this.terminateWithEscalation(job.proc?.pid);
     }, this.maxBackgroundMs);
   }
 
@@ -548,9 +553,10 @@ export class DomoBashManager {
       clearTimeout(job.bgTimer);
       job.bgTimer = undefined;
     }
-    job.killTimer ??= setTimeout(() => this.terminateProcessGroup(job, true), KILL_GRACE_MS);
-    this.terminateProcessGroup(job, false);
+    const pid = job.proc?.pid;
+    this.terminateWithEscalation(pid);
     if (job.done) await Promise.race([job.done, sleep(STREAM_DRAIN_GRACE_MS)]);
+    this.clearGroupTimerIfGone(pid);
     return {
       jobId: job.jobId,
       status: "killed" as const,
@@ -562,6 +568,11 @@ export class DomoBashManager {
   async stop(): Promise<void> {
     this.stopped = true;
     this.pendingApprovals.clear();
+    const pids = new Set<number>(this.terminatingGroups.keys());
+    for (const [pid, timer] of this.terminatingGroups) {
+      clearTimeout(timer);
+      this.terminatingGroups.delete(pid);
+    }
     const active = [...this.jobs.values()].filter((j) => j.status === "running");
     for (const job of active) {
       job.killed = true;
@@ -571,19 +582,47 @@ export class DomoBashManager {
         clearTimeout(job.bgTimer);
         job.bgTimer = undefined;
       }
-      if (job.killTimer) {
-        clearTimeout(job.killTimer);
-        job.killTimer = undefined;
-      }
-      this.terminateProcessGroup(job, false);
+      if (job.proc?.pid) pids.add(job.proc.pid);
     }
-    if (active.length === 0) return;
-    await Promise.race([Promise.allSettled(active.map((j) => j.done)), sleep(STOP_WAIT_MS)]);
-    const remaining = active.filter((j) => j.exitCode === null);
+    for (const pid of pids) signalProcessGroup(pid, "SIGTERM");
+    if (pids.size === 0) return;
+    await Promise.race([
+      Promise.allSettled([...active.map((j) => j.done), ...[...pids].map((pid) => waitGroupGone(pid, STOP_WAIT_MS))]),
+      sleep(STOP_WAIT_MS),
+    ]);
+    const remaining = [...pids].filter((pid) => isProcessGroupAlive(pid));
     if (remaining.length > 0) {
-      for (const job of remaining) this.terminateProcessGroup(job, true);
-      await Promise.race([Promise.allSettled(remaining.map((j) => j.done)), sleep(STREAM_DRAIN_GRACE_MS)]);
+      for (const pid of remaining) signalProcessGroup(pid, "SIGKILL");
+      await Promise.allSettled(remaining.map((pid) => waitGroupGone(pid, STREAM_DRAIN_GRACE_MS)));
     }
+  }
+}
+
+async function classifyWithTimeout(
+  classify: DomoBashClassifier,
+  call: { command: string; cwd: string },
+  ctx: { tainted: boolean },
+  timeoutMs: number,
+  signal: AbortSignal,
+): Promise<DomoBashVerdict> {
+  signal.throwIfAborted();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    const timed = new Promise<DomoBashVerdict>((resolve) => {
+      timer = setTimeout(() => resolve("unsure"), timeoutMs);
+    });
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(signal.reason instanceof Error ? signal.reason : new Error("aborted"));
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    return await Promise.race([classify(call, ctx), timed, aborted]);
+  } catch (err) {
+    if (signal.aborted) throw err;
+    return "unsure";
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
   }
 }
 
@@ -639,14 +678,9 @@ export function domoBashTools(
         const tainted = !batchTrusted(b) || !b.some((e) => e.source === "user_message" && e.trusted);
 
         const classify = getClassifier();
-        let verdict: DomoBashVerdict = "unsure";
-        if (classify) {
-          try {
-            verdict = await classify({ command, cwd }, { tainted });
-          } catch {
-            verdict = "unsure";
-          }
-        }
+        const verdict: DomoBashVerdict = classify
+          ? await classifyWithTimeout(classify, { command, cwd }, { tainted }, manager.classifyTimeoutMs, c.signal)
+          : "unsure";
         if (verdict === "block") {
           throw new Error("Command blocked by safety policy.");
         }

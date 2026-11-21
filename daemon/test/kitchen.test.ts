@@ -78,9 +78,60 @@ test("teammates cannot reach domo's home, domo's workspace, or .codex-home, and 
     // Relative `..` escapes out of a non-tmpdir workspace (e.g. ~/.domo-workspaces/agents/coder-1) are also blocked.
     const realisticCtx = { tainted: false, workdir: "/Users/me/.domo-workspaces/agents/coder-1" } as Parameters<typeof wsRule.match>[1];
     expect(wsRule.match({ tool: "bash", args: { command: "echo bad >> ../other.txt" } }, realisticCtx)).toBe("block");
+    expect(wsRule.match({ tool: "bash", args: { command: 'cd "$HOME/Documents" && touch escaped.txt' } }, realisticCtx)).toBe("block");
     expect(wsRule.match({ tool: "bash", args: { command: "echo ok > src/out.txt" } }, realisticCtx)).toBeNull();
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Pi kitchen bash enforces OS-level workspace confinement and home protection on macOS", async () => {
+  if (process.platform !== "darwin") return;
+  const outsideDir = mkdtempSync("/var/tmp/domo-kitchen-sbx-");
+  const outsideBun = join(outsideDir, "bun-escaped.txt");
+  const outsideCd = join(outsideDir, "escaped.txt");
+  try {
+    const w = await world({
+      config: { coders: 1 },
+      domo: [dispatch],
+      coders: [
+        [
+          {
+            calls: [
+              { tool: "bash", callId: "b-ok", args: { command: "echo ok > inside.txt" } },
+              { tool: "bash", callId: "b-bun", args: { command: "bun ./escape.js" } },
+              { tool: "bash", callId: "b-cd", args: { command: `cd ${JSON.stringify(outsideDir)} && touch escaped.txt` } },
+              { tool: "bash", callId: "b-probe", args: { command: "sh ./probe.sh" } },
+              { tool: "complete_task", callId: "ct", args: { summary: "checked", artifacts: [{ path: "inside.txt" }] } },
+            ],
+          },
+        ],
+      ],
+    });
+
+    writeFileSync(join(w.config.home, "env"), "KITCHEN_SECRET_CANARY=topsecret\n");
+    const coderWs = join(w.config.workspacesDir, "agents", "coder-1");
+    mkdirSync(coderWs, { recursive: true });
+    writeFileSync(join(coderWs, "escape.js"), `require("node:fs").writeFileSync(${JSON.stringify(outsideBun)}, "escape");\n`);
+    writeFileSync(join(coderWs, "probe.sh"), `cat "${join(w.config.home, "env")}" 2>&1\n`);
+
+    w.d.send("run kitchen sandbox check");
+    await w.settle();
+
+    expect(w.d.ctx.decisions.open()).toEqual([]);
+    const [rOk, rBun, rCd, rProbe, rCt] = w.runtimes.coders[0]!.runs[0]!.results;
+    expect(rOk!.status).toBe("ok");
+    expect(readFileSync(join(coderWs, "inside.txt"), "utf8")).toBe("ok\n");
+    expect(rBun).toMatchObject({ status: "ok", output: { isError: true } });
+    expect(existsSync(outsideBun)).toBe(false);
+    expect(rCd!.status).toBe("error");
+    expect(existsSync(outsideCd)).toBe(false);
+    expect(rProbe).toMatchObject({ status: "ok", output: { isError: true } });
+    expect(JSON.stringify(rProbe)).not.toContain("KITCHEN_SECRET_CANARY");
+    expect(rCt!.status).toBe("ok");
+    await w.d.stop();
+  } finally {
+    rmSync(outsideDir, { recursive: true, force: true });
   }
 });
 

@@ -30,9 +30,9 @@ Domo 是一个常驻的本地个人云电脑与编码/事务参谋：`daemon/`�
 
 - **依赖边界**：严格通过 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite` 公开导出对接，不引用内部路径，不破坏底座 C1–C20 语义。
 - **密钥隔离**：`models.*.apiKeyEnv`、`teammates.*.model.apiKeyEnv`、`codex.apiKeyEnv` 等密钥读出后必须从 `process.env` 删除，后厨子进程不得继承；任何 HTTP 端点、SSE、日志、feed 都不得回显密钥值。
-- **两层权限与自我保护边界（`protectHome` / `confineWorkspace` / `denyList` / `domo_bash`）**：
-  - 后厨 `pi` 与 `codex` 严格限定在各自持久化工作区 `<workspacesDir>/agents/<workspace>/`（及 `tmpdir`）内读写、`bash` 与默认联网（零命令审批弹窗），必须硬性阻断工作区外写及所有对 `~/.domo`（`config.home`）、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home`（及 Codex 下的用户 `~/.codex`）的访问，以及产物收集越界读取。
-  - 前厅 `domo` 可运行短等待自动转后台 `bash`（`bash` / `bash_status` / `bash_kill`），受 `protectBrowseHome` 硬阻断 `~/.domo` 与 `.codex-home` 并由安全分类器（`models.classifier`，默认沿用 `models.domo`）把关；分类器判 `unsure` 或异常时只发非阻塞 `domo_bash` `Approval` 卡片（`chatSettles: false`），绝不暂停前厅单流。
+- **两层权限与自我保护边界（`protectHome` / `confineWorkspace` / `sandbox` / `denyList` / `domo_bash`）**：
+  - 后厨 `pi` 与 `codex` 严格限定在各自持久化工作区 `<workspacesDir>/agents/<workspace>/`（及 `tmpdir`）内读写、`bash`（Pi 在 macOS 经 `sandbox-exec` + 非登录 shell `zsh -fc` 在执行层约束）与默认联网（零命令审批弹窗），必须硬性阻断工作区外写及所有对 `~/.domo`（`config.home`）、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home`（及 Codex 下的用户 `~/.codex`）的访问，以及产物收集越界读取。
+  - 前厅 `domo` 可运行短等待自动转后台 `bash`（`bash` / `bash_status` / `bash_kill`），以非登录 shell `zsh -fc` + macOS `sandbox-exec` 执行层与 `protectBrowseHome` 硬阻断 `~/.domo` 与 `.codex-home`，并由带超时与取消保护的安全分类器（`models.classifier`，默认沿用 `models.domo`）把关；分类器判 `unsure`、超时或异常时只发非阻塞 `domo_bash` `Approval` 卡片（`chatSettles: false`），绝不暂停前厅单流。
 - **前厅单流与非阻塞提问（`I-PRM-2` / A2–A3）**：
   - 前厅 `domo` 只有一个单流画布，不挂载 `ask_user` / `write` / `edit`，不阻塞等答复，也不直接改业务代码。
   - 仅后厨 `ask_user` 生成 `Question` 决策卡（`chatSettles: true`）暂停任务等待用户答复；等待期间前厅单流保持畅通。任何 `chatSettles: false` 卡片（含 `domo_bash` `Approval` 卡）绝不可由前厅模型通过 `settle_decision` 代批。

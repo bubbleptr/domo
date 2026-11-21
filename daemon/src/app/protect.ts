@@ -273,7 +273,7 @@ function segmentViolatesWriteRoots(segment: string, cwd: string, writeRoots: rea
 
   if (SHELL_BINS.has(cmd)) {
     for (let i = 0; i < rest.length - 1; i++) {
-      if (rest[i] === "-c" || rest[i] === "-lc") {
+      if (rest[i] === "-c" || rest[i] === "-lc" || rest[i] === "-fc") {
         if (bashViolatesWorkspace(rest[i + 1]!, cwd, writeRoots)) return { blocked: true, nextCwd: cwd };
       }
     }
@@ -284,10 +284,13 @@ function segmentViolatesWriteRoots(segment: string, cwd: string, writeRoots: rea
     (cmd === "sed" && rest.some((t) => t === "--in-place" || t.startsWith("--in-place=") || /^-[A-Za-z]*i/.test(t)));
   if (!isMutating) return { blocked: false, nextCwd: cwd };
 
+  const cwdInsideWrite = isWithinRoots(writeRoots, cwd);
   for (const token of rest) {
+    if (token.startsWith("-") && !isExplicitPathToken(token)) continue;
     const eq = token.indexOf("=");
     const candidate = eq > 0 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(token.slice(0, eq)) ? token.slice(eq + 1) : token;
-    if (!isExplicitPathToken(candidate)) continue;
+    if (URL_TOKEN.test(candidate) || HARMLESS_DEV.test(candidate)) continue;
+    if (cwdInsideWrite && !isExplicitPathToken(candidate)) continue;
     const resolved = expandUserPath(candidate, cwd);
     if (!resolved || !isWithinRoots(writeRoots, resolved)) return { blocked: true, nextCwd: cwd };
   }

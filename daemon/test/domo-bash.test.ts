@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunInput } from "@aoa-dev/sdk";
 import { codexHomeOf, configKeyNames, loadConfig } from "../src/config.ts";
+import { nonLoginShell, sanitizedEnv } from "../src/app/sandbox.ts";
 import { settings } from "../src/app/settings.ts";
 import { cleanup, RecordingAdapter, world } from "./support.ts";
 
@@ -338,4 +339,167 @@ test("models.classifier loads, exposes key requirement, and survives Settings sa
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test("OS sandbox blocks indirect script/subshell reads of config.home and codexHome even after allow or user Allow", async () => {
+  if (process.platform !== "darwin") return;
+  let verdict: "allow" | "unsure" = "allow";
+  const w = await world({
+    classify: async () => verdict,
+    domo: [
+      { calls: [{ tool: "bash", callId: "b-allow", args: { command: "sh ./probe.sh" } }] },
+      { calls: [{ tool: "bash", callId: "b-unsure", args: { command: "sh ./probe.sh" } }] },
+      { calls: [{ tool: "notify", callId: "n1", args: { body: "reported" } }] },
+    ],
+  });
+
+  writeFileSync(join(w.config.home, "env"), "SECRET_CANARY=topsecret\n");
+  const codexDir = codexHomeOf(w.config.workspacesDir);
+  mkdirSync(codexDir, { recursive: true });
+  writeFileSync(join(codexDir, "auth.json"), '{"token":"CODEX_CANARY"}');
+
+  const domoWs = join(w.config.workspacesDir, "domo");
+  mkdirSync(domoWs, { recursive: true });
+  writeFileSync(
+    join(domoWs, "probe.sh"),
+    `cat "${join(w.config.home, "env")}" 2>&1\ncat "${join(codexDir, "auth.json")}" 2>&1\n`,
+  );
+
+  // 1. Classifier `allow` -> OS sandbox still blocks probe.sh from reading protected files.
+  w.d.send("run probe allowed");
+  await w.settle();
+  const allowRes = w.runtimes.domo.runs[0]!.results[0] as { status: string; output: { exitCode: number; stdout: string; stderr: string } };
+  expect(allowRes.status).toBe("ok");
+  expect(allowRes.output.exitCode).not.toBe(0);
+  expect(`${allowRes.output.stdout}\n${allowRes.output.stderr}`).not.toContain("SECRET_CANARY");
+  expect(`${allowRes.output.stdout}\n${allowRes.output.stderr}`).not.toContain("CODEX_CANARY");
+
+  // 2. Classifier `unsure` + user Allow -> OS sandbox still blocks probe.sh on execution.
+  verdict = "unsure";
+  w.d.send("run probe approved");
+  await w.settle();
+  const card = w.d.ctx.decisions.open()[0]!;
+  await w.d.decide(card.data.id, { outcome: "approve" });
+  await waitUntil(() => w.d.domo.read.events({ status: "pending" }).length > 0);
+  await w.settle();
+
+  const donePayload = w.runtimes.domo.runs.at(-1)!.input.events[0]!.payload as {
+    type: string;
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+  };
+  expect(donePayload.type).toBe("bash_done");
+  expect(donePayload.exitCode).not.toBe(0);
+  expect(`${donePayload.stdout}\n${donePayload.stderr}`).not.toContain("SECRET_CANARY");
+  expect(`${donePayload.stdout}\n${donePayload.stderr}`).not.toContain("CODEX_CANARY");
+  await w.d.stop();
+});
+
+test("non-login shell skips zprofile/zshenv and sanitizedEnv strips configured API key vars", async () => {
+  const shell = nonLoginShell();
+  expect(shell[1]).not.toContain("l");
+  if (shell[0] === "/bin/zsh") expect(shell[1]).toBe("-fc");
+
+  const fakeHome = mkdtempSync(join(tmpdir(), "domo-zprof-"));
+  try {
+    writeFileSync(join(fakeHome, ".zprofile"), "export DOMO_RELOAD_TEST_KEY=leaked_from_zprofile\n");
+    writeFileSync(join(fakeHome, ".zshenv"), "export DOMO_RELOAD_TEST_KEY=leaked_from_zshenv\n");
+    const proc = Bun.spawn([...shell, 'printf "%s" "${DOMO_RELOAD_TEST_KEY:-}"'], {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: sanitizedEnv(["DOMO_RELOAD_TEST_KEY"], { ...process.env, HOME: fakeHome, DOMO_RELOAD_TEST_KEY: "stripped" }),
+    });
+    expect(await proc.exited).toBe(0);
+    expect(await new Response(proc.stdout).text()).toBe("");
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("classifier timeout fails closed to awaiting_approval and abort signal cancels without raising a card", async () => {
+  let entered = () => {};
+  const inClassify = new Promise<void>((r) => (entered = r));
+  const w = await world({
+    bash: { classifyTimeoutMs: 60 },
+    classify: () => {
+      entered();
+      return new Promise(() => {});
+    },
+    domo: [
+      { calls: [{ tool: "bash", callId: "b-timeout", args: { command: "echo hi" } }] },
+      { calls: [{ tool: "bash", callId: "b-abort", args: { command: "echo hi2" } }] },
+    ],
+  });
+
+  // 1. Hanging classifier hits classifyTimeoutMs and fails closed to non-blocking Approval card.
+  w.d.send("timeout check");
+  await w.settle();
+  expect(w.runtimes.domo.runs[0]!.results[0]).toMatchObject({
+    status: "ok",
+    output: { status: "awaiting_approval" },
+  });
+  expect(w.d.ctx.decisions.open()).toHaveLength(1);
+  await w.d.decide(w.d.ctx.decisions.open()[0]!.data.id, { outcome: "deny" });
+
+  // 2. Aborting the in-flight run cancels classification immediately with no Approval card.
+  w.d.send("abort check");
+  const running = w.d.domo.step.worker();
+  await inClassify;
+  const sid = w.d.domo.read.sessionFor("canvas:1")!;
+  await w.d.domo.abort(sid);
+  await running;
+  expect(w.d.ctx.decisions.open()).toEqual([]);
+  await w.d.stop();
+});
+
+test("bash_kill escalates to SIGKILL when main shell exits while a trapped child remains in process group", async () => {
+  let jobId = "";
+  const w = await world({
+    classify: async () => "allow",
+    bash: { defaultWaitMs: 80, killGraceMs: 120 },
+    domo: [
+      {
+        calls: [
+          {
+            tool: "bash",
+            callId: "b-trap",
+            args: {
+              command: 'sh -c \'trap "" TERM HUP; echo $$ > child.pid; while :; do sleep 1; done\' >/dev/null 2>&1 & wait',
+            },
+          },
+        ],
+      },
+      { calls: [{ tool: "bash_kill", callId: "k-trap", args: () => ({ jobId }) }] },
+    ],
+  });
+
+  const domoWs = join(w.config.workspacesDir, "domo");
+  const pidFile = join(domoWs, "child.pid");
+
+  w.d.send("start trapped child");
+  await w.settle();
+  jobId = (w.runtimes.domo.runs[0]!.results[0] as { output: { jobId: string } }).output.jobId;
+
+  await waitUntil(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim().length > 0);
+  const childPid = Number(readFileSync(pidFile, "utf8").trim());
+  expect(Number.isInteger(childPid) && childPid > 0).toBe(true);
+  expect(() => process.kill(childPid, 0)).not.toThrow();
+
+  w.d.send("kill trapped job");
+  await w.settle();
+  expect(w.runtimes.domo.runs[1]!.results[0]).toMatchObject({ status: "ok", output: { status: "killed" } });
+
+  // Even after the main shell exited on SIGTERM, killGraceMs escalates SIGKILL to the surviving process group.
+  const isChildAlive = () => {
+    try {
+      process.kill(childPid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  await waitUntil(() => !isChildAlive(), 3_000);
+  expect(() => process.kill(childPid, 0)).toThrow();
+  await w.d.stop();
 });

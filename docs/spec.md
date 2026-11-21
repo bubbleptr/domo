@@ -122,13 +122,13 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 - **附件副本隔离**：用户上传的附件存在 `~/.domo/uploads/<id>/<name>`（最大 20 MB）。当 `domo` 通过 `dispatch_task` / `append_task` 把附件转交后厨时，`domod` 在每次 run 开始前将其复制到 `<agentWorkspace>/.domo-attachments/<id>/<name>`（若工作区内存在仓库，同步写入内容为 `*` 的 `.domo-attachments/.gitignore` 防误提交），使后厨在不接触 `~/.domo` 的前提下直接读取附件。
 - **密钥剥离与隔离**：配置引用的所有 API Key（`models.domo.apiKeyEnv`、`models.classifier.apiKeyEnv`、各 Pi teammate 的 `model.apiKeyEnv`、`codex.apiKeyEnv`）在启动或热加载读入后立即从 `process.env` 删除并存入 `~/.domo/env`（`0600`），后厨与前厅子进程均无法通过环境变量获取已剥离密钥；HTTP 端点、SSE、日志与 feed 绝不回显密钥值。
 - **后厨工作区沙箱与自我保护边界（`protectHome` / `confineWorkspace` / `denyList` / `outsideWorkspaceGuard`）**：
-  - **后厨 `pi`**：挂载 `codingTools()` + `ask_user` + `complete_task`，策略为 `rules: [protectHome(home, workspacesDir), confineWorkspace()]` 与 `risk: { bash: "low" }`。`protectHome` 硬阻断 `~/.domo`、`<workspacesDir>/domo` 与 `.codex-home`；`confineWorkspace` 进一步将文件工具（`read`/`write`/`edit`/`grep`/`find`/`ls`）锁死在当前 teammate 工作区（含符号链接解析校验），并拦截 `bash` 的工作区外 `cwd`、输出重定向与写/删命令，工作区内操作零弹窗放行。
+  - **后厨 `pi`**：挂载 `codingTools()`（其中 `bash` 通过 macOS Seatbelt `/usr/bin/sandbox-exec` + 非登录 shell `zsh -fc` 在执行层加沙箱）+ `ask_user` + `complete_task`，策略为 `rules: [protectHome(home, workspacesDir), confineWorkspace()]` 与 `risk: { bash: "low" }`。`protectHome` 与内核 Seatbelt 策略硬阻断 `~/.domo`、`<workspacesDir>/domo` 与 `.codex-home` 的读写；`confineWorkspace` 与 Seatbelt 写白名单进一步将文件工具与子进程写操作锁死在当前 teammate 工作区与 `tmpdir`（含符号链接解析与间接脚本隔离），工作区内操作零弹窗放行。
   - **后厨 `codex`**：通过 `-c` 钉死 `default_permissions="domo"`、`permissions.domo.filesystem={":root"="read", ":workspace_roots"="write", ":tmpdir"="write", ...denyList="deny"}`、`permissions.domo.network={enabled=true}`、`approval_policy="never"`，同时禁用 MCP、`web_search`、`apps` 与 `plugins`。`denyList` 拦截 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home` 及用户 `~/.codex`（含 `userCodexHome()`）；残余审批回调由 `denyGuard` 与 `outsideWorkspaceGuard` 双重守卫。
 - **前厅 `domo` 工具与分类器把关**：
   - 挂载本地只读浏览工具（`read`、`grep`、`find`、`ls`，默认 `workdir: <workspacesDir>/domo`）、`fetch_url`（仅公网 HTTP(S) 与 HTML 文本抽取，1 MiB / 10 秒超时 / 最多 3 次重定向）、`read_attachment`（读取附件，图片缩至 1568px 以内），以及 `bash` / `bash_status` / `bash_kill`。
-  - `domo` 全部工具均受 `protectBrowseHome` 硬阻断 `~/.domo` 与 `.codex-home`。
-  - 每次 `domo` 调用 `bash` 前均先过安全分类器（`models.classifier`，未单设时默认沿用 `models.domo`）：`allow`（只读查证或仅限 `<workspacesDir>/domo` 的无害命令）直接运行；`block` 硬性拒绝；`unsure` 或分类器异常（fail-closed）则不卡死画布，而是立即生成一张 `kind: "domo_bash"`、`chatSettles: false` 的非阻塞 `Approval` 卡片等待用户点击 `Allow` / `Deny`。
-  - 前厅 `bash` 采用「短等待 + 自动转后台」模式：在默认等待窗口（15 秒，可调上限 30 秒）内结束直接返回输出；超时未结束立即返回 `{ status: "running", jobId }` 让单流继续响应用户，命令在后台完成后向当前 `canvas:k` 投递 `bash_done` 事件唤醒 `domo` 汇报，也可随时用 `bash_status` / `bash_kill` 查看或终止。
+  - `domo` 全部工具均受 `protectBrowseHome` 硬阻断 `~/.domo` 与 `.codex-home`；`bash` 额外以非登录 shell（`zsh -fc`）+ macOS Seatbelt 执行层策略对子进程及间接脚本硬阻断上述目录读写并剥离配置密钥环境变量。
+  - 每次 `domo` 调用 `bash` 前均先过安全分类器（`models.classifier`，未单设时默认沿用 `models.domo`，带超时与取消信号保护）：`allow`（只读查证或仅限 `<workspacesDir>/domo` 的无害命令）直接运行；`block` 硬性拒绝；`unsure`、分类器超时或异常（fail-closed）则不卡死画布，而是立即生成一张 `kind: "domo_bash"`、`chatSettles: false` 的非阻塞 `Approval` 卡片等待用户点击 `Allow` / `Deny`。
+  - 前厅 `bash` 采用「短等待 + 自动转后台」模式：在默认等待窗口（15 秒，可调上限 30 秒）内结束直接返回输出；超时未结束立即返回 `{ status: "running", jobId }` 让单流继续响应用户，命令在后台完成后向当前 `canvas:k` 投递 `bash_done` 事件唤醒 `domo` 汇报，也可随时用 `bash_status` / `bash_kill` 查看或终止（保持 `SIGKILL` 升级直到整个进程组 `-pgid` 退出）。
 
 ### 3.3 桌面投递与产物回传（`RouterChannel` & `DesktopAdapter`）
 
