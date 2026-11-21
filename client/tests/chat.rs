@@ -126,6 +126,345 @@ fn two_bubbles(s: &mut Ui) {
     s.conn = domo::ui::Conn::Up;
 }
 
+#[test]
+fn chat_replaces_the_title_with_a_draggable_connection_capsule() {
+    use domo::ui::Conn;
+
+    let (mut rt, _) = runtime_with(two_bubbles);
+    assert!(rt.find("title").is_none());
+    assert!(rt.find("chat-capsule-name").is_some());
+    let rect = |rt: &Runtime<Ui>, key: &str| rt.presented(key).expect(key).0;
+    let [left, top, width, _] = rect(&rt, "viewport");
+    let (x, y) = rt.find("chat-capsule").unwrap();
+    assert!((x - (left + width / 2.0)).abs() < 1.0);
+    assert!(top < 12.0 && (8.0..=12.0).contains(&rect(&rt, "chat-capsule")[1]));
+    rt.pointer_down(x, y);
+    assert_eq!(rt.take_titlebar_action(), Some(rune::TitlebarAction::Drag));
+    rt.pointer_up(x, y);
+
+    rt.set_viewport(domo::MIN_SIZE, SCALE);
+    for (conn, label) in [(Conn::Up, "Domo, connected"), (Conn::Connecting, "Domo, connecting"), (Conn::Down, "Domo, disconnected")] {
+        rt.update(move |s, _| s.conn = conn);
+        settle(&mut rt);
+        let capsule = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("chat-capsule")).unwrap();
+        assert_eq!(capsule.label.as_deref(), Some(label));
+        assert!(rt.find("chat-capsule-name").is_none());
+        let toggle = rect(&rt, "sidebar-toggle");
+        assert!(toggle[0] + toggle[2] < capsule.rect[0]);
+    }
+
+    for (key, title) in [("page-inbox", "Inbox"), ("page-tasks", "Tasks"), ("page-schedules", "Schedules"), ("page-agents", "Agents")] {
+        click(&mut rt, key);
+        let toolbar = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("toolbar")).unwrap();
+        assert_eq!(toolbar.label.as_deref(), Some(title));
+        assert!(rt.find("chat-capsule").is_none());
+    }
+}
+
+#[test]
+fn chat_paints_only_the_two_header_blurs_in_each_theme() {
+    use rune::render::KIND_BACKDROP_BLUR;
+
+    for dark in [true, false] {
+        for scene in [Ui::load_fixture, domo::paper_chat] {
+            let (rt, _) = runtime_themed(scene, dark);
+            let sigmas: Vec<_> = rt.instances.iter().filter(|i| i.params[1] == KIND_BACKDROP_BLUR)
+                .map(|i| i.params[0] / SCALE).collect();
+            assert_eq!(sigmas, [2.0, 8.0]);
+            assert!(sigmas.len() < rune::MAX_BACKDROP_BLURS);
+        }
+    }
+}
+
+const EDGE_LINE: &str = "至于具体怎么连过去的，这属于我内部的实现，就不展开了。";
+
+fn edge_chat(s: &mut Ui) {
+    domo::markdown_chat(s);
+    let body = format!(
+        "区别主要在影响范围：\n\n- **我的电脑**：一台云上的 Linux 机器，是我自己的工作环境，随便折腾不影响你，装工具、下大文件、跑脚本都优先放这儿。\n\n\
+        - **你的电脑**：命令真的在你 Mac 上跑，能碰到你的文件、登录状态和账号，所以会先过安全审查，有风险的要你批准。只有确实需要你本机的东西时我才在那边执行。\n\n{EDGE_LINE}"
+    );
+    s.apply(serde_json::from_value(serde_json::json!({
+        "type": "feed", "item": { "seq": 8, "at": 0, "kind": "domo", "body": body }
+    })).unwrap());
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ComposerCase {
+    multiline: bool,
+    attachment: bool,
+    error: bool,
+}
+
+impl ComposerCase {
+    fn all() -> impl Iterator<Item = Self> {
+        [false, true].into_iter().flat_map(|multiline| [false, true].into_iter().flat_map(move |attachment| {
+            [false, true].map(|error| Self { multiline, attachment, error })
+        }))
+    }
+
+    fn apply(self, rt: &mut Runtime<Ui>) {
+        rt.update(move |s, _| {
+            s.composer.clear();
+            if self.multiline { s.composer.insert("1\n2\n3\n4\n5\n6\n7\n8"); }
+            s.staging.files.clear();
+            if self.attachment { s.staging.start("build.log"); }
+            s.error = self.error.then(|| "Upload pending".into());
+        });
+    }
+}
+
+/// Count pixels attributable to text, including antialiased strokes on either theme.
+fn glyph_pixels(painted: &[[u8; 4]], bare: &[[u8; 4]], range: std::ops::Range<usize>) -> usize {
+    painted[range.clone()].iter().zip(&bare[range]).filter(|(a, b)| a != b).count()
+}
+
+#[test]
+fn pinned_last_line_is_complete_and_the_scanline_above_the_composer_is_clear() {
+    use domo::design::ThemePreset::{Monochrome, WarmPaper};
+    use rune::render::KIND_GLYPH;
+
+    for theme in [WarmPaper, Monochrome] {
+        for dark in [false, true] {
+            for size in [domo::MIN_SIZE, (1100.0, 560.0)] {
+                let (mut rt, _) = runtime_themed(edge_chat, dark);
+                rt.set_viewport(size, SCALE);
+                rt.update(move |s, _| s.theme = theme);
+                let width = (size.0 * SCALE) as usize;
+                let height = (size.1 * SCALE) as u32;
+                let mut draw = common::frame_renderer((width as u32, height));
+                for case in ComposerCase::all() {
+                    case.apply(&mut rt);
+                    settle(&mut rt);
+                    assert_eq!(rt.scroll_at_bottom("viewport"), Some(true), "composer resize lost the pinned end");
+                    let view = rt.presented("viewport").unwrap().0;
+                    let pointer = (view[0] + 4.0, view[1] + view[3] / 2.0);
+                    rt.wheel(pointer.0, pointer.1, 96.0);
+                    settle(&mut rt);
+                    assert_eq!(rt.scroll_at_bottom("viewport"), Some(false));
+                    let history = draw(&mut rt.text.atlas, &rt.instances);
+
+                    rt.wheel(pointer.0, pointer.1, -120.0);
+                    settle(&mut rt);
+                    assert_eq!(rt.scroll_at_bottom("viewport"), Some(true));
+                    let edge = rt.presented("composer-box").unwrap().0[1];
+                    let elements = rt.elements();
+                    let paragraph = elements.iter().find(|e| e.text.as_deref() == Some(EDGE_LINE)).expect("last paragraph");
+                    let line_height = elements.iter().find(|e| e.text.as_deref() == Some("区别主要在影响范围："))
+                        .expect("unwrapped line in the same paragraph style").rect[3];
+                    let [x, top, w, h] = paragraph.rect;
+                    let box_bottom = top + h;
+                    let gap = edge - box_bottom;
+                    assert!(!paragraph.scrolling && paragraph.visible == paragraph.rect, "last paragraph clipped or still moving");
+                    assert!(gap > 0.0 && gap <= line_height, "{theme:?} dark={dark} {size:?} {case:?}: gap={gap}, line={line_height}");
+
+                    let pinned = draw(&mut rt.text.atlas, &rt.instances);
+                    let edge_row = (edge * SCALE).ceil() as usize;
+                    let boundary = edge_row * width * 4;
+                    assert!(history[..boundary] != pinned[..boundary], "the feed must actually move");
+                    let middle = edge + rt.presented("composer-box").unwrap().0[3] / 2.0;
+                    let below = (middle * SCALE).ceil() as usize * width * 4;
+                    assert!(history[below..] == pinned[below..], "history leaked below the composer midpoint");
+
+                    // Render the same frame without glyphs to distinguish ink from shadows and dark surfaces.
+                    let without_glyphs: Vec<_> = rt.instances.iter().copied().filter(|i| i.params[1] != KIND_GLYPH).collect();
+                    let background = draw(&mut rt.text.atlas, &without_glyphs);
+                    let (painted, _) = pinned.as_chunks::<4>();
+                    let (bare, _) = background.as_chunks::<4>();
+                    let scan = (edge_row - 1) * width;
+                    let chat = scan + (view[0] * SCALE).ceil() as usize..scan + ((view[0] + view[2]) * SCALE).floor() as usize;
+                    assert_eq!(glyph_pixels(painted, bare, chat.clone()), 0, "ink on scanline above composer");
+                    let left = (x * SCALE).floor() as usize;
+                    let right = ((x + w) * SCALE).ceil() as usize;
+                    let last_line = ((box_bottom - line_height) * SCALE).floor() as usize..(box_bottom * SCALE).ceil() as usize;
+                    let ink_row = last_line.rev().find(|&row| glyph_pixels(painted, bare, row * width + left..row * width + right) > 0)
+                        .expect("ink on the last line, including when the paragraph wraps");
+
+                    if theme == Monochrome && !dark && size.0 == 1100.0 && !case.multiline && !case.attachment && !case.error {
+                        let dark_pixels = painted[chat].iter().filter(|p| p[..3].iter().all(|&c| c < 128)).count();
+                        assert_eq!(dark_pixels, 0);
+                        let ink_bottom = (ink_row + 1) as f32 / SCALE;
+                        write_png(&PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("chat-pinned.png"), width as u32, height, &pinned).unwrap();
+                        println!("ink bottom={ink_bottom}pt, line box bottom={box_bottom}pt, composer={edge}pt, scanline={}px, dark pixels={dark_pixels}", edge_row - 1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_notice_arriving_at_the_pinned_end_leaves_room_below_its_line() {
+    let (mut rt, _) = runtime_with(edge_chat);
+    rt.update(|s, _| s.apply(serde_json::from_value(serde_json::json!({
+        "type": "feed", "item": { "seq": 9, "at": 0, "kind": "notice", "body": "Syncing changes" }
+    })).unwrap()));
+    settle(&mut rt);
+    assert_eq!(rt.scroll_at_bottom("viewport"), Some(true));
+    let line = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Syncing changes")).unwrap();
+    let gap = rt.presented("composer-box").unwrap().0[1] - (line.rect[1] + line.rect[3]);
+    assert!(gap > 0.0 && gap <= line.rect[3], "clearance below the notice: {gap}pt");
+}
+
+#[test]
+fn feed_clip_tracks_the_midline_during_scroll_and_resize() {
+    use domo::design::ThemePreset::{Monochrome, WarmPaper};
+
+    for size in [domo::MIN_SIZE, (1100.0, 560.0)] {
+        for (theme, dark) in [(Monochrome, true), (WarmPaper, true), (Monochrome, false), (WarmPaper, false)] {
+            let (mut rt, _) = runtime_themed(edge_chat, dark);
+            rt.set_viewport(size, SCALE);
+            rt.update(move |s, _| s.theme = theme);
+            settle(&mut rt);
+            // Also shrink from the tallest composer back to a single empty line.
+            for case in ComposerCase::all().chain(ComposerCase::all().take(1)) {
+                case.apply(&mut rt);
+                rt.update(move |_, tx| tx.scroll_to("viewport", 0.0, if case.error { 100.0 } else { 240.0 }));
+                for frame in 0..90 {
+                    rt.frame(1.0 / 60.0);
+                    let stream = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("stream")).unwrap();
+                    let clip = stream.visible[1] + stream.visible[3];
+                    let [_, top, _, height] = rt.presented("composer-box").unwrap().0;
+                    let viewport = rt.presented("viewport").unwrap().0;
+                    let midline = top + height / 2.0;
+                    let pixel = |y: f32| (y * SCALE).round();
+                    assert_eq!(pixel(clip), pixel(midline), "{theme:?} {size:?} {case:?} frame {frame}");
+                    if frame == 89 {
+                        assert_eq!(viewport[1] + viewport[3], midline);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The window's Chat page, populated through the same snapshot as a connected client.
+fn conversation(s: &mut Ui) {
+    let exchange = [
+        ("user", "帮我看一下昨天的构建日志。"),
+        ("domo", "找到了。构建本身通过了，上传步骤在连接超时后重试了一次。\n\n日志分成这几段：\n\n1. 检查依赖\n2. 编译客户端\n3. 运行测试\n4. 打包\n5. 上传产物\n\n前四步一次完成。最后一步重试成功，产物已经上传。"),
+        ("user", "下次再遇到这种情况，我能先看构建的结果吗？"),
+        ("domo", "可以。构建完成后，日志里就会记下结果。上传有自己的状态，等传完了再检查文件也来得及。"),
+        ("user", "你说任务是在我的电脑上执行的，是通过 SSH 连过来的吗？"),
+        ("domo", "要看任务用到哪里。下载文件、试跑脚本可以在工作环境里完成。"),
+        ("user", "如果前台命令还在运行，我能继续发消息吗？如果需要我电脑上的文件，任务又会在哪里继续？"),
+        ("domo", "卡不死。前台命令有超时，跑太久会自动转到后台继续，我这边照样能跟你聊，跑完我会收到结果。\n\n区别主要在影响范围：\n\n- **我的电脑**：一台云上的 Linux 机器，是我自己的工作环境。装工具、下大文件、跑脚本都优先放这儿。\n- **你的电脑**：命令真的在你的 Mac 上跑，能碰到你的文件、登录状态和账号。\n\n至于具体怎么连过去的，这属于我内部的实现，就不展开了。从你的角度看，只有确实需要你本机的东西时我才在那边执行。"),
+        ("user", "好，先把构建日志整理给我。"),
+        ("domo", "我会把构建结果和上传记录分开列出来，方便你核对时间。"),
+    ];
+    let feed: Vec<_> = exchange.iter().enumerate().map(|(seq, (kind, body))| {
+        serde_json::json!({"seq": seq + 1, "kind": kind, "body": body})
+    }).collect();
+    s.load(serde_json::from_value(serde_json::json!({"feed": feed, "tasks": [], "typing": ""})).unwrap());
+    s.conn = domo::ui::Conn::Up;
+}
+
+fn scroll_bubble_across_composer(rt: &mut Runtime<Ui>, key: &str) {
+    let item = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+    let top = rt.presented("composer-box").unwrap().0[1];
+    let offset = item.scrolled[1] + item.rect[1] + item.rect[3] / 2.0 - top;
+    rt.update(move |_, tx| tx.scroll_to_y("viewport", offset));
+    settle(rt);
+    let row = rt.presented(key).unwrap().0;
+    assert!(row[1] < top && top < row[1] + row[3], "{key} must cross the composer");
+}
+
+/// Scan at device-pixel centers. Count only the cutouts inside the bar's bounding box.
+fn assert_composer_occlusion(frame: &[u8], control: &[u8], mask: &[u8], stride: usize, bar: [f32; 4]) -> [usize; 2] {
+    let [left, top, width, height] = bar;
+    let first_pixel = |pt: f32| (pt * SCALE - 0.5).ceil() as usize;
+    let end = first_pixel(top + height / 2.0);
+    let bounds = first_pixel(left)..first_pixel(left + width);
+    let center = bounds.start + bounds.len() / 2;
+    let (paint, _) = frame.as_chunks::<4>();
+    let (bare, _) = control.as_chunks::<4>();
+    let mut corners = [0; 2];
+    for y in first_pixel(top)..end {
+        for x in bounds.clone() {
+            let p = y * stride + x;
+            let coverage = mask[p * 4 + 3];
+            if coverage == u8::MAX {
+                assert_eq!(paint[p], bare[p], "inside_contour_matches_control at ({x},{y})");
+            } else if coverage == 0 && paint[p] != bare[p] {
+                corners[usize::from(x >= center)] += 1;
+            }
+        }
+    }
+    assert!(paint[end * stride..] == bare[end * stride..], "below_midline_matches_control_full_width");
+    corners
+}
+
+#[test]
+fn scrolling_bubbles_are_occluded_by_the_composer_and_clipped_at_its_midline() {
+    use domo::design::ThemePreset::{Monochrome, WarmPaper};
+    use rune::render::{KIND_BACKDROP_BLUR, KIND_GRADIENT, KIND_RECT};
+
+    for size in [domo::MIN_SIZE, (1100.0, 560.0)] {
+        let pixels = ((size.0 * SCALE) as u32, (size.1 * SCALE) as u32);
+        for (theme, dark) in [(Monochrome, false), (WarmPaper, false), (Monochrome, true), (WarmPaper, true)] {
+            let (mut rt, _) = runtime_themed(conversation, dark);
+            rt.set_titlebar_inset(domo::WINDOW_CHROME.titlebar_inset());
+            rt.set_viewport(size, SCALE);
+            rt.update(move |s, _| s.theme = theme);
+            let mut draw = common::frame_renderer(pixels);
+            for case in ComposerCase::all() {
+                case.apply(&mut rt);
+                settle(&mut rt);
+                assert_eq!(rt.presented("staged").is_some(), case.attachment);
+                assert_eq!(rt.presented("error").is_some(), case.error);
+                let bar = rt.presented("composer-box").unwrap().0;
+                let [_, top, _, height] = bar;
+                let midline = top + height / 2.0;
+                let viewport = rt.presented("viewport").unwrap().0;
+                assert_eq!(viewport[1] + viewport[3], midline, "clip_equals_composer_midline");
+
+                let bottom_effect = rt.instances.iter().any(|i| {
+                    [KIND_GRADIENT, KIND_BACKDROP_BLUR].contains(&i.params[1])
+                        && i.rect[1] + i.rect[3] > top * SCALE
+                        && i.rect[0] + i.rect[2] > viewport[0] * SCALE
+                });
+                assert!(!bottom_effect, "no_bottom_blur_or_gradient");
+
+                // Render the rounded contour alone to distinguish fully covered pixels from
+                // the partially covered samples on its antialiased perimeter.
+                let shape = rt.instances.iter().find(|i| i.params[1] == KIND_RECT && i.rect == bar.map(|v| v * SCALE))
+                    .expect("solid composer surface");
+                assert_eq!(shape.fill[3], 1.0, "composer_fill_is_opaque");
+                let mut contour = *shape;
+                contour.fill = [1.0; 4];
+                contour.params[0] = 0.0;
+                let mask = draw(&mut rt.text.atlas, &[contour]);
+                // A blank notice keeps the empty-chat welcome out of the control frame.
+                let feed = rt.state.model.feed.clone();
+                rt.update(|s, _| s.model.feed = vec![serde_json::from_value(serde_json::json!(
+                    {"seq": 1, "kind": "notice", "body": ""}
+                )).unwrap()]);
+                settle(&mut rt);
+                assert_eq!(rt.presented("composer-box").unwrap().0, bar);
+                let control = draw(&mut rt.text.atlas, &rt.instances);
+                rt.update(move |s, _| s.model.feed = feed);
+                settle(&mut rt);
+                let mut outside = [0; 2];
+                for key in ["item:7", "item:8"] {
+                    scroll_bubble_across_composer(&mut rt, key);
+                    let frame = draw(&mut rt.text.atlas, &rt.instances);
+                    let corners = assert_composer_occlusion(&frame, &control, &mask, pixels.0 as usize, bar);
+                    for side in 0..corners.len() { outside[side] += corners[side]; }
+                    if theme == Monochrome && !dark && key == "item:7" {
+                        println!("{size:?} {case:?} top={top} height={height} clip={} pt", viewport[1] + viewport[3]);
+                        if size == domo::MIN_SIZE && !case.multiline && !case.attachment && !case.error {
+                            assert!(corners.iter().all(|&count| count > 0), "both corners in the screenshot: {corners:?}");
+                            println!("visible corner pixels: {corners:?}");
+                            write_png(&PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("chat-midline.png"), pixels.0, pixels.1, &frame).unwrap();
+                        }
+                    }
+                }
+                assert!(outside[0] > 0 && outside[1] > 0, "both_corners_show_content: {outside:?} {theme:?} {dark} {size:?} {case:?}");
+            }
+        }
+    }
+}
+
 /// Drags across the text element showing `content` from its first to its last glyph, then copies.
 fn drag_copy(rt: &mut Runtime<Ui>, content: &str) -> Option<String> {
     let [x, y, w, h] = rt.elements().into_iter().find(|e| e.text.as_deref() == Some(content))
@@ -222,6 +561,44 @@ fn long_history(s: &mut Ui) {
     let feed: Vec<serde_json::Value> = (1001..=1260).map(message).collect();
     s.load(serde_json::from_value(serde_json::json!({ "feed": feed, "tasks": [], "typing": "" })).unwrap());
     s.conn = domo::ui::Conn::Up;
+}
+
+#[test]
+fn last_message_clears_the_dock_as_the_composer_grows() {
+    let (mut rt, _) = runtime_with(long_history);
+    rt.set_viewport(domo::MIN_SIZE, SCALE);
+    settle(&mut rt);
+    let rect = |rt: &Runtime<Ui>, key: &str| rt.presented(key).expect(key).0;
+    for multiline in [false, true] {
+        if multiline {
+            click(&mut rt, "composer");
+            rt.paste("1\n2\n3\n4\n5\n6\n7\n8");
+            rt.update(|s, _| {
+                s.staging.start("build.log");
+                s.error = Some("Upload pending".into());
+            });
+            settle(&mut rt);
+        }
+        let dock = rect(&rt, "chat-dock");
+        let viewport = rect(&rt, "viewport");
+        let bar = rect(&rt, "composer-box");
+        assert_eq!(viewport[1] + viewport[3], bar[1] + bar[3] / 2.0);
+        assert_eq!(dock[1], rect(&rt, "composer-box")[1]);
+        let last = rect(&rt, "item:1260");
+        assert!(last[1] >= viewport[1] && last[1] + last[3] <= dock[1], "{last:?} above {dock:?}");
+        let line = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("message 1260")).unwrap();
+        let gap = dock[1] - (line.rect[1] + line.rect[3]);
+        assert!(gap > 0.0 && gap <= line.rect[3], "clearance below the last user message: {gap}pt");
+    }
+    let bar = rect(&rt, "composer-box");
+    let last = rect(&rt, "item:1260");
+    // Reveal older history until the last row lies inside the input's vertical bounds.
+    let offset = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("item:1260")).unwrap().scrolled[1];
+    rt.update(move |_, tx| tx.scroll_to_y("viewport", offset - (bar[1] - last[1] + last[3] / 2.0)));
+    settle(&mut rt);
+    let last = rect(&rt, "item:1260");
+    assert!(last[1] >= bar[1] && last[1] < bar[1] + bar[3]);
+    assert_eq!(rect(&rt, "composer-box"), bar);
 }
 
 fn page(from: u64, to: u64, more: bool) -> serde_json::Value {

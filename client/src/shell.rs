@@ -1,5 +1,4 @@
-//! The window's frame: an inset split view whose sidebar picks Chat, Tasks or Agents, with each page's title and
-//! actions in the toolbar inside the panel; Settings, at the sidebar's foot or ⌘,, opens as a dialog over the page.
+//! The window's inset split view, page toolbars and Settings dialog. Chat supplies its own floating header.
 
 use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::Loader;
@@ -24,15 +23,17 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     let scale = cx.env().scale;
     let mut layer = Vec::new();
     let (title, main, trailing) = if s.gallery {
-        ("Design System", design::gallery(&t), None)
+        (Some("Design System"), design::gallery(&t), None)
     } else {
         match s.page {
-            Page::Chat => ("Chat", ui::chat(s, &t, scale, cx), None),
+            // SplitView always builds a 48pt band, even without toolbar(). Pin Chat to the
+            // entire framed pane so its stream can pass through that otherwise empty band.
+            Page::Chat => (None, ui::chat(s, &t, scale, cx).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), None),
             Page::Inbox => {
                 let page = col().w_full().h_full()
                     .child(inbox(s, &t, scale).shrink().min_h(0.0))
                     .children(ui::error_line(s, &t));
-                ("Inbox", page, None)
+                (Some("Inbox"), page, None)
             }
             Page::Tasks => {
                 // Four columns until the page is too narrow for them; the first frame, unmeasured, assumes they fit.
@@ -41,24 +42,27 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
                 let page = col().w_full().h_full()
                     .child(tasks(s, &t, board, scale).shrink().min_h(0.0))
                     .children(ui::error_line(s, &t));
-                ("Tasks", page, fits.then(|| tasks_view_picker(s, k)))
+                (Some("Tasks"), page, fits.then(|| tasks_view_picker(s, k)))
             }
             Page::Schedules => {
                 let page = col().w_full().h_full()
                     .child(schedules(s, &t).shrink().min_h(0.0))
                     .children(ui::error_line(s, &t));
-                ("Schedules", page, None)
+                (Some("Schedules"), page, None)
             }
-            Page::Agents => ("Agents", agents(s, &t, &mut layer), Some(save_button(s, k, "agents-save"))),
+            Page::Agents => (Some("Agents"), agents(s, &t, &mut layer), Some(save_button(s, k, "agents-save"))),
         }
     };
-    let mut toolbar = Toolbar::new().title(title);
-    if let Some(t) = trailing {
-        toolbar = toolbar.trailing(t);
+    let mut split = SplitView::new(main);
+    if let Some(title) = title {
+        let mut toolbar = Toolbar::new().title(title);
+        if let Some(action) = trailing {
+            toolbar = toolbar.trailing(action);
+        }
+        split = split.toolbar(toolbar);
     }
-    let split = SplitView::new(main)
+    let split = split
         .sidebar(&s.sidebar, |s: &mut Ui| &mut s.sidebar, sidebar(s, k))
-        .toolbar(toolbar)
         .titlebar_inset(cx.titlebar_inset())
         .frame_inset(space::SM)
         .toolbar_in_panel()

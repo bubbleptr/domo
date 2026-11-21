@@ -22,10 +22,8 @@ fn main() {
         poll: Some(poll),
         ..domo::spec()
     };
-    // The toolbar's traffic lights sit inside the inset panel, as in rune-kit's shell example.
-    let chrome = rune::Chrome { full_size_content: true, traffic_lights: Some((16.0, 25.0)), drag_regions: true };
     let mut app = rune::App::new(spec)
-        .chrome(chrome)
+        .chrome(domo::WINDOW_CHROME)
         .on_focus(|s: &mut Ui, focused, _| {
             s.summon.focused = focused;
             if let Some(link) = &s.link {

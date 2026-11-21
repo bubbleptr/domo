@@ -519,11 +519,12 @@ fn chat_empty(s: &Ui, t: &Theme) -> El {
     )
 }
 
-/// The chat page: the stream of bubbles and cards above the composer.
+/// The stream scrolls behind the capsule and clips at the composer’s vertical midpoint.
 pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     let k = &t.kit;
     let c = &k.c;
-    let mut stream = col().key("stream").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).py(space::MD).gap(space::MD);
+    let mut stream = col().key("stream").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD)
+        .pt(rune_kit::shell::TOOLBAR_HEIGHT).gap(space::MD);
     if s.model.feed.is_empty() && s.model.typing.is_empty() && s.model.activity.is_none() && t.is_editorial() {
         stream = stream.child(chat_empty(s, t));
     }
@@ -559,28 +560,55 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     }
     if let Some(label) = &s.model.activity {
         // Where domo's reply will appear, until it does.
-        let crest = if t.is_editorial() { &design::illustrations::DOMO_CREST } else { &icons::DOMO };
         stream = stream.child(
             row().key("activity").w_full().gap(space::SM).center_y()
-                .child(icon(crest, 24.0).color(c.icon_base))
+                .child(domo_avatar(t, space::XXL))
                 .child(text(format!("{label}…")).font(k.ty.small).color(c.text_muted).truncate().shrink()),
         );
     }
 
-    let mut root = col().key("chat").w_full().h_full()
+    // Let history scroll behind the top half of the bar, but keep the last message
+    // fully readable when pinned. Standalone rows lack a bubble's bottom padding.
+    let overlap = cx.layout_with("composer-box", |bar| bar[3] / 2.0).unwrap_or_default();
+    let standalone = s.model.activity.is_none() && senders.last() == Some(&None);
+    stream = stream.pb(overlap + if standalone { space::SM } else { 0.0 });
+    let dock = col().key("chat-dock").w_full().mt(-overlap).child(composer(s, t, scale, cx));
+    let compact = cx.layout_with("chat", |r| r[2] < 480.0).unwrap_or(false);
+    col().key("chat").w_full().h_full().no_window_drag()
         .on_drop_files(|s: &mut Ui, files, _| {
             for f in files {
                 s.attach(Upload::File(f.clone()));
             }
         })
-        .on_drop_hover(|s: &mut Ui, over, _| s.drop_over = over);
-    root = root.child(
-        col().key("viewport").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream),
-    );
-    if let Some(error) = error_line(s, t) {
-        root = root.child(error);
-    }
-    root.child(composer(s, t, scale, cx))
+        .on_drop_hover(|s: &mut Ui, over, _| s.drop_over = over)
+        // Keep the clip on the moving midpoint while the input grows between pixels.
+        .child(col().key("viewport").pixel_snap(false).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream))
+        .children([(space::XXL, 2.0, 0.10), (space::MD, 8.0, 0.24)].map(|(height, sigma, alpha)| {
+            el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(height).backdrop_blur(sigma).fill(c.bg_base.alpha(alpha)).a11y_hidden()
+        }))
+        .child(chat_capsule(s.conn, compact, t))
+        .child(dock)
+}
+
+fn domo_avatar(t: &Theme, size: f32) -> El {
+    let crest = if t.is_editorial() { &design::illustrations::DOMO_CREST } else { &icons::DOMO };
+    icon(crest, size).color(t.kit.c.icon_base).a11y_hidden()
+}
+
+fn chat_capsule(conn: Conn, compact: bool, t: &Theme) -> El {
+    let k = &t.kit;
+    let (label, tone) = match conn {
+        Conn::Up => ("Domo, connected", Tone::Pass),
+        Conn::Down => ("Domo, disconnected", Tone::Danger),
+        Conn::Connecting => ("Domo, connecting", Tone::Muted),
+    };
+    row().key("chat-capsule").role("status").label(label).window_drag()
+        .pin(None, Some(space::XXS), None, None).self_center().center_y()
+        .px(space::SM).py(space::XS).gap(space::SM).radius(space::XXL)
+        .fill(k.c.layer_01).shadow(space::XXS, space::SM, t.shadow_color)
+        .child(domo_avatar(t, space::XXL))
+        .children((!compact).then(|| text("Domo").key("chat-capsule-name").font(k.ty.ui_medium).color(k.c.text_base).a11y_hidden()))
+        .child(el().size(6.0, 6.0).radius(3.0).fill(t.tone(tone).fg).a11y_hidden())
 }
 
 pub(crate) fn error_line(s: &Ui, t: &Theme) -> Option<El> {
@@ -593,7 +621,7 @@ pub(crate) fn error_line(s: &Ui, t: &Theme) -> Option<El> {
 /// The composer: one rounded bar with + (pick files) on the left and send on the right; once the text needs more than
 /// one line between them it moves above them, across the whole bar. Enter sends and Shift+Enter
 /// starts a new line, or with ⌘↵ set in Settings, ⌘Enter sends and Enter starts one; it grows with its lines up to eight, then scrolls. Files picked, pasted into it, or dropped anywhere on
-/// the chat wait above it as chips.
+/// the chat wait inside the bar as chips.
 fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     let k = &t.kit;
     let c = &k.c;
@@ -633,21 +661,21 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     let field = el().key("composer-field").w_full().min_h(32.0).py(6.0).center_y()
         .pl(if wide { space::XS } else { beside }).pr(if wide { space::XS } else { beside }).pb(if wide { 6.0 + beside } else { 6.0 })
         .child(rune::auto_grow(input, 1, 8));
-    let bar = col().key("composer-box").w_full().min_h(48.0).padding(space::SM)
-        .radius(24.0).fill(bar_fill).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color)
+    let mut bar = col().key("composer-box").w_full().min_h(48.0).padding(space::SM).gap(space::SM)
+        .radius(space::XXL).fill(bar_fill).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color)
+        .on_background_press_tx(|_: &mut Ui, tx| tx.focus("composer", false))
         // + first, as Tab reaches it; pinned, it takes no room in the column.
         .child(attach.pin(Some(space::SM), None, None, Some(space::SM)))
-        .child(field)
-        .child(send.pin(None, None, Some(space::SM), Some(space::SM)));
-    let mut dock = col().key("composer-row").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).pt(space::SM).pb(space::LG).gap(space::SM);
+        .children(error_line(s, t));
     if !s.staging.files.is_empty() {
         let mut chips = row().key("staged").w_full().gap(space::SM).flex_wrap();
         for f in &s.staging.files {
             chips = chips.child(staged_chip(s, f, t, scale));
         }
-        dock = dock.child(chips);
+        bar = bar.child(chips);
     }
-    dock.child(bar)
+    let bar = bar.child(field).child(send.pin(None, None, Some(space::SM), Some(space::SM)));
+    col().key("composer-row").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).pb(space::LG).child(bar)
 }
 
 /// The composer's + and send buttons, in points.
