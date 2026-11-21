@@ -30,6 +30,10 @@ export function toolLabel(tool: string, args: unknown): string | null {
       return `Editing ${at ?? "a file"}`;
     case "bash":
       return "Running a command";
+    case "bash_status":
+      return "Checking a background command";
+    case "bash_kill":
+      return "Stopping a background command";
     case "complete_task":
       return "Completing the task";
     case "dispatch_task":

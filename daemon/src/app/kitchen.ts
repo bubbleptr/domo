@@ -7,9 +7,9 @@ import { collectArtifacts, type ArtifactInput } from "./artifacts.ts";
 import { withAttachments } from "./attachments.ts";
 import { Canvas } from "./canvas.ts";
 import { closePendingKey, stallKey, taskOfSession, type Ctx } from "./context.ts";
-import { protectHome } from "./protect.ts";
+import { confineWorkspace, protectHome } from "./protect.ts";
 
-export { protectHome };
+export { confineWorkspace, protectHome };
 
 const obj = (properties: Record<string, unknown>, required: string[]) => ({ type: "object", properties, required, additionalProperties: false });
 
@@ -158,7 +158,7 @@ function coderSpec(
       ? (builtins) => [...builtins.filter((t) => t.name === "ask_user"), completeTask]
       : (builtins) => [...builtins.filter((t) => t.name === "ask_user"), ...codingTools(), completeTask],
     policy: {
-      rules: [protectHome(ctx.config.home, ctx.config.workspacesDir)],
+      rules: [protectHome(ctx.config.home, ctx.config.workspacesDir), confineWorkspace()],
       ...(!codex ? { risk: { bash: "low" as const } } : {}),
     },
     session: {
@@ -176,17 +176,17 @@ function coderSpec(
   } satisfies AgentSpec;
 }
 
-export const CODER_PROMPT = `You operate in your own persistent workspace (your current working directory under <workspacesDir>/agents/) with full local and network access.
-- You may clone or work on repositories cleanly inside your workspace (or act directly on target paths requested by the user) without dirtying other tasks. Keep your workspace tidy across tasks.
-- Never touch ~/.domo, <workspacesDir>/domo, or .codex-home.
-- Verify your work before finishing, then call complete_task({ summary, artifacts }). Whenever visual or file output helps the user (UI previews, charts, generated files), produce PNG screenshots or output files and include them in artifacts.
+export const CODER_PROMPT = `You operate strictly inside your own persistent workspace (your current working directory under <workspacesDir>/agents/) with network access and zero approval popups inside it.
+- Clone repositories, install dependencies, build, test, and produce output files inside your workspace. Keep your workspace tidy across tasks.
+- Do not access or modify files outside your workspace, and never touch ~/.domo, <workspacesDir>/domo, or .codex-home.
+- Verify your work before finishing, then call complete_task({ summary, artifacts }). Whenever visual or file output helps the user (UI previews, charts, generated files), produce PNG screenshots or output files inside your workspace and include them in artifacts.
 - Call ask_user only when you cannot proceed without the user.`;
 
 /**
  * The Codex teammate's developer instructions: CODER_PROMPT without naming pi's coding tools, which Codex does not use.
  */
-export const CODEX_CODER_PROMPT = `You operate in your own persistent workspace (your current working directory under <workspacesDir>/agents/) with full local and network access.
-- You may clone or work on repositories cleanly inside your workspace (or act directly on target paths requested by the user) without dirtying other tasks. Keep your workspace tidy across tasks.
-- Never touch ~/.domo, <workspacesDir>/domo, or .codex-home.
-- Verify your work before finishing, then call complete_task({ summary, artifacts }). Whenever visual or file output helps the user (UI previews, charts, generated files), produce PNG screenshots or output files and include them in artifacts.
+export const CODEX_CODER_PROMPT = `You operate strictly inside your own persistent workspace (your current working directory under <workspacesDir>/agents/) with network access and zero approval popups inside it.
+- Clone repositories, install dependencies, build, test, and produce output files inside your workspace. Keep your workspace tidy across tasks.
+- Do not modify or escape outside your workspace, and never touch ~/.domo, <workspacesDir>/domo, or .codex-home.
+- Verify your work before finishing, then call complete_task({ summary, artifacts }). Whenever visual or file output helps the user (UI previews, charts, generated files), produce PNG screenshots or output files inside your workspace and include them in artifacts.
 - Put any question for the user through the ask_user tool, and only when you cannot proceed without them.`;

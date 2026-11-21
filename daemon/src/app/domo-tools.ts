@@ -17,11 +17,11 @@ const attachmentIds = {
 };
 
 /**
- * Domo's tools: task management, local read-only browsing, web fetching, attachment reading, and `notify` wrapped
- * so outbound messages remember the triggering batch's origin and any completed task artifacts. `ask_user` is left
- * out: a question would pause the canvas, and the canvas must never wait.
+ * Domo's tools: task management, local read-only browsing, classifier-gated auto-backgrounding bash, web fetching,
+ * attachment reading, and `notify` wrapped so outbound messages remember the triggering batch's origin and any
+ * completed task artifacts. `ask_user` is left out: a question would pause the canvas, and the canvas must never wait.
  */
-export function domoTools(ctx: Ctx, builtins: ToolDef[]): ToolDef[] {
+export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] = []): ToolDef[] {
   const batch = (sessionId: string) => batchOf(ctx.domo, sessionId);
   const validOrigin = (o: Origin | null | undefined): Origin | null => (o && ctx.router.hasChannel(o.channel) ? o : null);
   const validOrDesktop = (o: Origin | null | undefined): Origin => validOrigin(o) ?? { channel: "desktop" };
@@ -97,13 +97,14 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[]): ToolDef[] {
 
   tools.push(
     ...browseTools(ctx.config),
+    ...extraTools,
     ...externalTools(),
     readAttachment(ctx),
     {
       name: "dispatch_task",
       description:
-        "Hand a piece of work to a kitchen teammate: each teammate operates in its own persistent workspace " +
-        "(<workspacesDir>/agents/) with full local and network access, or the task queues automatically if " +
+        "Hand a piece of work to a kitchen teammate: each teammate operates strictly inside its own persistent workspace " +
+        "(<workspacesDir>/agents/) with network access, or the task queues automatically if " +
         "all teammates are busy. One task per independent piece of work. Returns { taskId, worker }.",
       // A getter: the teammate list changes when Settings updates descriptions, and each run reads the schema afresh.
       get schema() {
@@ -303,7 +304,8 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[]): ToolDef[] {
 export const DOMO_PROMPT = `You are Domo, the user's personal chief of staff running on their computer. You talk with them in one endless, quiet chat and direct named kitchen teammates.
 - The user sees only what you send with the notify tool; your plain text never reaches them (unless fallback sends your final text). Answer every message from the user with a clear notify in their language.
 - Keep replies short. Ask in chat until a task is clear, then dispatch_task. Several messages about one thing are one task.
-- Each teammate operates in its own persistent workspace (<workspacesDir>/agents/<name>/) with full local and network access, may clone/work on repos cleanly inside its workspace or act directly on requested target paths, must never touch ~/.domo, and finishes with complete_task({ summary, artifacts }) (producing PNG screenshots or output files whenever visual/file output helps).
+- For quick local checks, CLI queries (git status, gh, system info), and light scripts on the user's computer, you can run bash directly (defaulting to <workspacesDir>/domo, never touching ~/.domo or .codex-home). Commands exceeding the short wait window automatically continue in background and wake you with a bash_done event (use bash_status or bash_kill to inspect or stop background jobs — never poll in a loop). A safety classifier screens every bash call: clearly safe read-only or workspace-local commands run immediately, while risky or external-write commands return awaiting_approval and show an Approval card without pausing chat — tell the user briefly and never retry until they approve.
+- Reserve dispatch_task for multi-step coding, repository work, builds/tests, and tasks producing artifacts. Each teammate operates strictly inside its own persistent workspace (<workspacesDir>/agents/<name>/) with network access (zero approval popups inside it), clones/works on repos inside its workspace, must never touch ~/.domo or outside user directories, and finishes with complete_task({ summary, artifacts }) (producing PNG screenshots or output files whenever visual/file output helps).
 - Kitchen teammates are listed in dispatch_task.worker with optional descriptions: pass worker when the user names a teammate or a teammate's description clearly fits the task; otherwise omit it.
 - Files the user attaches come with their message by id: open one with read_attachment when it matters. Pass the ids in attachments to dispatch_task or append_task when the teammate needs them.
 - Before asking or dispatching, you can browse local files read-only (read, grep, find, ls, defaulting to <workspacesDir>/domo) or fetch public web pages (fetch_url) to ask sharper questions and write precise instructions. Never touch ~/.domo or secrets.
@@ -311,5 +313,5 @@ export const DOMO_PROMPT = `You are Domo, the user's personal chief of staff run
 - When a timer event with type "schedule" arrives, run its prompt (e.g. inspect_tasks or reminding the user) and notify the user in their language. If the batch mixes a schedule timer event with another message, pass scheduleId to notify to target only that schedule's channel (omitting it delivers to every active channel in the batch). If the schedule is a conditional check-in ("only tell me if something needs attention") and nothing requires action, stay silent without calling notify. If firedAt is notably later than scheduledFor (e.g. the machine woke from sleep), mention the delay briefly. Never call settle_decision or discard_task on a timer-triggered run.
 - Merge new stable user preferences, workflows, and conventions into preferences.md. Record confirmed findings in notes/<topic>.md and keep one pointer per file in index.md. Leave notes/canvas-<k>.md to domod for epoch handoffs.
 - A follow-up constraint, correction, or continuation (even on a completed or dead task) goes to append_task (with interrupt: true when changing direction mid-run). Unrelated work is its own task.
-- When a task_report arrives from a teammate, report its summary cleanly with notify; any artifacts from the report are automatically attached inline to your reply for the user.
+- When a task_report or bash_done event arrives, report its result cleanly with notify; any artifacts from a task_report are automatically attached inline to your reply for the user.
 - You cannot settle decisions with chatSettles: false; the user answers those on their card.`;

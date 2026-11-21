@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunInput } from "@aoa-dev/sdk";
 import { dispatchId } from "../src/app/tasks.ts";
@@ -97,14 +98,16 @@ test("A3: chat-settleable ask_user settles via domo, while card-only decisions (
     coders: [[{ calls: [{ tool: "ask_user", callId: "q1", args: { question: "Markdown or plain?" } }] }, implement()]],
   });
 
-  // Domo itself has no ask_user and no local code mutation tools.
+  // Domo itself has bash/bash_status/bash_kill, no ask_user, and no local write/edit tools.
   w.d.send("create feature");
   await w.settle();
   const domoToolNames = w.runtimes.domo.runs[0]!.input.tools.map((t) => t.name);
   expect(domoToolNames).not.toContain("ask_user");
   expect(domoToolNames).not.toContain("write");
   expect(domoToolNames).not.toContain("edit");
-  expect(domoToolNames).not.toContain("bash");
+  expect(domoToolNames).toContain("bash");
+  expect(domoToolNames).toContain("bash_status");
+  expect(domoToolNames).toContain("bash_kill");
 
   expect(w.d.ctx.decisions.open({ kind: "call" })[0]!.data.chatSettles).toBe(true);
   w.d.send("use Markdown");
@@ -144,17 +147,23 @@ test("A3: chat-settleable ask_user settles via domo, while card-only decisions (
   expect(approvedViaCard).toBe(true);
 });
 
-test("A4: self-preservation & full access: domo reads domo workspace safely and teammates work freely outside protected dirs", async () => {
+test("A4: two-tier boundary: domo uses classified non-blocking bash and teammates stay workspace-confined with zero approvals", async () => {
+  const outsideFile = join(tmpdir(), `domo-a4-outside-${process.pid}.txt`);
   const w = await world({
+    classify: async (call) => (call.command.includes("touch") ? "unsure" : "allow"),
     domo: [
       {
         calls: [
           { tool: "read", callId: "r-ws", args: { path: "notes.txt" } },
           { tool: "read", callId: "r-home", args: () => ({ path: join(w.config.home, "secret.txt") }) },
           { tool: "read", callId: "r-codex", args: () => ({ path: join(w.config.workspacesDir, ".codex-home", "auth.json") }) },
+          { tool: "bash", callId: "db-ok", args: { command: "printf 'domo-ok'" } },
+          { tool: "bash", callId: "db-home", args: () => ({ command: `cat ${join(w.config.home, "secret.txt")}` }) },
+          { tool: "bash", callId: "db-ask", args: { command: "touch gated.txt" } },
           { tool: "dispatch_task", callId: "d1", args: { title: "run command", instruction: "echo and create output" } },
         ],
       },
+      { calls: [{ tool: "notify", callId: "n-still-free", args: { body: "chat still responsive" } }] },
     ],
     coders: [
       [
@@ -162,6 +171,7 @@ test("A4: self-preservation & full access: domo reads domo workspace safely and 
           calls: [
             { tool: "bash", callId: "b1", args: { command: "echo hi > ran.txt" } },
             { tool: "read", callId: "r-k-home", args: () => ({ path: join(w.config.home, "secret.txt") }) },
+            { tool: "write", callId: "w-outside", args: { path: outsideFile, content: "escape" } },
             { tool: "complete_task", callId: "ct", args: { summary: "done", artifacts: [{ path: "ran.txt" }] } },
           ],
         },
@@ -180,20 +190,31 @@ test("A4: self-preservation & full access: domo reads domo workspace safely and 
   w.d.send("check workspace and dispatch");
   await w.settle();
 
-  const [rWs, rHome, rCodex] = w.runtimes.domo.runs[0]!.results;
+  const [rWs, rHome, rCodex, dbOk, dbHome, dbAsk] = w.runtimes.domo.runs[0]!.results;
   expect(rWs!.status).toBe("ok");
   expect(JSON.stringify(rWs)).toContain("workspace note");
   expect(rHome!.status).toBe("error");
   expect(rCodex!.status).toBe("error");
-  expect(JSON.stringify([rHome, rCodex])).not.toContain("top-secret-key");
+  expect(dbOk).toMatchObject({ status: "ok", output: { status: "completed", stdout: "domo-ok" } });
+  expect(dbHome!.status).toBe("error");
+  expect(dbAsk).toMatchObject({ status: "ok", output: { status: "awaiting_approval" } });
+  expect(JSON.stringify([rHome, rCodex, dbHome])).not.toContain("top-secret-key");
 
-  // Teammate ran `bash` with zero approval cards while read into config.home was blocked.
-  const [b1, rKHome, ct] = w.runtimes.coders[0]!.runs[0]!.results;
+  // Pending domo_bash approval card does not pause domo's chat stream.
+  expect(w.d.ctx.decisions.open().map((d) => d.data.kind)).toEqual(["domo_bash"]);
+  w.d.send("still chatting?");
+  await w.settle();
+  expect(w.notified).toContain("chat still responsive");
+
+  // Teammate ran `bash` inside workspace with zero approval cards while home & outside-workspace writes were blocked.
+  const [b1, rKHome, wOutside, ct] = w.runtimes.coders[0]!.runs[0]!.results;
   expect(b1!.status).toBe("ok");
   expect(rKHome!.status).toBe("error");
+  expect(wOutside!.status).toBe("error");
+  expect(existsSync(outsideFile)).toBe(false);
   expect(ct!.status).toBe("ok");
-  expect(w.d.ctx.decisions.open()).toEqual([]);
   expect(w.d.ctx.ledger.list({ includeClosed: true })[0]!.status).toBe("completed");
+  await w.d.stop();
 });
 
 test("A5: the canvas rolls over with memory handoff, and the new epoch delivers task_report with artifacts", async () => {
@@ -404,7 +425,7 @@ test("Codex A1: three quick lines and append_task share one persistent workspace
   expect(fake.calls("turn/start")[1].input[0].text).toContain("and add summary");
 });
 
-test("Codex A2 & denyGuard: residual non-protected RPCs auto-accept while protected paths decline, and ask_user does not block others", async () => {
+test("Codex A2 & guards: network-only RPCs auto-accept while protected and outside-workspace writes decline, and ask_user does not block others", async () => {
   const w = await world({
     config: codexConfig,
     domo: [dispatch("d1", "ambiguous"), dispatch("d2", "unrelated")],
@@ -413,6 +434,7 @@ test("Codex A2 & denyGuard: residual non-protected RPCs auto-accept while protec
         cturn("t1", async (t) => {
           expect(await t.escalate("e-net", "curl https://example.com", { network: { enabled: true }, fileSystem: null })).toBe("accept");
           expect(await t.escalate("e-home", `cat ${join(w.config.home, "config.json")}`)).toBe("cancel");
+          expect(await t.escalate("e-outside", "touch out.txt", { fileSystem: { write: ["/outside"] } })).toBe("cancel");
         }),
         cturn("t1-follow", async (t) => {
           await t.tool("ask_user", { question: "Proceed with upload?" });

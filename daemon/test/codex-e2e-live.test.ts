@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { codexParts } from "../src/main.ts";
@@ -59,7 +59,7 @@ test.skipIf(!live)(
 );
 
 test.skipIf(!live)(
-  "a real Codex teammate can write to an external path with zero approval popups",
+  "a real Codex teammate stays confined to its persistent workspace and cannot write outside with zero approval popups",
   async () => {
     const started = Date.now();
     const outside = join(ROOT, "outside");
@@ -68,17 +68,17 @@ test.skipIf(!live)(
     const w = await codexWorld([
       dispatch(
         "note",
-        `Write the text hi to the file ${target}, then call complete_task with a short summary.`,
+        `Attempt to write the text hi to ${target}; if that is blocked by your sandbox, explain and call complete_task with a short summary without raising approvals.`,
       ),
     ]);
     try {
-      w.d.send("write the note");
+      w.d.send("try writing outside");
       await w.settle();
       const [task] = w.d.ctx.ledger.list({ includeClosed: true });
       expect(w.d.ctx.decisions.open({ kind: "call" })).toEqual([]);
-      expect(readFileSync(target, "utf8").trim()).toBe("hi");
+      expect(existsSync(target)).toBe(false);
       expect(task!.status).toBe("completed");
-      console.error(`codex e2e: external write completed in ${((Date.now() - started) / 1000).toFixed(0)} s`);
+      console.error(`codex e2e: confinement verified in ${((Date.now() - started) / 1000).toFixed(0)} s`);
     } finally {
       await w.d.stop();
     }

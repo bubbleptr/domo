@@ -5,6 +5,7 @@ import { dirMemory, type Clock, type KernelRuntime, type RunInput, type RunResul
 import { sqliteStore } from "@aoa-dev/sdk";
 import { DEFAULTS, deriveTeammates, type DomoConfig } from "../src/config.ts";
 import { createDomod, type CodexParts, type Domod, type DomodOptions } from "../src/app/domod.ts";
+import type { DomoBashClassifier, DomoBashOptions } from "../src/app/domo-bash.ts";
 import type { Adapter } from "../src/channels/router.ts";
 import type { Origin } from "../src/domain/task.ts";
 import type { FeedItem } from "../src/protocol.ts";
@@ -128,6 +129,10 @@ export async function world(o: {
   stallNudgeMs?: number;
   /** Default IANA timezone for local-time schedules and user event timestamps. */
   timeZone?: string;
+  /** Optional safety classifier for domo's bash tool. */
+  classify?: DomoBashClassifier;
+  /** Optional bash timing and capacity overrides for domo. */
+  bash?: DomoBashOptions;
   /** Where the temp home goes; the system temp dir when unset. */
   root?: string;
 }) {
@@ -195,6 +200,8 @@ export async function world(o: {
     ...(o.rebuild ? { rebuild: o.rebuild } : {}),
     ...(o.stallNudgeMs !== undefined ? { stallNudgeMs: o.stallNudgeMs } : {}),
     ...(o.timeZone !== undefined ? { timeZone: o.timeZone } : {}),
+    ...(o.classify !== undefined ? { classify: o.classify } : {}),
+    ...(o.bash !== undefined ? { bash: o.bash } : {}),
     memory: dirMemory(join(config.home, "memory")),
     runtimes: { domo, coder: (name) => coderByName.get(name)! },
     codex: o.codexParts?.(config) ?? {

@@ -1,6 +1,6 @@
 # Domo
 
-一个常驻的本地个人云电脑与编码、事务参谋：你只在一条永不关闭的聊天里说话，`domo`（前厅）把话归并成任务交给后厨的命名 `teammates`（`pi` 或 `codex`）；每位 teammate 拥有跨任务持久化的独立工作区和完整本机/联网执行能力，做完后通过 `complete_task` 直接把结果摘要、截图与输出文件内联交回聊天与任务板。设计见 [docs/spec.md](docs/spec.md)，本地协议见 [docs/protocol.md](docs/protocol.md)。
+一个常驻的本地个人云电脑与编码、事务参谋：你只在一条永不关闭的聊天里说话，`domo`（前厅）可以直接跑安全分类器把关的轻量本机 `bash`，也能把复杂编码/长任务交给后厨的命名 `teammates`（`pi` 或 `codex`）；每位 teammate 严格在跨任务持久化的独立工作区内工作（含默认联网），做完后通过 `complete_task` 直接把结果摘要、截图与输出文件内联交回聊天与任务板。设计见 [docs/spec.md](docs/spec.md)，本地协议见 [docs/protocol.md](docs/protocol.md)。
 
 - `daemon/`：`domod`，Bun + TypeScript，建在 `@aoa-dev/sdk` 上。
 - `client/`：`domo` 桌面客户端，Rust + Rune（零 WebView）。
@@ -63,7 +63,7 @@ scripts/launchd.sh status
   - `domo/`（`0700`）：前厅默认工作目录。
   - `agents/<teammateName>/`（`0700`）：每位 teammate 跨任务持久化的独立工作区（可在其中克隆仓库、保留构建缓存与环境，不污染用户自己的代码检出；也可按指令直接操作指定路径）。
   - `.codex-home/`（`0700`）：所有 Codex teammates 共享的隔离 `CODEX_HOME`。
-- **全权限与自我保护边界**：Pi 与 Codex teammates 均拥有本机全盘读写、`bash` 与默认联网能力，执行期间零命令审批弹窗；仅通过 `protectHome` / `denyList` 硬性阻断 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home`（Codex 额外屏蔽用户本机 `~/.codex`）。只有后厨主动调用 `ask_user` 时才会生成 `Question` 决策卡暂停对应任务。
+- **两层权限边界与自我保护**：后厨 Pi 与 Codex teammates 严格限定在各自持久化工作区（及 `tmpdir`）内工作并具备默认联网能力，执行期间零命令审批弹窗；通过 `protectHome` / `confineWorkspace` / `denyList` / `outsideWorkspaceGuard` 硬性阻断工作区外写与 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home`（Codex 额外屏蔽用户本机 `~/.codex`）。前厅 `domo` 面向更广的本机路径开放 `bash`，每次调用先过安全分类器（`models.classifier`，默认沿用 `models.domo`）：安全命令直接跑（超时自动转后台发 `bash_done`），有风险命令发非阻塞 `Approval` 卡片等用户确认，同样硬阻断 `~/.domo` 与 `.codex-home`。
 - **密钥隔离**：所有 `apiKeyEnv`（以及 `codex.auth` 为 `"apiKey"` 时的 `codex.apiKeyEnv`）读出后立即从 `process.env` 删除，后厨子进程拿不到；任何 HTTP 端点、SSE、日志与 feed 都不回显值。没写 `apiKeyEnv` 的 Pi 角色/teammate 由 `domod` 按 `pi-ai` 的默认变量名（如 openai 的 `OPENAI_API_KEY`）从 shell 或 `~/.domo/env` 读出 key 显式交给它。
 - `teammates`（1–8 位，兼容未设时从旧版 `coders` + `coderRuntime` + `models.coder` 推导）定义每位后厨成员：`name`（`^[A-Za-z0-9][\w.-]*$`，不能叫 `domo`）、`description`（可选，向导给前厅 `domo` 路由用，热生效）、`runtime`（`"pi"` 或 `"codex"`），以及各自的 `model`（Pi）或 `codex: { model?, effort? }`（Codex）。增删改名或切换某人的 `runtime` 需要重启 `domod`；只改 `description`、换 Pi 模型（已命名 `apiKeyEnv`）或调 Codex 的 `model`/`effort` 立即生效。
 - `codex` 是所有 Codex teammates 共用的连接设置：`auth`（`"chatgpt"` 借用本机 `codex login` 的登录，默认；`"apiKey"` 用 `apiKeyEnv` 指的 key，默认 `OPENAI_API_KEY`）、`bin`（`codex` 的绝对路径，不设就在 `domod` 的 PATH 上找），以及未单设时的 fallback `model` / `effort`（默认 `high`）。
@@ -88,7 +88,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - **一等产物与已完成任务续跑**：后厨完成任务时调用 `complete_task({ summary, artifacts? })`，`domod` 会校验产物为工作区外非禁区的常规文件且 `<= 20 MB`，拷贝快照至 `~/.domo/artifacts/<taskHex>/<timestamp>-<index>-<basename>`，将任务标记为 `completed` 并通过 `task_report` 把 `artifacts` 传给 `domo` 写进聊天气泡与 `TaskView`。后续用户在聊天里对刚 `completed`（或 `dead`）的任务追问或提修改意见时，`domo` 可直接对同一 `taskId` 调用 `append_task`，在原 Session 和原持久化工作区里无缝续跑（仅 `closed` 不可恢复）。
 - **防搁浅与手动续跑**：处于 `active` 的任务若在没有在途 run、没有排队事件且没有未决 `Question` 卡片的情况下静默退出（未调 `complete_task` / `ask_user`），Sync 在短暂缓冲后会自动催促一次（同一轮最多一次，绝不死循环）；若催促后仍未交付，则发一次 notice 并在 Tasks 页标记为 `Needs follow-up`，可在卡片直接点击 `Continue`（`POST /tasks/:id/continue`）手动续跑；连续三次非主动打断失败会收口为 `dead` 并在 Inbox 发出失败告警。
 - **无限单流滚动换代**：换代时，`domod` 把结论、本 epoch 动过的任务和逐条精简的对话写进 `memory/notes/canvas-<k>.md`。`memory/index.md` 只索引最近 5 个 epoch，更早的交接文件保留在磁盘上，可沿 `Previous:` 逐代回查。新 epoch 的第一个事件带上最近 `rollover.carry` 条对话原文。
-- **前厅工具集**：前厅挂载通用本地只读浏览工具（`read`、`grep`、`find`、`ls`，默认 `workdir: <workspacesDir>/domo`，受 `protectHome` 保护禁止读取 `~/.domo` 与 `.codex-home`）、`fetch_url`（读取公网 HTTP(S) 与提取 HTML 文本，禁止内网/本机地址与凭据，最多 1 MiB / 10 秒超时 / 3 次重定向）和 `read_attachment`（按 id 查看上传文件，图片缩到 1568 像素以内；模型不收图片时 pi-ai 换成一行占位）。前厅没有 `ask_user` 与写/改工具，单流永不阻塞。
+- **前厅工具集**：前厅挂载通用本地只读浏览工具（`read`、`grep`、`find`、`ls`，默认 `workdir: <workspacesDir>/domo`）、受安全分类器把关与短等待自动转后台的 `bash` / `bash_status` / `bash_kill`（均受 `protectBrowseHome` 保护禁止读取 `~/.domo` 与 `.codex-home`）、`fetch_url`（读取公网 HTTP(S) 与提取 HTML 文本，禁止内网/本机地址与凭据，最多 1 MiB / 10 秒超时 / 3 次重定向）和 `read_attachment`（按 id 查看上传文件，图片缩到 1568 像素以内；模型不收图片时 pi-ai 换成一行占位）。前厅没有 `ask_user`、`write`、`edit`，且所有工具（含 `domo_bash` 审批）均不阻塞单流。
 - **定时提醒与周期日程**：定时提醒与周期例行检查存储在应用层 `domo_schedules` 表中，由 `ScheduleRunner` 在到点后通过 `canvas.append` 投递进当前 `canvas:k`（不绑定单个 `SessionId`，也不会因换代 `closeSession` 被取消，支持本地时区 5 段 cron 与休眠合批）；未显式指定渠道时，桌面聚焦回传桌面，否则回传 `last_active_origin`。客户端 `Schedules` 页展示活跃日程并支持一键取消。
 - **打断与丢弃**：`agent.abort(sessionId)` 用于在途打断（A8）与丢弃。丢弃（Tasks 页的 `Stop` / `Discard` 或 `discard_task`）会中止在途 run、清空排队事件、resolve 关联 `call` 决策并标为 `closed`；SDK 中断后重新放回 inbox 的事件由后厨的 `whileOpen` 包装层空跑消化，待无在途 run 时干净关闭 Session，**并保留持久化工作区**。
 - **附件副本**：转给后厨的附件在每次 run 前复制进 `<agentWorkspace>/.domo-attachments/<id>/<name>`（若目录在 Git 仓库内，自动写入 `.gitignore` 为 `*` 防提交）：后厨碰不到 `~/.domo` 的任何路径。
@@ -98,9 +98,9 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 
 选择 `runtime: "codex"` 的 teammate 跑在本机的 `codex app-server` 上（需要 `codex-cli` 0.154 或更新）。每位 Codex teammate 在 `domod` 整个生命周期里有一个 runtime，第一次派到任务时才起 `app-server`；所有 Codex teammates 共用同一套本机 Codex 连接（`codex.auth`、`codex.apiKeyEnv`、`codex.bin` 与 `<workspacesDir>/.codex-home`），并各自按自己的 `codex.model` 与 `codex.effort` 执行。
 
-- **权限与网络**：`codex` 在 `domod` 通过 `-c` 钉死的 `domo` 权限配置中运行：`default_permissions="domo"`、`permissions.domo.filesystem={":root"="write", ...denyList="deny"}`、`permissions.domo.network={enabled=true}`、`approval_policy="never"`，可全盘读写、执行命令并默认联网，无审批弹窗；仅硬性拒绝读取或写入 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home` 以及用户本机 `~/.codex`（及 `userCodexHome()`）。禁用 `mcp_servers={}`、`web_search="disabled"`、`apps` 与 `plugins`。
+- **权限与网络**：`codex` 在 `domod` 通过 `-c` 钉死的 `domo` 权限配置中运行：`default_permissions="domo"`、`permissions.domo.filesystem={":root"="read", ":workspace_roots"="write", ":tmpdir"="write", ...denyList="deny"}`、`permissions.domo.network={enabled=true}`、`approval_policy="never"`，可在本机其他位置只读、在自身持久化工作区（及 `tmpdir`）内读写与执行命令并默认联网，无审批弹窗；硬性拒绝读写 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home`、用户本机 `~/.codex`（及 `userCodexHome()`），并阻断工作区外写。禁用 `mcp_servers={}`、`web_search="disabled"`、`apps` 与 `plugins`。
 - **登录隔离**：worker 使用 `<workspacesDir>/.codex-home`（`0700`，不读用户的 `~/.codex/config.toml` 与全局 `AGENTS.md`）。ChatGPT 登录时，`domod` 另起一个运行在用户 `~/.codex` 上的 token broker，worker 仅拿到 access token；API Key 登录时 key 从 Settings → Vault 或启动环境读取并写入 `.codex-home/auth.json`（`0600`），且该目录同样在沙箱拒绝清单内。
-- **工具**：Codex 仅挂载 `complete_task` 与 `ask_user`；代码读写、命令执行与 git 操作均由 Codex 在持久化工作区内直接完成。若触发残余审批 RPC，由 `denyGuard` 拒绝禁区路径并直接放行其余调用；`ask_user`（`item/tool/requestUserInput`）照常生成 `Question` 卡片等用户回答。
+- **工具**：Codex 仅挂载 `complete_task` 与 `ask_user`；代码读写、命令执行与 git 操作均由 Codex 在持久化工作区内直接完成。若触发残余审批 RPC，由 `denyGuard` 与 `outsideWorkspaceGuard` 拒绝禁区路径及工作区外写，并放行其余安全请求；`ask_user`（`item/tool/requestUserInput`）照常生成 `Question` 卡片等用户回答。
 - **找不到 codex**：app 启动 `domod` 时 PATH 是 `<bun 目录>:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`。bun 或 npm 装的 `codex` 是 `#!/usr/bin/env node` 脚本，node 也得在这个 PATH 上，不然在 Settings / Config 里把 `codex.bin` 指到别的 `codex`。`GET /codex` 会报告具体原因。
 - **首个 run 被中断**：session 的第一个 run 就被中断（追加指令时打断或停止）时，codex 的 thread 还没记到 session 上（SDK 只在 run 正常结束时记），下一次 run 会检测到 `no rollout found` 并干净新开 thread；事件与持久化工作区均完整保留。
 

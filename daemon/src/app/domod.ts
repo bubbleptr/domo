@@ -16,6 +16,7 @@ import { Decisions } from "./decisions.ts";
 import { replyFallback } from "./reply.ts";
 import { settings } from "./settings.ts";
 import { DOMO_INBOX, DEFAULT_STALL_NUDGE_MS, type Ctx } from "./context.ts";
+import { DomoBashManager, domoBashTools, type DomoBashClassifier, type DomoBashOptions } from "./domo-bash.ts";
 import { domoTools } from "./domo-tools.ts";
 import { coderSpecs, legacyDrainWorkers } from "./kitchen.ts";
 import { protectBrowseHome } from "./protect.ts";
@@ -71,6 +72,10 @@ export type DomodOptions = {
   stallNudgeMs?: number;
   /** Default IANA timezone for local-time schedules and user event timestamps. */
   timeZone?: string;
+  /** Optional safety classifier for `domo`'s `bash` tool (defaults to `"unsure"` when unset). */
+  classify?: DomoBashClassifier;
+  /** Optional timing and capacity limits for `domo`'s `bash` manager. */
+  bash?: DomoBashOptions;
 };
 
 /** How often the sync pass runs without a store change, for idle rollover and retried closes. */
@@ -101,7 +106,7 @@ export function createDomod(o: DomodOptions) {
     ...o.config.teammates.filter((t) => t.runtime === "pi").map((t) => t.name),
     ...legacy.filter((w) => w.runtime === "pi").map((w) => w.name),
   ];
-  const models = liveModels({ runtimes: o.runtimes }, piNames);
+  const models = liveModels({ runtimes: o.runtimes, ...(o.classify ? { classify: o.classify } : {}) }, piNames);
   const ctx = {
     host,
     store: o.store,
@@ -121,13 +126,14 @@ export function createDomod(o: DomodOptions) {
     stallNudgeMs: o.stallNudgeMs ?? DEFAULT_STALL_NUDGE_MS,
   } as Ctx;
   const canvas = new Canvas(ctx);
+  const bash = new DomoBashManager(ctx, canvas, o.bash);
 
   ctx.domo = host.agent({
     name: DOMO_INBOX,
     description: "The front of house: talks with the user and directs kitchen teammates.",
     inbox: DOMO_INBOX,
     runtime: replyFallback(models.runtimes.domo),
-    tools: (builtins) => domoTools(ctx, builtins),
+    tools: (builtins) => domoTools(ctx, builtins, domoBashTools(ctx, bash, () => models.classify)),
     policy: { rules: [protectBrowseHome(o.config.home, o.config.workspacesDir)] },
     session: {
       async prepare() {
@@ -172,6 +178,10 @@ export function createDomod(o: DomodOptions) {
     approve: (card, a) => answerCall(card, "approve", a),
     deny: (card, a) => answerCall(card, "deny", a),
     reply: (card, a) => answerCall(card, "approve", a),
+  });
+  decisions.register("domo_bash", {
+    approve: (card) => bash.approve(card),
+    deny: (card) => bash.deny(card),
   });
   let unwatch: (() => void) | null = null;
   let timer: (() => void) | null = null;
@@ -279,6 +289,7 @@ export function createDomod(o: DomodOptions) {
       unwatch?.();
       timer?.();
       sync.stop();
+      await bash.stop();
       await host.stop();
       await codex.stop();
       host.close();

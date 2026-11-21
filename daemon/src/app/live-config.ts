@@ -1,10 +1,11 @@
 import type { AgentRuntime, HarnessRuntime, KernelRuntime } from "@aoa-dev/sdk";
 import { deriveTeammates, loadConfig, teammateWorkspaceName, workspacesDirOf, type DomoConfig } from "../config.ts";
 import { errorText, type Ctx } from "./context.ts";
+import type { DomoBashClassifier } from "./domo-bash.ts";
 import type { EditableConfig, SettingsError, SettingsPort, settings } from "./settings.ts";
 
 export type Runtimes = { domo: AgentRuntime; coder: (name: string) => AgentRuntime };
-export type Models = { runtimes: Runtimes };
+export type Models = { runtimes: Runtimes; classify?: DomoBashClassifier };
 
 /** A runtime that runs whichever one was set last; a run already started keeps the one it began with. */
 function swappable(initial: AgentRuntime) {
@@ -27,6 +28,7 @@ function swappable(initial: AgentRuntime) {
 export function liveModels(initial: Models, piNames: string[]) {
   const domo = swappable(initial.runtimes.domo);
   const coder = new Map(piNames.map((name) => [name, swappable(initial.runtimes.coder(name))]));
+  let classify = initial.classify;
   return {
     runtimes: {
       domo: domo.runtime,
@@ -36,6 +38,9 @@ export function liveModels(initial: Models, piNames: string[]) {
         return s.runtime;
       },
     } satisfies Runtimes,
+    get classify() {
+      return classify;
+    },
     /** Switches to `next`; false, changing nothing, when only a restart can take it. */
     take(next: Models): boolean {
       const pairs = [
@@ -44,6 +49,7 @@ export function liveModels(initial: Models, piNames: string[]) {
       ] as const;
       if (!pairs.every(([s, r]) => s.fits(r))) return false;
       for (const [s, r] of pairs) s.set(r);
+      if (next.classify !== undefined) classify = next.classify;
       return true;
     },
   };
@@ -54,6 +60,7 @@ const topology = (c: DomoConfig) =>
 
 const piModels = (c: DomoConfig) => [
   c.models.domo,
+  ...(c.models.classifier ? [c.models.classifier] : []),
   ...c.teammates.filter((t) => t.runtime === "pi" && t.model != null).map((t) => t.model!),
 ];
 
@@ -64,7 +71,7 @@ const hot = (c: DomoConfig) => ({
   coders: c.teammates.length,
   coderRuntime: null,
   codex: null,
-  models: { domo: null, coder: null },
+  models: { domo: null, coder: null, classifier: null },
 });
 
 /**

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { codexHomeOf } from "../config.ts";
 import type { Artifact } from "../domain/task.ts";
-import { isProtectedPath, protectedRoots } from "./protect.ts";
+import { isProtectedPath, isWithinRoots, protectedRoots } from "./protect.ts";
 
 /** Maximum size for an artifact snapshot returned by `complete_task`. */
 export const MAX_ARTIFACT_BYTES = 20 * 1024 * 1024;
@@ -39,6 +39,12 @@ export function collectArtifacts(
     }
     if (isProtectedPath(forbidden, target) || isProtectedPath(forbidden, real)) {
       throw new Error(`Artifact ${raw} is in a protected directory.`);
+    }
+    if (o.workdir) {
+      const wsRoots = protectedRoots([o.workdir]);
+      if (!isWithinRoots(wsRoots, target)) {
+        throw new Error(`Artifact ${raw} is outside the workspace.`);
+      }
     }
     const st = statSync(real);
     if (!st.isFile()) throw new Error(`Artifact ${raw} is not a regular file.`);

@@ -16,6 +16,8 @@ test("toolLabel names the current tool step without revealing secrets or file bo
   expect(toolLabel("write", { path: "a.txt", content: "secret body" })).toBe("Editing a.txt");
   expect(toolLabel("edit", { path: "b.txt", edits: [] })).toBe("Editing b.txt");
   expect(toolLabel("bash", { command: "curl -H 'Authorization: secret' https://api.example" })).toBe("Running a command");
+  expect(toolLabel("bash_status", { jobId: "bash:1234" })).toBe("Checking a background command");
+  expect(toolLabel("bash_kill", { jobId: "bash:1234" })).toBe("Stopping a background command");
   expect(toolLabel("complete_task", { summary: "done" })).toBe("Completing the task");
   expect(toolLabel("dispatch_task", { title: "Build report" })).toBe("Dispatching Build report");
   expect(toolLabel("append_task", {})).toBe("Passing word to a task");
