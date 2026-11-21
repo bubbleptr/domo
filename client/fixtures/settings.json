@@ -5,20 +5,16 @@
         "name": "coder-1",
         "workspace": "coder-1",
         "runtime": "pi",
-        "model": {
-          "provider": "anthropic",
-          "modelId": "claude-sonnet-5-5",
-          "apiKeyEnv": "ANTHROPIC_API_KEY"
+        "pi": {
+          "model": "anthropic/claude-sonnet-5-5"
         }
       },
       {
         "name": "coder-2",
         "workspace": "coder-2",
         "runtime": "pi",
-        "model": {
-          "provider": "anthropic",
-          "modelId": "claude-sonnet-5-5",
-          "apiKeyEnv": "ANTHROPIC_API_KEY"
+        "pi": {
+          "model": "anthropic/claude-sonnet-5-5"
         }
       }
     ],
@@ -29,14 +25,10 @@
         "provider": "anthropic",
         "modelId": "claude-haiku-5-5",
         "apiKeyEnv": "ANTHROPIC_API_KEY"
-      },
-      "coder": {
-        "provider": "anthropic",
-        "modelId": "claude-sonnet-5-5",
-        "apiKeyEnv": "ANTHROPIC_API_KEY"
       }
     },
     "coderRuntime": "pi",
+    "pi": {},
     "codex": {
       "auth": "chatgpt",
       "apiKeyEnv": "OPENAI_API_KEY",

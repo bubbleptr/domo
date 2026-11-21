@@ -443,6 +443,52 @@ fn two() -> i64 {
     2
 }
 
+pub const PI_THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TeammatePiConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PiConfig {
+    /// Unset: local `pi`'s own default model (`provider/modelId`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// One of `PI_THINKING_LEVELS`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
+    /// Set only in config.json by hand; Agents keeps it as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bin: Option<String>,
+}
+
+/// `GET /pi`: whether the local `pi` CLI is there and which models it exposes.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiStatus {
+    pub status: PiState,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub models: Vec<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PiState {
+    Ready,
+    NotFound,
+    Error,
+    #[serde(other)]
+    Other,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TeammateCodexConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -460,6 +506,8 @@ pub struct TeammateConfig {
     pub description: Option<String>,
     #[serde(default)]
     pub runtime: CoderRuntime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pi: Option<TeammatePiConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -480,6 +528,8 @@ pub struct EditableConfig {
     /// What runs the coder's tasks. An older domod sends neither this nor `codex`: Pi, with Codex's defaults.
     #[serde(rename = "coderRuntime", default)]
     pub coder_runtime: CoderRuntime,
+    #[serde(default)]
+    pub pi: PiConfig,
     #[serde(default)]
     pub codex: CodexConfig,
 }
@@ -843,5 +893,35 @@ mod tests {
         .unwrap();
         assert_eq!(legacy.workspace, None);
         assert!(serde_json::to_value(&legacy).unwrap().get("workspace").is_none());
+    }
+
+    #[test]
+    fn pi_status_and_config_decode_and_round_trip() {
+        let status: PiStatus = serde_json::from_value(serde_json::json!({
+            "status": "ready",
+            "models": ["radius/balanced", "deepseek/deepseek-flash"],
+            "defaultModel": "radius/balanced"
+        }))
+        .unwrap();
+        assert_eq!(status.status, PiState::Ready);
+        assert_eq!(status.default_model.as_deref(), Some("radius/balanced"));
+
+        let legacy_cfg: EditableConfig = serde_json::from_value(serde_json::json!({
+            "coders": 1,
+            "models": {}
+        }))
+        .unwrap();
+        assert_eq!(legacy_cfg.pi, PiConfig::default());
+
+        let pi_tm: TeammateConfig = serde_json::from_value(serde_json::json!({
+            "name": "coder-1",
+            "runtime": "pi",
+            "pi": { "model": "radius/balanced", "thinking": "high" }
+        }))
+        .unwrap();
+        assert_eq!(
+            pi_tm.pi,
+            Some(TeammatePiConfig { model: Some("radius/balanced".into()), thinking: Some("high".into()) })
+        );
     }
 }

@@ -39,10 +39,10 @@ flowchart LR
   subgraph Daemon["domod（Bun 常驻进程 · @aoa-dev/sdk Host）"]
     API["本地协议（~/.domo/domo.sock · JSON + SSE）"]
     Router["RouterChannel（DesktopAdapter）"]
-    Domo["前厅 domo（KernelRuntime: pi 快模型）"]
+    Domo["前厅 domo（定制 Pi SDK KernelRuntime：快模型）"]
     Mem["domo Memory（notes / preferences / index）"]
     Ledger["TaskLedger（domo_tasks 表）"]
-    Teammates["后厨 teammates（pi 或 codex · 持久化 agents/<workspace>/）"]
+    Teammates["后厨 teammates（HarnessRuntime：本机 pi / codex · 持久化 agents/<workspace>/）"]
   end
 
   Desktop <-->|"JSON + SSE"| API
@@ -61,7 +61,7 @@ flowchart LR
 
 | 维度 | 前厅 `domo`（System 1） | 后厨命名 `teammates`（System 2） |
 | :--- | :--- | :--- |
-| **Runtime 档位** | 第一档 `KernelRuntime`（`@aoa-dev/sdk/pi`） | 由花名册 `teammates`（1–8 位）各自独立配置：第一档 `pi`（`@aoa-dev/sdk/tools/coding`），或第二档 `HarnessRuntime`：Codex（本机 `codex app-server`） |
+| **Runtime 档位** | 定制前厅 `KernelRuntime`（`daemon/src/front/` 直连 `@earendil-works/pi-*`，脱离 `@aoa-dev/sdk/pi`） | 统一使用 `HarnessRuntime`（1–8 位花名册 `teammates` 各自独立选型）：`pi`（本机 `pi --mode rpc` 子进程）或 `codex`（本机 `codex app-server`），架构取舍见 [ADR-0001](adr/0001-separate-front-pi-and-kitchen-harnesses.md) |
 | **工作目录** | `<workspacesDir>/domo/`（`0700`；可覆盖本机路径执行只读/轻量 `bash`，屏蔽 `~/.domo` 与 `.codex-home`） | `session.prepare` 准备并复用 `<workspacesDir>/agents/<workspace>/`（`0700`；`<slug>-<8位hex>`），跨任务持久化保留克隆仓库、构建缓存与环境 |
 | **权限与网络** | 只读浏览（`read` / `grep` / `find` / `ls`）、`fetch_url`、`read_attachment`、任务控制与分类器把关的自动转后台 `bash`（`allow` 直接跑，超短等待转后台发 `bash_done`；`unsure` 发非阻塞 `domo_bash` 审批卡），不挂载 `write` / `edit` / `ask_user` | 工作区沙箱 + 默认联网（各自工作区及 `tmpdir` 内全权读写 + `bash` 零审批弹窗），硬性阻断工作区外写与自我保护路径（`protectHome` / `confineWorkspace` / `denyList` / `outsideWorkspaceGuard`） |
 | **防抖 `debounceMs`** | 默认 `200ms` | 默认 `800ms`（收拢短时间连续追补） |
@@ -120,9 +120,9 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
   - `agents/<workspace>/`（`0700`）：每位命名 `teammate` 独占的持久化工作区（创建时分配 `<slug>-<8位hex>`，旧配置兼容 `agents/<name>/`），跨任务且在移除队友后继续保留。支持中文与空格命名（`1–32` 字符，保存后不可改名，仅支持新增/删除）。队友在其中克隆仓库、搭建依赖、缓存编译产物（如 `target/`、`node_modules`）并产出交付物，不修改或污染用户本机其他目录。
   - `.codex-home/`（`0700`）：所有 Codex teammates 共享的隔离 `CODEX_HOME`。
 - **附件副本隔离**：用户上传的附件存在 `~/.domo/uploads/<id>/<name>`（最大 20 MB）。当 `domo` 通过 `dispatch_task` / `append_task` 把附件转交后厨时，`domod` 在每次 run 开始前将其复制到 `<agentWorkspace>/.domo-attachments/<id>/<name>`（若工作区内存在仓库，同步写入内容为 `*` 的 `.domo-attachments/.gitignore` 防误提交），使后厨在不接触 `~/.domo` 的前提下直接读取附件。
-- **密钥剥离与隔离**：配置引用的所有 API Key（`models.domo.apiKeyEnv`、`models.classifier.apiKeyEnv`、各 Pi teammate 的 `model.apiKeyEnv`、`codex.apiKeyEnv`）在启动或热加载读入后立即从 `process.env` 删除并存入 `~/.domo/env`（`0600`），后厨与前厅子进程均无法通过环境变量获取已剥离密钥；HTTP 端点、SSE、日志与 feed 绝不回显密钥值。
-- **后厨工作区沙箱与自我保护边界（`protectHome` / `confineWorkspace` / `denyList` / `outsideWorkspaceGuard`）**：
-  - **后厨 `pi`**：挂载 `codingTools()`（其中 `bash` 通过 macOS Seatbelt `/usr/bin/sandbox-exec` + 非登录 shell `zsh -fc` 在执行层加沙箱）+ `ask_user` + `complete_task`，策略为 `rules: [protectHome(home, workspacesDir), confineWorkspace()]` 与 `risk: { bash: "low" }`。`protectHome` 与内核 Seatbelt 策略硬阻断 `~/.domo`、`<workspacesDir>/domo` 与 `.codex-home` 的读写；`confineWorkspace` 与 Seatbelt 写白名单进一步将文件工具与子进程写操作锁死在当前 teammate 工作区与 `tmpdir`（含符号链接解析与间接脚本隔离），工作区内操作零弹窗放行。
+- **密钥剥离与隔离**：配置引用的前厅与分类器密钥（`models.domo.apiKeyEnv`、`models.classifier.apiKeyEnv`）以及 Codex API key（`codex.apiKeyEnv`）在启动或热加载读入后立即从 `process.env` 删除并存入 `~/.domo/env`（`0600`），后厨与前厅子进程均无法通过环境变量获取已剥离密钥；HTTP 端点、SSE、日志与 feed 绝不回显密钥值。
+- **后厨工作区沙箱与自我保护边界（`sandbox` / `denyList` / `outsideWorkspaceGuard` / 桥接扩展）**：
+  - **后厨 `pi`**：通过本机 `pi --mode rpc` 子进程运行，默认完整继承本机 `~/.pi` 只读配置（认证凭据、自定义 provider/model、skills、extensions 与 MCP），同时将执行期会话目录重定向至 `<workspacesDir>/agents/<workspace>/.pi-sessions/` 并注入桥接扩展（仅注册 `ask_user` 与 `complete_task`）。macOS 下由内核 Seatbelt 沙箱（`/usr/bin/sandbox-exec`）将写操作严格限定在 `[当前工作区, 会话目录, tmpdir]`，允许工作区内联网与命令执行零弹窗，并硬性阻断 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home` 与 `~/.codex`；桥接扩展 `tool_call` 钩子额外拦截工作区外写与读取 `~/.pi/agent/auth.json`（阶段一边界取舍见 [ADR-0001](adr/0001-separate-front-pi-and-kitchen-harnesses.md)）。
   - **后厨 `codex`**：通过 `-c` 钉死 `default_permissions="domo"`、`permissions.domo.filesystem={":root"="read", ":workspace_roots"="write", ":tmpdir"="write", ...denyList="deny"}`、`permissions.domo.network={enabled=true}`、`approval_policy="never"`，同时禁用 MCP、`web_search`、`apps` 与 `plugins`。`denyList` 拦截 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home` 及用户 `~/.codex`（含 `userCodexHome()`）；残余审批回调由 `denyGuard` 与 `outsideWorkspaceGuard` 双重守卫。
 - **前厅 `domo` 工具与分类器把关**：
   - 挂载本地只读浏览工具（`read`、`grep`、`find`、`ls`，默认 `workdir: <workspacesDir>/domo`）、`fetch_url`（仅公网 HTTP(S) 与 HTML 文本抽取，1 MiB / 10 秒超时 / 最多 3 次重定向）、`read_attachment`（读取附件，图片缩至 1568px 以内），以及 `bash` / `bash_status` / `bash_kill`。

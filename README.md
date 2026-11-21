@@ -43,7 +43,7 @@ scripts/launchd.sh status
       "name": "coder-1",
       "description": "Backend APIs & SQLite",
       "runtime": "pi",
-      "model": { "provider": "anthropic", "modelId": "claude-sonnet-5-5", "apiKeyEnv": "ANTHROPIC_API_KEY" }
+      "pi": { "thinking": "high" }
     },
     {
       "name": "codex-1",
@@ -63,10 +63,10 @@ scripts/launchd.sh status
   - `domo/`（`0700`）：前厅默认工作目录。
   - `agents/<teammateName>/`（`0700`）：每位 teammate 跨任务持久化的独立工作区（可在其中克隆仓库、保留构建缓存与环境，不污染用户自己的代码检出；也可按指令直接操作指定路径）。
   - `.codex-home/`（`0700`）：所有 Codex teammates 共享的隔离 `CODEX_HOME`。
-- **两层权限边界与自我保护**：后厨 Pi 与 Codex teammates 严格限定在各自持久化工作区（及 `tmpdir`）内工作并具备默认联网能力，执行期间零命令审批弹窗；通过 `protectHome` / `confineWorkspace` / `denyList` / `outsideWorkspaceGuard` 与执行层 macOS Seatbelt 沙箱（非登录 shell `zsh -fc`）硬性阻断工作区外写与 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home`（Codex 额外屏蔽用户本机 `~/.codex`）。前厅 `domo` 面向更广的本机路径开放 `bash`（同样经 Seatbelt 执行层阻断禁区且不载入登录 profile），每次调用先过安全分类器（`models.classifier`，默认沿用 `models.domo`，带超时保护）：安全命令直接跑（超时自动转后台发 `bash_done`），有风险命令发非阻塞 `Approval` 卡片等用户确认。
-- **密钥隔离**：所有 `apiKeyEnv`（以及 `codex.auth` 为 `"apiKey"` 时的 `codex.apiKeyEnv`）读出后立即从 `process.env` 删除，后厨子进程拿不到；任何 HTTP 端点、SSE、日志与 feed 都不回显值。没写 `apiKeyEnv` 的 Pi 角色/teammate 由 `domod` 按 `pi-ai` 的默认变量名（如 openai 的 `OPENAI_API_KEY`）从 shell 或 `~/.domo/env` 读出 key 显式交给它。
-- `teammates`（1–8 位，兼容未设时从旧版 `coders` + `coderRuntime` + `models.coder` 推导）定义每位后厨成员：`name`（`^[A-Za-z0-9][\w.-]*$`，不能叫 `domo`）、`description`（可选，向导给前厅 `domo` 路由用，热生效）、`runtime`（`"pi"` 或 `"codex"`），以及各自的 `model`（Pi）或 `codex: { model?, effort? }`（Codex）。增删改名或切换某人的 `runtime` 需要重启 `domod`；只改 `description`、换 Pi 模型（已命名 `apiKeyEnv`）或调 Codex 的 `model`/`effort` 立即生效。
-- `codex` 是所有 Codex teammates 共用的连接设置：`auth`（`"chatgpt"` 借用本机 `codex login` 的登录，默认；`"apiKey"` 用 `apiKeyEnv` 指的 key，默认 `OPENAI_API_KEY`）、`bin`（`codex` 的绝对路径，不设就在 `domod` 的 PATH 上找），以及未单设时的 fallback `model` / `effort`（默认 `high`）。
+- **两层权限边界与自我保护**：后厨 Pi 与 Codex teammates 严格限定在各自持久化工作区（及 `tmpdir`）内工作并具备默认联网能力，执行期间零命令审批弹窗；通过 `sandbox` / `denyList` / `outsideWorkspaceGuard` / 桥接扩展 `tool_call` 钩子与执行层 macOS Seatbelt 沙箱（非登录 shell `zsh -fc`）硬性阻断工作区外写与 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home`、`~/.codex`（Pi 额外禁止工具读取 `~/.pi/agent/auth.json`）。前厅 `domo` 面向更广的本机路径开放 `bash`（同样经 Seatbelt 执行层阻断禁区且不载入登录 profile），每次调用先过安全分类器（`models.classifier`，默认沿用 `models.domo`，带超时保护）：安全命令直接跑（超时自动转后台发 `bash_done`），有风险命令发非阻塞 `Approval` 卡片等用户确认。
+- **密钥隔离**：前厅与分类器引用的 `apiKeyEnv`（以及 `codex.auth` 为 `"apiKey"` 时的 `codex.apiKeyEnv`）读出后立即从 `process.env` 删除，后厨子进程拿不到；任何 HTTP 端点、SSE、日志与 feed 都不回显值。没写 `apiKeyEnv` 的前厅/分类器由 `domod` 按 `pi-ai` 的默认变量名从 shell 或 `~/.domo/env` 读出 key 显式交给它；后厨 Pi teammate 默认直接继承本机 `~/.pi` 配置与登录凭据。
+- `teammates`（1–8 位，兼容未设时从旧版 `coders` + `coderRuntime` + `models.coder` 推导）定义每位后厨成员：`name`（支持中文与空格，`1..32` 字符，不能叫 `domo`）、`description`（可选，向导给前厅 `domo` 路由用，热生效）、`runtime`（`"pi"` 或 `"codex"`），以及各自的 `pi: { model?, thinking? }`（Pi；仍兼容旧版 `model`）或 `codex: { model?, effort? }`（Codex）。增删改名或切换某人的 `runtime` 需要重启 `domod`；只改 `description`、共享 `pi.*`/`codex.*` 或单人 `pi`/`codex` 模型与推理强度，都在各自 teammate 下一次 run 立即生效。
+- `pi` 是所有 Pi teammates 共用的连接设置（默认完整继承本机 `~/.pi`）：`bin`（`pi` 可执行文件绝对路径，不设就在 `domod` 的 PATH 与 `~/.local/bin` 找）与未单设时的 fallback `model` / `thinking`。`codex` 是所有 Codex teammates 共用的连接设置：`auth`（`"chatgpt"` 借用本机 `codex login` 的登录，默认；`"apiKey"` 用 `apiKeyEnv` 指的 key，默认 `OPENAI_API_KEY`）、`bin`（`codex` 的绝对路径，不设就在 `domod` 的 PATH 上找），以及未单设时的 fallback `model` / `effort`（默认 `high`）。
 
 ## 测试
 
@@ -93,6 +93,13 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - **打断与丢弃**：`agent.abort(sessionId)` 用于在途打断（A8）与丢弃。丢弃（Tasks 页的 `Stop` / `Discard` 或 `discard_task`）会中止在途 run、清空排队事件、resolve 关联 `call` 决策并标为 `closed`；SDK 中断后重新放回 inbox 的事件由后厨的 `whileOpen` 包装层空跑消化，待无在途 run 时干净关闭 Session，**并保留持久化工作区**。
 - **附件副本**：转给后厨的附件在每次 run 前复制进 `<agentWorkspace>/.domo-attachments/<id>/<name>`（若目录在 Git 仓库内，自动写入 `.gitignore` 为 `*` 防提交）：后厨碰不到 `~/.domo` 的任何路径。
 - **系统通知**：由 `Domo.app` 自己通过 Rune 的 `rune_mac::notify`（`UNUserNotificationCenter`，带 Domo 名字和图标）发送：`domod` 只在没有聚焦窗口连着时往 SSE 推 `notify` 事件。未打包时从 `cargo run` 启动的客户端不弹系统通知，消息均留在 feed 里。
+
+## Pi teammate
+
+前厅 `domo` 使用定制 Pi SDK 运行时（`daemon/src/front/`，脱离 `@aoa-dev/sdk/pi` 仅保留 `@aoa-dev/sdk` 的 Inbox/Session 模型）；选择 `runtime: "pi"` 的后厨 teammate 则与 Codex 一样作为独立本地 harness 接入（详见 [ADR-0001](docs/adr/0001-separate-front-pi-and-kitchen-harnesses.md)），运行本机 `pi --mode rpc` 子进程。
+
+- **本机继承与隔离**：后厨 `pi` 默认完整继承本机 `~/.pi`（认证凭据、自定义 provider/model、skills、extensions 与 MCP），同时通过 `--session-dir` 把会话持久化到 `<workspacesDir>/agents/<workspace>/.pi-sessions/`，并通过 `-e` 注入内置桥接扩展，仅暴露 `complete_task` 与 `ask_user`（经 nonce 校验的 UI dialog 隧道直连 `domod`）。`GET /pi` 通过 `pi --list-models` 与 `~/.pi/agent/settings.json` 返回本机状态与可选模型。
+- **沙箱边界**：macOS 下 `pi --mode rpc` 运行在内核 Seatbelt 沙箱（`/usr/bin/sandbox-exec`）中：`~/.pi` 与本机其他位置仅只读，写白名单严格限定在 `[当前工作区, .pi-sessions, tmpdir]`，并硬性拒绝对 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home` 与 `~/.codex` 的读写；桥接扩展 `tool_call` 钩子额外拦截工作区外写及读取 `~/.pi/agent/auth.json`。
 
 ## Codex teammate
 

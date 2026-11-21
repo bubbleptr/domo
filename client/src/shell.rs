@@ -12,10 +12,10 @@ use rune_kit::{
 use crate::design::{self, Theme, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
 use crate::protocol::{
-    CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus, ScheduleKind,
-    ScheduleView, TaskPulse, TaskStatus, TaskView,
+    CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus,
+    PI_THINKING_LEVELS, PiState, ScheduleKind, ScheduleView, TaskPulse, TaskStatus, TaskView,
 };
-use crate::settings::{Category, CodexCheck, FieldRef, Load, MAX_TEAMMATES, Surface, TeammateDraft};
+use crate::settings::{Category, CodexCheck, FieldRef, Load, MAX_TEAMMATES, PiCheck, Surface, TeammateDraft};
 use crate::ui::{self, Conn, Page, TasksView, Ui};
 
 pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
@@ -1046,23 +1046,25 @@ fn segmented_field(s: &Ui, k: &Kit, label: &str, width: f32, control: El, error_
     field.key(error_id.to_owned()).w(width)
 }
 
-/// Searchable Pi model selector for an individual teammate.
-fn teammate_model_picker(s: &Ui, k: &Kit, layer: &mut Vec<El>, tm: &TeammateDraft, models: &[String]) -> El {
+/// Searchable local Pi model selector (`Default (...)` or any `provider/modelId` reported by `GET /pi`).
+fn teammate_pi_model_picker(s: &Ui, k: &Kit, layer: &mut Vec<El>, tm: &TeammateDraft, models: &[String], default_label: String) -> El {
     let id = tm.id;
-    let error_id = format!("teammate:{id}:model");
+    let error_id = format!("teammate:{id}:pi.model");
     let state = &tm.model_picker;
+    let current = tm.pi_model.as_deref().unwrap_or(default_label.as_str());
     let options: Vec<ComboboxOption> = models.iter().map(|m| ComboboxOption::new(m.clone(), m.clone())).collect();
-    let trigger = Select::new::<&str>(format!("teammate-model-{id}-value"), &[])
+    let trigger = Select::new::<&str>(format!("teammate-pi-model-{id}-value"), &[])
         .appearance(SelectAppearance::Field)
         .width(220.0)
         .label("Model")
-        .placeholder("Choose…")
-        .current((!tm.model_id.is_empty()).then_some(tm.model_id.as_str()))
+        .placeholder("Default")
+        .current(Some(current))
         .open(state.is_open())
         .invalid(!s.settings.errors_for(&error_id).is_empty())
         .trigger(k)
-        .key(format!("teammate-model-{id}-trigger"));
-    let control = Combobox::new(format!("teammate-model-{id}"), state, &options, move |s: &mut Ui| {
+        .key(format!("teammate-pi-model-{id}-trigger"));
+    let default_for_choose = default_label.clone();
+    let control = Combobox::new(format!("teammate-pi-model-{id}"), state, &options, move |s: &mut Ui| {
         if let Some(t) = s.settings.draft.as_mut().and_then(|d| d.teammates.iter_mut().find(|t| t.id == id)) {
             &mut t.model_picker
         } else {
@@ -1070,14 +1072,14 @@ fn teammate_model_picker(s: &Ui, k: &Kit, layer: &mut Vec<El>, tm: &TeammateDraf
         }
     })
     .label("Model")
-    .current((!tm.model_id.is_empty()).then_some(tm.model_id.as_str()))
-    .search_placeholder("Search models")
+    .current(Some(current))
+    .search_placeholder("Search local Pi models")
     .width(320.0)
     .max_height(300.0)
     .trigger(trigger)
     .on_choose(move |s: &mut Ui, v: &str, _: &mut Tx| {
         if let Some(t) = s.settings.draft.as_mut().and_then(|d| d.teammates.iter_mut().find(|t| t.id == id)) {
-            t.model_id = v.to_owned();
+            t.pi_model = (v != default_for_choose).then(|| v.to_owned());
         }
     })
     .build(k, layer);
@@ -1086,6 +1088,55 @@ fn teammate_model_picker(s: &Ui, k: &Kit, layer: &mut Vec<El>, tm: &TeammateDraf
         field = field.child(errors);
     }
     field.key(error_id).w(220.0)
+}
+
+/// Shared local Pi CLI status shown whenever at least one teammate runs on Pi.
+fn pi_shared(s: &Ui, t: &Theme) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let st = &s.settings;
+    let mut block = col()
+        .key("pi-shared")
+        .w_full()
+        .gap(space::SM)
+        .px(space::MD)
+        .py(space::MD)
+        .radius(k.radius.md)
+        .fill(c.bg_base)
+        .border(0.5, c.border_base)
+        .child(design::section_head(
+            "Pi connection",
+            "Local pi CLI and ~/.pi configuration shared by all Pi teammates.",
+            t,
+        ));
+
+    let line = |label: String, tone: Tone, dot: bool, hint: Option<String>| {
+        let mut r = row().key("pi-status").w_full().gap(space::SM).center_y().child(design::status_pill(label, tone, dot, t));
+        if let Some(h) = hint {
+            r = r.child(text(h).font(k.ty.small).color(c.text_muted).grow(1.0).shrink().wrap());
+        }
+        r
+    };
+    let detail = |v: &crate::protocol::PiStatus| v.detail.clone().filter(|d| !d.trim().is_empty());
+    let shown = match &st.pi {
+        PiCheck::Idle => None,
+        PiCheck::Checking => Some(row().key("pi-status").child(text("Checking…").font(k.ty.small).color(c.text_muted))),
+        PiCheck::Failed(why) => Some(line("Error".into(), Tone::Danger, false, Some(why.clone()))),
+        PiCheck::Done(v) => Some(match v.status {
+            PiState::Ready => line("Ready".into(), Tone::Pass, true, v.default_model.clone().map(|m| format!("Default: {m}"))),
+            PiState::NotFound => line(
+                "Not found".into(),
+                Tone::Attention,
+                false,
+                detail(v).or_else(|| Some("Install the pi CLI and ensure it is on domod's PATH.".into())),
+            ),
+            PiState::Error | PiState::Other => line("Error".into(), Tone::Danger, false, detail(v)),
+        }),
+    };
+    if let Some(shown) = shown {
+        block = block.child(shown);
+    }
+    block.children(["pi.model", "pi.thinking"].into_iter().filter_map(|f| field_errors(s, k, f)))
 }
 
 /// Shared Codex login/CLI status and optional API key row shown whenever at least one teammate uses Codex.
@@ -1434,22 +1485,49 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
 
     match tm.runtime {
         CoderRuntime::Pi => {
-            let providers: Vec<String> = st.providers.iter().map(|p| p.id.clone()).collect();
-            let models: Vec<String> = st.provider(&tm.provider).map(|p| p.models.clone()).unwrap_or_default();
+            let status = match &st.pi {
+                PiCheck::Done(v) => Some(v),
+                _ => None,
+            };
+            let default_label = match status.and_then(|v| v.default_model.as_deref()) {
+                Some(m) => format!("Default ({m})"),
+                None => "Default".to_owned(),
+            };
+            let mut models = vec![default_label.clone()];
+            models.extend(status.map(|v| v.models.clone()).unwrap_or_default());
+            if let Some(m) = &tm.pi_model
+                && !models.contains(m)
+            {
+                models.push(m.clone());
+            }
+            let thinking_default = "Default";
+            let mut thinking_opts = vec![thinking_default.to_owned()];
+            thinking_opts.extend(PI_THINKING_LEVELS.iter().map(|lvl| (*lvl).to_owned()));
+            if let Some(th) = &tm.pi_thinking
+                && !thinking_opts.contains(th)
+            {
+                thinking_opts.push(th.clone());
+            }
+            let current_thinking = tm.pi_thinking.as_deref().unwrap_or(thinking_default);
+            let thinking = select(
+                s,
+                k,
+                layer,
+                format!("teammate-pi-thinking-{id}"),
+                "Thinking",
+                120.0,
+                &thinking_opts,
+                current_thinking,
+                &format!("teammate:{id}:pi.thinking"),
+                move |s, v| {
+                    if let Some(t) = s.settings.draft.as_mut().and_then(|d| d.teammates.iter_mut().find(|t| t.id == id)) {
+                        t.pi_thinking = (v != thinking_default).then(|| v.to_owned());
+                    }
+                },
+            );
             fields = fields
-                .child(select(
-                    s,
-                    k,
-                    layer,
-                    format!("teammate-provider-{id}"),
-                    "Provider",
-                    140.0,
-                    &providers,
-                    &tm.provider,
-                    &format!("teammate:{id}:provider"),
-                    move |s, v| s.settings.choose_teammate_provider(id, v),
-                ))
-                .child(teammate_model_picker(s, k, layer, tm, &models));
+                .child(teammate_pi_model_picker(s, k, layer, tm, &models, default_label))
+                .child(thinking);
             card = card
                 .child(fields)
                 .children(["codex.model", "codex.effort"].into_iter().filter_map(|f| field_errors(s, k, &format!("teammate:{id}:{f}"))));
@@ -1511,7 +1589,7 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
             fields = fields.child(model).child(effort);
             card = card
                 .child(fields)
-                .children(["provider", "model"].into_iter().filter_map(|f| field_errors(s, k, &format!("teammate:{id}:{f}"))));
+                .children(["codex.model", "codex.effort"].into_iter().filter_map(|f| field_errors(s, k, &format!("teammate:{id}:{f}"))));
         }
     }
 
@@ -1554,6 +1632,9 @@ fn teammates_section(s: &Ui, t: &Theme, layer: &mut Vec<El>, now: f64) -> El {
             let slot_name = tm.name.text.trim();
             let key_slot = !slot_name.is_empty() && seen_slots.insert(slot_name.to_owned());
             block = block.child(teammate_card(s, t, layer, tm, can_remove, key_slot, now));
+        }
+        if s.settings.has_pi() {
+            block = block.child(pi_shared(s, t));
         }
         if s.settings.has_codex() {
             block = block.child(codex_shared(s, t));
@@ -1880,15 +1961,19 @@ fn summon(s: &Ui, t: &Theme) -> El {
 impl Ui {
     pub fn add_teammate(&mut self) {
         let providers = self.settings.providers.clone();
-        let added_codex = if let Some(d) = self.settings.draft.as_mut() {
+        let added = if let Some(d) = self.settings.draft.as_mut() {
             let before = d.teammates.len();
             d.add_teammate(&providers);
-            d.teammates.len() > before && d.teammates.last().is_some_and(|t| t.runtime == CoderRuntime::Codex)
+            (d.teammates.len() > before).then(|| d.teammates.last().map(|t| t.runtime)).flatten()
         } else {
-            false
+            None
         };
-        if added_codex && self.settings.codex == CodexCheck::Idle {
-            self.check_codex();
+        if self.page == crate::ui::Page::Agents {
+            if added == Some(CoderRuntime::Pi) && self.settings.pi == PiCheck::Idle {
+                self.check_pi();
+            } else if added == Some(CoderRuntime::Codex) && self.settings.codex == CodexCheck::Idle {
+                self.check_codex();
+            }
         }
     }
 
@@ -1927,7 +2012,7 @@ impl Ui {
             d.remove_teammate(id);
         }
         if self.open_select.as_deref().is_some_and(|k| {
-            k == format!("teammate-provider-{id}")
+            k == format!("teammate-pi-thinking-{id}")
                 || k == format!("teammate-codex-model-{id}")
                 || k == format!("teammate-codex-effort-{id}")
         }) {

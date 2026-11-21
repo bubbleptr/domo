@@ -15,13 +15,24 @@ fn settings_fixture() -> Value {
     serde_json::from_str(domo::SETTINGS_FIXTURE).unwrap()
 }
 
-/// Chat, then Agents in the sidebar, then domod's reply to the GET it makes.
+fn pi_status(status: &str) -> Value {
+    json!({
+        "status": status,
+        "detail": "pi exited with 2",
+        "models": ["anthropic/claude-sonnet-5-5", "deepseek/deepseek-flash", "radius/balanced"],
+        "defaultModel": "anthropic/claude-sonnet-5-5"
+    })
+}
+
+/// Chat, then Agents in the sidebar, then domod's replies to `GET /settings` and `GET /pi`.
 fn opened() -> (rune::Runtime<Ui>, std::sync::Arc<common::Recorder>) {
     let (mut rt, api) = runtime_themed(Ui::load_fixture, false);
     click(&mut rt, "page-agents");
     assert_eq!(rt.state.page, Page::Agents);
     assert_eq!(api.calls.lock().unwrap().last().map(|c| (c.0.as_str(), c.1.as_str())), Some(("GET", "/settings")));
     api.answer(&mut rt, Ok((200, settings_fixture())));
+    assert_eq!(api.calls.lock().unwrap().last().map(|c| (c.0.as_str(), c.1.as_str())), Some(("GET", "/pi")));
+    api.answer(&mut rt, Ok((200, pi_status("ready"))));
     (rt, api)
 }
 
@@ -129,8 +140,9 @@ fn slots_show_before_settings_load() {
 #[test]
 fn adding_removing_and_editing_teammates_with_descriptions_saves_from_header() {
     let (mut rt, api) = opened();
+    let initial_calls = api.calls.lock().unwrap().len();
     click(&mut rt, "agents-save");
-    assert_eq!(api.calls.lock().unwrap().len(), 1, "nothing changed, nothing to save");
+    assert_eq!(api.calls.lock().unwrap().len(), initial_calls, "nothing changed, nothing to save");
 
     let id1 = tm_id(&rt, 0);
     // Existing saved teammate has locked name, shows its workspace path, and opens it directly.
@@ -164,7 +176,7 @@ fn adding_removing_and_editing_teammates_with_descriptions_saves_from_header() {
     rt.update(move |s, _| s.settings.field(FieldRef::TeammateName(id3)).replace_text("CODER-1"));
     common::settle(&mut rt);
     click(&mut rt, "agents-save");
-    assert_eq!(api.calls.lock().unwrap().len(), 1, "local validation blocks duplicate save");
+    assert_eq!(api.calls.lock().unwrap().len(), initial_calls, "local validation blocks duplicate save");
     assert!(rt.find(&format!("error:teammate:{id3}:name")).is_some());
 
     rt.update(move |s, _| {
@@ -173,7 +185,7 @@ fn adding_removing_and_editing_teammates_with_descriptions_saves_from_header() {
     });
     common::settle(&mut rt);
     click(&mut rt, "agents-save");
-    assert_eq!(api.calls.lock().unwrap().len(), 1, "local validation blocks slash in name");
+    assert_eq!(api.calls.lock().unwrap().len(), initial_calls, "local validation blocks slash in name");
     assert!(rt.find(&format!("error:teammate:{id3}:name")).is_some());
 
     // Chinese + space name is valid and saves cleanly.
@@ -204,7 +216,7 @@ fn adding_removing_and_editing_teammates_with_descriptions_saves_from_header() {
         "name": "前端 助手",
         "workspace": "agent-12345678",
         "runtime": "pi",
-        "model": { "provider": "anthropic", "modelId": "claude-sonnet-5-5", "apiKeyEnv": "ANTHROPIC_API_KEY" }
+        "pi": { "model": "anthropic/claude-sonnet-5-5" }
     }));
     api.answer(&mut rt, Ok((200, reloaded)));
     let id1 = tm_id(&rt, 0);
@@ -287,23 +299,28 @@ fn picking_a_provider_through_its_select_moves_the_model_and_key_variable_with_i
     assert_eq!(rt.state.open_select, None, "choosing closes the list");
     assert!(rt.state.settings.dirty());
 
-    // Pi teammate's provider select.
+    // Kitchen Pi teammate has no per-teammate Provider select; it configures local Pi Model and Thinking directly.
     let id1 = tm_id(&rt, 0);
-    click(&mut rt, &format!("teammate-provider-{id1}-trigger"));
-    let option = rt.elements().into_iter().find(|e| e.role == "option" && e.label.as_deref() == Some("openai")).expect("teammate provider list");
-    click(&mut rt, &option.path);
-    let tm = &rt.state.settings.draft.as_ref().unwrap().teammates[0];
-    assert_eq!((tm.provider.as_str(), tm.model_id.as_str(), tm.key_env.text.as_str()), ("openai", "gpt-5.2", "OPENAI_API_KEY"));
+    assert!(rt.find(&format!("teammate-provider-{id1}-trigger")).is_none());
+    click(&mut rt, &format!("teammate-pi-thinking-{id1}-trigger"));
+    let high = rt.elements().into_iter().find(|e| e.role == "option" && e.label.as_deref() == Some("high")).expect("thinking option");
+    click(&mut rt, &high.path);
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates[0].pi_thinking.as_deref(), Some("high"));
 }
 
 #[test]
 fn a_long_model_list_is_searched_and_the_full_id_is_chosen() {
     let (mut rt, _api) = opened();
     let long = "~anthropic/claude-sonnet-5-5:thinking-extended";
+    let pi_long = "radius/claude-opus-5-5:thinking-extended";
     rt.update(|s, _| {
         let p = s.settings.providers.iter_mut().find(|p| p.id == "anthropic").unwrap();
         p.models.extend((0..300).map(|n| format!("~anthropic/claude-filler-{n}")));
         p.models.push(long.into());
+        if let domo::settings::PiCheck::Done(pi) = &mut s.settings.pi {
+            pi.models.extend((0..300).map(|n| format!("radius/filler-{n}")));
+            pi.models.push(pi_long.into());
+        }
     });
     common::settle(&mut rt);
 
@@ -316,12 +333,12 @@ fn a_long_model_list_is_searched_and_the_full_id_is_chosen() {
     press(&mut rt, Key::Enter);
     assert_eq!(rt.state.settings.draft.as_ref().unwrap().roles[0].model_id, long);
 
-    // On a Pi teammate:
+    // On a Pi teammate (searching GET /pi local models):
     let id1 = tm_id(&rt, 0);
-    click(&mut rt, &format!("teammate-model-{id1}-trigger"));
+    click(&mut rt, &format!("teammate-pi-model-{id1}-trigger"));
     press(&mut rt, Key::Text("thinking-ext".into()));
     press(&mut rt, Key::Enter);
-    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates[0].model_id, long);
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates[0].pi_model.as_deref(), Some(pi_long));
 }
 
 fn setup_snapshot(reason: Option<&str>) -> domo::protocol::StateSnapshot {
@@ -387,16 +404,17 @@ fn with_codex_teammate() -> (rune::Runtime<Ui>, std::sync::Arc<common::Recorder>
 #[test]
 fn switching_one_teammate_to_codex_keeps_others_on_pi_and_shows_shared_codex_connection() {
     let (rt, _) = opened();
-    assert!(rt.find(&format!("teammate-provider-{}-trigger", tm_id(&rt, 0))).is_some());
+    assert!(rt.find(&format!("teammate-pi-model-{}-trigger", tm_id(&rt, 0))).is_some());
+    assert!(rt.find("pi-shared").is_some());
     assert!(rt.find("codex-shared").is_none());
 
     let (mut rt, api, id1, id2) = with_codex_teammate();
     let d = rt.state.settings.draft.as_ref().unwrap();
     assert_eq!(d.teammates[0].runtime, CoderRuntime::Pi);
     assert_eq!(d.teammates[1].runtime, CoderRuntime::Codex);
-    assert!(rt.find(&format!("teammate-provider-{id1}-trigger")).is_some(), "Pi teammate keeps Pi pickers");
-    assert!(rt.find(&format!("teammate-model-{id1}-trigger")).is_some());
-    assert!(rt.find(&format!("teammate-provider-{id2}-trigger")).is_none(), "Codex teammate hides Pi pickers");
+    assert!(rt.find(&format!("teammate-pi-model-{id1}-trigger")).is_some(), "Pi teammate keeps Pi model picker");
+    assert!(rt.find(&format!("teammate-pi-thinking-{id1}-trigger")).is_some(), "Pi teammate keeps Pi thinking picker");
+    assert!(rt.find(&format!("teammate-pi-model-{id2}-trigger")).is_none(), "Codex teammate hides Pi pickers");
     assert!(rt.find(&format!("teammate-codex-model-{id2}-trigger")).is_some());
     assert!(rt.find(&format!("teammate-codex-effort-{id2}-trigger")).is_some());
     assert!(rt.find("provider-0-trigger").is_some(), "domo keeps its own");
@@ -438,9 +456,12 @@ fn agents_shown_with_codex_saved_checks_it_once_settings_say_so() {
     click(&mut rt, "page-agents");
     let mut view = settings_fixture();
     view["config"]["teammates"][1]["runtime"] = json!("codex");
+    view["config"]["teammates"][1].as_object_mut().unwrap().remove("pi");
     view["config"]["teammates"][1].as_object_mut().unwrap().remove("model");
     api.answer(&mut rt, Ok((200, view)));
-    assert_eq!(api.calls.lock().unwrap().last().map(|c| c.1.clone()), Some("/codex".into()));
+    let paths: Vec<String> = api.calls.lock().unwrap().iter().map(|c| c.1.clone()).collect();
+    assert!(paths.contains(&"/pi".to_owned()), "{paths:?}");
+    assert!(paths.contains(&"/codex".to_owned()), "{paths:?}");
 }
 
 #[test]
@@ -492,6 +513,7 @@ fn the_save_carries_teammates_and_codex_and_an_api_key_shows_its_vault_status() 
     let (mut rt, api) = runtime_themed(Ui::load_fixture, false);
     click(&mut rt, "page-agents");
     api.answer(&mut rt, Ok((200, view.clone())));
+    api.answer(&mut rt, Ok((200, pi_status("ready"))));
     let id2 = tm_id(&rt, 1);
     click(&mut rt, &format!("teammate-runtime:{id2}/segment1"));
     api.answer(&mut rt, Ok((200, codex_status("ready"))));
@@ -593,11 +615,13 @@ fn codex_calls(api: &common::Recorder) -> usize {
 fn on_codex_saved() -> (rune::Runtime<Ui>, std::sync::Arc<common::Recorder>, Value) {
     let mut view = settings_fixture();
     view["config"]["teammates"][1]["runtime"] = json!("codex");
+    view["config"]["teammates"][1].as_object_mut().unwrap().remove("pi");
     view["config"]["teammates"][1].as_object_mut().unwrap().remove("model");
     view["config"]["codex"] = json!({ "auth": "apiKey", "apiKeyEnv": "OPENAI_API_KEY" });
     let (mut rt, api) = runtime_themed(Ui::load_fixture, false);
     click(&mut rt, "page-agents");
     api.answer(&mut rt, Ok((200, view.clone())));
+    api.answer(&mut rt, Ok((200, pi_status("ready"))));
     api.answer(&mut rt, Ok((200, codex_status("not_logged_in"))));
     (rt, api, view)
 }
@@ -605,6 +629,8 @@ fn on_codex_saved() -> (rune::Runtime<Ui>, std::sync::Arc<common::Recorder>, Val
 #[test]
 fn a_save_that_changes_codex_checks_it_again_and_one_that_doesn_t_leaves_it() {
     let (mut rt, api, view) = on_codex_saved();
+    // Both GET /settings -> GET /pi + GET /codex have completed.
+    let _ = codex_calls(&api);
     assert_eq!(codex_calls(&api), 1);
 
     // Changing a teammate's description has nothing to do with Codex auth/bin.
@@ -649,4 +675,74 @@ fn saving_codex_s_key_in_the_vault_checks_it_again_and_another_key_doesn_t() {
         api.answer(&mut rt, Ok((200, view.clone())));
     }
     assert!(texts_in(&rt, "codex-status").iter().any(|t| t == "Ready"), "{:?}", texts_in(&rt, "codex-status"));
+}
+
+#[test]
+fn pi_connection_status_states_and_local_model_and_thinking_round_trip() {
+    let (mut rt, api) = opened();
+    let id1 = tm_id(&rt, 0);
+    assert!(texts_in(&rt, "pi-status").iter().any(|t| t == "Ready"));
+    assert!(texts_in(&rt, "pi-status").iter().any(|t| t.contains("anthropic/claude-sonnet-5-5")));
+
+    // Pick a local Pi model from GET /pi, then reset to Default (...).
+    click(&mut rt, &format!("teammate-pi-model-{id1}-trigger"));
+    press(&mut rt, Key::Text("radius".into()));
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates[0].pi_model.as_deref(), Some("radius/balanced"));
+
+    click(&mut rt, &format!("teammate-pi-model-{id1}-trigger"));
+    let default_opt = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.role == "option" && e.label.as_deref() == Some("Default (anthropic/claude-sonnet-5-5)"))
+        .expect("default option");
+    click(&mut rt, &default_opt.path);
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates[0].pi_model, None);
+
+    // Pick a Pi thinking level, save, and verify error routing.
+    click(&mut rt, &format!("teammate-pi-thinking-{id1}-trigger"));
+    let opts: Vec<String> = rt.elements().into_iter().filter(|e| e.role == "option").filter_map(|e| e.label).collect();
+    assert_eq!(opts, ["Default", "off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    let high = rt.elements().into_iter().find(|e| e.role == "option" && e.label.as_deref() == Some("high")).unwrap();
+    click(&mut rt, &high.path);
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().teammates[0].pi_thinking.as_deref(), Some("high"));
+
+    click(&mut rt, "agents-save");
+    let (_, path, body) = api.calls.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(path, "/settings");
+    let body = body.unwrap();
+    assert_eq!(body["teammates"][0]["pi"], json!({ "thinking": "high" }));
+    assert!(body["teammates"][0].get("model").is_none());
+
+    api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "teammates.0.pi.thinking", "message": "invalid thinking" }] }))));
+    assert!(rt.find(&format!("error:teammate:{id1}:pi.thinking")).is_some());
+
+    // Switching all teammates to Codex hides pi-shared; switching back probes /pi again and handles not_found / error / 404.
+    let id2 = tm_id(&rt, 1);
+    click(&mut rt, &format!("teammate-runtime:{id1}/segment1"));
+    api.answer(&mut rt, Ok((200, codex_status("ready"))));
+    common::scroll_to(&mut rt, &format!("teammate-runtime:{id2}/segment1"));
+    click(&mut rt, &format!("teammate-runtime:{id2}/segment1"));
+    assert!(rt.find("pi-shared").is_none());
+
+    common::scroll_to(&mut rt, &format!("teammate-runtime:{id1}/segment0"));
+    for (status, label, hint) in [
+        ("not_found", "Not found", "Install the pi CLI"),
+        ("error", "Error", "pi exited with 2"),
+    ] {
+        click(&mut rt, &format!("teammate-runtime:{id1}/segment0"));
+        let mut reply = pi_status(status);
+        if status != "error" {
+            reply["detail"] = Value::Null;
+        }
+        api.answer(&mut rt, Ok((200, reply)));
+        let shown = texts_in(&rt, "pi-status");
+        assert!(shown.iter().any(|t| t == label), "{status}: {shown:?}");
+        assert!(shown.iter().any(|t| t.contains(hint)), "{status}: {shown:?}");
+        click(&mut rt, &format!("teammate-runtime:{id1}/segment1"));
+    }
+
+    click(&mut rt, &format!("teammate-runtime:{id1}/segment0"));
+    api.answer(&mut rt, Ok((404, json!({ "error": "not found" }))));
+    assert!(rt.find("pi-status").is_none());
 }
