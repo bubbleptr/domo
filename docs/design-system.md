@@ -26,7 +26,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 在此之上，客户端通过 `ThemePreset` 提供可在 `Settings → General → Theme` 实时切换的策展主题（存入本机 `prefs.json` 的 `"theme"` 键，未知或损坏值自动回落至 `Monochrome`）：
 
 - **`ThemePreset::Monochrome`（默认）**：纯中性黑白墨色，主按钮对比度 `≥ 10:1`。
-- **`ThemePreset::WarmPaper`**：轻暖棉纸表面阶梯与柔和圆角、淡赤陶主按钮（对比度门限 `≥ 4.5:1`，经 `design::tests` 单元测试锁定），常规 UI、对话气泡与按钮维持 `SF Pro` + `SF Mono`，仅在空状态与插画区域使用 `Iowan Old Style` 衬线，并搭配 `design::illustrations::*` 的双色自适应（`ColorAndCurrent`）SVG 插画与印章：插画统一 160 视框、3px 圆头墨线、单一主体与错位颜料色块；Chat 空状态按连接状态切换（domod 未运行 → `DOMO_RESTING`，首次运行待配置 → `VAULT_KEYS` + Open Vault，其余 → `WRITING_DESK`），Inbox / Tasks / Schedules 分别使用 `ARCHIVAL_LEDGER` / `KITCHEN_POT` / `SCHEDULE_CALENDAR`。
+- **`ThemePreset::WarmPaper`**：轻暖棉纸表面阶梯与柔和圆角、淡赤陶主按钮（对比度门限 `≥ 4.5:1`，经 `design::tests` 单元测试锁定），常规 UI、对话气泡与按钮维持 `SF Pro` + `SF Mono`，仅在空状态与插画区域使用 `Iowan Old Style` 衬线，并搭配 `design::illustrations::*` 的双色自适应（`ColorAndCurrent`）SVG 插画（卡片状态徽标统一用 Lucide 图标 `CIRCLE_CHECK` / `CIRCLE_ALERT` / `CIRCLE_HELP` / `CIRCLE_X`，按 `Tone` 着色，不再手绘印章）：插画统一 160 视框、3px 圆头墨线、单一主体与错位颜料色块；Chat 空状态按连接状态切换（domod 未运行 → `DOMO_RESTING`，首次运行待配置 → `VAULT_KEYS` + Open Vault，其余 → `WRITING_DESK`），Inbox / Tasks / Schedules 分别使用 `ARCHIVAL_LEDGER` / `KITCHEN_POT` / `SCHEDULE_CALENDAR`。
 
 ---
 

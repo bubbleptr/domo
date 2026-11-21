@@ -131,9 +131,29 @@ pub mod icons {
         view: 24.0,
         body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></g>"#,
     };
+    pub static CIRCLE_CHECK: Icon = Icon {
+        name: "lucide-circle-check",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></g>"#,
+    };
+    pub static CIRCLE_ALERT: Icon = Icon {
+        name: "lucide-circle-alert",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></g>"#,
+    };
+    pub static CIRCLE_HELP: Icon = Icon {
+        name: "lucide-circle-help",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></g>"#,
+    };
+    pub static CIRCLE_X: Icon = Icon {
+        name: "lucide-circle-x",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></g>"#,
+    };
 }
 
-/// Handcrafted two-tone editorial SVG illustrations and archival stamps for the `WarmPaper` theme.
+/// Handcrafted two-tone editorial SVG illustrations for the `WarmPaper` theme.
 ///
 /// Every icon pairs warm mineral-pigment washes (`#...`) with ink linework in `currentColor`, so
 /// Rune's SVG pipeline (`ColorAndCurrent`) adapts the ink cleanly between cotton paper and evening study.
@@ -286,53 +306,6 @@ pub mod illustrations {
             r##"<circle cx="16" cy="16" r="14" fill="#C96442" fill-opacity="0.13"/>"##,
             r##"<circle cx="16" cy="16" r="14" fill="none" stroke="#C96442" stroke-opacity="0.45" stroke-width="1.1"/>"##,
             r##"<path fill-rule="evenodd" fill="currentColor" d="M16 6.5a9.5 9.5 0 1 1 0 19a9.5 9.5 0 1 1 0-19ZM12.9 12.2c-1.1 0-1.8 1-1.8 2.3s.7 2.3 1.8 2.3s1.8-1 1.8-2.3s-.7-2.3-1.8-2.3ZM19.1 12.2c-1.1 0-1.8 1-1.8 2.3s.7 2.3 1.8 2.3s1.8-1 1.8-2.3s-.7-2.3-1.8-2.3Z"/>"##,
-        ),
-    };
-
-    /// Archival wax-seal check stamp for verified receipt cards.
-    pub static STAMP_VERIFIED: Icon = Icon {
-        name: "domo-stamp-verified",
-        view: 20.0,
-        body: concat!(
-            r##"<circle cx="10" cy="10" r="8" fill="#5E8C6A" fill-opacity="0.17"/>"##,
-            r##"<circle cx="10" cy="10" r="7.5" fill="none" stroke="#5E8C6A" stroke-opacity="0.50" stroke-width="1.1"/>"##,
-            r##"<path d="M6.8 10.3L9.1 12.6L13.5 7.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"##,
-        ),
-    };
-
-    /// Terracotta diamond seal stamp for approval request cards.
-    pub static STAMP_APPROVAL: Icon = Icon {
-        name: "domo-stamp-approval",
-        view: 20.0,
-        body: concat!(
-            r##"<rect x="3" y="3" width="14" height="14" rx="4" fill="#C96442" fill-opacity="0.17"/>"##,
-            r##"<rect x="3" y="3" width="14" height="14" rx="4" fill="none" stroke="#C96442" stroke-opacity="0.50" stroke-width="1.1"/>"##,
-            r##"<path d="M10 5.5L13.2 10L10 14.5L6.8 10Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>"##,
-            r##"<line x1="10" y1="5.5" x2="10" y2="9.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"##,
-            r##"<circle cx="10" cy="10.2" r="1.1" fill="currentColor"/>"##,
-        ),
-    };
-
-    /// Prussian-slate oval seal stamp for interactive question cards.
-    pub static STAMP_QUESTION: Icon = Icon {
-        name: "domo-stamp-question",
-        view: 20.0,
-        body: concat!(
-            r##"<circle cx="10" cy="10" r="8" fill="#6A85A0" fill-opacity="0.17"/>"##,
-            r##"<circle cx="10" cy="10" r="7.5" fill="none" stroke="#6A85A0" stroke-opacity="0.50" stroke-width="1.1"/>"##,
-            r##"<path d="M8.1 7.8C8.4 6.8 9.2 6.3 10.2 6.3C11.3 6.3 12.1 7 12.1 8C12.1 9.1 10.7 9.4 10.2 10.3V11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"##,
-            r##"<circle cx="10.2" cy="13.2" r="1.0" fill="currentColor"/>"##,
-        ),
-    };
-
-    /// Venetian-red seal stamp for rejected receipt cards.
-    pub static STAMP_REJECTED: Icon = Icon {
-        name: "domo-stamp-rejected",
-        view: 20.0,
-        body: concat!(
-            r##"<circle cx="10" cy="10" r="8" fill="#C4513D" fill-opacity="0.17"/>"##,
-            r##"<circle cx="10" cy="10" r="7.5" fill="none" stroke="#C4513D" stroke-opacity="0.50" stroke-width="1.1"/>"##,
-            r##"<path d="M7.3 7.3L12.7 12.7M12.7 7.3L7.3 12.7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"##,
         ),
     };
 
@@ -997,16 +970,15 @@ pub fn left_lane(child: El) -> El {
 }
 
 fn ticket_badge(tone: Tone, t: &Theme) -> Option<&'static rune::Icon> {
-    if t.is_editorial() {
-        match tone {
-            Tone::Pass => Some(&illustrations::STAMP_VERIFIED),
-            Tone::Attention => Some(&illustrations::STAMP_APPROVAL),
-            Tone::Active => Some(&illustrations::STAMP_QUESTION),
-            Tone::Danger => Some(&illustrations::STAMP_REJECTED),
-            Tone::Muted => None,
-        }
-    } else {
-        None
+    if !t.is_editorial() {
+        return None;
+    }
+    match tone {
+        Tone::Pass => Some(&icons::CIRCLE_CHECK),
+        Tone::Attention => Some(&icons::CIRCLE_ALERT),
+        Tone::Active => Some(&icons::CIRCLE_HELP),
+        Tone::Danger => Some(&icons::CIRCLE_X),
+        Tone::Muted => None,
     }
 }
 
@@ -1026,7 +998,7 @@ fn build_ticket_card(head: TicketHeader<'_>, t: &Theme, body: impl IntoIterator<
     let pill = status_pill(tag, tone, tone != Tone::Danger, t);
     let mut title_row = row().w_full().gap(space::SM).center_y();
     if let Some(badge) = ticket_badge(tone, t) {
-        title_row = title_row.child(icon(badge, 18.0).color(c.text_base).a11y_hidden());
+        title_row = title_row.child(icon(badge, 16.0).color(t.tone(tone).icon).a11y_hidden());
     }
     title_row = title_row
         .child(text(title.to_owned()).font(t.kit.ty.ui_medium).color(c.text_base).truncate().shrink())
@@ -1284,7 +1256,7 @@ pub fn gallery(t: &Theme) -> El {
                         label_style: TextStyle,
                         mark: &'static rune::Icon,
                         strip_label: &str,
-                        badges: [&'static rune::Icon; 4]| {
+                        badges: [(&'static rune::Icon, Tone); 4]| {
         let bw = 0.5;
         let tile = |(glyph, label): (&'static rune::Icon, &str)| {
             col()
@@ -1317,7 +1289,7 @@ pub fn gallery(t: &Theme) -> El {
                     .child(icon(mark, 26.0).color(c.text_base))
                     .child(text(strip_label.to_owned()).font(k.ty.small_medium).color(c.text_muted))
                     .child(el().grow(1.0))
-                    .children(badges.into_iter().map(|b| icon(b, 20.0).color(c.text_base))),
+                    .children(badges.into_iter().map(|(b, tone)| icon(b, 18.0).color(t.tone(tone).icon))),
             )
     };
 
@@ -1325,7 +1297,7 @@ pub fn gallery(t: &Theme) -> El {
     if t.is_editorial() {
         left = left.child(artwork_card(
             "gallery-illustrations",
-            "Humanist SVG Illustrations & Seals",
+            "Humanist SVG Illustrations",
             "Two-tone risograph washes paired with adaptive ink linework.",
             [
                 &[(&illustrations::WRITING_DESK, "Desk"), (&illustrations::ARCHIVAL_LEDGER, "Ledger"), (&illustrations::ATELIER_WORKSHOP, "Atelier")],
@@ -1338,12 +1310,12 @@ pub fn gallery(t: &Theme) -> El {
             ],
             t.editorial_italic(),
             &illustrations::DOMO_CREST,
-            "Crest & Stamps",
+            "Crest & Status Icons",
             [
-                &illustrations::STAMP_VERIFIED,
-                &illustrations::STAMP_APPROVAL,
-                &illustrations::STAMP_QUESTION,
-                &illustrations::STAMP_REJECTED,
+                (&icons::CIRCLE_CHECK, Tone::Pass),
+                (&icons::CIRCLE_ALERT, Tone::Attention),
+                (&icons::CIRCLE_HELP, Tone::Active),
+                (&icons::CIRCLE_X, Tone::Danger),
             ],
         ));
     }
