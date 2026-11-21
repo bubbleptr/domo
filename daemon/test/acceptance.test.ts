@@ -34,7 +34,7 @@ test("A1: three quick lines and a later constraint make one task, one session, o
           run(input) {
             writeFileSync(join(input.session.workdir!, "b.txt"), "2");
           },
-          calls: [{ tool: "complete_task", callId: "ct", args: { summary: "wrote a.txt and b.txt" } }],
+          calls: [{ tool: "submit_for_review", callId: "ct", args: { summary: "wrote a.txt and b.txt" } }],
         },
       ],
     ],
@@ -58,7 +58,7 @@ test("A1: three quick lines and a later constraint make one task, one session, o
   const [task] = w.d.ctx.ledger.list({ includeClosed: true });
   const coder = w.d.coders.find((c) => c.name === task!.worker)!;
   const ws = join(w.config.workspacesDir, "agents", task!.worker!);
-  expect(task!.status).toBe("completed");
+  expect(task!.status).toBe("in_review");
   expect(coder.read.sessions()).toHaveLength(1);
   expect(coder.read.runs()).toHaveLength(2);
   expect(new Set(coder.read.runs().map((r) => r.sessionId)).size).toBe(1);
@@ -86,7 +86,7 @@ test("A2: a task waiting on ask_user does not block the single stream; an unrela
   expect(coder1.read.pending()).toHaveLength(1);
   expect(w.d.ctx.decisions.open({ kind: "call" })).toHaveLength(1);
   const other = w.d.ctx.ledger.list({ includeClosed: true }).find((t) => t.id !== ambiguous!.id)!;
-  expect(other.status).toBe("completed");
+  expect(other.status).toBe("in_review");
   expect(texts(w.runtimes.domo.runs[1]!.input)).toEqual(["separately, add feature.txt"]);
 });
 
@@ -117,7 +117,7 @@ test("A3: chat-settleable ask_user settles via domo, while card-only decisions (
   w.d.send("use Markdown");
   await w.settle();
   const [task] = w.d.ctx.ledger.list({ includeClosed: true });
-  expect(task!.status).toBe("completed");
+  expect(task!.status).toBe("in_review");
 
   // Raise a card-only decision (`chatSettles: false`): chat cannot settle it (I-PRM-2), card click can.
   await w.d.ctx.decisions.raise({
@@ -176,9 +176,9 @@ test("A4: two-tier boundary: domo uses classified non-blocking bash and teammate
             writeFileSync(join(input.session.workdir!, "ran.txt"), "hi\n");
           },
           calls: [
-            { tool: "complete_task", callId: "ct-leak-home", args: () => ({ summary: "leak", artifacts: [{ path: join(w.config.home, "secret.txt") }] }) },
-            { tool: "complete_task", callId: "ct-outside", args: { summary: "leak", artifacts: [{ path: outsideFile }] } },
-            { tool: "complete_task", callId: "ct", args: { summary: "done", artifacts: [{ path: "ran.txt" }] } },
+            { tool: "submit_for_review", callId: "ct-leak-home", args: () => ({ summary: "leak", artifacts: [{ path: join(w.config.home, "secret.txt") }] }) },
+            { tool: "submit_for_review", callId: "ct-outside", args: { summary: "leak", artifacts: [{ path: outsideFile }] } },
+            { tool: "submit_for_review", callId: "ct", args: { summary: "done", artifacts: [{ path: "ran.txt" }] } },
           ],
         },
       ],
@@ -213,14 +213,14 @@ test("A4: two-tier boundary: domo uses classified non-blocking bash and teammate
     await w.settle();
     expect(w.notified).toContain("chat still responsive");
 
-    // Kitchen harness only receives domain tools (ask_user + complete_task) and refuses protected/outside artifacts.
+    // Kitchen harness only receives domain tools (ask_user + submit_for_review) and refuses protected/outside artifacts.
     const kitchenRun = w.runtimes.coders[0]!.runs[0]!;
-    expect(kitchenRun.input.tools.map((t) => t.name)).toEqual(["ask_user", "complete_task"]);
+    expect(kitchenRun.input.tools.map((t) => t.name)).toEqual(["ask_user", "submit_for_review"]);
     const [ctHome, ctOutside, ct] = kitchenRun.results;
     expect(ctHome!.status).toBe("error");
     expect(ctOutside!.status).toBe("error");
     expect(ct!.status).toBe("ok");
-    expect(w.d.ctx.ledger.list({ includeClosed: true })[0]!.status).toBe("completed");
+    expect(w.d.ctx.ledger.list({ includeClosed: true })[0]!.status).toBe("in_review");
     await w.d.stop();
   } finally {
     rmSync(outsideFile, { force: true });
@@ -335,7 +335,7 @@ test("A8: three interrupts in a row stop the run each time, nothing goes dead, a
   expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("active");
 });
 
-// Codex teammates (`coderRuntime: "codex"`): full access with denyGuard + ask_user + complete_task.
+// Codex teammates (`coderRuntime: "codex"`): full access with denyGuard + ask_user + submit_for_review.
 
 type CodexTurn = {
   fake: FakeCodex;
@@ -386,7 +386,7 @@ function cturn(id: string, steps: (t: CodexTurn) => Promise<void>, o: { status?:
 const codexImplement = (id: string, file = "feature.txt") =>
   cturn(id, async (t) => {
     t.write(file);
-    expect((await t.tool("complete_task", { summary: `added ${file}`, artifacts: [{ path: file }] })).success).toBe(true);
+    expect((await t.tool("submit_for_review", { summary: `added ${file}`, artifacts: [{ path: file }] })).success).toBe(true);
   });
 
 const codexConfig = { coderRuntime: "codex" as const };
@@ -403,7 +403,7 @@ test("Codex A1: three quick lines and append_task share one persistent workspace
         cturn("t1", async (t) => t.write("a.txt", "1")),
         cturn("t2", async (t) => {
           t.write("b.txt", "2");
-          await t.tool("complete_task", { summary: "codex complete" });
+          await t.tool("submit_for_review", { summary: "codex submitted" });
         }),
       ],
     ],
@@ -422,7 +422,7 @@ test("Codex A1: three quick lines and append_task share one persistent workspace
 
   const [task] = w.d.ctx.ledger.list({ includeClosed: true });
   expect(task!.worker).toBe("codex-1");
-  expect(task!.status).toBe("completed");
+  expect(task!.status).toBe("in_review");
   const coder = w.d.coders.find((c) => c.name === task!.worker)!;
   expect(coder.read.sessions()).toHaveLength(1);
   expect(coder.read.runs().map((r) => r.error)).toEqual([null, null]);
@@ -431,7 +431,7 @@ test("Codex A1: three quick lines and append_task share one persistent workspace
   expect(fake.calls("thread/start")).toHaveLength(1);
   expect(fake.calls("thread/start")[0].cwd).toBe(join(w.config.workspacesDir, "agents", "codex-1"));
   expect(fake.calls("thread/resume")).toEqual([expect.objectContaining({ cwd: fake.calls("thread/start")[0].cwd })]);
-  expect(fake.calls("thread/start")[0].dynamicTools.map((t: { name: string }) => t.name).sort()).toEqual(["ask_user", "complete_task"]);
+  expect(fake.calls("thread/start")[0].dynamicTools.map((t: { name: string }) => t.name).sort()).toEqual(["ask_user", "submit_for_review"]);
   expect(fake.calls("turn/start")[1].input[0].text).toContain("and add summary");
 });
 
@@ -464,7 +464,7 @@ test("Codex A2 & guards: network-only RPCs auto-accept while protected and outsi
   await w.settle();
   const other = w.d.ctx.ledger.list({ includeClosed: true }).find((t) => t.id !== first!.id)!;
   expect(other.worker).toBe("codex-2");
-  expect(other.status).toBe("completed");
+  expect(other.status).toBe("in_review");
   expect(other.artifacts).toEqual([expect.objectContaining({ label: "feature.txt" })]);
 });
 

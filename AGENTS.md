@@ -38,8 +38,8 @@ Domo 是一个常驻的本地个人云电脑与编码/事务参谋：`daemon/`�
   - 仅后厨 `ask_user` 生成 `Question` 决策卡（`chatSettles: true`）暂停任务等待用户答复；等待期间前厅单流保持畅通。任何 `chatSettles: false` 卡片（含 `domo_bash` `Approval` 卡）绝不可由前厅模型通过 `settle_decision` 代批。
 - **持久化工作区、一等产物与任务生命周期（A6 / A7 / A8）**：
   - 每位 teammate 拥有跨任务持久化工作区 `<workspacesDir>/agents/<workspace>/`（`0700`；新建分配 `<slug>-<8位hex>`，旧配置兼容 `agents/<name>/`，名字保存后锁定），任务结束、失败、丢弃或移除队友时**不得删除**该工作区目录；丢弃仅中止在途 run、清理排队事件、标记 `closed` 并关闭关联任务 Session。
-  - `complete_task` 必须将声明产物快照复制到 `~/.domo/artifacts/<taskHex>/`（校验存在、常规文件、`<= 20 MB`、不在自我保护禁区且未越界出当前 teammate 工作区）并同步传至 `TaskView.artifacts` 与 `domo` 回复的 `FeedItem.artifacts`，防止后续任务覆盖历史交付。
-  - `append_task` 既可向开放任务追补指令，也必须支持在原 Session 与原工作区续跑 `completed` / `dead` 任务；主动打断（`interrupt: true`）不得导致事件进入死信。
+  - 后厨仅调用 `submit_for_review` 提交本轮交付与产物进入 `in_review`，不得自行将任务置为 `completed`；`submit_for_review` 必须将声明产物快照复制到 `~/.domo/artifacts/<taskHex>/`（校验存在、常规文件、`<= 20 MB`、不在自我保护禁区且未越界出当前 teammate 工作区）并同步传至 `TaskView.artifacts` 与 `domo` 回复的 `FeedItem.artifacts`，防止后续轮次或任务覆盖历史交付。仅用户本人可通过前厅受信任用户轮次的 `complete_task` 或客户端 `Complete`（`POST /tasks/:id/complete`）将 `in_review` 任务验收结单为 `completed`。
+  - `append_task` 既可向开放任务（`queued` / `active` / `awaiting_user` / `in_review`）追补指令或返工意见，也必须支持在原 Session 与原工作区续跑 `completed` / `dead` 任务；主动打断（`interrupt: true`）不得导致事件进入死信。
 
 ## 5. 协议与 Fixture 同步
 
@@ -52,7 +52,7 @@ Domo 是一个常驻的本地个人云电脑与编码/事务参谋：`daemon/`�
 - 保持薄客户端定位，不做代码编辑器或逐行 Diff 对比器（`docs/spec.md` §1.2）。
 - UI 改动必须复用 `client/src/design.rs` 的 `Theme`、`Tone`、`space`、`layout`、`icons` 及原语组件（见 `docs/design-system.md`），**不得**重新引入 `rune::tok` 或在页面层散落裸色值（`oklch(...)` / `Color::...`）。
 - 兼顾 `Monochrome` 与 `WarmPaper` 两套预设的暗色/亮色对比度（由 `design::tests` 校验）。
-- 界面结构约束：左栏为 `Chat · Inbox · Tasks · Schedules · Agents`，`Tasks` 看板固定为 3 列（`Queued · In progress · Done`），`Settings` 对话框固定为 `General · Computer · Vault` 三栏，`Agents` 页配置 `Domo` 与 `Teammates`（无 `Verifier`）；`domo` 气泡与任务卡内联渲染 `artifacts`。
+- 界面结构约束：左栏为 `Chat · Inbox · Tasks · Schedules · Agents`，`Tasks` 看板固定为 4 列（`Queued · In progress · In review · Done`），`Settings` 对话框固定为 `General · Computer · Vault` 三栏，`Agents` 页配置 `Domo` 与 `Teammates`（无 `Verifier`）；`domo` 气泡、Inbox 审阅卡与任务卡内联渲染 `artifacts`。
 - 可交互控件必须保持稳定的无头测试 `key` 与可访问 `label`；新增交互或视觉回归尽量在 `client/tests/` 补无头测试。
 
 ## 7. 改动与提交习惯

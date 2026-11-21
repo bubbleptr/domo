@@ -109,13 +109,13 @@ export function taskIdleState(ctx: Ctx, task: TaskRecord): IdleState {
 export function buildContinuePrompt(agent: Agent, sessionId: string | null): string {
   if (!sessionId || agent.read.runs({ sessionId }).length === 0) {
     return (
-      "Continue working on this task in your workspace and call complete_task with your summary and any artifacts " +
+      "Continue working on this task in your workspace and call submit_for_review with your summary and any artifacts " +
       "— or call ask_user if you need clarification."
     );
   }
   return (
-    "Your previous run ended without calling complete_task or ask_user. " +
-    "Finish the task in your workspace and call complete_task with your summary and any output artifacts — " +
+    "Your previous run ended without calling submit_for_review or ask_user. " +
+    "Finish this round in your workspace and call submit_for_review with your summary and any output artifacts — " +
     "or call ask_user if you need clarification or cannot proceed."
   );
 }

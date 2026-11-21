@@ -119,8 +119,17 @@ test("inUse prevents moving workspacesDir or removing/renaming/switching runtime
     }),
   ).toEqual({ errors: [], restartRequired: true });
 
-  // Once alice's task is discarded/closed, removing alice and moving workspacesDir succeeds.
-  await w.d.discardTask(task!.id);
+  // Once alice's task moves to in_review, it still counts as open and blocks removal/move;
+  // only after completion (or discard) are moving workspacesDir and removing alice allowed.
+  w.d.ctx.ledger.update(task!.id, { status: "in_review", summary: "awaiting review" });
+  expect(
+    w.d.settings.save({
+      teammates: [{ name: "bob", runtime: "pi", model: dsFlash }],
+      models: w.config.models,
+    }).errors[0]!.message,
+  ).toContain("alice");
+
+  await w.d.completeTask(task!.id);
   expect(
     w.d.settings.save({
       workspacesDir: join(w.config.workspacesDir, "..", "other-ws"),

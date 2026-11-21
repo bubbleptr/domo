@@ -64,7 +64,7 @@ test("when domo replies with plain text to a task_report, replyFallback routes t
             writeFileSync(join(input.session.workdir!, "chart.png"), "PNG");
           },
           calls: [
-            { tool: "complete_task", callId: "ct", args: { summary: "Rendered chart.png", artifacts: [{ path: "chart.png", label: "Chart" }] } },
+            { tool: "submit_for_review", callId: "ct", args: { summary: "Rendered chart.png", artifacts: [{ path: "chart.png", label: "Chart" }] } },
           ],
         },
       ],

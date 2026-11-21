@@ -530,7 +530,10 @@ class Turn {
   }
 
   private async toolCall(params: { callId: string; tool: string; arguments: unknown }): Promise<unknown> {
-    const tool = this.input.tools.find((t) => t.name === params.tool);
+    // Resumed Codex threads from before `submit_for_review` retain `complete_task` in their persisted dynamicTools.
+    const tool =
+      this.input.tools.find((t) => t.name === params.tool) ??
+      (params.tool === "complete_task" ? this.input.tools.find((t) => t.name === "submit_for_review") : undefined);
     if (!tool) return toolReply(false, `There is no tool named ${params.tool}.`);
     let result: ToolResult;
     try {

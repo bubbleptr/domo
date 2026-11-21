@@ -121,7 +121,7 @@ export function dispatch(
 }
 
 /**
- * Passes follow-up instructions to a task (queued, active, awaiting_user, or resumed from completed/dead).
+ * Passes follow-up instructions to a task (queued, active, awaiting_user, or resumed from in_review/completed/dead).
  * Never appends as `user_message` so it cannot settle a deferred call. With `interrupt: true`, aborts any
  * in-flight run for that task so the next run picks up the new instruction right away.
  */
@@ -140,7 +140,7 @@ export function appendTo(
   };
 
   if (task.status === "queued" || task.worker === null) {
-    if (task.status === "completed" || task.status === "dead") {
+    if (task.status === "in_review" || task.status === "completed" || task.status === "dead") {
       ctx.kv.delete(stallKey(task.id));
       ctx.ledger.update(task.id, { status: "queued" });
     }
@@ -150,7 +150,7 @@ export function appendTo(
   }
 
   const coder = workerOf(ctx, task);
-  if (task.status === "completed" || task.status === "dead") {
+  if (task.status === "in_review" || task.status === "completed" || task.status === "dead") {
     if (task.status === "dead") {
       ackDeadEvents(ctx, coder, task.id, coder.read.sessionFor(task.id), task.id);
     }
@@ -250,6 +250,22 @@ export function continueTask(ctx: Ctx, taskId: string, instruction?: string): { 
     key: `continue:${task.id}:${crypto.randomUUID()}`,
   });
   return { status: "active", queued: true };
+}
+
+/**
+ * Marks an `in_review` task as `completed` once the user accepts its delivered work. Preserves the
+ * teammate session and persistent workspace so follow-up `append_task` requests can still resume it.
+ */
+export function completeTask(ctx: Ctx, taskId: string): { status: "completed" } {
+  const task = ctx.ledger.get(taskId);
+  if (!task) throw new Error(`No task ${taskId}.`);
+  if (task.status !== "in_review") {
+    throw new Error(`Task ${taskId} is ${task.status}; only tasks in review can be completed.`);
+  }
+  ctx.ledger.update(task.id, { status: "completed" });
+  ctx.kv.delete(stallKey(task.id));
+  ctx.decisions.resolveWhere((c) => c.taskId === task.id);
+  return { status: "completed" };
 }
 
 /**

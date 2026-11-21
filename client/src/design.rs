@@ -36,9 +36,9 @@ pub mod space {
 /// Shared layout metrics across Chat, Tasks, Agents, Settings, and thumbnails.
 pub mod layout {
     pub const PAGE_MAX_W: f32 = 720.0;
-    /// The narrowest a Tasks board column gets; a page that can't fit three falls back to the list.
+    /// The narrowest a Tasks board column gets; a page that can't fit four falls back to the list.
     pub const COLUMN_MIN_W: f32 = 146.0;
-    /// The Tasks board's width cap: three columns need more room than [`PAGE_MAX_W`].
+    /// The Tasks board's width cap: four columns need more room than [`PAGE_MAX_W`].
     pub const BOARD_MAX_W: f32 = 1280.0;
     pub const BUBBLE_MAX_W: f32 = 540.0;
     pub const CARD_MIN_W: f32 = 300.0;

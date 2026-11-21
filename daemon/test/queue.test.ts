@@ -85,13 +85,13 @@ test("when all teammates are busy, new tasks queue without a worker and start on
   await runningA;
   await w.settle();
 
-  expect(w.d.ctx.ledger.get(aId)!.status).toBe("completed");
-  expect(w.d.ctx.ledger.get(bId)!.status).toBe("completed");
+  expect(w.d.ctx.ledger.get(aId)!.status).toBe("in_review");
+  expect(w.d.ctx.ledger.get(bId)!.status).toBe("in_review");
   expect(w.d.ctx.ledger.get(bId)!.worker).toBe("coder-1");
   expect(w.runtimes.coders[0]!.runs).toHaveLength(2);
 });
 
-test("an ask_user question does NOT hold the teammate slot; queued task B starts immediately", async () => {
+test("an ask_user question or in_review task does NOT hold the teammate slot; queued task B starts immediately", async () => {
   const w = await world({
     config: { coders: 1 },
     domo: [dispatch("d1", "Question A"), dispatch("d2", "Quick B")],
@@ -107,7 +107,7 @@ test("an ask_user question does NOT hold the teammate slot; queued task B starts
   const aId = dispatchId(domoSession, "d1");
   const bId = dispatchId(domoSession, "d2");
   expect(w.d.ctx.ledger.get(aId)!.status).toBe("awaiting_user");
-  expect(w.d.ctx.ledger.get(bId)!.status).toBe("completed");
+  expect(w.d.ctx.ledger.get(bId)!.status).toBe("in_review");
   expect(w.d.ctx.ledger.get(bId)!.worker).toBe("coder-1");
 });
 
@@ -154,11 +154,11 @@ test("queued tasks accept append_task instructions and can be discarded cleanly 
   const bEvents = w.runtimes.coders[0]!.runs[1]!.input.events;
   expect(bEvents.map((e) => (e.payload as { type?: string }).type)).toEqual(["task", "instruction"]);
   expect((bEvents[1]!.payload as { text?: string }).text).toBe("also write tests");
-  expect(w.d.ctx.ledger.get(bId)!.status).toBe("completed");
+  expect(w.d.ctx.ledger.get(bId)!.status).toBe("in_review");
   expect(w.d.ctx.ledger.get(cId)!.status).toBe("closed");
 });
 
-test("append_task resumes a completed task in its persistent workspace and refuses a closed task", async () => {
+test("append_task resumes an in_review or completed task in its persistent workspace and refuses a closed task", async () => {
   const w = await world({
     config: { coders: 1 },
     domo: [
@@ -184,11 +184,15 @@ test("append_task resumes a completed task in its persistent workspace and refus
   await w.settle();
   const domoSession = w.runtimes.domo.runs[0]!.input.session.id;
   const d1Id = dispatchId(domoSession, "d1");
-  expect(w.d.ctx.ledger.get(d1Id)).toMatchObject({ status: "completed", summary: "v1" });
+  expect(w.d.ctx.ledger.get(d1Id)).toMatchObject({ status: "in_review", summary: "v1" });
+
+  // Mark completed via human confirmation, then verify append_task still resumes a completed task.
+  await w.d.completeTask(d1Id);
+  expect(w.d.ctx.ledger.get(d1Id)!.status).toBe("completed");
 
   w.d.send("add a chart section to it");
   await w.settle();
-  expect(w.d.ctx.ledger.get(d1Id)).toMatchObject({ status: "completed", summary: "v2 with chart", worker: "coder-1" });
+  expect(w.d.ctx.ledger.get(d1Id)).toMatchObject({ status: "in_review", summary: "v2 with chart", worker: "coder-1" });
   expect(existsSync(join(w.config.workspacesDir, "agents", "coder-1", "report.md"))).toBe(true);
   expect(existsSync(join(w.config.workspacesDir, "agents", "coder-1", "chart.png"))).toBe(true);
 
@@ -281,7 +285,7 @@ test("queued tasks survive a daemon restart and run once a teammate is free", as
     expect(d2.ctx.ledger.get(task2Id)!.worker).toBe("coder-1");
     await d2.coders[0]!.step.worker();
     await d2.sync();
-    expect(d2.ctx.ledger.get(task2Id)!.status).toBe("completed");
+    expect(d2.ctx.ledger.get(task2Id)!.status).toBe("in_review");
   } finally {
     await d2.stop();
     rmSync(dir, { recursive: true, force: true });
@@ -389,14 +393,14 @@ test("pinned task waits for its named teammate without blocking unpinned tasks o
   expect(w.d.ctx.ledger.get(b1Id)).toMatchObject({ status: "active", worker: "bob" });
   await w.d.coders[1]!.step.worker();
   await w.d.sync();
-  expect(w.d.ctx.ledger.get(b1Id)!.status).toBe("completed");
+  expect(w.d.ctx.ledger.get(b1Id)!.status).toBe("in_review");
   expect(w.d.ctx.ledger.get(a2Id)!.status).toBe("queued");
 
   releaseAlice();
   await runningAlice;
   await w.settle();
-  expect(w.d.ctx.ledger.get(a1Id)!.status).toBe("completed");
-  expect(w.d.ctx.ledger.get(a2Id)).toMatchObject({ status: "completed", worker: "alice" });
+  expect(w.d.ctx.ledger.get(a1Id)!.status).toBe("in_review");
+  expect(w.d.ctx.ledger.get(a2Id)).toMatchObject({ status: "in_review", worker: "alice" });
 });
 
 test("upgrading into a new roster retains legacy workers with active/awaiting tasks as drain-only without taking new work", async () => {
@@ -461,7 +465,7 @@ test("upgrading into a new roster retains legacy workers with active/awaiting ta
     fakeCodex1.turns.push(
       cturn("t-new", async (t) => {
         t.write("feature.txt", "from codex\n");
-        await t.tool("complete_task", { summary: "codex done" });
+        await t.tool("submit_for_review", { summary: "codex done" });
       }),
     );
     const codexRt1 = codexRuntime({
@@ -511,7 +515,7 @@ test("upgrading into a new roster retains legacy workers with active/awaiting ta
       for (const a of [d2.domo, ...d2.coders]) await a.step.worker();
       await d2.sync();
     }
-    expect(d2.ctx.ledger.get(tPiId)!.status).toBe("completed");
+    expect(d2.ctx.ledger.get(tPiId)!.status).toBe("in_review");
     await d2.discardTask(tPiId);
     expect(d2.ctx.ledger.get(tPiId)!.status).toBe("closed");
 
@@ -531,7 +535,7 @@ test("upgrading into a new roster retains legacy workers with active/awaiting ta
     fakeDrainCodex.turns.push(
       cturn("t-drain", async (t) => {
         t.write("feature.txt", "drained\n");
-        await t.tool("complete_task", { summary: "drained" });
+        await t.tool("submit_for_review", { summary: "drained" });
       }),
     );
     const drainCodexRt = codexRuntime({
@@ -562,7 +566,7 @@ test("upgrading into a new roster retains legacy workers with active/awaiting ta
       for (const a of [d3.domo, ...d3.coders]) await a.step.worker();
       await d3.sync();
     }
-    expect(d3.ctx.ledger.get(legacyCodexTask.id)!.status).toBe("completed");
+    expect(d3.ctx.ledger.get(legacyCodexTask.id)!.status).toBe("in_review");
     await d3.discardTask(legacyCodexTask.id);
     expect(d3.ctx.ledger.get(legacyCodexTask.id)!.status).toBe("closed");
     await d3.stop();

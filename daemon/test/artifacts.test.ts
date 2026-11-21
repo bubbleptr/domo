@@ -9,7 +9,7 @@ afterEach(cleanup);
 
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
-test("complete_task snapshots artifacts into home/artifacts and preserves historical snapshots across workspace overwrites", async () => {
+test("submit_for_review snapshots artifacts into home/artifacts and preserves historical snapshots across workspace overwrites", async () => {
   const w = await world({
     config: { coders: 1 },
     domo: [
@@ -25,7 +25,7 @@ test("complete_task snapshots artifacts into home/artifacts and preserves histor
             writeFileSync(join(input.session.workdir!, "shot.png"), Buffer.from([137, 80, 78, 71, 1]));
           },
           calls: [
-            { tool: "complete_task", callId: "c1", args: { summary: "Rendered v1", artifacts: [{ path: "shot.png", label: "V1 shot" }, { path: "shot.png" }] } },
+            { tool: "submit_for_review", callId: "c1", args: { summary: "Rendered v1", artifacts: [{ path: "shot.png", label: "V1 shot" }, { path: "shot.png" }] } },
           ],
         },
         {
@@ -33,7 +33,7 @@ test("complete_task snapshots artifacts into home/artifacts and preserves histor
             writeFileSync(join(input.session.workdir!, "shot.png"), Buffer.from([137, 80, 78, 71, 2]));
           },
           calls: [
-            { tool: "complete_task", callId: "c2", args: { summary: "Rendered v2", artifacts: [{ path: "shot.png" }] } },
+            { tool: "submit_for_review", callId: "c2", args: { summary: "Rendered v2", artifacts: [{ path: "shot.png" }] } },
           ],
         },
       ],
@@ -43,7 +43,7 @@ test("complete_task snapshots artifacts into home/artifacts and preserves histor
   w.d.send("render v1");
   await w.settle();
   const [t1] = w.d.ctx.ledger.list({ includeClosed: true });
-  expect(t1!.status).toBe("completed");
+  expect(t1!.status).toBe("in_review");
   expect(t1!.summary).toBe("Rendered v1");
   expect(t1!.artifacts).toHaveLength(2);
   expect(t1!.artifacts[0]!.label).toBe("V1 shot");
@@ -60,7 +60,7 @@ test("complete_task snapshots artifacts into home/artifacts and preserves histor
   expect([...readFileSync(t2.artifacts[0]!.path)]).toEqual([137, 80, 78, 71, 2]);
 });
 
-test("complete_task rejects missing, directory, oversized, and protected-directory artifacts (including symlinks)", async () => {
+test("submit_for_review rejects missing, directory, oversized, and protected-directory artifacts (including symlinks)", async () => {
   const w = await world({
     config: { coders: 1 },
     domo: [{ calls: [{ tool: "dispatch_task", callId: "d1", args: { title: "bad artifacts", instruction: "try bad" } }] }],
@@ -71,14 +71,14 @@ test("complete_task rejects missing, directory, oversized, and protected-directo
             writeFileSync(join(input.session.workdir!, "good.png"), "ok");
           },
           calls: [
-            { tool: "complete_task", callId: "bad-missing", args: { summary: "s", artifacts: [{ path: "missing.png" }] } },
-            { tool: "complete_task", callId: "bad-dir", args: { summary: "s", artifacts: [{ path: "." }] } },
-            { tool: "complete_task", callId: "bad-big", args: { summary: "s", artifacts: [{ path: "good.png" }, { path: "big.bin" }] } },
-            { tool: "complete_task", callId: "bad-home", args: { summary: "s", artifacts: [{ path: "leak-home.txt" }] } },
-            { tool: "complete_task", callId: "bad-domo-ws", args: { summary: "s", artifacts: [{ path: "leak-domo.txt" }] } },
-            { tool: "complete_task", callId: "bad-codex", args: { summary: "s", artifacts: [{ path: "leak-codex.txt" }] } },
-            { tool: "complete_task", callId: "bad-outside", args: () => ({ summary: "s", artifacts: [{ path: "../coder-2/outside.txt" }] }) },
-            { tool: "complete_task", callId: "bad-outside-link", args: { summary: "s", artifacts: [{ path: "leak-outside.txt" }] } },
+            { tool: "submit_for_review", callId: "bad-missing", args: { summary: "s", artifacts: [{ path: "missing.png" }] } },
+            { tool: "submit_for_review", callId: "bad-dir", args: { summary: "s", artifacts: [{ path: "." }] } },
+            { tool: "submit_for_review", callId: "bad-big", args: { summary: "s", artifacts: [{ path: "good.png" }, { path: "big.bin" }] } },
+            { tool: "submit_for_review", callId: "bad-home", args: { summary: "s", artifacts: [{ path: "leak-home.txt" }] } },
+            { tool: "submit_for_review", callId: "bad-domo-ws", args: { summary: "s", artifacts: [{ path: "leak-domo.txt" }] } },
+            { tool: "submit_for_review", callId: "bad-codex", args: { summary: "s", artifacts: [{ path: "leak-codex.txt" }] } },
+            { tool: "submit_for_review", callId: "bad-outside", args: () => ({ summary: "s", artifacts: [{ path: "../coder-2/outside.txt" }] }) },
+            { tool: "submit_for_review", callId: "bad-outside-link", args: { summary: "s", artifacts: [{ path: "leak-outside.txt" }] } },
           ],
         },
       ],

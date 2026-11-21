@@ -18,6 +18,7 @@ test("toolLabel names the current tool step without revealing secrets or file bo
   expect(toolLabel("bash", { command: "curl -H 'Authorization: secret' https://api.example" })).toBe("Running a command");
   expect(toolLabel("bash_status", { jobId: "bash:1234" })).toBe("Checking a background command");
   expect(toolLabel("bash_kill", { jobId: "bash:1234" })).toBe("Stopping a background command");
+  expect(toolLabel("submit_for_review", { summary: "done" })).toBe("Submitting for review");
   expect(toolLabel("complete_task", { summary: "done" })).toBe("Completing the task");
   expect(toolLabel("dispatch_task", { title: "Build report" })).toBe("Dispatching Build report");
   expect(toolLabel("append_task", {})).toBe("Passing word to a task");
@@ -93,6 +94,32 @@ test("TaskView omits commits/baseAhead, shows live doing/queuedOn, and discard m
   await w.settle();
 
   expect(w.d.ctx.ledger.get(tA)!.status).toBe("closed");
-  expect(w.d.ctx.ledger.get(tB)!.status).toBe("completed");
+  expect(w.d.ctx.ledger.get(tB)!.status).toBe("in_review");
   expect(existsSync(join(w.config.workspacesDir, "agents", "coder-1"))).toBe(true);
+});
+
+test("Pulse.views keeps all open tasks including in_review even after more than 50 newer closed tasks", async () => {
+  const w = await world({ config: { coders: 1 } });
+  const oldReview = w.d.ctx.ledger.insert({
+    id: "task:oldrev01",
+    title: "Older review task",
+    origin: { channel: "desktop" },
+    worker: "coder-1",
+    status: "in_review",
+    summary: "Needs user sign-off",
+  });
+  for (let i = 0; i < 60; i++) {
+    w.clock.advance(10);
+    w.d.ctx.ledger.insert({
+      id: `task:done${String(i).padStart(4, "0")}`,
+      title: `Finished ${i}`,
+      origin: { channel: "desktop" },
+      worker: "coder-1",
+      status: "completed",
+    });
+  }
+  const views = w.d.state().tasks;
+  expect(views.some((t) => t.id === oldReview.id && t.status === "in_review")).toBe(true);
+  expect(views.filter((t) => t.status === "completed")).toHaveLength(50);
+  expect(views[0]!.id).toBe(oldReview.id);
 });

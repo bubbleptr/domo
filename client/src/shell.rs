@@ -35,7 +35,7 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
                 ("Inbox", page, None)
             }
             Page::Tasks => {
-                // Three columns until the page is too narrow for them; the first frame, unmeasured, assumes they fit.
+                // Four columns until the page is too narrow for them; the first frame, unmeasured, assumes they fit.
                 let fits = cx.layout_with("tasks-scroll", |r| r[2] >= board_min_w()).unwrap_or(true);
                 let board = fits && s.tasks_view == TasksView::Board;
                 let page = col().w_full().h_full()
@@ -90,12 +90,16 @@ fn domod_down(s: &Ui, t: &Theme) -> El {
     col().key("toast-region").role("region").label("Notifications").pin(None, Some(64.0), Some(space::XXL), None).child(toast.build(k))
 }
 
+fn review_tasks(s: &Ui) -> Vec<&TaskView> {
+    s.model.tasks.iter().filter(|t| t.status == TaskStatus::InReview).collect()
+}
+
 fn dead_alerts(s: &Ui) -> Vec<&TaskView> {
     s.model.tasks.iter().filter(|t| t.status == TaskStatus::Dead && !s.dismissed.contains(&t.id)).collect()
 }
 
 fn sidebar(s: &Ui, k: &Kit) -> El {
-    let inbox_count = s.model.open_decisions().len() + dead_alerts(s).len();
+    let inbox_count = s.model.open_decisions().len() + review_tasks(s).len() + dead_alerts(s).len();
     let open_tasks = s.model.tasks.iter().filter(|t| is_open(t.status)).count();
     let schedule_count = s.model.schedules.len();
     let page_row = |label: &str, glyph: &'static rune::Icon, page: Page, key: &str, detail: Option<String>, open: fn(&mut Ui)| {
@@ -133,13 +137,14 @@ fn sidebar(s: &Ui, k: &Kit) -> El {
 }
 
 fn is_open(status: TaskStatus) -> bool {
-    matches!(status, TaskStatus::Queued | TaskStatus::Active | TaskStatus::AwaitingUser)
+    matches!(status, TaskStatus::Queued | TaskStatus::Active | TaskStatus::AwaitingUser | TaskStatus::InReview)
 }
 
 // Inbox
 
 enum InboxEntry<'a> {
     Decision(&'a FeedItem, Box<DecisionCard>),
+    Review(&'a TaskView),
     Dead(&'a TaskView),
 }
 
@@ -152,11 +157,13 @@ fn inbox(s: &Ui, t: &Theme, scale: f32) -> El {
         .open_decisions()
         .into_iter()
         .filter_map(|item| item.decision().map(|d| InboxEntry::Decision(item, Box::new(d))))
+        .chain(review_tasks(s).into_iter().map(InboxEntry::Review))
         .chain(dead_alerts(s).into_iter().map(InboxEntry::Dead))
         .collect();
     fn sort_key<'a>(e: &InboxEntry<'a>) -> (f64, u8, u64, &'a str) {
         match e {
-            InboxEntry::Decision(item, _) => (item.at, 1, item.seq, ""),
+            InboxEntry::Decision(item, _) => (item.at, 2, item.seq, ""),
+            InboxEntry::Review(tv) => (tv.updated_at, 1, 0, tv.id.as_str()),
             InboxEntry::Dead(tv) => (tv.updated_at, 0, 0, tv.id.as_str()),
         }
     }
@@ -178,13 +185,13 @@ fn inbox(s: &Ui, t: &Theme, scale: f32) -> El {
                 .child(icon(&design::illustrations::ARCHIVAL_LEDGER, 116.0).color(c.text_base))
                 .child(text("All caught up").font(t.editorial_display()).color(c.text_base))
                 .child(
-                    text("Questions and alerts will land here.")
+                    text("Questions, reviews, and alerts will land here.")
                         .key("inbox-empty")
                         .font(t.editorial_italic())
                         .color(c.text_muted),
                 )
         } else {
-            text("All caught up. Questions and alerts will land here.")
+            text("All caught up. Questions, reviews, and alerts will land here.")
                 .key("inbox-empty")
                 .font(k.ty.body)
                 .color(c.text_muted)
@@ -197,6 +204,7 @@ fn inbox(s: &Ui, t: &Theme, scale: f32) -> El {
                     let show_in_chat = s.model.feed.binary_search_by_key(&item.seq, |f| f.seq).is_ok().then_some(item.seq);
                     ui::decision_card(s, item, &card, t, scale, ui::CardPlacement::Inbox { extra_sub, show_in_chat })
                 }
+                InboxEntry::Review(tv) => review_inbox_card(s, tv, t, scale, now),
                 InboxEntry::Dead(tv) => dead_alert_card(tv, t, now),
             };
             list = list.child(card);
@@ -209,6 +217,55 @@ fn inbox(s: &Ui, t: &Theme, scale: f32) -> El {
         .h_full()
         .scroll(ScrollSpec { stick_bottom: false })
         .child(col().w_full().px(space::XXL).py(space::XL).items_center().child(list))
+}
+
+fn review_inbox_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let mut sub_parts: Vec<String> = tv.worker.clone().into_iter().collect();
+    if tv.updated_at > 0.0 {
+        sub_parts.push(ago(now, tv.updated_at));
+    }
+    let summary = tv.summary.as_deref().map(str::trim).filter(|sum| !sum.is_empty()).unwrap_or("Ready for your review.");
+    let mut body = vec![text(summary.to_owned()).font(k.ty.body).color(c.text_base).wrap()];
+    if !tv.artifacts.is_empty() {
+        body.extend(ui::artifact_elements(s, &tv.id, &tv.artifacts, t, scale));
+    }
+    let id_show = tv.id.clone();
+    let id_discard = tv.id.clone();
+    let id_complete = tv.id.clone();
+    let footer = row()
+        .w_full()
+        .gap(space::SM)
+        .center_y()
+        .child(
+            Button::new("Show in Tasks")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut Ui| {
+                    s.page = Page::Tasks;
+                    s.unfolded.insert(format!("expand:{id_show}"));
+                })
+                .build(k)
+                .key(format!("inbox-task:{}", tv.id)),
+        )
+        .child(el().grow(1.0))
+        .child(
+            Button::new("Discard")
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut Ui| s.discard_task(&id_discard))
+                .build(k)
+                .key(format!("inbox-discard:{}", tv.id)),
+        )
+        .child(
+            Button::new("Complete")
+                .variant(ButtonVariant::Contrast)
+                .on_press(move |s: &mut Ui| s.complete_task(&id_complete))
+                .build(k)
+                .key(format!("inbox-complete:{}", tv.id)),
+        );
+    design::wide_ticket_card(Tone::Attention, "In review", &tv.title, &sub_parts.join(" · "), t, body, footer).key(format!("inbox-review:{}", tv.id))
 }
 
 fn dead_alert_card(tv: &TaskView, t: &Theme, now: f64) -> El {
@@ -296,8 +353,16 @@ fn status_badge_for(tv: &TaskView, t: &Theme) -> El {
     if is_retrying(tv) {
         return design::status_pill("retrying", Tone::Attention, true, t);
     }
-    if tv.status == TaskStatus::Active && running_on(tv).is_none() && queued_on(tv).is_some() {
-        return status_badge(TaskStatus::Queued, t);
+    if tv.status == TaskStatus::Queued
+        && let Some(w) = tv.worker.as_deref()
+    {
+        return design::status_pill(format!("queued for {w}"), Tone::Muted, true, t);
+    }
+    if tv.status == TaskStatus::Active
+        && running_on(tv).is_none()
+        && let Some(w) = queued_on(tv)
+    {
+        return design::status_pill(format!("waiting for {w}"), Tone::Muted, true, t);
     }
     status_badge(tv.status, t)
 }
@@ -307,6 +372,7 @@ fn status_badge(status: TaskStatus, t: &Theme) -> El {
         TaskStatus::Queued => ("queued", Tone::Muted, true),
         TaskStatus::Active => ("running", Tone::Active, true),
         TaskStatus::AwaitingUser => ("waiting on reply", Tone::Attention, true),
+        TaskStatus::InReview => ("in review", Tone::Attention, true),
         TaskStatus::Completed => ("completed", Tone::Pass, false),
         TaskStatus::Closed => ("closed", Tone::Muted, false),
         TaskStatus::Dead => ("failed", Tone::Danger, false),
@@ -394,7 +460,9 @@ fn tasks(s: &Ui, t: &Theme, board: bool, scale: f32) -> El {
 
 fn task_control_actions(tv: &TaskView, allow_continue: bool, k: &Kit) -> Vec<El> {
     let stalled = is_stalled(tv);
-    let running = tv.pulse.as_ref().is_some_and(|p| p.run_started_at.is_some()) || (tv.status == TaskStatus::Active && !stalled);
+    let waiting_turn = tv.status == TaskStatus::Active && running_on(tv).is_none() && queued_on(tv).is_some();
+    let running = tv.pulse.as_ref().is_some_and(|p| p.run_started_at.is_some())
+        || (tv.status == TaskStatus::Active && !stalled && !waiting_turn);
     let stop_id = tv.id.clone();
     let mut actions = vec![
         Button::new(if running { "Stop" } else { "Discard" })
@@ -404,6 +472,17 @@ fn task_control_actions(tv: &TaskView, allow_continue: bool, k: &Kit) -> Vec<El>
             .build(k)
             .key(format!("stop:{}", tv.id)),
     ];
+    if tv.status == TaskStatus::InReview {
+        let complete_id = tv.id.clone();
+        actions.push(
+            Button::new("Complete")
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .on_press(move |s: &mut Ui| s.complete_task(&complete_id))
+                .build(k)
+                .key(format!("complete:{}", tv.id)),
+        );
+    }
     if stalled && allow_continue {
         let cont_id = tv.id.clone();
         actions.push(
@@ -491,6 +570,7 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
 enum Lane {
     Queued,
     InProgress,
+    InReview,
     Done,
 }
 
@@ -498,6 +578,7 @@ fn lane(tv: &TaskView) -> Lane {
     match tv.status {
         TaskStatus::Queued => Lane::Queued,
         TaskStatus::Active | TaskStatus::AwaitingUser => Lane::InProgress,
+        TaskStatus::InReview => Lane::InReview,
         TaskStatus::Completed | TaskStatus::Closed | TaskStatus::Dead | TaskStatus::Other => Lane::Done,
     }
 }
@@ -505,9 +586,9 @@ fn lane(tv: &TaskView) -> Lane {
 /// Done shows this many of its newest until asked for all.
 const DONE_SHOWN: usize = 10;
 
-/// Three columns of the page's padding apart, each at least [`layout::COLUMN_MIN_W`].
+/// Four columns of the page's padding apart, each at least [`layout::COLUMN_MIN_W`].
 fn board_min_w() -> f32 {
-    3.0 * layout::COLUMN_MIN_W + 2.0 * space::MD + 2.0 * space::XL
+    4.0 * layout::COLUMN_MIN_W + 3.0 * space::MD + 2.0 * space::XL
 }
 
 fn tasks_view_picker(s: &Ui, k: &Kit) -> El {
@@ -525,6 +606,7 @@ fn tasks_board(s: &Ui, t: &Theme, scale: f32, now: f64) -> El {
     for (which, key, title) in [
         (Lane::Queued, "queued", "Queued"),
         (Lane::InProgress, "in-progress", "In progress"),
+        (Lane::InReview, "in-review", "In review"),
         (Lane::Done, "done", "Done"),
     ] {
         let mut mine: Vec<&TaskView> = s.model.tasks.iter().filter(|tv| lane(tv) == which).collect();
@@ -600,7 +682,10 @@ fn board_status(tv: &TaskView, open_dec: Option<&DecisionCard>, t: &Theme, now: 
     let started = tv.pulse.as_ref().and_then(|p| p.run_started_at);
     let waiting = open_dec.is_some();
     let (label, tone) = match tv.status {
-        TaskStatus::Queued => ("Queued".into(), Tone::Muted),
+        TaskStatus::Queued => match tv.worker.as_deref() {
+            Some(w) => (format!("Queued for {w}"), Tone::Muted),
+            None => ("Queued".into(), Tone::Muted),
+        },
         TaskStatus::Active | TaskStatus::AwaitingUser => {
             if let Some(d) = open_dec {
                 match d.evidence {
@@ -615,12 +700,13 @@ fn board_status(tv: &TaskView, open_dec: Option<&DecisionCard>, t: &Theme, now: 
                 ("Retrying".into(), Tone::Attention)
             } else if is_stalled(tv) {
                 ("Needs follow-up".into(), Tone::Attention)
-            } else if tv.status == TaskStatus::Active && running_on(tv).is_none() && queued_on(tv).is_some() {
-                ("Queued".into(), Tone::Muted)
+            } else if tv.status == TaskStatus::Active && running_on(tv).is_none() && let Some(w) = queued_on(tv) {
+                (format!("Waiting for {w}"), Tone::Muted)
             } else {
                 ("Between runs".into(), Tone::Active)
             }
         }
+        TaskStatus::InReview => ("In review".into(), Tone::Attention),
         TaskStatus::Completed => ("Completed".into(), Tone::Pass),
         TaskStatus::Closed => ("Closed".into(), Tone::Muted),
         TaskStatus::Dead => ("Failed".into(), Tone::Danger),
@@ -642,7 +728,7 @@ fn board_status(tv: &TaskView, open_dec: Option<&DecisionCard>, t: &Theme, now: 
         .label(label.clone())
         .child(el().w(12.0).center().child(mark.a11y_hidden()))
         .child(text(label).font(k.ty.small).color(c.text_base).truncate().grow(1.0).shrink().a11y_hidden());
-    if tv.updated_at > 0.0 && !is_open(tv.status) {
+    if tv.updated_at > 0.0 && (!is_open(tv.status) || tv.status == TaskStatus::InReview) {
         foot = foot.child(text(ago(now, tv.updated_at)).font(k.ty.small).color(c.text_muted));
     }
     foot

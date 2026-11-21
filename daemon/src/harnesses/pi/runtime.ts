@@ -59,7 +59,7 @@ type Server = {
 /**
  * A `HarnessRuntime` backed by a persistent local `pi --mode rpc` child process per teammate. Inherits local `~/.pi`
  * configuration while enforcing workspace write confinement and protected-path denials via Seatbelt and an injected
- * bridge extension exposing `complete_task` and `ask_user`.
+ * bridge extension exposing `submit_for_review` and `ask_user`.
  */
 export function piRuntime(config: PiRuntimeConfig | (() => PiRuntimeConfig)): PiRuntime {
   const settings = typeof config === "function" ? config : () => config;

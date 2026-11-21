@@ -61,7 +61,7 @@ function bridgeNonceFrom(argv: string[]): string {
   return argv[idx + 1]!;
 }
 
-test("piRuntime manages sessions, bridges complete_task & ask_user over nonce-authenticated UI input, cancels unrelated UI prompts, and filters duplicate domain activity", async () => {
+test("piRuntime manages sessions, bridges submit_for_review & ask_user over nonce-authenticated UI input, cancels unrelated UI prompts, and filters duplicate domain activity", async () => {
   const root = tempDir("domo-pi-rt-");
   const workdir = join(root, "ws");
   const sessionDir = join(root, "sessions");
@@ -95,12 +95,12 @@ test("piRuntime manages sessions, bridges complete_task & ask_user over nonce-au
       },
     },
     {
-      name: "complete_task",
-      description: "Finish.",
+      name: "submit_for_review",
+      description: "Submit for review.",
       schema: { type: "object" },
       async invoke(callId, args) {
-        invoked.push({ tool: "complete_task", callId, args });
-        return { status: "ok", output: { status: "completed", summary: "ok" } };
+        invoked.push({ tool: "submit_for_review", callId, args });
+        return { status: "ok", output: { status: "in_review", summary: "ok" } };
       },
     },
   ];
@@ -111,7 +111,7 @@ test("piRuntime manages sessions, bridges complete_task & ask_user over nonce-au
     const nonce = bridgeNonceFrom(spawnArgv);
     f.emitThinking("pondering");
     f.emitText("working...");
-    // Non-domain tools emit activity; domain tools (`ask_user` / `complete_task`) do not duplicate kernel emission.
+    // Non-domain tools emit activity; domain tools (`ask_user` / `submit_for_review`) do not duplicate kernel emission.
     f.emitToolStart("c1", "write", { path: "a.txt" });
     f.emitToolEnd("c1", "write", { ok: true });
     f.emitToolStart("c2", "ask_user", { question: "Which DB?" });
@@ -139,20 +139,20 @@ test("piRuntime manages sessions, bridges complete_task & ask_user over nonce-au
     { kind: "tool_end", callId: "s-1:c1", result: { status: "ok", output: { ok: true } } },
   ]);
 
-  // Turn 2: same session resumes without switch_session when already active, completes via complete_task.
+  // Turn 2: same session resumes without switch_session when already active, submits via submit_for_review.
   fake.turns.push(async (f) => {
     const nonce = bridgeNonceFrom(spawnArgv);
     const r = await f.requestUI({
       method: "input",
       title: `__domo_bridge__:${nonce}`,
-      placeholder: JSON.stringify({ tool: "complete_task", callId: "c3", args: { summary: "Done." } }),
+      placeholder: JSON.stringify({ tool: "submit_for_review", callId: "c3", args: { summary: "Done." } }),
     });
     expect(JSON.parse(r.value)).toMatchObject({ status: "ok" });
     f.emitAgentEnd([{ role: "assistant", content: [{ type: "text", text: "All finished." }], stopReason: "stop" }]);
   });
   const res2 = await rt.run(makeHarnessInput({ sessionId: "s-1", workdir, ref: res1.sessionRef!, tools }));
   expect(res2).toEqual({ end: { kind: "silent" }, sessionRef: res1.sessionRef!, reply: "All finished." });
-  expect(invoked.map((i) => i.tool)).toEqual(["ask_user", "complete_task"]);
+  expect(invoked.map((i) => i.tool)).toEqual(["ask_user", "submit_for_review"]);
 
   // Turn 3: switching to an older saved session ref calls `switch_session`; a fresh session calls `new_session`.
   fake.turns.push(async (f) => {

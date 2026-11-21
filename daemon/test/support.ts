@@ -274,7 +274,7 @@ export async function world(o: {
   return { d, home, config, clock, store, runtimes: { domo, coders, codex: fakes }, settle, notified, logs };
 }
 
-/** Writes `file` in the teammate's persistent workspace and finishes with `complete_task`. */
+/** Writes `file` in the teammate's persistent workspace and submits for review with `submit_for_review`. */
 export const implement = (
   file = "feature.txt",
   id = "c",
@@ -285,7 +285,7 @@ export const implement = (
   },
   calls: [
     {
-      tool: "complete_task",
+      tool: "submit_for_review",
       callId: `${id}-done`,
       args: {
         summary: o.summary ?? `Added ${file}.`,

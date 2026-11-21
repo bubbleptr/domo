@@ -11,7 +11,8 @@
 | `GET /uploads/:id` | | 文件原始字节，`content-type` 是它的 `mime`，带 `x-content-type-options: nosniff`；不是图片的加 `content-disposition: attachment`。`id` 不是 16 位十六进制或不存在是 `404` |
 | `POST /send` | `{ text, attachments? }` | `202 { ok: true }`；`attachments` 是 `/uploads` 返回的 `id`，不认识的 id 是 `400`；带了附件时 `text` 可以为空 |
 | `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }` | `200` 和结果；`id` 是 `DecisionCard.id`（需做 URL 编码，或直接拼 path）。当前主要用于结算后厨 `ask_user` 提问卡（`reply`）、前厅 `domo_bash` 非阻塞命令审批卡（`approve` / `deny`）及自定义/历史决策卡，直接调用等待中 `agent.answer(...)` 或触发异步命令执行。对正在结算或已解决的卡片、未被 `offers` 提供的 outcome、缺少必填 `text` 的 `reply` 返回 `409 { error }`；结构非法返回 `400` |
-| `POST /tasks/:id/discard` | `{}` | `200 { status: "closed", busy }`；在 Tasks 页直接停止并丢弃任一未完成任务：中断在途 run、清理排队事件、resolve 该任务开放的 `call` 决策、标记为 `closed` 并安排关闭 Session，**保留** teammate 的持久化工作区；任务已结束返回 `409 { error }` |
+| `POST /tasks/:id/complete` | `{}` | `200 { status: "completed" }`；在 Tasks / Inbox 页将处于 `in_review` 的任务验收标记为 `completed`（保留会话与持久化工作区）；不存在或非 `in_review` 态返回 `409 { error }` |
+| `POST /tasks/:id/discard` | `{}` | `200 { status: "closed", busy }`；在 Tasks / Inbox 页直接停止并丢弃任一未完成任务：中断在途 run、清理排队事件、resolve 该任务开放的 `call` 决策、标记为 `closed` 并安排关闭 Session，**保留** teammate 的持久化工作区；任务已结束返回 `409 { error }` |
 | `POST /tasks/:id/continue` | `{ instruction? }` | `200 { status: "active", queued: true }`；在 Tasks 页继续一个暂停滞留（`stalled`：无在途 run、无排队事件、无待批决策）的 `active` 任务（可不传请求体或传 `{}`，可选附 `instruction` 补充说明）；任务已结束、非 `active` 态或仍有在途/排队/等待中工作时返回 `409 { error }` |
 | `POST /schedules/:id/cancel` | `{}` | `200 { cancelled: true }`；取消一条处于活跃状态的定时提醒或周期日程（`sched:xxxxxxxx`）；不存在或 ID 格式不匹配返 `404`，已完成或已取消返 `409 { error }` |
 | `GET /settings` | | `SettingsView` |
@@ -28,7 +29,7 @@ Agents 页和设置对话框（`General · Computer · Vault`，其中 `General`
 
 - 立即生效（`restartRequired: false`）：前厅或 `models.classifier` 的模型及其显式 `apiKeyEnv` key、teammate 的 `description`（立即更新前厅 `dispatch_task` schema），共享 `pi.*`（`bin`、`model`、`thinking`）及各 Pi teammate 的 `pi.model` / `pi.thinking`（或兼容字段 `model`），以及共享 `codex.*`（`auth`、`apiKeyEnv`、`bin`、`model`、`effort`）、各 Codex teammate 的 `codex.model`/`codex.effort`、`codex.auth` 为 `apiKey` 时 `codex.apiKeyEnv` 指的 key。Pi 与 Codex 的设置在各自 teammate 下一次 run 开始时重读。
 - 要重启（`restartRequired: true`，内存里一项都不改，文件已写好）：增删或改名 teammate、切换某个 teammate 的 `runtime`（即 `teammates` 拓扑变更），改 `workspacesDir`、手改过的 `rollover` / `debounceMs`，以及前厅/分类器未写 `apiKeyEnv` 时改模型或改 key（它读 provider 默认的变量，只有重启才会重新载入）。客户端在没有任务运行时自己重启 `domod`，有任务时提示用户。
-- 拒绝（`400`）：在仍有开放任务（`queued` / `active` / `awaiting_user`）或 `closePending` 任务时移动 `workspacesDir`，或者移除、改名、切换 `runtime` 给正在承担这类任务的 teammate（`teammates` 或 `teammates.<i>.runtime`）。
+- 拒绝（`400`）：在仍有开放任务（`queued` / `active` / `awaiting_user` / `in_review`）或 `closePending` 任务时移动 `workspacesDir`，或者移除、改名、切换 `runtime` 给正在承担这类任务的 teammate（`teammates` 或 `teammates.<i>.runtime`）。
 
 首次运行时 `config.json` 不存在，或 `models.domo` 缺失、`teammates` 为空，`domod` 进入设置模式：`/state` 返回空快照并带上 `setupRequired`（原因），客户端据此直接打开 Agents 页（key 在 Settings → Vault），`/events` 只发 keepalive（客户端靠这两个判断 `domod` 在线），`/settings`、`PUT /settings/keys`、`GET /pi` 与 `GET /codex` 照常可用，其余端点返回 `409` 并提示去设置页。Pi teammate 默认继承本机 `~/.pi` 配置，保存前厅 `models.domo` 后客户端重启 `domod`，它就以完整模式起来。
 
@@ -157,7 +158,7 @@ type DecisionEvidence =
   | { kind: "call"; callKind: string; tool: string; args: unknown } // 历史数据宽容保留
   | { kind: "receipt"; branch: string; receipt: unknown };          // 历史数据宽容保留
 
-type TaskStatus = "queued" | "active" | "awaiting_user" | "completed" | "closed" | "dead";
+type TaskStatus = "queued" | "active" | "awaiting_user" | "in_review" | "completed" | "closed" | "dead";
 
 type TaskPulse = {
   runs: number;                 // 该任务累计跑过的 run 数，含在途的
@@ -175,11 +176,11 @@ type TaskView = {
   title: string;
   status: TaskStatus;
   worker: string | null;        // 分配到的 teammate 名字（无指定排队中时为 null；指定锁定 teammate 排队时保留该名字）
-  summary: string | null;       // complete_task 交付的结果摘要；未完成时为 null
-  artifacts: Artifact[];        // complete_task 交付的一等产物列表
+  summary: string | null;       // submit_for_review 交付的最新一轮结果摘要；未提交时为 null
+  artifacts: Artifact[];        // submit_for_review 交付的一等产物列表
   createdAt: number;
   updatedAt: number;
-  pulse?: TaskPulse;            // 只在未结束的任务上出现（queued | active | awaiting_user）
+  pulse?: TaskPulse;            // 只在开放任务上出现（queued | active | awaiting_user | in_review）
 };
 
 type ScheduleView = {
@@ -209,8 +210,8 @@ type ServerEvent =
 
 ### 历史数据升级与兼容
 
-- `domod` 启动时在 `migrate(db)` 中将旧库 `domo_tasks` 里的历史状态原地迁移：`merged`、`ready_to_merge`、`in_review` → `completed`（若 `summary` 为空则从历史 `receipt` JSON 回填 `summary` 与 `artifacts`）；`verifying` → `active`。旧库 `domo_feed` 的 `approval` / `receipt` 行已统一升级为 `kind: "decision"`。
-- 客户端对协议解码保持向后兼容：若遇到旧版状态（`verifying` 视作 `active`，`ready_to_merge` / `in_review` / `merged` 视作 `completed`，其余未知值落入 `other`）、历史 `FeedKind`（`approval` / `receipt`）或历史 `DecisionEvidence`（`call` / `receipt` 或未知 `other`）以及旧版残留字段（`repo`、`branch`、`prUrl`、`receipt`、`commits`、`baseAhead`），均安全忽略或宽容降级渲染，不触发解码失败。
+- `domod` 启动时在 `migrate(db)` 中将旧库 `domo_tasks` 里的历史状态原地迁移：`merged`、`ready_to_merge` → `completed`（若 `summary` 为空则从历史 `receipt` JSON 回填 `summary` 与 `artifacts`）；`verifying` → `active`；`in_review` 作为现行待人工验收态原样保留。旧库 `domo_feed` 的 `approval` / `receipt` 行已统一升级为 `kind: "decision"`。
+- 客户端对协议解码保持向后兼容：若遇到旧版状态（`verifying` 视作 `active`，`ready_to_merge` / `merged` 视作 `completed`，`in_review` 对应 `InReview`，其余未知值落入 `other`）、历史 `FeedKind`（`approval` / `receipt`）或历史 `DecisionEvidence`（`call` / `receipt` 或未知 `other`）以及旧版残留字段（`repo`、`branch`、`prUrl`、`receipt`、`commits`、`baseAhead`），均安全忽略或宽容降级渲染，不触发解码失败。
 
 ## 客户端约定
 
@@ -226,4 +227,4 @@ type ServerEvent =
 - 不认识的事件类型、字段照常忽略：协议只加不删。
 - `tasks` 只在列表 JSON 变了时发：`pulse` 在工具调用开始、结束和 run 结束时变，不随 token 变。
 - 全部交互卡片统一走 `kind: "decision"`（`POST /decisions/:id`）。按钮文案直接渲染 `offers.{approve,deny,reply}` 声明的 `label`（如 `ask_user` 提问卡的内联输入与 `Send`）。回复输入框在 `chatSettles: true` 时显示 `"What should change? Or just tell domo."`，否则显示 `"What should change?"`。
-- Tasks 页按 3 列看板（`Queued · In progress · Done`）展示：对未完成任务点击 `Stop` / `Discard` 直接调用 `POST /tasks/:id/discard`，对处于 `Needs follow-up`（`stalled`）的任务点击 `Continue` 直接调用 `POST /tasks/:id/continue`。
+- Tasks 页按 4 列看板（`Queued · In progress · In review · Done`）展示，Inbox 页同步展示待验收的 `in_review` 任务卡：对 `in_review` 任务点击 `Complete` 调用 `POST /tasks/:id/complete`；对未完成任务点击 `Stop` / `Discard` 直接调用 `POST /tasks/:id/discard`；对处于 `Needs follow-up`（`stalled`）的任务点击 `Continue` 直接调用 `POST /tasks/:id/continue`。区分未开跑排队（`Queued` / `Queued for <worker>`）与已绑定工作区、等待队友上一轮结束接续的 `active` 排队（`Waiting for <worker>`）。

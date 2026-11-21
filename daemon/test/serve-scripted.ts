@@ -55,7 +55,7 @@ const d = createDomod({
       const id = name === "coder-1" ? "1" : "2";
       return new ScriptedHarness([
         { calls: [{ tool: "ask_user", callId: `q${id}`, args: { question: name === "coder-1" ? "Remove dist/ too?" : "Remove build/ cache too?" } }] },
-        { calls: [{ tool: "complete_task", callId: `ct${id}`, args: { summary: `Cleaned outputs on ${name}.` } }] },
+        { calls: [{ tool: "submit_for_review", callId: `ct${id}`, args: { summary: `Cleaned outputs on ${name}.` } }] },
       ]);
     },
     status: { get: async () => ({ status: "ready", models: [], defaultModel: null }), invalidate: () => {} },

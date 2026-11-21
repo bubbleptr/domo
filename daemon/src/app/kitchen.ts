@@ -82,11 +82,11 @@ function coderSpec(
 ): AgentSpec {
   const canvas = new Canvas(ctx);
 
-  const completeTask: ToolDef = {
-    name: "complete_task",
+  const submitForReview: ToolDef = {
+    name: "submit_for_review",
     description:
-      "Finish the task and report the result back to Domo. Provide a concise summary of what you built or found, " +
-      "plus any output files or PNG screenshots in artifacts so Domo can surface them inline.",
+      "Submit your current work for the user to review and align on (`in_review`). Provide a concise summary of what you built or found, " +
+      "plus any output files or PNG screenshots in artifacts so Domo can surface them inline. The user decides whether the task is complete or needs follow-up revisions.",
     schema: obj(
       {
         summary: { type: "string", description: "What you completed and how you verified it." },
@@ -99,7 +99,7 @@ function coderSpec(
             },
             ["path"],
           ),
-          description: "Output files or PNG screenshots to snapshot and attach to the result.",
+          description: "Output files or PNG screenshots to snapshot and attach to the review report.",
         },
       },
       ["summary"],
@@ -111,7 +111,7 @@ function coderSpec(
       const summary = typeof a.summary === "string" ? a.summary.trim() : "";
       if (!summary) throw new Error("summary must be a non-empty string.");
       const { task } = requireTask(ctx, name, c.sessionId);
-      if (!isOpen(task)) throw new Error(`Task ${task.id} is ${task.status}; cannot complete.`);
+      if (!isOpen(task)) throw new Error(`Task ${task.id} is ${task.status}; cannot submit for review.`);
       const artifacts = a.artifacts?.length
         ? collectArtifacts(
             {
@@ -124,7 +124,7 @@ function coderSpec(
             a.artifacts,
           )
         : [];
-      ctx.ledger.update(task.id, { status: "completed", summary, artifacts });
+      ctx.ledger.update(task.id, { status: "in_review", summary, artifacts });
       ctx.kv.delete(stallKey(task.id));
       canvas.append({
         source: "agent_message",
@@ -134,13 +134,14 @@ function coderSpec(
           taskId: task.id,
           title: task.title,
           worker: name,
+          status: "in_review",
           summary,
           artifacts,
           origin: task.origin,
         },
         trusted: true,
       });
-      return { status: "completed", summary, artifacts };
+      return { status: "in_review", summary, artifacts };
     },
   };
 
@@ -152,7 +153,7 @@ function coderSpec(
     runtime: whileOpen(ctx, name, prepared),
     approvals: { by: "answer" },
     debounceMs: ctx.config.debounceMs.coder,
-    tools: (builtins) => [...builtins.filter((t) => t.name === "ask_user"), completeTask],
+    tools: (builtins) => [...builtins.filter((t) => t.name === "ask_user"), submitForReview],
     policy: {
       rules: [protectHome(ctx.config.home, ctx.config.workspacesDir), confineWorkspace()],
     },
@@ -174,7 +175,7 @@ function coderSpec(
 export const PI_CODER_PROMPT = `You operate strictly inside your own persistent workspace (your current working directory under <workspacesDir>/agents/) with network access and zero approval popups inside it.
 - Clone repositories, install dependencies, build, test, and produce output files inside your workspace. Keep your workspace tidy across tasks.
 - Do not modify or escape outside your workspace, and never touch ~/.domo, <workspacesDir>/domo, or .codex-home.
-- Verify your work before finishing, then call complete_task({ summary, artifacts }). Whenever visual or file output helps the user (UI previews, charts, generated files), produce PNG screenshots or output files inside your workspace and include them in artifacts.
+- Verify your work before handing off, then call submit_for_review({ summary, artifacts }). The user decides when the task is complete and may send follow-up revisions; whenever visual or file output helps the user (UI previews, charts, generated files), produce PNG screenshots or output files inside your workspace and include them in artifacts.
 - Put any question for the user through the ask_user tool, and only when you cannot proceed without them.`;
 
 export const CODER_PROMPT = PI_CODER_PROMPT;

@@ -7,7 +7,7 @@ import type { Attachment, DecideBody, SendBody, ServerEvent } from "../protocol.
 import type { EditableConfig } from "../app/settings.ts";
 
 /** What the endpoints use of a domod; a first-run domod in setup mode (`setupDomod`) offers the same. */
-export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "discardTask" | "continueTask" | "cancelSchedule" | "settings" | "pi" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
+export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "completeTask" | "discardTask" | "continueTask" | "cancelSchedule" | "settings" | "pi" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
 
 export type ServeOptions = { unix: string } | { port: number; hostname?: string; token: string };
 
@@ -140,6 +140,10 @@ export function serve(d: Served, o: ServeOptions) {
           throw new HttpError(400, errorText(err));
         }
         return json({ ok: true, restartRequired: r.restartRequired });
+      }
+      const complete = /^\/tasks\/(task:[0-9a-f]{8})\/complete$/.exec(url.pathname);
+      if (req.method === "POST" && complete) {
+        return json(await d.completeTask(complete[1]!));
       }
       const discard = /^\/tasks\/(task:[0-9a-f]{8})\/discard$/.exec(url.pathname);
       if (req.method === "POST" && discard) {

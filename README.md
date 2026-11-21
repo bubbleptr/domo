@@ -1,6 +1,6 @@
 # Domo
 
-一个常驻的本地个人云电脑与编码、事务参谋：你只在一条永不关闭的聊天里说话，`domo`（前厅）可以直接跑安全分类器把关的轻量本机 `bash`，也能把复杂编码/长任务交给后厨的命名 `teammates`（`pi` 或 `codex`）；每位 teammate 严格在跨任务持久化的独立工作区内工作（含默认联网），做完后通过 `complete_task` 直接把结果摘要、截图与输出文件内联交回聊天与任务板。设计见 [docs/spec.md](docs/spec.md)，本地协议见 [docs/protocol.md](docs/protocol.md)。
+一个常驻的本地个人云电脑与编码、事务参谋：你只在一条永不关闭的聊天里说话，`domo`（前厅）可以直接跑安全分类器把关的轻量本机 `bash`，也能把复杂编码/长任务交给后厨的命名 `teammates`（`pi` 或 `codex`）；每位 teammate 严格在跨任务持久化的独立工作区内工作（含默认联网），干完一轮活后通过 `submit_for_review` 直接把结果摘要、截图与输出文件内联交回聊天、Inbox 与任务板对齐审阅，再由你拍板验收结单（`complete_task` / `Complete`）。设计见 [docs/spec.md](docs/spec.md)，本地协议见 [docs/protocol.md](docs/protocol.md)。
 
 - `daemon/`：`domod`，Bun + TypeScript，建在 `@aoa-dev/sdk` 上。
 - `client/`：`domo` 桌面客户端，Rust + Rune（零 WebView）。
@@ -17,8 +17,8 @@ cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo
 
 - **左栏页面**：`Chat · Inbox · Tasks · Schedules · Agents`，底部 `Settings`（或 `⌘,`）在当前页上打开设置对话框。
 - **Chat**：`Enter` 发送、`Shift+Enter` 换行（`Settings → General` 可改成 `⌘↵` 发送、`Enter` 换行），往上翻一页 50 条地拉更早的记录；截图可以直接粘贴，文件可以拖进窗口（单个最大 20 MB，存在 `~/.domo/uploads/`）。任务完成时，`domo` 的回复气泡内直接内联显示结果截图和产出文件芯片，点开即可用系统默认程序查看。
-- **Inbox**：统一收拢待回答的 `Question` 提问卡（以及历史/自定义决策卡）和连续失败的任务告警。
-- **Tasks**：按生命周期分 `Queued · In progress · Done` 三列看板（窗口较窄时自动退回列表视图）；展开卡片可查看所属 `worker`、运行次数、完整摘要、`artifacts` 截图与文件，以及 `Answer in Chat` / `Stop` / `Discard` / `Continue` 操作。
+- **Inbox**：统一收拢待回答的 `Question` 提问卡（以及历史/自定义决策卡）、待人工验收的 `in_review` 任务卡和连续失败的任务告警。
+- **Tasks**：按生命周期分 `Queued · In progress · In review · Done` 四列看板（窗口较窄时自动退回列表视图）；明确区分未开跑的 `Queued` / `Queued for <worker>` 与已绑定工作区等待原队友槽位的 `Waiting for <worker>`；展开卡片可查看所属 `worker`、运行次数、完整摘要、`artifacts` 截图与文件，以及 `Answer in Chat` / `Complete` / `Stop` / `Discard` / `Continue` 操作。
 - **Schedules**：展示活跃的一次性提醒与周期日程，支持一键取消。
 - **Agents**：配置 `domo` 与 1–8 位命名 `teammates`（名称支持中文与空格、保存后锁定不可改名、可选 `Open folder` 直达持久工作区 `agents/<workspace>/`、专长描述、`Pi` / `Codex` runtime 与对应模型/推理强度），并实时显示每个 teammate 正在运行或排队的任务。
 - **Settings**：分 `General`（唤起快捷键、发送键、主题 `Monochrome` / `Warm Paper`）、`Computer`（`workspacesDir` 与 `domod` 状态、日志、重启）和 `Vault`（所有 API Key）。两处编辑同一份草稿，多数改动保存即生效，不打断正在跑的任务；增删 teammate（删除保留磁盘工作区目录）、切换 runtime 或移动 `workspacesDir` 等拓扑改动需要重启 `domod`。key 写进 `~/.domo/env`（`0600`），Vault 只显示「`Saved` / `From environment` / `Missing`」，不回显值。
@@ -85,8 +85,8 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 ## 设计要点与实现补充
 
 - **多命名 teammates 与队列调度**：后厨由 `teammates` 花名册（1–8 位）组成，每人拥有独立 inbox，同一时间最多跑一个 run，互不阻塞。前厅 `dispatch_task({ title, instruction, worker?, attachments? })` 不带 `repo` 参数，仓库、路径与目标均写在 `instruction` 中；可选填 `worker` 指定某位 teammate，留空则自动分配给空闲 teammate，全忙时进入 `queued` 队列等待，指定了 `worker` 的任务则等待该 teammate 空闲而不阻塞其他人接单。
-- **一等产物与已完成任务续跑**：后厨完成任务时调用 `complete_task({ summary, artifacts? })`，`domod` 会校验产物为工作区外非禁区的常规文件且 `<= 20 MB`，拷贝快照至 `~/.domo/artifacts/<taskHex>/<timestamp>-<index>-<basename>`，将任务标记为 `completed` 并通过 `task_report` 把 `artifacts` 传给 `domo` 写进聊天气泡与 `TaskView`。后续用户在聊天里对刚 `completed`（或 `dead`）的任务追问或提修改意见时，`domo` 可直接对同一 `taskId` 调用 `append_task`，在原 Session 和原持久化工作区里无缝续跑（仅 `closed` 不可恢复）。
-- **防搁浅与手动续跑**：处于 `active` 的任务若在没有在途 run、没有排队事件且没有未决 `Question` 卡片的情况下静默退出（未调 `complete_task` / `ask_user`），Sync 在短暂缓冲后会自动催促一次（同一轮最多一次，绝不死循环）；若催促后仍未交付，则发一次 notice 并在 Tasks 页标记为 `Needs follow-up`，可在卡片直接点击 `Continue`（`POST /tasks/:id/continue`）手动续跑；连续三次非主动打断失败会收口为 `dead` 并在 Inbox 发出失败告警。
+- **一等产物、`in_review` 验收对齐与续跑**：后厨完成一轮工作时调用 `submit_for_review({ summary, artifacts? })`，`domod` 会校验产物为工作区内非禁区的常规文件且 `<= 20 MB`，拷贝快照至 `~/.domo/artifacts/<taskHex>/<timestamp>-<index>-<basename>`，将任务标记为 `in_review` 并通过 `task_report` 把 `artifacts` 传给 `domo` 写进聊天气泡、`Inbox` 与 `TaskView`。后续用户在聊天里对 `in_review`、刚 `completed`（或 `dead`）的任务追问或提修改意见时，`domo` 可直接对同一 `taskId` 调用 `append_task`，在原 Session 和原持久化工作区里无缝续跑（仅 `closed` 不可恢复）；用户通过聊天确认（`complete_task`）或 UI 点击 `Complete` 后，任务正式进入 `completed`。
+- **防搁浅与手动续跑**：处于 `active` 的任务若在没有在途 run、没有排队事件且没有未决 `Question` 卡片的情况下静默退出（未调 `submit_for_review` / `ask_user`），Sync 在短暂缓冲后会自动催促一次（同一轮最多一次，绝不死循环）；若催促后仍未交付，则发一次 notice 并在 Tasks 页标记为 `Needs follow-up`，可在卡片直接点击 `Continue`（`POST /tasks/:id/continue`）手动续跑；连续三次非主动打断失败会收口为 `dead` 并在 Inbox 发出失败告警。
 - **无限单流滚动换代**：换代时，`domod` 把结论、本 epoch 动过的任务和逐条精简的对话写进 `memory/notes/canvas-<k>.md`。`memory/index.md` 只索引最近 5 个 epoch，更早的交接文件保留在磁盘上，可沿 `Previous:` 逐代回查。新 epoch 的第一个事件带上最近 `rollover.carry` 条对话原文。
 - **前厅工具集**：前厅挂载通用本地只读浏览工具（`read`、`grep`、`find`、`ls`，默认 `workdir: <workspacesDir>/domo`）、受安全分类器把关与短等待自动转后台的 `bash` / `bash_status` / `bash_kill`（均受 `protectBrowseHome` 保护禁止读取 `~/.domo` 与 `.codex-home`）、`fetch_url`（读取公网 HTTP(S) 与提取 HTML 文本，禁止内网/本机地址与凭据，最多 1 MiB / 10 秒超时 / 3 次重定向）和 `read_attachment`（按 id 查看上传文件，图片缩到 1568 像素以内；模型不收图片时 pi-ai 换成一行占位）。前厅没有 `ask_user`、`write`、`edit`，且所有工具（含 `domo_bash` 审批）均不阻塞单流。
 - **定时提醒与周期日程**：定时提醒与周期例行检查存储在应用层 `domo_schedules` 表中，由 `ScheduleRunner` 在到点后通过 `canvas.append` 投递进当前 `canvas:k`（不绑定单个 `SessionId`，也不会因换代 `closeSession` 被取消，支持本地时区 5 段 cron 与休眠合批）；未显式指定渠道时，桌面聚焦回传桌面，否则回传 `last_active_origin`。客户端 `Schedules` 页展示活跃日程并支持一键取消。
@@ -98,7 +98,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 
 前厅 `domo` 使用定制 Pi SDK 运行时（`daemon/src/front/`，脱离 `@aoa-dev/sdk/pi` 仅保留 `@aoa-dev/sdk` 的 Inbox/Session 模型）；选择 `runtime: "pi"` 的后厨 teammate 则与 Codex 一样作为独立本地 harness 接入（详见 [ADR-0001](docs/adr/0001-separate-front-pi-and-kitchen-harnesses.md)），运行本机 `pi --mode rpc` 子进程。
 
-- **本机继承与隔离**：后厨 `pi` 默认完整继承本机 `~/.pi`（认证凭据、自定义 provider/model、skills、extensions 与 MCP），同时通过 `--session-dir` 把会话持久化到 `<workspacesDir>/agents/<workspace>/.pi-sessions/`，并通过 `-e` 注入内置桥接扩展，仅暴露 `complete_task` 与 `ask_user`（经 nonce 校验的 UI dialog 隧道直连 `domod`）。`GET /pi` 通过 `pi --list-models` 与 `~/.pi/agent/settings.json` 返回本机状态与可选模型。
+- **本机继承与隔离**：后厨 `pi` 默认完整继承本机 `~/.pi`（认证凭据、自定义 provider/model、skills、extensions 与 MCP），同时通过 `--session-dir` 把会话持久化到 `<workspacesDir>/agents/<workspace>/.pi-sessions/`，并通过 `-e` 注入内置桥接扩展，仅暴露 `submit_for_review` 与 `ask_user`（经 nonce 校验的 UI dialog 隧道直连 `domod`）。`GET /pi` 通过 `pi --list-models` 与 `~/.pi/agent/settings.json` 返回本机状态与可选模型。
 - **沙箱边界**：macOS 下 `pi --mode rpc` 运行在内核 Seatbelt 沙箱（`/usr/bin/sandbox-exec`）中：`~/.pi` 与本机其他位置仅只读，写白名单严格限定在 `[当前工作区, .pi-sessions, tmpdir]`，并硬性拒绝对 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home` 与 `~/.codex` 的读写；桥接扩展 `tool_call` 钩子额外拦截工作区外写及读取 `~/.pi/agent/auth.json`。
 
 ## Codex teammate
@@ -107,7 +107,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 
 - **权限与网络**：`codex` 在 `domod` 通过 `-c` 钉死的 `domo` 权限配置中运行：`default_permissions="domo"`、`permissions.domo.filesystem={":root"="read", ":workspace_roots"="write", ":tmpdir"="write", ...denyList="deny"}`、`permissions.domo.network={enabled=true}`、`approval_policy="never"`，可在本机其他位置只读、在自身持久化工作区（及 `tmpdir`）内读写与执行命令并默认联网，无审批弹窗；硬性拒绝读写 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home`、用户本机 `~/.codex`（及 `userCodexHome()`），并阻断工作区外写。禁用 `mcp_servers={}`、`web_search="disabled"`、`apps` 与 `plugins`。
 - **登录隔离**：worker 使用 `<workspacesDir>/.codex-home`（`0700`，不读用户的 `~/.codex/config.toml` 与全局 `AGENTS.md`）。ChatGPT 登录时，`domod` 另起一个运行在用户 `~/.codex` 上的 token broker，worker 仅拿到 access token；API Key 登录时 key 从 Settings → Vault 或启动环境读取并写入 `.codex-home/auth.json`（`0600`），且该目录同样在沙箱拒绝清单内。
-- **工具**：Codex 仅挂载 `complete_task` 与 `ask_user`；代码读写、命令执行与 git 操作均由 Codex 在持久化工作区内直接完成。若触发残余审批 RPC，由 `denyGuard` 与 `outsideWorkspaceGuard` 拒绝禁区路径及工作区外写，并放行其余安全请求；`ask_user`（`item/tool/requestUserInput`）照常生成 `Question` 卡片等用户回答。
+- **工具**：Codex 仅挂载 `submit_for_review` 与 `ask_user`；代码读写、命令执行与 git 操作均由 Codex 在持久化工作区内直接完成。若触发残余审批 RPC，由 `denyGuard` 与 `outsideWorkspaceGuard` 拒绝禁区路径及工作区外写，并放行其余安全请求；`ask_user`（`item/tool/requestUserInput`）照常生成 `Question` 卡片等用户回答。
 - **找不到 codex**：app 启动 `domod` 时 PATH 是 `<bun 目录>:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`。bun 或 npm 装的 `codex` 是 `#!/usr/bin/env node` 脚本，node 也得在这个 PATH 上，不然在 Settings / Config 里把 `codex.bin` 指到别的 `codex`。`GET /codex` 会报告具体原因。
 - **首个 run 被中断**：session 的第一个 run 就被中断（追加指令时打断或停止）时，codex 的 thread 还没记到 session 上（SDK 只在 run 正常结束时记），下一次 run 会检测到 `no rollout found` 并干净新开 thread；事件与持久化工作区均完整保留。
 
