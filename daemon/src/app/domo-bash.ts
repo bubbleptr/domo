@@ -420,7 +420,7 @@ export class DomoBashManager {
         args: { command: params.command, cwd: params.cwd },
       },
     };
-    await this.ctx.decisions.raise({
+    this.ctx.decisions.raise({
       card,
       body: `bash ${previewCommand(params.command)}${where}`,
       origin: params.origin,
@@ -432,7 +432,7 @@ export class DomoBashManager {
       jobId,
       command: params.command,
       cwd: params.cwd,
-      note: "Approval card sent to the user. Let them know briefly and do not retry until they approve.",
+      note: "Tell the user briefly why approval is needed. Wait for them to act on the card before retrying.",
     };
   }
 

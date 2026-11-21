@@ -90,7 +90,11 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
                 return p?.type === "task_report" && Array.isArray(p.artifacts) ? (p.artifacts as Artifact[]) : [];
               });
               if (artifacts.length > 0) ctx.kv.set(msgArtifactsKey(msgKey), artifacts);
-              return t.execute({ body }, c);
+              const result = await t.execute({ body }, c);
+              if (result && typeof result === "object" && "msgId" in result && typeof result.msgId === "string") {
+                ctx.decisions.noteReply(b, result.msgId);
+              }
+              return result;
             },
           },
     );

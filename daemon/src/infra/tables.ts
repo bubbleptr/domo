@@ -124,6 +124,9 @@ export function migrate(db: Database): void {
   migrateLegacyTasks(db, taskColumns);
 
   db.run("CREATE TABLE IF NOT EXISTS domo_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+  db.run(`CREATE TABLE IF NOT EXISTS domo_pending_decisions (
+    id TEXT PRIMARY KEY, payload TEXT NOT NULL, event_id TEXT, message_id TEXT, due_at INTEGER NOT NULL
+  )`);
   db.run(`CREATE TABLE IF NOT EXISTS domo_feed (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     key TEXT NOT NULL UNIQUE,
