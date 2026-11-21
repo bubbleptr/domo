@@ -54,11 +54,13 @@ fn assert_complete_image(frame: &[u8], stride: u32, [x, y, w, h]: [f32; 4]) {
 fn task_images_fit_the_content_rect_and_preserve_all_four_edges() {
     for dark in [false, true] {
         for preset in [ThemePreset::Monochrome, ThemePreset::WarmPaper] {
-            for count in [2, 1] {
+            for range in [0..2, 0..1, 1..2] {
+                let images = &IMAGES[range.clone()];
                 let (mut rt, _) = runtime_themed(fixture, dark);
                 rt.update(|s, _| {
                     s.theme = preset;
-                    s.model.tasks[0].artifacts.truncate(count);
+                    let task = &mut s.model.tasks[0];
+                    task.artifacts = task.artifacts[range].to_vec();
                 });
                 for size in [(1100.0, 560.0), domo::MIN_SIZE, (480.0, 480.0)] {
                     rt.set_viewport(size, SCALE);
@@ -68,7 +70,7 @@ fn task_images_fit_the_content_rect_and_preserve_all_four_edges() {
                     assert_eq!(board, size.0 == 1100.0);
                     let pad = if board { space::MD } else { space::LG };
                     let (width, height, frame) = render(&mut rt);
-                    if count == 2 && board && !dark && preset == ThemePreset::Monochrome {
+                    if images.len() == 2 && board && !dark && preset == ThemePreset::Monochrome {
                         rune::render::write_png(
                             &Path::new(env!("CARGO_TARGET_TMPDIR")).join("task-overflow.png"),
                             width,
@@ -78,7 +80,7 @@ fn task_images_fit_the_content_rect_and_preserve_all_four_edges() {
                         .unwrap();
                     }
                     let mut previous_bottom = cy + space::MD;
-                    for (i, (_, w, h)) in IMAGES[..count].iter().enumerate() {
+                    for (i, (_, w, h)) in images.iter().enumerate() {
                         let image @ [x, y, iw, ih] = rect(&rt, &format!("artifact:overflow:{i}"));
                         assert!(
                             x >= cx + pad
