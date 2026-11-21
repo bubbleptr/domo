@@ -479,29 +479,49 @@ impl Ui {
     }
 }
 
+/// The editorial empty chat: a welcome, or, when there is no one to take a note yet, why not (domod down, or first
+/// run waiting for keys).
+fn chat_empty(s: &Ui, t: &Theme) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    use design::illustrations::{DOMO_RESTING, VAULT_KEYS, WRITING_DESK};
+    let setup = s.conn == Conn::Up && s.settings.setup.is_some();
+    let (key, art, title, body) = if s.conn == Conn::Down {
+        ("chat-offline-editorial", &DOMO_RESTING, "domod is resting", "Chat picks up again as soon as it's back.")
+    } else if setup {
+        ("chat-setup-editorial", &VAULT_KEYS, "Let's set up the kitchen", "Add your model keys in the Vault, then save to start domod.")
+    } else {
+        ("chat-empty-editorial", &WRITING_DESK, "What shall we tend to?", "Leave a note below — domo sorts the work and brings back the results.")
+    };
+    let empty = col()
+        .key(key)
+        .w_full()
+        .pt(64.0)
+        .pb(space::XXL)
+        .items_center()
+        .gap(space::MD)
+        .child(icon(art, 124.0).color(c.text_base))
+        .child(text(title).font(t.editorial_display()).color(c.text_base))
+        .child(text(body).font(t.editorial_italic()).color(c.text_muted).wrap());
+    if !setup {
+        return empty;
+    }
+    empty.child(
+        Button::new("Open Vault")
+            .variant(ButtonVariant::Contrast)
+            .on_press(|s: &mut Ui| s.open_settings_at(crate::settings::Category::Vault))
+            .build(k)
+            .key("chat-setup-vault"),
+    )
+}
+
 /// The chat page: the stream of bubbles and cards above the composer.
 pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     let k = &t.kit;
     let c = &k.c;
     let mut stream = col().key("stream").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD).py(space::MD).gap(space::MD);
     if s.model.feed.is_empty() && s.model.typing.is_empty() && s.model.activity.is_none() && t.is_editorial() {
-        stream = stream.child(
-            col()
-                .key("chat-empty-editorial")
-                .w_full()
-                .pt(64.0)
-                .pb(space::XXL)
-                .items_center()
-                .gap(space::MD)
-                .child(icon(&design::illustrations::WRITING_DESK, 124.0).color(c.text_base))
-                .child(text("What shall we tend to?").font(t.editorial_display()).color(c.text_base))
-                .child(
-                    text("Leave a note below — domo sorts the work and brings back the results.")
-                        .font(t.editorial_italic())
-                        .color(c.text_muted)
-                        .wrap(),
-                ),
-        );
+        stream = stream.child(chat_empty(s, t));
     }
     let start = s.chat_start();
     if start > 0 || (s.model.older != Older::Exhausted && !s.model.feed.is_empty()) {

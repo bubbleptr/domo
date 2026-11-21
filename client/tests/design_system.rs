@@ -146,3 +146,30 @@ fn warm_paper_gallery_welcome_and_fixture_render_and_stay_interactive() {
         ]);
     }
 }
+
+#[test]
+fn paper_empty_chat_does_not_invite_a_note_while_domod_is_down() {
+    for dark in [true, false] {
+        let (mut rt, _) = runtime_themed(domo::paper_welcome, dark);
+        rt.update(|s, _| s.conn = domo::ui::Conn::Down);
+        settle(&mut rt);
+        assert!(rt.find("chat-offline-editorial").is_some(), "dark={dark}: offline empty state");
+        assert!(rt.find("chat-empty-editorial").is_none(), "dark={dark}: no welcome while domod is down");
+
+        rt.update(|s, _| s.conn = domo::ui::Conn::Up);
+        settle(&mut rt);
+        assert!(rt.find("chat-empty-editorial").is_some(), "dark={dark}: the welcome comes back once domod is up");
+        assert!(rt.find("chat-offline-editorial").is_none(), "dark={dark}");
+    }
+}
+
+#[test]
+fn paper_empty_chat_on_first_run_points_to_the_vault() {
+    let (mut rt, _) = runtime_themed(domo::paper_welcome, false);
+    rt.update(|s, _| s.settings.setup = Some("No config at /home/.domo/config.json".into()));
+    settle(&mut rt);
+    assert!(rt.find("chat-empty-editorial").is_none(), "no welcome before domod is set up");
+    assert!(rt.find("chat-setup-editorial").is_some(), "setup empty state");
+    click(&mut rt, "chat-setup-vault");
+    assert_eq!(rt.state.settings_open, Some(domo::settings::Category::Vault));
+}
