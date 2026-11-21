@@ -567,11 +567,10 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         );
     }
 
-    // Let history scroll behind the top half of the bar, but keep the last message
-    // fully readable when pinned. Standalone rows lack a bubble's bottom padding.
+    // The viewport ends at the bar's midpoint. Stream padding clears its upper half when pinned.
     let overlap = cx.layout_with("composer-box", |bar| bar[3] / 2.0).unwrap_or_default();
-    let standalone = s.model.activity.is_none() && senders.last() == Some(&None);
-    stream = stream.pb(overlap + if standalone { space::SM } else { 0.0 });
+    let resting_gap = if senders.is_empty() && s.model.activity.is_none() { 0.0 } else { space::XL };
+    stream = stream.pb(overlap + resting_gap);
     let dock = col().key("chat-dock").w_full().mt(-overlap).child(composer(s, t, scale, cx));
     let compact = cx.layout_with("chat", |r| r[2] < 480.0).unwrap_or(false);
     col().key("chat").w_full().h_full().no_window_drag()
