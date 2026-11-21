@@ -6,6 +6,7 @@ mod common;
 use std::path::PathBuf;
 
 use common::{SCALE, click, press, render, runtime_themed, runtime_with, settle, texts};
+use domo::design::space;
 use domo::protocol::Request;
 use domo::ui::Ui;
 use rune::render::write_png;
@@ -237,6 +238,12 @@ fn pinned_last_line_is_complete_and_the_scanline_above_the_composer_is_clear() {
                     case.apply(&mut rt);
                     settle(&mut rt);
                     assert_eq!(rt.scroll_at_bottom("viewport"), Some(true), "composer resize lost the pinned end");
+                    let resting_gap = |rt: &Runtime<Ui>| {
+                        let [_, y, _, height] = rt.presented("item:8").unwrap().0;
+                        rt.presented("composer-box").unwrap().0[1] - (y + height)
+                    };
+                    let pinned_gap = resting_gap(&rt);
+                    assert_eq!(pinned_gap, space::XL, "pinned_message_gap");
                     let view = rt.presented("viewport").unwrap().0;
                     let pointer = (view[0] + 4.0, view[1] + view[3] / 2.0);
                     rt.wheel(pointer.0, pointer.1, 96.0);
@@ -247,6 +254,7 @@ fn pinned_last_line_is_complete_and_the_scanline_above_the_composer_is_clear() {
                     rt.wheel(pointer.0, pointer.1, -120.0);
                     settle(&mut rt);
                     assert_eq!(rt.scroll_at_bottom("viewport"), Some(true));
+                    assert_eq!(resting_gap(&rt), pinned_gap, "repinned_message_gap");
                     let edge = rt.presented("composer-box").unwrap().0[1];
                     let elements = rt.elements();
                     let paragraph = elements.iter().find(|e| e.text.as_deref() == Some(EDGE_LINE)).expect("last paragraph");
@@ -256,7 +264,7 @@ fn pinned_last_line_is_complete_and_the_scanline_above_the_composer_is_clear() {
                     let box_bottom = top + h;
                     let gap = edge - box_bottom;
                     assert!(!paragraph.scrolling && paragraph.visible == paragraph.rect, "last paragraph clipped or still moving");
-                    assert!(gap > 0.0 && gap <= line_height, "{theme:?} dark={dark} {size:?} {case:?}: gap={gap}, line={line_height}");
+                    assert_eq!(gap, space::XL + space::SM, "{theme:?} dark={dark} {size:?} {case:?}");
 
                     let pinned = draw(&mut rt, None);
                     let edge_row = (edge * SCALE).ceil() as usize;
@@ -303,7 +311,7 @@ fn a_notice_arriving_at_the_pinned_end_leaves_room_below_its_line() {
     assert_eq!(rt.scroll_at_bottom("viewport"), Some(true));
     let line = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("Syncing changes")).unwrap();
     let gap = rt.presented("composer-box").unwrap().0[1] - (line.rect[1] + line.rect[3]);
-    assert!(gap > 0.0 && gap <= line.rect[3], "clearance below the notice: {gap}pt");
+    assert_eq!(gap, space::XL, "clearance below the notice");
 }
 
 #[test]
@@ -588,7 +596,7 @@ fn last_message_clears_the_dock_as_the_composer_grows() {
         assert!(last[1] >= viewport[1] && last[1] + last[3] <= dock[1], "{last:?} above {dock:?}");
         let line = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("message 1260")).unwrap();
         let gap = dock[1] - (line.rect[1] + line.rect[3]);
-        assert!(gap > 0.0 && gap <= line.rect[3], "clearance below the last user message: {gap}pt");
+        assert_eq!(gap, space::XL + space::SM, "clearance below the last user message");
     }
     let bar = rect(&rt, "composer-box");
     let last = rect(&rt, "item:1260");
