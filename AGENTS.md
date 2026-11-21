@@ -24,7 +24,7 @@ Domo 是一个常驻的本地个人云电脑与编码/事务参谋：`daemon/`�
   - Client 测试（含 A9 无头测试）：`cd client && cargo test`
   - UI 渲染快照：`cd client && cargo run --release -- --snap shot.png --scene fixture`
   - 客户端对接脚本模型真 `domod`：`scripts/client-live-test.sh`
-- 新 `git worktree` 不含被忽略的 `node_modules` 与 `client/target`；在并行 worktree 中可根据本地环境执行 `bun install --frozen-lockfile`（或复用已有的 `node_modules` 与 `CARGO_TARGET_DIR` 避免从零编译 `rune` / `wgpu`）。
+- 后厨从自己的工作区根目录定位 Domo：`repos/github.com/bubbleptr/domo/checkout/`。每个任务使用自己的分支，顺序任务复用同一检出、`node_modules` 与相邻的 `target/`。首次准备、追单和并行检出见[后厨仓库与构建缓存](docs/agents/workspace.md)。
 
 ## 4. 必须守住的核心不变量
 
