@@ -242,7 +242,7 @@ fn pinned_last_line_is_complete_and_the_scanline_above_the_composer_is_clear() {
                     rt.wheel(pointer.0, pointer.1, 96.0);
                     settle(&mut rt);
                     assert_eq!(rt.scroll_at_bottom("viewport"), Some(false));
-                    let history = draw(&mut rt.text.atlas, &rt.instances);
+                    let history = draw(&mut rt, None);
 
                     rt.wheel(pointer.0, pointer.1, -120.0);
                     settle(&mut rt);
@@ -258,7 +258,7 @@ fn pinned_last_line_is_complete_and_the_scanline_above_the_composer_is_clear() {
                     assert!(!paragraph.scrolling && paragraph.visible == paragraph.rect, "last paragraph clipped or still moving");
                     assert!(gap > 0.0 && gap <= line_height, "{theme:?} dark={dark} {size:?} {case:?}: gap={gap}, line={line_height}");
 
-                    let pinned = draw(&mut rt.text.atlas, &rt.instances);
+                    let pinned = draw(&mut rt, None);
                     let edge_row = (edge * SCALE).ceil() as usize;
                     let boundary = edge_row * width * 4;
                     assert!(history[..boundary] != pinned[..boundary], "the feed must actually move");
@@ -268,7 +268,7 @@ fn pinned_last_line_is_complete_and_the_scanline_above_the_composer_is_clear() {
 
                     // Render the same frame without glyphs to distinguish ink from shadows and dark surfaces.
                     let without_glyphs: Vec<_> = rt.instances.iter().copied().filter(|i| i.params[1] != KIND_GLYPH).collect();
-                    let background = draw(&mut rt.text.atlas, &without_glyphs);
+                    let background = draw(&mut rt, Some(&without_glyphs));
                     let (painted, _) = pinned.as_chunks::<4>();
                     let (bare, _) = background.as_chunks::<4>();
                     let scan = (edge_row - 1) * width;
@@ -433,7 +433,7 @@ fn scrolling_bubbles_are_occluded_by_the_composer_and_clipped_at_its_midline() {
                 let mut contour = *shape;
                 contour.fill = [1.0; 4];
                 contour.params[0] = 0.0;
-                let mask = draw(&mut rt.text.atlas, &[contour]);
+                let mask = draw(&mut rt, Some(&[contour]));
                 // A blank notice keeps the empty-chat welcome out of the control frame.
                 let feed = rt.state.model.feed.clone();
                 rt.update(|s, _| s.model.feed = vec![serde_json::from_value(serde_json::json!(
@@ -441,13 +441,13 @@ fn scrolling_bubbles_are_occluded_by_the_composer_and_clipped_at_its_midline() {
                 )).unwrap()]);
                 settle(&mut rt);
                 assert_eq!(rt.presented("composer-box").unwrap().0, bar);
-                let control = draw(&mut rt.text.atlas, &rt.instances);
+                let control = draw(&mut rt, None);
                 rt.update(move |s, _| s.model.feed = feed);
                 settle(&mut rt);
                 let mut outside = [0; 2];
                 for key in ["item:7", "item:8"] {
                     scroll_bubble_across_composer(&mut rt, key);
-                    let frame = draw(&mut rt.text.atlas, &rt.instances);
+                    let frame = draw(&mut rt, None);
                     let corners = assert_composer_occlusion(&frame, &control, &mask, pixels.0 as usize, bar);
                     for side in 0..corners.len() { outside[side] += corners[side]; }
                     if theme == Monochrome && !dark && key == "item:7" {
@@ -724,6 +724,15 @@ fn a_pasted_screenshot_and_a_dropped_log_go_with_the_next_message() {
     api.answer(&mut rt, Ok((201, uploaded("a1", "Pasted image.png", "image/png"))));
     api.answer(&mut rt, Ok((201, uploaded("b2", "build.log", "text/plain"))));
     assert_eq!(*api.downloads.lock().unwrap(), ["/uploads/a1"], "the screenshot's thumbnail comes from domod, by id");
+    api.answer_download(&mut rt, Ok(std::fs::read(fixtures().join("shot.png")).unwrap()));
+    rt.state.images.wait();
+    rt.update(|_, _| {});
+    settle(&mut rt);
+    let elements = rt.elements();
+    let chip = elements.iter().position(|e| e.key.as_deref() == Some("staged:1")).unwrap();
+    let face = elements.iter().find(|e| e.parent == Some(chip)).unwrap();
+    assert!((face.rect[3] - 40.0).abs() < 1.0 && (face.rect[2] / face.rect[3] - 800.0 / 520.0).abs() < 0.03,
+        "staged thumbnail: {:?}", face.rect);
     snap(&mut rt, "chat-staged.png");
     press(&mut rt, Key::Enter);
     assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "the stream is cut off".into(), attachments: vec!["a1".into(), "b2".into()] }]);
@@ -757,6 +766,13 @@ fn a_users_screenshot_shows_on_their_bubble_and_opens_and_a_log_shows_by_name() 
     click(&mut rt, &format!("attachment:{user}:1"));
     assert_eq!(*api.opened_uploads.lock().unwrap(), ["5f0c1a2b3c4d5e6f.png"], "an image opens by id; another file only shows its name");
     assert!(api.revealed.lock().unwrap().is_empty() && api.opened.lock().unwrap().is_empty());
+
+    rt.set_viewport((480.0, 480.0), SCALE);
+    settle(&mut rt);
+    let row = rt.presented(&format!("item:{user}")).unwrap().0;
+    let [x, _, w, h] = rt.presented(&format!("attachment:{user}:0")).unwrap().0;
+    assert!(x >= row[0] && x + w <= row[0] + row[2] && (w / h - 800.0 / 520.0).abs() < 0.03,
+        "resized attachment {x} + {w}, row {row:?}");
 }
 
 #[test]

@@ -7,7 +7,6 @@ use domo::api::{Answer, Api, Fetched, Reply, Upload};
 use domo::protocol::Request;
 use domo::ui::Ui;
 use rune::render::{Gpu, Instance, OFFSCREEN_FORMAT, Offscreen, Renderer};
-use rune::text::Atlas;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::Value;
 
@@ -150,17 +149,18 @@ pub fn render(rt: &mut Runtime<Ui>) -> (u32, u32, Vec<u8>) {
     let (w, h) = rt.window_viewport();
     let scale = rt.window_scale();
     let size = ((w * scale).round() as u32, (h * scale).round() as u32);
-    let pixels = frame_renderer(size)(&mut rt.text.atlas, &rt.instances);
+    let pixels = frame_renderer(size)(rt, None);
     (size.0, size.1, pixels)
 }
 
 /// Reuse the same GPU target and glyph atlas uploads when comparing frames of one window.
-pub fn frame_renderer(size: (u32, u32)) -> impl FnMut(&mut Atlas, &[Instance]) -> Vec<u8> {
+pub fn frame_renderer(size: (u32, u32)) -> impl FnMut(&mut Runtime<Ui>, Option<&[Instance]>) -> Vec<u8> {
     let gpu = Gpu::headless();
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let target = Offscreen::new(&gpu.device, size.0, size.1);
-    move |atlas, instances| {
-        renderer.prepare(&gpu.device, &gpu.queue, atlas, instances, size);
+    move |rt, instances| {
+        renderer.upload_images(&gpu.device, &gpu.queue, &mut rt.images);
+        renderer.prepare(&gpu.device, &gpu.queue, &mut rt.text.atlas, instances.unwrap_or(&rt.instances), size);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         renderer.draw(&mut encoder, &target.view, [0.0; 4]);
         target.copy(&mut encoder);
