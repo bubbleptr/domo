@@ -291,3 +291,24 @@ fn aqua_is_picked_in_settings_and_paints_glossy_bubbles_over_pinstripes() {
     assert_eq!(glosses(&rt), 0);
     assert_eq!(slots(&rt, MARK_PINSTRIPE), 0);
 }
+
+#[test]
+fn every_preset_lays_out_inline_code_and_cjk_as_tall_as_monochrome_does() {
+    // Lucida Grande (Aqua's face) once stretched any line with inline code tens of thousands of points tall: rune
+    // fits the chip's padding spaces into the line box, and with that face the fit collapsed.
+    let stream_h = |rt: &Runtime<Ui>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("stream")).expect("stream").rect[3];
+    let measure = |theme: ThemePreset| {
+        let (mut rt, _) = runtime_with(domo::busy);
+        rt.update(move |s, _| s.theme = theme);
+        let seq = next_seq(&rt);
+        receive(&mut rt, ServerEvent::Feed { item: item(seq, "user", "失败的任务会自动重试吗？") });
+        receive(&mut rt, ServerEvent::Feed { item: item(seq + 1, "domo", "会，逻辑在 `tasks.ts`：**三次**后停。") });
+        settle(&mut rt);
+        stream_h(&rt)
+    };
+    let mono = measure(ThemePreset::Monochrome);
+    for theme in [ThemePreset::WarmPaper, ThemePreset::PixelGlow, ThemePreset::Aqua] {
+        let h = measure(theme);
+        assert!(h < mono * 1.3, "{theme:?}'s stream is {h}pt tall against Monochrome's {mono}pt");
+    }
+}
