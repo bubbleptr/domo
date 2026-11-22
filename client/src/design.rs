@@ -372,8 +372,9 @@ pub mod aqua {
     use super::rgb;
     use rune::{Color, Family};
 
-    /// Lucida Grande, the classic Aqua face (macOS ships it), for bubble and body text.
-    pub const FAMILY: Family = Family::Named("\"Lucida Grande\"");
+    /// Lucida Grande, the classic Aqua face (macOS ships it), for bubble and body text. One family, so its bare name:
+    /// rune reads a list only when it has a comma, and a quoted single name finds no font.
+    pub const FAMILY: Family = Family::Named("Lucida Grande");
 
     /// A face's vertical gradient: light top, a hard horizon at 48–54 %, a lit bottom.
     pub fn face(mine: bool) -> [(f32, Color); 5] {
@@ -1855,6 +1856,16 @@ mod tests {
         for stripe in aqua::stripes() {
             assert!(contrast_ratio(stripe, t.matrix_ink) >= 3.0);
         }
+    }
+
+    /// A one-name `Family::Named` is the family's literal name: quoting it, as a CSS list would, names no font
+    /// and the text falls back to the sans slot unnoticed.
+    #[test]
+    fn aqua_body_text_sets_in_lucida_grande() {
+        let line = "Two tasks are underway, both moving.";
+        let (aqua, _) = rune::text::measure(line, &[], Theme::for_preset(false, ThemePreset::Aqua).kit.ty.body, None);
+        let (plain, _) = rune::text::measure(line, &[], Theme::for_preset(false, ThemePreset::Monochrome).kit.ty.body, None);
+        assert!((aqua - plain).abs() > 1.0, "Aqua body text measures as the sans slot ({aqua} vs {plain})");
     }
 
     #[test]
