@@ -125,30 +125,39 @@ fn fbm(p_in: vec2<f32>) -> f32 {
     return val;
 }
 
+fn loop5(t: f32, c0: vec3<f32>, c1: vec3<f32>, c2: vec3<f32>, c3: vec3<f32>, c4: vec3<f32>) -> vec3<f32> {
+    // Seamless cyclic ramp: the last stop blends back into the first so `t` may scroll freely.
+    let x = fract(t) * 5.0;
+    let k = smoothstep(0.0, 1.0, fract(x));
+    let i = floor(x);
+    var a = c4;
+    var b = c0;
+    if i < 0.5 { a = c0; b = c1; }
+    else if i < 1.5 { a = c1; b = c2; }
+    else if i < 2.5 { a = c2; b = c3; }
+    else if i < 3.5 { a = c3; b = c4; }
+    return mix(a, b, k);
+}
+
 fn spectrum(t: f32, energy: f32) -> vec3<f32> {
-    // Cool silver / ice-cyan / faint violet palette at low energy (idle)
-    let cool_a = vec3<f32>(0.42, 0.56, 0.92);
-    let cool_b = vec3<f32>(0.85, 0.92, 1.00);
-    let cool_c = vec3<f32>(0.36, 0.78, 0.96);
-    let cool_d = vec3<f32>(0.68, 0.50, 0.88);
-    let cool = mix(
-        mix(cool_a, cool_b, smoothstep(0.15, 0.48, t)),
-        mix(cool_c, cool_d, smoothstep(0.55, 0.92, t)),
-        smoothstep(0.38, 0.65, t)
+    // Idle: ice-cyan / periwinkle / violet / rose / mint loop, soft but clearly hued.
+    let cool = loop5(
+        t,
+        vec3<f32>(0.34, 0.80, 0.98),
+        vec3<f32>(0.46, 0.56, 1.00),
+        vec3<f32>(0.74, 0.48, 0.96),
+        vec3<f32>(0.96, 0.56, 0.78),
+        vec3<f32>(0.42, 0.92, 0.80)
     );
-
-    // Rich prismatic spectrum across the central wave ridge: coral-red -> magenta -> gold-white -> mint -> cyan-blue
-    let st = clamp((t - 0.16) / 0.68, 0.0, 1.0);
-    let hot_0 = vec3<f32>(1.00, 0.32, 0.22);
-    let hot_1 = vec3<f32>(0.98, 0.32, 0.78);
-    let hot_2 = vec3<f32>(1.00, 0.86, 0.42);
-    let hot_3 = vec3<f32>(0.34, 0.96, 0.72);
-    let hot_4 = vec3<f32>(0.24, 0.68, 1.00);
-    var hot = mix(hot_0, hot_1, smoothstep(0.00, 0.26, st));
-    hot = mix(hot, hot_2, smoothstep(0.26, 0.50, st));
-    hot = mix(hot, hot_3, smoothstep(0.50, 0.74, st));
-    hot = mix(hot, hot_4, smoothstep(0.74, 1.00, st));
-
+    // Active: prismatic coral -> magenta -> gold -> mint -> cyan-blue loop.
+    let hot = loop5(
+        t,
+        vec3<f32>(1.00, 0.32, 0.22),
+        vec3<f32>(0.98, 0.32, 0.78),
+        vec3<f32>(1.00, 0.86, 0.42),
+        vec3<f32>(0.34, 0.96, 0.72),
+        vec3<f32>(0.24, 0.68, 1.00)
+    );
     return mix(cool, hot, smoothstep(0.25, 0.78, energy));
 }
 
@@ -256,7 +265,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let bloom_x = 0.28 + 0.72 * bell + ptr_pull * 0.35;
         let bloom = bloom_y * bloom_x * (mix(0.12, 0.24, eff_energy) + 0.06 * cad + 0.04 * kick);
 
-        let spec = spectrum(clamp(cx + 0.04 * sin(wave_t * 0.9 + cy * 0.08), 0.0, 1.0), eff_energy);
+        // Flowing palette coordinate: hues drift across the matrix over time (faster while typing),
+        // warped by low-frequency noise so it breathes rather than scrolling like a conveyor belt.
+        let warp = vnoise(vec2<f32>(cx * 2.2 + 3.1, wave_t * 0.22)) - 0.5;
+        let spec = spectrum(cx * 0.85 - wave_t * 0.09 + warp * 0.55 + cy * 0.004, eff_energy);
         // Core crest pixels glow slightly warmer/whiter toward white-hot peaks
         let hot_core = pow(clamp(1.0 - v_norm, 0.0, 1.0), 2.2) * (0.28 + 0.35 * eff_energy + 0.20 * kick);
         let px_col = mix(spec, vec3<f32>(1.0, 0.98, 0.96), hot_core * 0.55);
