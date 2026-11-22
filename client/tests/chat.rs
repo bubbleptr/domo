@@ -174,8 +174,8 @@ fn chat_paints_four_blurs_across_the_header_and_none_below_it() {
             assert_eq!(blurs.len(), 4);
             assert!(blurs.len() <= rune::MAX_BACKDROP_BLURS);
             for (blur, (height, sigma)) in blurs.iter().zip([(48.0, 1.0), (36.0, 3.0), (24.0, 6.0), (12.0, 10.0)]) {
-                // Inset by the pane's 1 pt border on the top and both sides.
-                assert_eq!(blur.rect, [left + 1.0, top + 1.0, width - 2.0, height].map(|v| v * SCALE));
+                // Inset by the pane's 1 pt border on the top and both sides, and clipped to the band's height.
+                assert_eq!(blur.clip, [left + 1.0, top + 1.0, left + width - 1.0, top + 1.0 + height].map(|v| v * SCALE));
                 assert_eq!(blur.params[0], sigma * SCALE);
             }
         }
@@ -194,9 +194,19 @@ fn chat_header_blur_leaves_the_panel_border_and_corners_sharp() {
                 [frame[i], frame[i + 1], frame[i + 2]]
             };
             let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
-            // Outside the rounded corner the window background shows, as it does just above the panel.
-            let (corner, outside) = (px(left + 2, top + 2), px(left + 2, top - 4));
-            assert!(near(corner, outside), "dark {dark}: corner {corner:?} vs window {outside:?}");
+            let (window, border) = (px(left, top - 4), px(left, top + height / 2));
+            // The bottom-left corner has no blur over it. Mirrored, its border and the window past its arc must
+            // read the same at the top-left; the antialiased fringe between border and interior may blend.
+            let r = (16.0 * SCALE) as usize;
+            for dy in 0..r {
+                for dx in 0..r {
+                    let below = px(left + dx, top + height - 1 - dy);
+                    if near(below, window) || near(below, border) {
+                        let above = px(left + dx, top + dy);
+                        assert!(near(above, below), "dark {dark}: corner px ({dx},{dy}) {above:?} vs mirrored {below:?}");
+                    }
+                }
+            }
             // The top border, under the blur, matches the left border, which has none.
             let (top_edge, side_edge) = (px(left + width / 5, top), px(left, top + height / 2));
             assert!(near(top_edge, side_edge), "dark {dark}: top border {top_edge:?} vs side border {side_edge:?}");
