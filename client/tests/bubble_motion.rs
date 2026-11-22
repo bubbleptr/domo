@@ -217,3 +217,51 @@ fn messages_that_arrive_while_chat_is_away_are_there_whole_on_return() {
     }
     assert!(rt.elements().iter().all(|e| !e.revealing));
 }
+
+#[test]
+fn an_acknowledged_message_shows_domo_thinking_until_its_reply_begins() {
+    let (mut rt, api) = runtime_with(Ui::load_fixture);
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("plain question".into()));
+    press(&mut rt, Key::Enter);
+    assert!(rt.find("activity").is_none(), "not before domod has it");
+
+    api.answer_post(&mut rt, Ok((200, json!({}))));
+    assert_eq!(matrix_slots(&rt), 1, "domod took it: domo thinks");
+    assert!(texts(&rt).iter().any(|t| t == "Thinking…"));
+
+    receive(&mut rt, ServerEvent::Typing { delta: "Here".into() });
+    settle(&mut rt);
+    assert!(rt.find("activity").is_none(), "its words take over");
+}
+
+#[test]
+fn a_wait_for_a_reply_ends_on_a_snapshot_or_its_deadline() {
+    let send = |rt: &mut Runtime<Ui>, api: &common::Recorder| {
+        click(rt, "composer");
+        press(rt, Key::Text("anyone there".into()));
+        press(rt, Key::Enter);
+        api.answer_post(rt, Ok((200, json!({}))));
+        assert!(rt.find("activity").is_some());
+    };
+    let (mut rt, api) = runtime_with(Ui::load_fixture);
+    send(&mut rt, &api);
+    rt.update(|s, _| s.load(serde_json::from_value(json!({ "feed": [], "tasks": [], "typing": "" })).unwrap()));
+    settle(&mut rt);
+    assert!(rt.find("activity").is_none(), "a reconnect's snapshot says what domo is doing");
+
+    let (mut rt, api) = runtime_with(Ui::load_fixture);
+    send(&mut rt, &api);
+    rt.update(|s, _| {
+        s.poll_thinking_at(f64::MAX);
+    });
+    settle(&mut rt);
+    assert!(rt.find("activity").is_none(), "a turn domo never answers stops thinking");
+
+    let (mut rt, api) = runtime_with(Ui::load_fixture);
+    send(&mut rt, &api);
+    receive(&mut rt, ServerEvent::Activity { label: Some("Reading a.ts".into()) });
+    receive(&mut rt, ServerEvent::Activity { label: None });
+    settle(&mut rt);
+    assert!(rt.find("activity").is_none(), "a run that ended in silence");
+}

@@ -159,7 +159,18 @@ pub struct Ui {
     pub lightbox: Option<Lightbox>,
     /// Optional fixed typing-cadence override (`0.0..=1.0`) for headless preview scenes.
     pub fx_cadence_preview: Option<f32>,
+    /// When the wait for domo's reply to an acknowledged message stops showing as thinking (`now_ms`), if no word,
+    /// activity or reply has ended it first. domod reports activity only for tools and reasoning, so a plain reply
+    /// would otherwise show nothing until its first word; the deadline keeps a turn domo never answers from
+    /// thinking forever.
+    thinking_until: Option<f64>,
+    /// Headless scenes only: domod events to receive at these seconds of the run's clock, as if streamed
+    /// ([`Ui::poll_demo`]), so a scene can show a reply arriving.
+    pub demo: std::collections::VecDeque<(f64, ServerEvent)>,
 }
+
+/// How long an acknowledged message shows domo thinking with nothing else from domod.
+const THINKING_FOR_MS: f64 = 60_000.0;
 
 pub struct Daemon {
     pub managed: Option<crate::domod::Managed>,
@@ -223,6 +234,8 @@ impl Ui {
             replies_seen: 0,
             lightbox: None,
             fx_cadence_preview: None,
+            thinking_until: None,
+            demo: Default::default(),
         }
     }
 
@@ -347,6 +360,8 @@ impl Ui {
         for item in &newly_added_user_items {
             self.reconcile_pending_user_item(item);
         }
+        // A snapshot (every reconnect takes one) says what domo is doing; a wait from before it doesn't carry over.
+        self.thinking_until = None;
         if self.model.typing.is_empty() {
             self.reply = None;
         } else if self.reply.is_none() {
@@ -386,6 +401,12 @@ impl Ui {
             }
             ServerEvent::TypingEnd => self.reply = None,
             _ => {}
+        }
+        // Words, a reply, or a run that ended in silence (its activity cleared) end the wait.
+        if matches!(&ev, ServerEvent::Typing { .. } | ServerEvent::TypingEnd | ServerEvent::Activity { label: None })
+            || matches!(&ev, ServerEvent::Feed { item } if item.kind == FeedKind::Domo)
+        {
+            self.thinking_until = None;
         }
         self.model.apply(ev);
         if let Some(item) = &new_user_item {
@@ -446,13 +467,24 @@ impl Ui {
         let id = self.next_pending_send_id;
         self.next_pending_send_id += 1;
         self.arrive(format!("pending-send:{id}"));
+        let replies_then = self.replies_seen;
         self.pending_sends.push(PendingSend { id, text: text.clone(), attachments: staged_metas });
         self.error = None;
         self.api.post_with(
             Request::Send { text, attachments },
-            Box::new(move |s: &mut Ui, answer, _| {
+            Box::new(move |s: &mut Ui, answer, tx: &mut Tx| {
                 let err = match answer {
-                    Ok((status, _)) if status < 300 => None,
+                    Ok((status, _)) if status < 300 => {
+                        // domod has it: domo is on it, unless its reply already began.
+                        if s.replies_seen == replies_then && s.model.typing.is_empty() {
+                            if s.thinking_label().is_none() {
+                                tx.animated();
+                            }
+                            s.thinking_until = Some(crate::shell::now_ms() + THINKING_FOR_MS);
+                            tx.wake_after(std::time::Duration::from_millis(THINKING_FOR_MS as u64 + 50));
+                        }
+                        None
+                    }
                     Ok((status, body)) => {
                         let reason = body["error"]
                             .as_str()
@@ -671,6 +703,40 @@ impl Ui {
     }
 
     /// Keeps relative `Next: in ...` / `Last ran ...` labels fresh while the Schedules page sits idle.
+    /// What the thinking line says: domo's activity, or "Thinking" while an acknowledged message waits for its reply.
+    pub fn thinking_label(&self) -> Option<&str> {
+        self.model.activity.as_deref().or_else(|| {
+            (self.thinking_until.is_some() && self.conn == Conn::Up && self.model.typing.is_empty()).then_some("Thinking")
+        })
+    }
+
+    /// Ends a wait for a reply that ran past its deadline.
+    pub fn poll_thinking(&mut self) -> bool {
+        self.poll_thinking_at(crate::shell::now_ms())
+    }
+
+    pub fn poll_thinking_at(&mut self, now_ms: f64) -> bool {
+        if self.thinking_until.is_some_and(|until| now_ms >= until) {
+            self.thinking_until = None;
+            return true;
+        }
+        false
+    }
+
+    /// Receives the scene's scripted domod events that are due by `clock` seconds.
+    pub fn poll_demo(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let mut any = false;
+        while self.demo.front().is_some_and(|(at, _)| *at <= clock) {
+            let (_, ev) = self.demo.pop_front().unwrap();
+            self.receive(ev, tx);
+            any = true;
+        }
+        if let Some((at, _)) = self.demo.front() {
+            tx.wake_after(std::time::Duration::from_secs_f64((at - clock).max(0.0)));
+        }
+        any
+    }
+
     pub fn poll_schedules(&mut self, tx: &mut Tx) -> bool {
         self.poll_schedules_at(crate::shell::now_ms(), tx)
     }
@@ -781,18 +847,18 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         let words = prose(&s.model.typing, "typing", c.text_base, t, s.fresh.contains(&s.reply_key()).then_some(motion.word_fade), true);
         stream = stream.child(arriving(s, bubble_row(false, run(i), words, t), s.reply_key(), motion.open, motion.intent));
     }
-    if let Some(label) = &s.model.activity {
+    if let Some(label) = s.thinking_label() {
         // Where domo's reply will appear, until it does: the material's dot matrix thinking.
         stream = stream.child(
             row().key("activity").w_full().gap(space::SM).center_y()
-                .child(crate::fx::matrix(t.material, t.matrix_ink, space::XXL))
+                .child(crate::fx::matrix(t.material, t.matrix_ink, layout::MATRIX))
                 .child(text(format!("{label}…")).font(k.ty.small).color(c.text_muted).truncate().shrink()),
         );
     }
 
     // The viewport ends at the bar's midpoint. Stream padding clears its upper half when pinned.
     let overlap = cx.layout_with("composer-box", |bar| bar[3] / 2.0).unwrap_or_default();
-    let resting_gap = if senders.is_empty() && s.model.activity.is_none() { 0.0 } else { space::XL };
+    let resting_gap = if senders.is_empty() && s.thinking_label().is_none() { 0.0 } else { space::XL };
     stream = stream.pb(overlap + resting_gap);
     let dock = col().key("chat-dock").w_full().mt(-overlap).child(composer(s, t, scale, cx));
     let compact = cx.layout_with("chat", |r| r[2] < 480.0).unwrap_or(false);
@@ -900,7 +966,7 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         .radius(space::XXL).fill(bar_fill).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color)
         .on_background_press_tx(|_: &mut Ui, tx| tx.focus("composer", false));
     if t.is_pixel_glow() {
-        let energy = if !s.model.typing.is_empty() || s.model.activity.is_some() || s.drop_over {
+        let energy = if !s.model.typing.is_empty() || s.thinking_label().is_some() || s.drop_over {
             1.0
         } else if ready {
             0.85

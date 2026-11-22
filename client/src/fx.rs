@@ -235,8 +235,8 @@ fn matrix_pixel(c: vec2<f32>, t: f32) -> f32 {
     let a = 0.9 * cos(6.2831853 * t / 1.1);
     let pivot = vec2<f32>(0.5, 0.0);
     let bob = pivot + 0.72 * vec2<f32>(sin(a), cos(a));
-    let db = length(c - bob) / 0.13;
-    let dr = dist_segment(c, pivot, bob) / 0.07;
+    let db = length(c - bob) / 0.17;
+    let dr = dist_segment(c, pivot, bob) / 0.09;
     return max(exp(-0.5 * db * db), 0.38 * exp(-0.5 * dr * dr));
 }
 
@@ -295,8 +295,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let f = (in.local_pt - (cell + vec2<f32>(0.5)) * cell_size) / cell_size;
         let edge = select(length(f), max(abs(f.x), abs(f.y)), material > 1.5);
         let aa_cell = aa / max(min(cell_size.x, cell_size.y), 1.0);
-        let dot_mask = 1.0 - smoothstep(0.33 - aa_cell, 0.33 + aa_cell, edge);
-        let alpha = (0.14 + 0.86 * lit) * dot_mask;
+        let dot_mask = 1.0 - smoothstep(0.36 - aa_cell, 0.36 + aa_cell, edge);
+        let alpha = (0.26 + 0.74 * lit) * dot_mask;
         out_rgb = u.ink.rgb * alpha;
         out_alpha = alpha;
     } else if mode < 0.5 {
@@ -690,7 +690,7 @@ impl Compositor<Ui> for DomoCompositor {
         // was drawn (it fades out after the line goes); otherwise Rune draws the frame as it would without us.
         let glow = f.rt.state.theme == ThemePreset::PixelGlow;
         let has_matrix = |f: &Frame<'_, Ui>| f.rt.instances.iter().zip(&f.rt.marks).any(|(i, m)| i.params[1] == KIND_EFFECT && *m == MARK_MATRIX);
-        if !glow && !((f.rt.state.model.activity.is_some() || self.active) && has_matrix(f)) {
+        if !glow && !((f.rt.state.thinking_label().is_some() || self.active) && has_matrix(f)) {
             self.active = false;
             self.animating = false;
             f.draw_ui();

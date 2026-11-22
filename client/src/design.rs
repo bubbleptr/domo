@@ -54,6 +54,9 @@ pub mod layout {
     /// The Tasks board's width cap: four columns need more room than [`PAGE_MAX_W`].
     pub const BOARD_MAX_W: f32 = 1280.0;
     pub const BUBBLE_MAX_W: f32 = 540.0;
+    /// domo's thinking matrix: the reference's 48px beside 28px text, at Domo's body size and a little over, so its
+    /// dots read at rest.
+    pub const MATRIX: f32 = 28.0;
     pub const CARD_MIN_W: f32 = 300.0;
     pub const CARD_MAX_W: f32 = 480.0;
     pub const DIALOG_MAX_W: f32 = 760.0;

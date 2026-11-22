@@ -87,6 +87,8 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 }
             }),
             ("design-system", design_system),
+            // domo thinks, then streams a reply that lands as its feed item: dump it with `--frames`.
+            ("motion-reply", reply_demo),
             ("paper-chat", paper_chat),
             ("paper-welcome", paper_welcome),
             ("paper-offline", |s| {
@@ -157,9 +159,28 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
         families: ("System Font, Inter", "ui-monospace"),
         min_size: Some(MIN_SIZE),
         on_key: Some(shell::on_key),
-        poll: Some(|s, _, tx| s.poll_schedules(tx)),
+        poll: Some(|s, clock, tx| s.poll_demo(clock, tx) | s.poll_schedules(tx)),
         ..rune::AppSpec::new("Domo", SIZE, offline, shell::view)
     }
+}
+
+/// The fixture, then domod's events for one reply on the run's clock ([`ui::Ui::demo`]): domo reads a file, streams
+/// its answer in three deltas, and sends it.
+pub fn reply_demo(s: &mut ui::Ui) {
+    use protocol::ServerEvent;
+    s.load_fixture();
+    let seq = s.model.feed.last().map_or(1, |i| i.seq + 1);
+    let parts = ["Retries live in ", "`daemon/src/app/tasks.ts`: a failed task goes back ", "to the queue with backoff."];
+    let item = serde_json::json!({ "seq": seq, "at": 0, "kind": "domo", "body": parts.concat(), "data": null, "origin": null, "resolved": false });
+    s.demo = [
+        (0.3, ServerEvent::Activity { label: Some("Reading app/daemon/src/app/tasks.ts".into()) }),
+        (1.3, ServerEvent::Typing { delta: parts[0].into() }),
+        (1.45, ServerEvent::Typing { delta: parts[1].into() }),
+        (1.6, ServerEvent::Typing { delta: parts[2].into() }),
+        (2.4, ServerEvent::Feed { item: serde_json::from_value(item).expect("domo item") }),
+        (2.42, ServerEvent::TypingEnd),
+    ]
+    .into();
 }
 
 /// The state of a run with no daemon behind it (headless renders and scenes).
