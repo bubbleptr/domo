@@ -149,6 +149,22 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 s.theme = design::ThemePreset::PixelGlow;
                 s.unfolded.insert("expand:task:f20c258b".into());
             }),
+            ("aqua-chat", |s| {
+                s.load_fixture();
+                s.theme = design::ThemePreset::Aqua;
+            }),
+            ("aqua-busy", |s| {
+                busy(s);
+                s.theme = design::ThemePreset::Aqua;
+            }),
+            ("aqua-browsing", |s| {
+                browsing(s);
+                s.theme = design::ThemePreset::Aqua;
+            }),
+            ("aqua-gallery", |s| {
+                design_system(s);
+                s.theme = design::ThemePreset::Aqua;
+            }),
             ("pixel-gallery", |s| {
                 design_system(s);
                 s.theme = design::ThemePreset::PixelGlow;

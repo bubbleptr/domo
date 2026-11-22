@@ -869,11 +869,14 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
             }
         })
         .on_drop_hover(|s: &mut Ui, over, _| s.drop_over = over);
+    // Chat sits inside the framed pane's border; the header blur follows the border's inner corners.
+    let corner = t.kit.radius.lg - design::PANE_BORDER;
     if t.is_pixel_glow() {
         root = root.child(crate::fx::slot(crate::fx::MARK_AMBIENT, 2.0, 0.35, 0.0));
     }
-    // Chat sits inside the framed pane's border; the header blur follows the border's inner corners.
-    let corner = t.kit.radius.lg - design::PANE_BORDER;
+    if t.is_aqua() {
+        root = root.child(crate::fx::pinstripes(design::aqua::stripes(), design::aqua::STRIPE).radius(corner));
+    }
     root
         // Keep the clip on the moving midpoint while the input grows between pixels.
         .child(col().key("viewport").pixel_snap(false).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream))
@@ -1244,17 +1247,15 @@ struct Run {
     before: bool,
 }
 
-/// A bubble on its side of the stream: the user's on the right in monochrome ink, domo's on the left.
+/// A bubble on its side of the stream: the user's on the right, domo's on the left, in the theme's material.
 /// Within a run from one sender the bubbles sit close and tighten the corners where they meet on the sender's side.
 fn bubble_row(mine: bool, run: Run, content: El, t: &Theme) -> El {
-    let (fill, border) = if mine { (t.user_bubble, t.user_bubble_border) } else { (t.domo_bubble, t.domo_bubble_border) };
-    let (round, tight) = (t.kit.radius.xl, t.kit.radius.xs);
+    let (round, tight) = (t.bubble_radius, t.bubble_join);
     let top = if run.after { tight } else { round };
     let bottom = if run.before { tight } else { round };
     // Top-left, top-right, bottom-right, bottom-left.
     let corners = if mine { [round, top, bottom, round] } else { [top, round, round, bottom] };
-    let bubble = col().max_w(layout::BUBBLE_MAX_W).shrink().px(space::MD).py(space::SM)
-        .corners(corners).clip_corners(corners).fill(fill).border(0.5, border)
+    let bubble = design::bubble_surface(t, mine, corners).max_w(layout::BUBBLE_MAX_W).shrink().px(space::MD).py(space::SM)
         .child(content.shrink());
     let mut r = row().w_full();
     if run.after {
