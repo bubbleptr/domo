@@ -27,7 +27,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 
 - **`ThemePreset::Monochrome`（默认）**：纯中性黑白墨色，主按钮对比度 `≥ 10:1`。
 - **`ThemePreset::WarmPaper`**：轻暖棉纸表面阶梯与柔和圆角、淡赤陶主按钮（对比度门限 `≥ 4.5:1`，经 `design::tests` 单元测试锁定），常规 UI、对话气泡与按钮维持 `SF Pro` + `SF Mono`，仅在空状态与插画区域使用 `Iowan Old Style` 衬线，并搭配 `design::illustrations::*` 的双色自适应（`ColorAndCurrent`）SVG 插画（卡片状态徽标统一用 Lucide 图标 `CIRCLE_CHECK` / `CIRCLE_ALERT` / `CIRCLE_HELP` / `CIRCLE_X`，按 `Tone` 着色，不再手绘印章）：插画统一 160 视框、3px 圆头墨线、单一主体与错位颜料色块；Chat 空状态按连接状态切换（domod 未运行 → `DOMO_RESTING`，首次运行待配置 → `VAULT_KEYS` + Open Vault，其余 → `WRITING_DESK`），Inbox / Tasks / Schedules 分别使用 `ARCHIVAL_LEDGER` / `KITCHEN_POT` / `SCHEDULE_CALENDAR`。
-- **`ThemePreset::PixelGlow`**：深黑 OLED 炭墨表面搭配原生 Metal/WGSL GPU 合成器（`client/src/fx.rs`、`DomoCompositor`）。仅在该主题下挂载 `El::effect` 槽位：`MARK_COMPOSER` 在输入胶囊底缘绘制随输入/生成状态、实时键入频率（`TypingCadence` 漏桶积分 + 连续波相位，打字越快波峰越高、粒子跃升越高且每次敲击带瞬态脉冲）与指针位置律动的像素矩阵光谱波、离散发光粒子与 SDF 边缘高光（光谱底色为无缝循环调色板，随连续波相位与低频噪声沿底缘持续流动、打字越快流得越快；空闲时为冰蓝/长春花/紫/玫瑰/薄荷柔和流光，活跃/发送时升起全彩光谱并在发送/验收瞬间触发扩散波纹），`MARK_CARD` 为进行中/待审阅任务卡与凭据卡表头顶缘添加极细的像素微光，`MARK_AMBIENT` 在主背景撒入极低透明度的闪烁像素尘，`MARK_SIDEBAR` 在左侧栏用嵌套域扭曲 fBm（Domain-Warped fBm）采样 `3pt` 像素点阵绘制非周期有机暗调像素星云并向主栏边界自然衰减，绝不喧宾夺主；系统减弱动态（`reduced_motion`）开启时自动冻结为静态帧。切换回 `Monochrome` / `WarmPaper` 时完全跳过自定义合成管线（零额外 GPU 开销）。
+- **`ThemePreset::PixelGlow`**：深黑 OLED 炭墨表面搭配原生 Metal/WGSL GPU 合成器（`client/src/fx.rs`、`DomoCompositor`）。仅在该主题下挂载 `El::effect` 槽位：`MARK_COMPOSER` 在输入胶囊底缘绘制随输入/生成状态、实时键入频率（`TypingCadence` 漏桶积分 + 连续波相位，打字越快波峰越高、粒子跃升越高且每次敲击带瞬态脉冲）与指针位置律动的像素矩阵光谱波、离散发光粒子与 SDF 边缘高光（光谱底色为无缝循环调色板，随连续波相位与低频噪声沿底缘持续流动、打字越快流得越快；空闲时为冰蓝/长春花/紫/玫瑰/薄荷柔和流光，活跃/发送时升起全彩光谱），`MARK_CARD` 为进行中/待审阅任务卡与凭据卡表头顶缘添加极细的像素微光，`MARK_AMBIENT` 在主背景撒入极低透明度的闪烁像素尘，`MARK_SIDEBAR` 在左侧栏用嵌套域扭曲 fBm（Domain-Warped fBm）采样 `3pt` 像素点阵绘制非周期有机暗调像素星云并向主栏边界自然衰减，绝不喧宾夺主；系统减弱动态（`reduced_motion`）开启时自动冻结为静态帧。切换回 `Monochrome` / `WarmPaper` 时完全跳过自定义合成管线（零额外 GPU 开销）。
 
 ---
 
@@ -79,7 +79,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
   - Chat 中的决策卡（`Question` 及宽容解码的历史卡片）及已消解留痕行统一通过 `design::left_lane` 落在左侧 Domo 对话泳道中，卡片按内容自适应宽度（`CARD_MIN_W = 300.0` .. `CARD_MAX_W = 480.0`），不会切入右侧用户泳道（Agents / Settings 页与 Tasks 列表视图则使用铺满 `720pt` 版心的 `surface_card`）。
 
 - **原生物理动效与共享元素（全主题通用）**：
-  - 发送起飞（`Tx::launch`）：输入胶囊提交后立即生成乐观气泡（`pending-send:<id>`），文字从 `composer` 沿弹簧曲线无裁切飞入对话流，待 `domod` 广播回对应 `User` 记录后无缝消解去重。
+  - 发送起飞（`Tx::launch`）：输入胶囊提交后立即生成乐观气泡（`pending-send:<id>`），文字从 `composer` 沿弹簧曲线无裁切飞入对话流，待 `domod` 广播回对应 `User` 记录后无缝消解去重并沿用原 `pending-send:<id>` 节点键，避免本机快速回执打断在途飞行动画。
   - 任务卡片共享元素（`El::matched`）：`Tasks` 页每张任务卡绑定 `task-card:<id>`，在四列看板与列表视图切换或跨列流转时自动平滑滑行形变。
   - 图片默认灯箱（`lightbox:<scope>:<idx>`）：已解码的产物截图缩略图（`artifact:<scope>:<idx>`）与用户上传图片（`attachment:<scope>:<idx>`）默认点击即在全窗磨砂灯箱中放大预览，支持自适应视口尺寸、共享元素弹簧缩放与 `Esc` / 点击遮罩关闭，并在灯箱头部提供 `Open in Finder` / `Open` 操作按钮（未就绪/缺失图片及非图片产物仍保持直接打开文件）。
 

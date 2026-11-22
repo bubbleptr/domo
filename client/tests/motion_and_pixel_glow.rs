@@ -85,8 +85,9 @@ fn sending_a_message_mounts_optimistic_bubble_and_reconciles_on_server_feed() {
     });
     settle(&mut rt);
 
-    assert!(rt.find("pending-send:1").is_none(), "optimistic bubble reconciles away once server echoes it");
-    assert!(rt.find(&format!("item:{next_seq}")).is_some(), "server feed item is mounted");
+    assert!(rt.state.pending_sends.is_empty(), "optimistic bubble reconciles away once server echoes it");
+    assert_eq!(rt.state.model.feed.last().unwrap().seq, next_seq, "server feed item is stored in model");
+    assert!(rt.find("pending-send:1").is_some(), "reconciled item retains launch key so flight is uninterrupted");
     assert_eq!(
         texts(&rt).iter().filter(|t| *t == "launch me smoothly").count(),
         1,
@@ -258,6 +259,150 @@ fn replayed_seq_between_snapshot_and_sse_does_not_double_reconcile_identical_pen
     });
     settle(&mut rt);
     assert!(rt.state.pending_sends.is_empty());
+}
+
+#[test]
+fn fast_server_echo_does_not_cut_off_launch_flight() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("fly uninterrupted".into()));
+
+    rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+    rt.frame(1.0 / 60.0);
+    let y_launch = rt
+        .presented("pending-send:1")
+        .expect("launched bubble mounted")
+        .0[1];
+
+    // Simulate a fast (~16ms) local domod echo before the spring finishes.
+    let next_seq = rt.state.model.feed.last().map_or(1, |i| i.seq + 1);
+    rt.update(|s, _| {
+        s.apply(ServerEvent::Feed {
+            item: serde_json::from_value(json!({
+                "seq": next_seq,
+                "at": 0,
+                "kind": "user",
+                "body": "fly uninterrupted",
+                "data": null,
+                "origin": null,
+                "resolved": false
+            }))
+            .unwrap(),
+        });
+    });
+    rt.frame(1.0 / 60.0);
+    let y_mid = rt
+        .presented("pending-send:1")
+        .expect("launched node stays mounted through server echo")
+        .0[1];
+
+    settle(&mut rt);
+    let y_final = rt
+        .presented("pending-send:1")
+        .expect("launched bubble lands")
+        .0[1];
+
+    assert!(
+        (y_launch - y_final).abs() > 20.0,
+        "launch begins near composer ({y_launch}) away from final resting spot ({y_final})"
+    );
+    assert!(
+        (y_mid - y_final).abs() > 10.0,
+        "after 16ms server echo bubble must remain mid-flight ({y_mid} -> {y_final})"
+    );
+    assert!(rt.state.pending_sends.is_empty());
+    assert_eq!(
+        texts(&rt).iter().filter(|t| *t == "fly uninterrupted").count(),
+        1
+    );
+}
+
+fn scroll_to_top(rt: &mut rune::Runtime<Ui>) {
+    for _ in 0..200 {
+        rt.wheel(600.0, 400.0, 400.0);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(rt);
+}
+
+#[test]
+fn load_earlier_and_load_older_keep_locally_launched_anchor_on_screen() {
+    let user_msg = |seq: u64, body: &str| {
+        json!({
+            "seq": seq,
+            "at": 0,
+            "kind": "user",
+            "body": body,
+            "data": null,
+            "origin": null,
+            "resolved": false
+        })
+    };
+
+    // Part A: locally launched item sits at feed[chat_start()], so load_earlier anchors on it.
+    let (mut rt, _) = runtime_with(|s| {
+        s.conn = domo::ui::Conn::Up;
+    });
+    rt.update(|s, _| {
+        let initial: Vec<_> = (1..=10).map(|seq| user_msg(seq, &format!("old {seq}"))).collect();
+        s.load(serde_json::from_value(json!({ "feed": initial, "tasks": [], "typing": "" })).unwrap());
+    });
+    settle(&mut rt);
+
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("anchor me".into()));
+    press(&mut rt, Key::Enter);
+    rt.update(|s, _| {
+        s.apply(ServerEvent::Feed {
+            item: serde_json::from_value(user_msg(11, "anchor me")).unwrap(),
+        });
+        for seq in 12..=210 {
+            s.apply(ServerEvent::Feed {
+                item: serde_json::from_value(user_msg(seq, &format!("new {seq}"))).unwrap(),
+            });
+        }
+    });
+    settle(&mut rt);
+
+    scroll_to_top(&mut rt);
+    let before = rt.presented("pending-send:1").expect("launched anchor drawn").0[1];
+    click(&mut rt, "load-earlier");
+    let after = rt.presented("pending-send:1").expect("launched anchor still drawn").0[1];
+    assert!(
+        (after - before).abs() < 1.0,
+        "load_earlier kept locally launched anchor steady: {before} -> {after}"
+    );
+
+    // Part B: locally launched item is the oldest held item, so load_older anchors on it.
+    let (mut rt, api) = runtime_with(|s| {
+        s.conn = domo::ui::Conn::Up;
+    });
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("oldest anchor".into()));
+    press(&mut rt, Key::Enter);
+    rt.update(|s, _| {
+        s.apply(ServerEvent::Feed {
+            item: serde_json::from_value(user_msg(100, "oldest anchor")).unwrap(),
+        });
+        s.model.older = domo::model::Older::Idle;
+        for seq in 101..=125 {
+            s.apply(ServerEvent::Feed {
+                item: serde_json::from_value(user_msg(seq, &format!("tail {seq}"))).unwrap(),
+            });
+        }
+    });
+    settle(&mut rt);
+
+    scroll_to_top(&mut rt);
+    let before = rt.presented("pending-send:1").expect("oldest launched anchor drawn").0[1];
+    click(&mut rt, "load-earlier");
+    let older: Vec<_> = (90..=99).map(|seq| user_msg(seq, &format!("fetched {seq}"))).collect();
+    api.answer_history(&mut rt, Ok((200, json!({ "feed": older, "more": false }))));
+    let after = rt.presented("pending-send:1").expect("oldest launched anchor stayed anchored").0[1];
+    assert!(
+        (after - before).abs() < 1.0,
+        "load_older kept locally launched anchor steady: {before} -> {after}"
+    );
 }
 
 #[test]
