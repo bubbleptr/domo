@@ -329,3 +329,29 @@ fn a_streamed_reply_keeps_its_first_paragraph_when_a_second_arrives() {
     assert_eq!(sent.path, before.path, "nor when the reply it streamed into arrives");
     assert!(!sent.revealing);
 }
+
+#[test]
+fn aqua_is_picked_in_settings_and_paints_glossy_bubbles_over_pinstripes() {
+    use domo::fx::MARK_PINSTRIPE;
+    let slots = |rt: &Runtime<Ui>, mark: u32| rt.instances.iter().filter(|i| i.params[1] == KIND_EFFECT && i.border[0] as u32 == mark).count();
+    let glosses = |rt: &Runtime<Ui>| rt.elements().iter().filter(|e| e.key.as_deref() == Some("gloss")).count();
+
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    assert_eq!(glosses(&rt), 0, "Monochrome bubbles are flat");
+    assert_eq!(slots(&rt, MARK_PINSTRIPE), 0);
+
+    click(&mut rt, "page-settings");
+    click(&mut rt, "theme-picker/segment3");
+    assert_eq!(rt.state.theme, ThemePreset::Aqua);
+    click(&mut rt, "settings-close");
+    let bubbles = rt.state.model.feed.iter().filter(|i| matches!(i.kind, domo::protocol::FeedKind::User | domo::protocol::FeedKind::Domo) && i.decision().is_none()).count();
+    assert!(bubbles > 0);
+    assert_eq!(glosses(&rt), bubbles, "every bubble wears a gloss");
+    assert_eq!(slots(&rt, MARK_PINSTRIPE), 1, "the chat sits on pinstripes");
+
+    click(&mut rt, "page-settings");
+    click(&mut rt, "theme-picker/segment0");
+    click(&mut rt, "settings-close");
+    assert_eq!(glosses(&rt), 0);
+    assert_eq!(slots(&rt, MARK_PINSTRIPE), 0);
+}

@@ -22,8 +22,12 @@ pub const MARK_SIDEBAR: u32 = 4;
 /// domo's thinking dots: a small matrix running its bubble material's physics.
 pub const MARK_MATRIX: u32 = 5;
 
-/// The shader mode the matrix draws in.
+/// The Aqua chat's pinstriped page ([`pinstripes`]).
+pub const MARK_PINSTRIPE: u32 = 6;
+
+/// The shader modes the matrix and the pinstripes draw in.
 const MODE_MATRIX: f32 = 4.0;
+const MODE_PINSTRIPE: f32 = 5.0;
 /// Where the clock stops under Reduce Motion: every matrix shows a lit, readable frame there.
 const STILL_TIME: f32 = 2.4;
 
@@ -42,6 +46,12 @@ pub fn slot(mark: u32, mode: f32, energy: f32, seed: f32) -> El {
 pub fn matrix(material: BubbleMaterial, ink: Color, size: f32) -> El {
     let (id, _) = material.matrix();
     el().size(size, size).effect(MARK_MATRIX).effect_data([id, ink.r, ink.g, ink.b]).a11y_hidden()
+}
+
+/// Horizontal stripes over the whole of its parent, alternating two greys (their linear level), `stripe` points
+/// each, from the top. Static: drawing it asks for no frames.
+pub fn pinstripes([light, dark]: [Color; 2], stripe: f32) -> El {
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).effect(MARK_PINSTRIPE).effect_data([light.g, dark.g, stripe, 0.0]).a11y_hidden()
 }
 
 #[repr(C)]
@@ -256,7 +266,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var out_rgb = vec3<f32>(0.0);
     var out_alpha = 0.0;
 
-    if mode > 3.5 {
+    if mode > 4.5 {
+        // MODE 5: pinstripes: `ink.x` and `ink.y` grey levels alternating every `ink.z` points down the slot.
+        let band = fract(in.local_pt.y / (2.0 * u.ink.z));
+        let level = select(u.ink.y, u.ink.x, band < 0.5);
+        out_rgb = vec3<f32>(level);
+        out_alpha = 1.0;
+    } else if mode > 3.5 {
         // MODE 4: the thinking matrix: flat dots, faint at rest and fuller as they light, one ink.
         let material = u.params.z;
         let n = 5.0;
@@ -664,11 +680,13 @@ impl Default for DomoCompositor {
 
 impl Compositor<Ui> for DomoCompositor {
     fn render(&mut self, f: &mut Frame<'_, Ui>) {
-        // Other presets paint only the thinking matrix. Look for one while domo is thinking, and for as long as one
-        // was drawn (it fades out after the line goes); otherwise Rune draws the frame as it would without us.
+        // Other presets paint only the thinking matrix (and Aqua its pinstripes). Look for a matrix while domo is
+        // thinking, and for as long as one was drawn (it fades out after the line goes); otherwise Rune draws the
+        // frame as it would without us.
         let glow = f.rt.state.theme == ThemePreset::PixelGlow;
+        let striped = f.rt.state.theme == ThemePreset::Aqua;
         let has_matrix = |f: &Frame<'_, Ui>| f.rt.instances.iter().zip(&f.rt.marks).any(|(i, m)| i.params[1] == KIND_EFFECT && *m == MARK_MATRIX);
-        if !glow && !((f.rt.state.thinking_label().is_some() || self.active) && has_matrix(f)) {
+        if !glow && !striped && !((f.rt.state.thinking_label().is_some() || self.active) && has_matrix(f)) {
             self.active = false;
             self.animating = false;
             f.draw_ui();
@@ -721,6 +739,8 @@ impl Compositor<Ui> for DomoCompositor {
         f.ui.prepare(f.device, f.queue, &mut f.rt.text.atlas, &f.rt.instances, f.size);
 
         let mut slot_idx = 0usize;
+        // Whether anything drawn moves on its own (the pinstripes don't).
+        let mut moving = false;
         let queue = f.queue;
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site: &EffectSite<'_>| {
             if slot_idx >= MAX_SLOTS {
@@ -744,12 +764,17 @@ impl Compositor<Ui> for DomoCompositor {
             };
 
             let matrix = site.mark == MARK_MATRIX;
-            if !glow && !matrix {
+            let stripes = site.mark == MARK_PINSTRIPE;
+            if !glow && !matrix && !stripes {
                 return;
             }
-            // A matrix carries `[material, r, g, b]`; the others `[mode, energy, seed, _]`.
+            moving |= glow || matrix;
+            // A matrix carries `[material, r, g, b]`, pinstripes `[light, dark, stripe, _]`; the others
+            // `[mode, energy, seed, _]`.
             let (mode, energy, seed, ink) = if matrix {
                 (MODE_MATRIX, 1.0, site.data[0], [site.data[1], site.data[2], site.data[3], 1.0])
+            } else if stripes {
+                (MODE_PINSTRIPE, 1.0, 0.0, [site.data[0], site.data[1], site.data[2], 1.0])
             } else {
                 let energy = if site.mark == MARK_COMPOSER { smoothed_composer_energy } else { site.data[1] };
                 (site.data[0], energy, site.data[2], [0.0; 4])
@@ -777,7 +802,7 @@ impl Compositor<Ui> for DomoCompositor {
         });
 
         self.active = has_composer_slot || slot_idx > 0;
-        self.animating = self.active && !f.rt.reduced_motion;
+        self.animating = self.active && moving && !f.rt.reduced_motion;
     }
 
     fn animating(&self) -> bool {

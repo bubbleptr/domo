@@ -2027,14 +2027,16 @@ fn theme_card(s: &Ui, t: &Theme) -> El {
         ThemePreset::Monochrome => 0,
         ThemePreset::WarmPaper => 1,
         ThemePreset::PixelGlow => 2,
+        ThemePreset::Aqua => 3,
     };
-    let picker = SegmentedControl::new(&["Monochrome", "Warm Paper", "Pixel Glow"], Some(picked))
+    let picker = SegmentedControl::new(&["Monochrome", "Warm Paper", "Pixel Glow", "Aqua"], Some(picked))
         .label("Theme")
         .fit()
         .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| {
             let preset = match i {
                 1 => ThemePreset::WarmPaper,
                 2 => ThemePreset::PixelGlow,
+                3 => ThemePreset::Aqua,
                 _ => ThemePreset::Monochrome,
             };
             s.set_theme(preset);
@@ -2045,10 +2047,12 @@ fn theme_card(s: &Ui, t: &Theme) -> El {
         ThemePreset::Monochrome => "Monochrome ink surfaces; colour reserved for status signals.",
         ThemePreset::WarmPaper => "Light warm cotton paper, muted terracotta accents, and humanist SVG illustrations.",
         ThemePreset::PixelGlow => "Obsidian dark canvas with GPU pixel-matrix spectrum waves and luminous particles.",
+        ThemePreset::Aqua => "Glossy jelly bubbles in Aqua blue over pinstripes, always light.",
     };
     design::surface_card(t)
         .key("theme-card")
-        .child(row().w_full().gap(space::MD).center_y().child(design::section_head("Theme", desc, t)).child(picker))
+        // Four presets leave the description too little room beside them; the picker goes underneath.
+        .child(col().w_full().gap(space::MD).child(design::section_head("Theme", desc, t)).child(picker))
 }
 
 /// `~/…` as the shell would read it, for `open`.
