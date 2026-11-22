@@ -735,7 +735,7 @@ impl Ui {
 
     /// Shows the Agents page, which edits the same draft.
     pub fn open_agents(&mut self) {
-        self.page = crate::ui::Page::Agents;
+        self.show(crate::ui::Page::Agents);
         self.refresh_settings();
         if self.settings.has_pi() {
             self.check_pi();

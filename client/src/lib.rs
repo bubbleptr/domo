@@ -87,6 +87,8 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 }
             }),
             ("design-system", design_system),
+            // domo thinks, then streams a reply that lands as its feed item: dump it with `--frames`.
+            ("motion-reply", reply_demo),
             ("paper-chat", paper_chat),
             ("paper-welcome", paper_welcome),
             ("paper-offline", |s| {
@@ -147,6 +149,30 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 s.theme = design::ThemePreset::PixelGlow;
                 s.unfolded.insert("expand:task:f20c258b".into());
             }),
+            ("aqua-chat", |s| {
+                s.load_fixture();
+                s.theme = design::ThemePreset::Aqua;
+            }),
+            ("aqua-busy", |s| {
+                busy(s);
+                s.theme = design::ThemePreset::Aqua;
+            }),
+            ("aqua-browsing", |s| {
+                browsing(s);
+                s.theme = design::ThemePreset::Aqua;
+            }),
+            ("aqua-reply", |s| {
+                reply_demo(s);
+                s.theme = design::ThemePreset::Aqua;
+            }),
+            ("aqua-cjk", |s| {
+                cjk_demo(s);
+                s.theme = design::ThemePreset::Aqua;
+            }),
+            ("aqua-gallery", |s| {
+                design_system(s);
+                s.theme = design::ThemePreset::Aqua;
+            }),
             ("pixel-gallery", |s| {
                 design_system(s);
                 s.theme = design::ThemePreset::PixelGlow;
@@ -157,9 +183,40 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
         families: ("System Font, Inter", "ui-monospace"),
         min_size: Some(MIN_SIZE),
         on_key: Some(shell::on_key),
-        poll: Some(|s, _, tx| s.poll_schedules(tx)),
+        poll: Some(|s, clock, tx| s.poll_demo(clock, tx) | s.poll_schedules(tx)),
         ..rune::AppSpec::new("Domo", SIZE, offline, shell::view)
     }
+}
+
+/// The fixture, then domod's events for one reply on the run's clock ([`ui::Ui::demo`]): domo reads a file, streams
+/// its answer in three deltas, and sends it.
+pub fn reply_demo(s: &mut ui::Ui) {
+    s.load_fixture();
+    demo_reply(s, ["Retries live in ", "`daemon/src/app/tasks.ts`: a failed task goes back ", "to the queue with backoff."]);
+}
+
+/// [`reply_demo`] in Chinese: a user message and a Markdown reply, to check CJK glyphs and their reveal.
+pub fn cjk_demo(s: &mut ui::Ui) {
+    s.load_fixture();
+    let seq = s.model.feed.last().map_or(1, |i| i.seq + 1);
+    let ask = serde_json::json!({ "seq": seq, "at": 0, "kind": "user", "body": "失败的任务会自动重试吗？重试几次？", "data": null, "origin": null, "resolved": false });
+    s.model.feed.push(serde_json::from_value(ask).expect("user item"));
+    demo_reply(s, ["会。失败的任务回到**队列**，", "按指数退避重试，逻辑在 `daemon/src/app/tasks.ts`：\n\n", "- 连续失败三次后标记为 `dead`\n- 你可以随时让它继续"]);
+}
+
+fn demo_reply(s: &mut ui::Ui, parts: [&str; 3]) {
+    use protocol::ServerEvent;
+    let seq = s.model.feed.last().map_or(1, |i| i.seq + 1);
+    let item = serde_json::json!({ "seq": seq, "at": 0, "kind": "domo", "body": parts.concat(), "data": null, "origin": null, "resolved": false });
+    s.demo = [
+        (0.3, ServerEvent::Activity { label: Some("Reading app/daemon/src/app/tasks.ts".into()) }),
+        (1.3, ServerEvent::Typing { delta: parts[0].into() }),
+        (1.45, ServerEvent::Typing { delta: parts[1].into() }),
+        (1.6, ServerEvent::Typing { delta: parts[2].into() }),
+        (2.4, ServerEvent::Feed { item: serde_json::from_value(item).expect("domo item") }),
+        (2.42, ServerEvent::TypingEnd),
+    ]
+    .into();
 }
 
 /// The state of a run with no daemon behind it (headless renders and scenes).

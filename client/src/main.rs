@@ -75,12 +75,15 @@ fn main() {
 }
 
 /// Has AppKit save the window frame and restore it next launch, once the window exists, and keeps the sidebar.
-fn poll(s: &mut Ui, _: f64, tx: &mut Tx) -> bool {
+fn poll(s: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     if !s.frame_remembered {
         s.frame_remembered = rune_mac::remember_frame(FRAME);
     }
     s.remember_sidebar();
-    s.poll_schedules(tx)
+    let thought = s.poll_thinking();
+    // Scenes' scripted domod events (none in a window talking to domod).
+    let demo = s.poll_demo(clock, tx);
+    s.poll_schedules(tx) | thought | demo
 }
 
 fn open_log(s: &mut Ui, _: &mut Tx) {

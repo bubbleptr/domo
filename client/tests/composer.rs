@@ -115,7 +115,7 @@ fn the_bar_springs_open_rather_than_jumping() {
     rt.key(KeyEvent { key: Key::Backspace, mods: Mods::default() });
     settle(&mut rt);
     assert_eq!(rect(&rt, "composer-box")[3], closed);
-    rt.paste(&"word ".repeat(words));
+    rt.paste("word ".repeat(words));
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
     let mid = rect(&rt, "composer-box")[3];
@@ -136,7 +136,7 @@ fn a_composition_at_the_line_end_expands_it_once_without_bouncing() {
     rt.key(KeyEvent { key: Key::Command('a'), mods: Mods { cmd: true, ..Mods::default() } });
     rt.key(KeyEvent { key: Key::Backspace, mods: Mods::default() });
     settle(&mut rt);
-    rt.paste(&"你好".repeat(pairs - 1));
+    rt.paste("你好".repeat(pairs - 1));
     settle(&mut rt);
     assert!(!expanded(&rt), "with room for one more pair, all of it is one line");
     let before = rt.state.composer.text.clone();

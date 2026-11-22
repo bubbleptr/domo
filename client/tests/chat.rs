@@ -342,7 +342,8 @@ fn pinned_last_line_is_complete_and_the_scanline_above_the_composer_is_clear() {
                     settle(&mut rt);
                     assert_eq!(rt.scroll_at_bottom("viewport"), Some(true), "composer resize lost the pinned end");
                     let resting_gap = |rt: &Runtime<Ui>| {
-                        let [_, y, _, height] = rt.presented("item:8").unwrap().0;
+                        // Arrived as a live event, the reply keeps the key of the bubble it opened in.
+                        let [_, y, _, height] = rt.presented(&rt.state.feed_item_key(8)).unwrap().0;
                         rt.presented("composer-box").unwrap().0[1] - (y + height)
                     };
                     let pinned_gap = resting_gap(&rt);

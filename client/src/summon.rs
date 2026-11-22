@@ -43,7 +43,7 @@ impl Ui {
             self.summon.focused = false;
             Press::Hide
         } else {
-            self.page = Page::Chat;
+            self.show(Page::Chat);
             self.close_settings();
             self.composer.focused = true;
             Press::Show
@@ -133,7 +133,7 @@ mod tests {
     #[test]
     fn pressing_from_another_app_lands_on_the_composer_and_pressing_again_hides() {
         let mut s = ui();
-        s.page = Page::Agents;
+        s.show(Page::Agents);
         s.open_settings();
         assert_eq!(s.summon_pressed(), Some(Press::Show));
         assert_eq!(s.page, Page::Chat, "the composer is on Chat");
@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn pressing_the_chord_while_recording_a_new_one_leaves_the_window_be() {
         let mut s = ui();
-        s.page = Page::Agents;
+        s.show(Page::Agents);
         s.summon.focused = true;
         s.summon.recorder.begin();
         assert_eq!(s.summon_pressed(), None, "the desktop takes the chord before the recorder can");

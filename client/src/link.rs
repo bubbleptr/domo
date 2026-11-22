@@ -93,7 +93,8 @@ impl Link {
                 match serde_json::from_str::<ServerEvent>(&data) {
                     // AppKit says whether the app is in front only on the main thread.
                     Ok(ServerEvent::Notify { id, title, body }) => handle.update(move |_, _| post(id, &title, &body)),
-                    Ok(ev) => handle.update(move |s, _| s.apply(ev)),
+                    // Server commits land at once; `receive` asks for motion for the few that move the chat.
+                    Ok(ev) => handle.update(move |s, tx| s.receive(ev, tx)),
                     Err(e) => eprintln!("domo: skipped an event that didn't decode ({e}): {data}"),
                 }
             }

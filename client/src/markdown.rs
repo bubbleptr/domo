@@ -155,7 +155,8 @@ mod tests {
         assert_eq!(urls("详情：https://a.test/路径，见下文。\n(http://b.test?q=1). 完成"), ["https://a.test/路径", "http://b.test?q=1"]);
         assert_eq!(urls("https://a.test.,;:!?)]}"), ["https://a.test"]);
         let long = format!("https://a.test/{}", "x".repeat(100_000));
-        assert_eq!(split_links(&long), [0..long.len()]);
+        let whole = 0..long.len();
+        assert_eq!(split_links(&long), [whole]);
     }
 
     #[test]
