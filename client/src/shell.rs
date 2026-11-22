@@ -964,7 +964,7 @@ fn decision_actions(s: &Ui, seq: u64, d: &DecisionCard, task_id: &str, k: &Kit) 
                     s.reveal(seq);
                     s.replies.entry(id.clone()).or_insert_with(|| rune::TextEdit::new("")).focused = true;
                     s.reply_open = Some(id.clone());
-                    tx.scroll_into_view(format!("item:{seq}"));
+                    tx.scroll_into_view(s.feed_item_key(seq));
                 })
                 .build(k)
                 .key(format!("task-reply:{task_id}")),

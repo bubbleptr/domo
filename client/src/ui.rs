@@ -226,6 +226,13 @@ impl Ui {
         true
     }
 
+    /// Stable element key for a feed item, preserving `pending-send:<id>` for messages launched from this window.
+    pub(crate) fn feed_item_key(&self, seq: u64) -> String {
+        self.launched_keys
+            .get(&seq)
+            .map_or_else(|| format!("item:{seq}"), |id| format!("pending-send:{id}"))
+    }
+
     fn reconcile_pending_user_item(&mut self, item: &FeedItem) {
         if let Some(pos) = self.pending_sends.iter().position(|p| {
             p.text == item.body
@@ -441,7 +448,7 @@ impl Ui {
         if start == 0 {
             return self.load_older();
         }
-        tx.keep_on_screen(format!("item:{}", self.model.feed[start].seq));
+        tx.keep_on_screen(self.feed_item_key(self.model.feed[start].seq));
         self.chat_floor = Some(self.model.feed[start.saturating_sub(EARLIER_BATCH)].seq);
     }
 
@@ -457,7 +464,7 @@ impl Ui {
             match page {
                 Ok(page) => {
                     // At the very top the viewport's scroll anchor lets new rows above show; hold the old first one.
-                    tx.keep_on_screen(format!("item:{before}"));
+                    tx.keep_on_screen(s.feed_item_key(before));
                     if let Some(first) = page.feed.first() {
                         s.reveal(first.seq);
                     }
@@ -955,10 +962,7 @@ fn bubble_sender(item: &FeedItem) -> Option<bool> {
 }
 
 fn feed_item(s: &Ui, item: &FeedItem, run: Run, t: &Theme, scale: f32) -> El {
-    let key = s
-        .launched_keys
-        .get(&item.seq)
-        .map_or_else(|| format!("item:{}", item.seq), |id| format!("pending-send:{id}"));
+    let key = s.feed_item_key(item.seq);
     if let Some(card) = item.decision() {
         if item.resolved {
             return resolved_line("Decided", &item.body, t).key(key);
@@ -1294,7 +1298,7 @@ pub(crate) fn decision_card(
             .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
                 s.page = Page::Chat;
                 s.reveal(seq);
-                tx.scroll_into_view(format!("item:{seq}"));
+                tx.scroll_into_view(s.feed_item_key(seq));
             })
             .build(k)
             .key(format!("inbox-chat:{cid}"))
