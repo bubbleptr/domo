@@ -654,8 +654,8 @@ impl Default for TypingCadence {
     }
 }
 
-/// Compositor driving `ThemePreset::PixelGlow` GPU effect slots while leaving `Monochrome` and
-/// `WarmPaper` on Rune's fast default path.
+/// Compositor driving `ThemePreset::PixelGlow`'s GPU effect slots and, under every preset, the
+/// thinking matrix; other frames stay on Rune's fast default path.
 pub struct DomoCompositor {
     device_key: Option<DeviceKey>,
     gpu: Option<GpuResources>,

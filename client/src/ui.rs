@@ -148,8 +148,9 @@ pub struct Ui {
     /// `pending-send:<id>`, domo's streamed reply's `domo-reply:<n>`. Rune keeps the element, so an entrance under way
     /// carries on and nothing mounts twice. Items without one are `item:<seq>`.
     kept_keys: HashMap<u64, String>,
-    /// Bubbles that arrived while the window watched and have yet to lay out, by element key: they play their
-    /// material's entrance once. History, snapshots and a chat coming back into view mount quietly.
+    /// Bubbles that arrived while Chat was on screen, by element key, since it last came into view: they enter by
+    /// their material and domo's reveal its words. Leaving Chat clears them, so history, snapshots, what arrived
+    /// on another page and a chat coming back into view mount whole.
     fresh: HashSet<String>,
     /// The reply domo is streaming (`domo-reply:<n>`), while `model.typing` holds its words.
     reply: Option<u64>,
@@ -260,6 +261,21 @@ impl Ui {
         }
     }
 
+    /// Shows `page`. Leaving Chat ends every entrance and word reveal there ([`Ui::fresh`]).
+    pub fn show(&mut self, page: Page) {
+        if page != Page::Chat {
+            self.fresh.clear();
+        }
+        self.page = page;
+    }
+
+    /// Marks the bubble keyed `key` as arriving in view, when Chat is on screen to see it.
+    fn arrive(&mut self, key: String) {
+        if self.page == Page::Chat {
+            self.fresh.insert(key);
+        }
+    }
+
     /// The element key of the reply domo is streaming.
     fn reply_key(&self) -> String {
         format!("domo-reply:{}", self.reply.unwrap_or_default())
@@ -308,7 +324,7 @@ impl Ui {
             }
             (true, false) => {
                 self.settings.setup = None;
-                self.page = Page::Chat;
+                self.show(Page::Chat);
             }
             _ => self.settings.setup = setup,
         }
@@ -347,7 +363,7 @@ impl Ui {
             ServerEvent::Feed { item } if self.model.feed.binary_search_by_key(&item.seq, |f| f.seq).is_err() => match bubble_sender(item) {
                 Some(true) if self.pending_match(item).is_some() => new_user_item = Some(item.clone()),
                 Some(true) => {
-                    self.fresh.insert(format!("item:{}", item.seq));
+                    self.arrive(format!("item:{}", item.seq));
                 }
                 // The reply takes over the bubble its words streamed into, or opens one of its own.
                 Some(false) => {
@@ -355,7 +371,7 @@ impl Ui {
                         Some(n) if !self.model.typing.is_empty() => format!("domo-reply:{n}"),
                         _ => {
                             let key = format!("domo-reply:{}", self.next_reply());
-                            self.fresh.insert(key.clone());
+                            self.arrive(key.clone());
                             key
                         }
                     };
@@ -365,7 +381,8 @@ impl Ui {
             },
             ServerEvent::Typing { .. } if self.model.typing.is_empty() => {
                 self.reply = Some(self.next_reply());
-                self.fresh.insert(self.reply_key());
+                let key = self.reply_key();
+                self.arrive(key);
             }
             ServerEvent::TypingEnd => self.reply = None,
             _ => {}
@@ -381,7 +398,7 @@ impl Ui {
 
     /// A click on one of Domo's system notifications: what it was about is on Chat.
     pub fn notification_clicked(&mut self) {
-        self.page = Page::Chat;
+        self.show(Page::Chat);
         self.close_settings();
     }
 
@@ -428,7 +445,7 @@ impl Ui {
         let staged_metas: Vec<Attachment> = self.staging.files.iter().filter_map(|f| f.uploaded.clone()).collect();
         let id = self.next_pending_send_id;
         self.next_pending_send_id += 1;
-        self.fresh.insert(format!("pending-send:{id}"));
+        self.arrive(format!("pending-send:{id}"));
         self.pending_sends.push(PendingSend { id, text: text.clone(), attachments: staged_metas });
         self.error = None;
         self.api.post_with(
@@ -761,7 +778,7 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     }
     if typing {
         let i = shown.len() + s.pending_sends.len();
-        let words = prose(&s.model.typing, "typing", c.text_base, t, Some(motion.word_fade), true);
+        let words = prose(&s.model.typing, "typing", c.text_base, t, s.fresh.contains(&s.reply_key()).then_some(motion.word_fade), true);
         stream = stream.child(arriving(s, bubble_row(false, run(i), words, t), s.reply_key(), motion.open, motion.intent));
     }
     if let Some(label) = &s.model.activity {
@@ -1053,8 +1070,8 @@ fn feed_item(s: &Ui, item: &FeedItem, run: Run, t: &Theme, scale: f32) -> El {
             arriving(s, user_bubble(s, &item.seq.to_string(), &item.body, &item.attachments, run, t, scale), key, motion.send, motion.intent)
         }
         FeedKind::Domo => {
-            // A reply that came in while the window watched keeps revealing its words; history shows them whole.
-            let reveal = key.starts_with("domo-reply:").then_some(motion.word_fade);
+            // A reply that came in while Chat watched reveals its words; history shows them whole.
+            let reveal = s.fresh.contains(&key).then_some(motion.word_fade);
             let words = || prose(&item.body, &item.seq.to_string(), t.kit.c.text_base, t, reveal, false);
             let content = if item.artifacts.is_empty() {
                 words()
@@ -1073,16 +1090,14 @@ fn feed_item(s: &Ui, item: &FeedItem, run: Run, t: &Theme, scale: f32) -> El {
     }
 }
 
-/// A bubble keyed `key`. One that arrived while the window watched ([`Ui::fresh`]) enters by its material, once:
-/// its first layout retires it, so the chat coming back into view later shows it whole.
+/// A bubble keyed `key`. One that arrived while Chat watched ([`Ui::fresh`]) enters by its material; the entrance
+/// plays once, when it mounts.
 fn arriving(s: &Ui, bubble: El, key: String, entrance: Transition, intent: MotionIntent) -> El {
-    if !s.fresh.contains(&key) {
-        return bubble.key(key);
+    if s.fresh.contains(&key) {
+        bubble.key(key).transition(entrance).motion_intent(intent)
+    } else {
+        bubble.key(key)
     }
-    let fresh = key.clone();
-    bubble.key(key).transition(entrance).motion_intent(intent).on_layout(move |s: &mut Ui, _| {
-        s.fresh.remove(&fresh);
-    })
 }
 
 fn muted_line(body: &str, t: &Theme) -> El {
@@ -1405,7 +1420,7 @@ pub(crate) fn decision_card(
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Small)
             .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
-                s.page = Page::Chat;
+                s.show(Page::Chat);
                 s.reveal(seq);
                 tx.scroll_into_view(s.feed_item_key(seq));
             })

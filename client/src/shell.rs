@@ -231,10 +231,10 @@ fn sidebar(s: &Ui, t: &Theme) -> El {
         .inset(0.0)
         .header_padding(0.0, space::SM)
         .row_gap(space::XXS)
-        .child(page_row("Chat", &icons::CHAT, Page::Chat, "page-chat", None, |s| s.page = Page::Chat))
-        .child(page_row("Inbox", &icons::INBOX, Page::Inbox, "page-inbox", (inbox_count > 0).then(|| inbox_count.to_string()), |s| s.page = Page::Inbox))
-        .child(page_row("Tasks", &icons::TASKS, Page::Tasks, "page-tasks", (open_tasks > 0).then(|| open_tasks.to_string()), |s| s.page = Page::Tasks))
-        .child(page_row("Schedules", &icons::CLOCK, Page::Schedules, "page-schedules", (schedule_count > 0).then(|| schedule_count.to_string()), |s| s.page = Page::Schedules))
+        .child(page_row("Chat", &icons::CHAT, Page::Chat, "page-chat", None, |s| s.show(Page::Chat)))
+        .child(page_row("Inbox", &icons::INBOX, Page::Inbox, "page-inbox", (inbox_count > 0).then(|| inbox_count.to_string()), |s| s.show(Page::Inbox)))
+        .child(page_row("Tasks", &icons::TASKS, Page::Tasks, "page-tasks", (open_tasks > 0).then(|| open_tasks.to_string()), |s| s.show(Page::Tasks)))
+        .child(page_row("Schedules", &icons::CLOCK, Page::Schedules, "page-schedules", (schedule_count > 0).then(|| schedule_count.to_string()), |s| s.show(Page::Schedules)))
         .child(page_row("Agents", &icons::AGENTS, Page::Agents, "page-agents", None, Ui::open_agents))
         .footer(
             SidebarRow::new("Settings")
@@ -366,7 +366,7 @@ fn review_inbox_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> 
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut Ui| {
-                    s.page = Page::Tasks;
+                    s.show(Page::Tasks);
                     s.unfolded.insert(format!("expand:{id_show}"));
                 })
                 .build(k)
@@ -405,7 +405,7 @@ fn dead_alert_card(tv: &TaskView, t: &Theme, now: f64) -> El {
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut Ui| {
-                    s.page = Page::Tasks;
+                    s.show(Page::Tasks);
                     s.unfolded.insert(format!("expand:{id_show}"));
                 })
                 .build(k)
@@ -964,7 +964,7 @@ fn decision_actions(s: &Ui, seq: u64, d: &DecisionCard, task_id: &str, k: &Kit) 
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
-                    s.page = Page::Chat;
+                    s.show(Page::Chat);
                     s.reveal(seq);
                     s.replies.entry(id.clone()).or_insert_with(|| rune::TextEdit::new("")).focused = true;
                     s.reply_open = Some(id.clone());

@@ -183,3 +183,37 @@ fn the_echo_of_a_sent_message_does_not_ask_for_motion() {
     let seq = next_seq(&rt);
     assert!(!rt.state.animates(&ServerEvent::Feed { item: item(seq, "user", "mine") }), "the bubble is already there");
 }
+
+fn back_to_chat(rt: &mut Runtime<Ui>) {
+    let (x, y) = rt.find("page-chat").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn coming_back_to_chat_shows_a_reply_s_words_whole() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    let seq = next_seq(&rt);
+    receive(&mut rt, ServerEvent::Feed { item: item(seq, "domo", "Every word was read once.") });
+    settle(&mut rt);
+    click(&mut rt, "page-inbox");
+    back_to_chat(&mut rt);
+    assert!(rt.elements().iter().all(|e| !e.revealing), "the words don't type themselves in again");
+}
+
+#[test]
+fn messages_that_arrive_while_chat_is_away_are_there_whole_on_return() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    click(&mut rt, "page-inbox");
+    let seq = next_seq(&rt);
+    receive(&mut rt, ServerEvent::Feed { item: item(seq, "user", "From my phone") });
+    receive(&mut rt, ServerEvent::Feed { item: item(seq + 1, "domo", "Got it.") });
+    settle(&mut rt);
+    back_to_chat(&mut rt);
+    for s in [seq, seq + 1] {
+        let key = rt.state.feed_item_key(s);
+        assert_eq!(rt.presented_pose(&key).expect("drawn").scale(), 1.0, "{key}");
+    }
+    assert!(rt.elements().iter().all(|e| !e.revealing));
+}

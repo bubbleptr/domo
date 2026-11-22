@@ -12,13 +12,13 @@ use rune::{Key, KeyEvent, Mods};
 use serde_json::json;
 
 #[test]
-fn pixel_glow_theme_selectable_in_settings_and_mounts_effect_slots_only_for_pixel_glow() {
+fn pixel_glow_theme_selectable_in_settings_and_mounts_its_glow_slots_only_for_pixel_glow() {
     let (mut rt, _) = runtime_with(Ui::load_fixture);
     assert_eq!(rt.state.theme, ThemePreset::Monochrome);
     assert_eq!(
         rt.instances.iter().filter(|i| i.params[1] == KIND_EFFECT).count(),
         0,
-        "Monochrome emits no GPU effect slots"
+        "Monochrome emits no GPU effect slots while domo is not thinking"
     );
 
     click(&mut rt, "page-settings");
