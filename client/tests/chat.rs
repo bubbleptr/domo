@@ -174,8 +174,8 @@ fn chat_paints_four_blurs_across_the_header_and_none_below_it() {
             assert_eq!(blurs.len(), 4);
             assert!(blurs.len() <= rune::MAX_BACKDROP_BLURS);
             for (blur, (height, sigma)) in blurs.iter().zip([(48.0, 1.0), (36.0, 3.0), (24.0, 6.0), (12.0, 10.0)]) {
-                // Inset by the pane's 1 pt border on the top and both sides, and clipped to the band's height.
-                assert_eq!(blur.clip, [left + 1.0, top + 1.0, left + width - 1.0, top + 1.0 + height].map(|v| v * SCALE));
+                // Across the chat, which sits inside the pane's border, clipped to the band's height.
+                assert_eq!(blur.clip, [left, top, left + width, top + height].map(|v| v * SCALE));
                 assert_eq!(blur.params[0], sigma * SCALE);
             }
         }
@@ -187,7 +187,7 @@ fn chat_header_blur_leaves_the_panel_border_and_corners_sharp() {
     for dark in [true, false] {
         for scene in [Ui::load_fixture, domo::paper_chat] {
             let (mut rt, _) = runtime_themed(scene, dark);
-            let [left, top, width, height] = rt.presented("chat").unwrap().0.map(|v| (v * SCALE) as usize);
+            let [left, top, width, height] = rt.presented("main-pane").unwrap().0.map(|v| (v * SCALE) as usize);
             let (stride, _, frame) = render(&mut rt);
             let px = |x: usize, y: usize| {
                 let i = (y * stride as usize + x) * 4;
@@ -215,13 +215,30 @@ fn chat_header_blur_leaves_the_panel_border_and_corners_sharp() {
 }
 
 #[test]
+fn messages_scrolled_under_the_header_never_draw_over_the_pane_border() {
+    for dark in [true, false] {
+        let (mut rt, _) = runtime_themed(edge_chat, dark);
+        let [left, top, width, height] = rt.presented("main-pane").unwrap().0.map(|v| (v * SCALE) as usize);
+        let (stride, _, frame) = render(&mut rt);
+        let px = |x: usize, y: usize| {
+            let i = (y * stride as usize + x) * 4;
+            [frame[i], frame[i + 1], frame[i + 2]]
+        };
+        let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
+        let side = px(left, top + height / 2);
+        let r = (16.0 * SCALE) as usize;
+        for x in left + r..left + width - r {
+            assert!(near(px(x, top), side), "dark {dark}: top border at x {x} is {:?}, side border {side:?}", px(x, top));
+        }
+    }
+}
+
+#[test]
 fn chat_header_loses_blur_gradually_between_pixel_rows() {
     use rune::render::{Instance, KIND_BACKDROP_BLUR, KIND_RECT, NO_CLIP};
 
     let (mut rt, _) = runtime_themed(Ui::load_fixture, false);
     let [left, top, width, _] = rt.presented("chat").unwrap().0.map(|v| (v * SCALE) as usize);
-    // The header starts under the pane's 1 pt top border.
-    let top = top + SCALE as usize;
     let stride = (domo::SIZE.0 * SCALE) as usize;
     let stripe = (8.0 * SCALE) as usize;
     let bars = (0..width.div_ceil(stripe)).map(|n| {

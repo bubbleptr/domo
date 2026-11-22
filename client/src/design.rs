@@ -42,8 +42,8 @@ pub(crate) const CHAT_BLUR_BANDS: [(f32, f32, f32); 4] = [
     (12.0, 10.0, 0.16),
 ];
 pub(crate) const CHAT_BLUR_FADE: f32 = 12.0;
-/// SplitView's framed main pane draws this border inside its `radius.lg` corners. Chat fills the pane, so its
-/// header blur insets by it and rounds to match, or it blurs the border and the window past the corners.
+/// SplitView's framed main pane draws this border inside its `radius.lg` corners. Chat pins inside it, since
+/// children draw over their parent's border, and its header blur rounds to the border's inner corners.
 pub(crate) const PANE_BORDER: f32 = 1.0;
 
 /// Shared layout metrics across Chat, Tasks, Agents, Settings, and thumbnails.
