@@ -27,8 +27,12 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     } else {
         match s.page {
             // SplitView always builds a 48pt band, even without toolbar(). Pin Chat to the
-            // entire framed pane so its stream can pass through that otherwise empty band.
-            Page::Chat => (None, ui::chat(s, &t, scale, cx).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), None),
+            // entire framed pane so its stream can pass through that otherwise empty band, inside
+            // the pane's border: children draw over their parent's border.
+            Page::Chat => {
+                let b = Some(design::PANE_BORDER);
+                (None, el().pin(b, b, b, b).child(ui::chat(s, &t, scale, cx)), None)
+            }
             Page::Inbox => {
                 let page = col().w_full().h_full()
                     .child(inbox(s, &t, scale).shrink().min_h(0.0))
