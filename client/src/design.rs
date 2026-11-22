@@ -6,7 +6,7 @@
 //! [`ThemePreset::WarmPaper`] (an editorial cotton-paper, terracotta, serif, and humanist-SVG
 //! exploration inspired by classic Anthropic craft).
 
-use rune::{Color, El, Family, ScrollSpec, Shadow, TextStyle, col, el, icon, oklch, row, text};
+use rune::{Color, El, Family, MotionIntent, ScrollSpec, Shadow, Spring, SpringPair, TextStyle, Transition, Vec2, col, el, icon, oklch, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, MarkdownStyle, Radius, StateColors};
 use serde::{Deserialize, Serialize};
 
@@ -345,6 +345,101 @@ pub enum ThemePreset {
     PixelGlow,
 }
 
+impl ThemePreset {
+    /// The bubble material this preset's chat moves by.
+    pub fn material(self) -> BubbleMaterial {
+        match self {
+            ThemePreset::Monochrome | ThemePreset::WarmPaper | ThemePreset::PixelGlow => BubbleMaterial::Solid,
+        }
+    }
+}
+
+/// What a chat bubble is made of. The material owns the bubble's motion: how the stream reflows, how a sent bubble
+/// enters, the dot matrix domo thinks with, how its reply opens and how fast its words come in. Paint stays with the
+/// preset's colour tokens (and, for Aqua and Pixel, the layers they add).
+///
+/// Rune runs a presence entrance on one spring, so where the reference gives a cubic-bezier, `steps()` or a fade
+/// shorter than the scale, the material uses a zero-bounce spring of the same duration for the whole entrance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BubbleMaterial {
+    /// Plain fills; ease-out entrances, a plucked-string matrix.
+    #[default]
+    Solid,
+    /// Glossy jelly: underdamped springs, ripples in the matrix.
+    Aqua,
+    /// A 4pt grid: quick entrances, a square-dot pendulum, words typed in at once.
+    Pixel,
+}
+
+/// How a material's bubbles move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BubbleMotion {
+    /// The stream's layout spring: every bubble follows its new place on it when one is added or resized.
+    pub reflow: Spring,
+    /// A sent bubble rising into its place.
+    pub send: Transition,
+    /// domo's reply opening from its top-left corner, where the matrix was.
+    pub open: Transition,
+    /// Marks the deliberate overshoot of a bouncy entrance for motion checks.
+    pub intent: MotionIntent,
+    /// Seconds each streamed word takes to fade in; 0 shows it at once.
+    pub word_fade: f32,
+}
+
+/// How far below its place a sent bubble starts, in points.
+const SEND_RISE: f32 = 22.0;
+/// The fade a bubble leaves on.
+const LEAVE: Spring = Spring::new(0.2, 0.0);
+
+impl BubbleMaterial {
+    pub fn motion(self) -> BubbleMotion {
+        // Bubbles that leave (a failed send, a reply domo never sent) only fade.
+        let leave = |enter: Transition, spring: Spring| {
+            Transition::asymmetric(enter, Transition::opacity()).springs(SpringPair::new(spring, LEAVE))
+        };
+        let rise = Transition::offset(0.0, SEND_RISE);
+        // Mine grows from the trailing bottom corner; Aqua's jelly hangs from the top so its overshoot reaches down
+        // into the space above the composer, never into the message above.
+        let from_foot = Vec2::new(1.0, 1.0);
+        let from_head = Vec2::new(1.0, 0.0);
+        let corner = Vec2::new(0.0, 0.0);
+        match self {
+            BubbleMaterial::Solid => BubbleMotion {
+                reflow: Spring::new(0.42, 0.14),
+                send: leave(rise.combined(Transition::scale_anchor(0.9, from_foot)), Spring::new(0.38, 0.0)),
+                open: leave(Transition::scale_anchor(0.5, corner).allow_small_scale(), Spring::new(0.56, 0.0)),
+                intent: MotionIntent::NONE,
+                word_fade: 0.24,
+            },
+            BubbleMaterial::Aqua => BubbleMotion {
+                reflow: Spring::new(0.46, 0.26),
+                // Response 0.5 s, damping 0.5.
+                send: leave(rise.combined(Transition::scale_anchor(0.5, from_head)).allow_small_scale(), Spring::new(0.5, 0.5)),
+                // A little past its size.
+                open: leave(Transition::scale_anchor(0.5, corner).allow_small_scale(), Spring::new(0.76, 0.25)),
+                intent: MotionIntent::OVERSHOOT,
+                word_fade: 0.30,
+            },
+            BubbleMaterial::Pixel => BubbleMotion {
+                reflow: Spring::new(0.42, 0.20),
+                send: leave(rise.combined(Transition::scale_anchor(0.5, from_foot)).allow_small_scale(), Spring::new(0.38, 0.0)),
+                open: leave(Transition::scale_anchor(0.5, corner).allow_small_scale(), Spring::new(0.52, 0.0)),
+                intent: MotionIntent::NONE,
+                word_fade: 0.0,
+            },
+        }
+    }
+
+    /// The dot matrix domo thinks with: its id for the compositor and its dots per side.
+    pub fn matrix(self) -> (f32, u32) {
+        match self {
+            BubbleMaterial::Solid => (0.0, 5),
+            BubbleMaterial::Aqua => (1.0, 5),
+            BubbleMaterial::Pixel => (2.0, 6),
+        }
+    }
+}
+
 const SERIF_FAMILY: Family = Family::Named("\"Iowan Old Style\", Charter, Georgia, \"Songti SC\"");
 
 /// Seed controlling the neutral surface tint and optional chromatic primary accent.
@@ -401,6 +496,10 @@ pub struct Theme {
     pub code_bg: Color,
     pub code_border: Color,
     pub shadow_color: Color,
+    /// What this preset's bubbles are made of; it sets their motion.
+    pub material: BubbleMaterial,
+    /// The thinking matrix's dots: the preset's accent ink (plain ink in Monochrome).
+    pub matrix_ink: Color,
 }
 
 struct ThemeTokens {
@@ -919,6 +1018,8 @@ impl Theme {
             code_bg: t.code_bg,
             code_border: t.code_border,
             shadow_color: t.shadow_color,
+            material: t.preset.material(),
+            matrix_ink: t.text_accent,
         }
     }
 
@@ -1460,6 +1561,50 @@ pub fn gallery(t: &Theme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn today_s_presets_are_all_solid() {
+        for preset in [ThemePreset::Monochrome, ThemePreset::WarmPaper, ThemePreset::PixelGlow] {
+            assert_eq!(Theme::for_preset(false, preset).material, BubbleMaterial::Solid, "{preset:?}");
+        }
+    }
+
+    /// The highest an entrance's scale reaches on its way in, sampled along its spring (presence extrapolates
+    /// past 1 when the spring overshoots).
+    fn peak_scale(t: Transition) -> f32 {
+        let spring = t.springs.enter;
+        let from = t.insertion.kit_rules(false).scale;
+        (1..400).map(|i| from + (1.0 - from) * spring.sample(0.0, 0.0, 1.0, i as f32 / 200.0).0).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn only_aqua_overshoots_and_its_jelly_stays_small_and_hangs_from_the_top() {
+        for material in [BubbleMaterial::Solid, BubbleMaterial::Pixel] {
+            let m = material.motion();
+            assert!(peak_scale(m.send) <= 1.0 + 1e-3, "{material:?} send never passes its size");
+            assert!(peak_scale(m.open) <= 1.0 + 1e-3, "{material:?} reply never passes its size");
+            assert_eq!(m.intent, MotionIntent::NONE);
+        }
+        let aqua = BubbleMaterial::Aqua.motion();
+        let jelly = peak_scale(aqua.send);
+        assert!(jelly > 1.03 && jelly < 1.1, "a visible wobble that stays a wobble: {jelly}");
+        assert_eq!(aqua.send.insertion.anchor.y, 0.0, "the overshoot grows down, away from the message above");
+        assert!(peak_scale(aqua.open) > 1.0 && peak_scale(aqua.open) < 1.03, "the reply opens a little past its size");
+        assert!(aqua.intent.contains(MotionIntent::OVERSHOOT));
+    }
+
+    #[test]
+    fn every_material_lets_a_bubble_leave_by_fading_only() {
+        for material in [BubbleMaterial::Solid, BubbleMaterial::Aqua, BubbleMaterial::Pixel] {
+            let m = material.motion();
+            for t in [m.send, m.open] {
+                assert_eq!(t.removal.scale, 1.0, "{material:?}");
+                assert!(!t.removal.travels(), "{material:?}");
+            }
+            // Below 0.9 needs the small-scale opt-in, or rune clamps the entrance back to 0.9.
+            assert!(m.open.insertion.small_scale && m.open.insertion.kit_rules(false).scale < 0.9, "{material:?}");
+        }
+    }
 
     /// A pasted SVG body that Rune's icon subset can't parse draws nothing rather than failing.
     #[test]

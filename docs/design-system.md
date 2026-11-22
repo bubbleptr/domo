@@ -27,7 +27,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 
 - **`ThemePreset::Monochrome`（默认）**：纯中性黑白墨色，主按钮对比度 `≥ 10:1`。
 - **`ThemePreset::WarmPaper`**：轻暖棉纸表面阶梯与柔和圆角、淡赤陶主按钮（对比度门限 `≥ 4.5:1`，经 `design::tests` 单元测试锁定），常规 UI、对话气泡与按钮维持 `SF Pro` + `SF Mono`，仅在空状态与插画区域使用 `Iowan Old Style` 衬线，并搭配 `design::illustrations::*` 的双色自适应（`ColorAndCurrent`）SVG 插画（卡片状态徽标统一用 Lucide 图标 `CIRCLE_CHECK` / `CIRCLE_ALERT` / `CIRCLE_HELP` / `CIRCLE_X`，按 `Tone` 着色，不再手绘印章）：插画统一 160 视框、3px 圆头墨线、单一主体与错位颜料色块；Chat 空状态按连接状态切换（domod 未运行 → `DOMO_RESTING`，首次运行待配置 → `VAULT_KEYS` + Open Vault，其余 → `WRITING_DESK`），Inbox / Tasks / Schedules 分别使用 `ARCHIVAL_LEDGER` / `KITCHEN_POT` / `SCHEDULE_CALENDAR`。
-- **`ThemePreset::PixelGlow`**：深黑 OLED 炭墨表面搭配原生 Metal/WGSL GPU 合成器（`client/src/fx.rs`、`DomoCompositor`）。仅在该主题下挂载 `El::effect` 槽位：`MARK_COMPOSER` 在输入胶囊底缘绘制随输入/生成状态、实时键入频率（`TypingCadence` 漏桶积分 + 连续波相位，打字越快波峰越高、粒子跃升越高且每次敲击带瞬态脉冲）与指针位置律动的像素矩阵光谱波、离散发光粒子与 SDF 边缘高光（光谱底色为无缝循环调色板，随连续波相位与低频噪声沿底缘持续流动、打字越快流得越快；空闲时为冰蓝/长春花/紫/玫瑰/薄荷柔和流光，活跃/发送时升起全彩光谱），`MARK_CARD` 为进行中/待审阅任务卡与凭据卡表头顶缘添加极细的像素微光，`MARK_AMBIENT` 在主背景撒入极低透明度的闪烁像素尘，`MARK_SIDEBAR` 在左侧栏用嵌套域扭曲 fBm（Domain-Warped fBm）采样 `3pt` 像素点阵绘制非周期有机暗调像素星云并向主栏边界自然衰减，绝不喧宾夺主；系统减弱动态（`reduced_motion`）开启时自动冻结为静态帧。切换回 `Monochrome` / `WarmPaper` 时完全跳过自定义合成管线（零额外 GPU 开销）。
+- **`ThemePreset::PixelGlow`**：深黑 OLED 炭墨表面搭配原生 Metal/WGSL GPU 合成器（`client/src/fx.rs`、`DomoCompositor`）。仅在该主题下挂载 `El::effect` 槽位：`MARK_COMPOSER` 在输入胶囊底缘绘制随输入/生成状态、实时键入频率（`TypingCadence` 漏桶积分 + 连续波相位，打字越快波峰越高、粒子跃升越高且每次敲击带瞬态脉冲）与指针位置律动的像素矩阵光谱波、离散发光粒子与 SDF 边缘高光（光谱底色为无缝循环调色板，随连续波相位与低频噪声沿底缘持续流动、打字越快流得越快；空闲时为冰蓝/长春花/紫/玫瑰/薄荷柔和流光，活跃/发送时升起全彩光谱），`MARK_CARD` 为进行中/待审阅任务卡与凭据卡表头顶缘添加极细的像素微光，`MARK_AMBIENT` 在主背景撒入极低透明度的闪烁像素尘，`MARK_SIDEBAR` 在左侧栏用嵌套域扭曲 fBm（Domain-Warped fBm）采样 `3pt` 像素点阵绘制非周期有机暗调像素星云并向主栏边界自然衰减，绝不喧宾夺主；系统减弱动态（`reduced_motion`）开启时自动冻结为静态帧。切换回 `Monochrome` / `WarmPaper` 时只为 Domo 的思考点阵（`MARK_MATRIX`，见 §5.1）运行合成管线；没有点阵在屏的帧直接走 rune 默认绘制（零额外 GPU 开销）。
 
 ---
 
@@ -79,7 +79,16 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
   - Chat 中的决策卡（`Question` 及宽容解码的历史卡片）及已消解留痕行统一通过 `design::left_lane` 落在左侧 Domo 对话泳道中，卡片按内容自适应宽度（`CARD_MIN_W = 300.0` .. `CARD_MAX_W = 480.0`），不会切入右侧用户泳道（Agents / Settings 页与 Tasks 列表视图则使用铺满 `720pt` 版心的 `surface_card`）。
 
 - **原生物理动效与共享元素（全主题通用）**：
-  - 发送起飞（`Tx::launch`）：输入胶囊提交后立即生成乐观气泡（`pending-send:<id>`），文字从 `composer` 沿弹簧曲线无裁切飞入对话流，待 `domod` 广播回对应 `User` 记录后无缝消解去重并沿用原 `pending-send:<id>` 节点键，避免本机快速回执打断在途飞行动画。
+  - 气泡材质（`design::BubbleMaterial`，由 `ThemePreset::material()` 决定，`Theme.material` 读取）：材质持有气泡的全部动效（`BubbleMaterial::motion()`）。现有三套预设均为 `Solid`；`Aqua` 与 `Pixel` 的动效数值已就绪，等待对应预设补上绘制。
+    | 材质 | 对话流整体弹簧（`stream` 的 `token_motion`） | 发送入场 | 回复展开（左上角起） | 逐词出现 | 思考点阵 |
+    | :--- | :--- | :--- | :--- | :--- | :--- |
+    | `Solid` | 0.42 s / 阻尼 0.86 | 自下方 22pt 升起，0.9→1，0.38 s | 0.5→1，0.56 s | 0.24 s 淡入 | 5×5 拨弦：基频 + 较弱的二倍频 |
+    | `Aqua` | 0.46 s / 0.74 | 果冻：0.5→1，响应 0.5 s、阻尼 0.5，从顶边锚定，回弹向下不压上一条 | 略超出自身尺寸，0.76 s | 0.30 s | 5×5 水滴：每 0.9 s 一滴，环形波指数衰减 |
+    | `Pixel` | 0.42 s / 0.80 | 0.5→1（rune 下限），0.38 s | 0.5→1，0.52 s | 一次出现 | 6×6 单摆：方点、四级亮度 |
+    rune 的出场/入场只走一条弹簧，参考稿中的 cubic-bezier、`steps()` 与较短淡入一律用同时长零回弹弹簧近似；气泡离场（发送失败、未发出的回复）只淡出。
+  - 发送：输入胶囊提交后立即生成乐观气泡（`pending-send:<id>`），按材质在原位升起入场（不再从 `composer` 飞入）。`domod` 回显对应 `User` 记录后沿用 `pending-send:<id>` 节点键，入场不中断、不重播。
+  - 思考与回复：`activity` 行用 `fx::matrix` 在 GPU 合成器（`MARK_MATRIX`，任意主题）绘制材质点阵（平涂圆点/方点，静止时淡、点亮时满，约 1/30 s 快门运动模糊，颜色取 `Theme.matrix_ink` 即主题强调墨色），旁边保留文字。首段 `Typing` 到来时回复气泡（`domo-reply:<n>`）以全强度从左上角展开，文字按材质逐词出现；最终 `domo` 记录接管同一节点键（`Ui::feed_item_key`），不重新挂载。
+  - 入场只播放一次：只有窗口在看时到达的气泡（`Ui::fresh`）带材质入场，首次布局后即退役；历史、快照、加载更早与切回 Chat 都静默挂载。服务端推送的提交默认瞬时落地，`Ui::receive` 仅对「回复开始」「activity 出现」「新到的 user/domo 气泡」调用 `Tx::animated`。减弱动态时只保留淡入，点阵定格为一帧。
   - 任务卡片共享元素（`El::matched`）：`Tasks` 页每张任务卡绑定 `task-card:<id>`，在四列看板与列表视图切换或跨列流转时自动平滑滑行形变。
   - 图片默认灯箱（`lightbox:<scope>:<idx>`）：已解码的产物截图缩略图（`artifact:<scope>:<idx>`）与用户上传图片（`attachment:<scope>:<idx>`）默认点击即在全窗磨砂灯箱中放大预览，支持自适应视口尺寸、共享元素弹簧缩放与 `Esc` / 点击遮罩关闭，并在灯箱头部提供 `Open in Finder` / `Open` 操作按钮（未就绪/缺失图片及非图片产物仍保持直接打开文件）。
 

@@ -1,23 +1,31 @@
-//! Custom Metal/WGSL GPU compositor for Domo's `ThemePreset::PixelGlow` theme.
+//! Domo's custom Metal/WGSL GPU compositor.
 //!
-//! Draws crisp pixel-matrix spectrum waves, detached luminous particles, and pointer-tracked
-//! SDF rim glints inside `El::effect` slots. When another theme preset is active, frames fall
-//! straight through to `Frame::draw_ui()` with zero overhead.
+//! Under `ThemePreset::PixelGlow` it draws crisp pixel-matrix spectrum waves, detached luminous
+//! particles, and pointer-tracked SDF rim glints inside `El::effect` slots. Under every preset it
+//! draws the dot matrix domo thinks with ([`MARK_MATRIX`], [`matrix`]). A frame of another preset
+//! with no matrix on screen falls straight through to `Frame::draw_ui()`.
 
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
 use rune::compose::{Compositor, DeviceKey, Frame};
 use rune::render::{EffectSite, KIND_EFFECT};
-use rune::{El, el};
+use rune::{Color, El, el};
 
-use crate::design::ThemePreset;
+use crate::design::{BubbleMaterial, ThemePreset};
 use crate::ui::Ui;
 
 pub const MARK_COMPOSER: u32 = 1;
 pub const MARK_CARD: u32 = 2;
 pub const MARK_AMBIENT: u32 = 3;
 pub const MARK_SIDEBAR: u32 = 4;
+/// domo's thinking dots: a small matrix running its bubble material's physics.
+pub const MARK_MATRIX: u32 = 5;
+
+/// The shader mode the matrix draws in.
+const MODE_MATRIX: f32 = 4.0;
+/// Where the clock stops under Reduce Motion: every matrix shows a lit, readable frame there.
+const STILL_TIME: f32 = 2.4;
 
 const MAX_SLOTS: usize = 64;
 const UNIFORM_STRIDE: u64 = 256;
@@ -28,6 +36,12 @@ pub fn slot(mark: u32, mode: f32, energy: f32, seed: f32) -> El {
         .effect(mark)
         .effect_data([mode, energy, seed, 0.0])
         .a11y_hidden()
+}
+
+/// The dot matrix domo thinks with, `size` points square, running `material`'s physics in `ink`.
+pub fn matrix(material: BubbleMaterial, ink: Color, size: f32) -> El {
+    let (id, _) = material.matrix();
+    el().size(size, size).effect(MARK_MATRIX).effect_data([id, ink.r, ink.g, ink.b]).a11y_hidden()
 }
 
 #[repr(C)]
@@ -45,8 +59,10 @@ struct SlotUniform {
     params: [f32; 4],
     /// `[cadence_0_to_1, key_kick_0_to_1, continuous_wave_phase, 0.0]`.
     cadence: [f32; 4],
+    /// Linear `[r, g, b, 1]` ink (the matrix's dots).
+    ink: [f32; 4],
     /// Pad to 256 bytes so each slot aligns to WebGPU's `min_uniform_buffer_offset_alignment`.
-    _pad: [f32; 40],
+    _pad: [f32; 36],
 }
 
 const _: () = assert!(std::mem::size_of::<SlotUniform>() == UNIFORM_STRIDE as usize);
@@ -59,6 +75,7 @@ struct SlotUniform {
     pointer: vec4<f32>,
     params: vec4<f32>,
     cadence: vec4<f32>,
+    ink: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -177,6 +194,61 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, c <= vec3<f32>(0.0031308));
 }
 
+// The thinking matrix. Each material's field is a smooth function of time `t` and the dot's centre `c` in the
+// unit square (y down), giving 0 (at rest) to 1 (lit).
+
+// Solid: a plucked string across the middle, its fundamental plus a quieter second mode at twice the frequency.
+fn matrix_solid(c: vec2<f32>, t: f32) -> f32 {
+    let w = 6.2831853 / 1.15;
+    let y = 0.5 + 0.30 * sin(3.1415927 * c.x) * cos(w * t) + 0.13 * sin(6.2831853 * c.x) * cos(2.0 * w * t + 0.6);
+    let d = (c.y - y) / 0.13;
+    return exp(-0.5 * d * d);
+}
+
+// Aqua: a drop every 0.9 s at a scattered spot, rings travelling out and dying away: an exponentially decaying
+// cosine in radius minus time. Each drop keeps its own age, so a new one never resets the ones before it.
+fn matrix_aqua(c: vec2<f32>, t: f32) -> f32 {
+    let period = 0.9;
+    let k = floor(t / period);
+    var v = 0.0;
+    for (var j = 0; j < 3; j = j + 1) {
+        let id = k - f32(j);
+        let age = t - id * period;
+        let centre = vec2<f32>(0.3 + 0.4 * hash11(id), 0.3 + 0.4 * hash11(id + 17.0));
+        let r = length(c - centre);
+        let front = r - 0.62 * age;
+        let ring = 0.5 + 0.5 * cos(10.0 * front);
+        let shape = exp(-6.0 * front * front) * exp(-2.0 * age) * smoothstep(0.0, 0.12, age);
+        v += ring * shape;
+    }
+    return clamp(v, 0.0, 1.0);
+}
+
+fn dist_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let ab = b - a;
+    let h = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-5), 0.0, 1.0);
+    return length(p - a - ab * h);
+}
+
+// Pixel: a pendulum hung from the top middle, angle 0.9 cos(2πt / 1.1 s): the bob bright, the rod faint.
+fn matrix_pixel(c: vec2<f32>, t: f32) -> f32 {
+    let a = 0.9 * cos(6.2831853 * t / 1.1);
+    let pivot = vec2<f32>(0.5, 0.0);
+    let bob = pivot + 0.72 * vec2<f32>(sin(a), cos(a));
+    let db = length(c - bob) / 0.13;
+    let dr = dist_segment(c, pivot, bob) / 0.07;
+    return max(exp(-0.5 * db * db), 0.38 * exp(-0.5 * dr * dr));
+}
+
+fn matrix_field(material: f32, c: vec2<f32>, t: f32) -> f32 {
+    if material > 1.5 {
+        return matrix_pixel(c, t);
+    } else if material > 0.5 {
+        return matrix_aqua(c, t);
+    }
+    return matrix_solid(c, t);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let size = max(u.rect_origin.zw, vec2<f32>(1.0, 1.0));
@@ -202,7 +274,32 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var out_rgb = vec3<f32>(0.0);
     var out_alpha = 0.0;
 
-    if mode < 0.5 {
+    if mode > 3.5 {
+        // MODE 4: the thinking matrix: flat dots, faint at rest and fuller as they light, one ink.
+        let material = u.params.z;
+        let n = select(5.0, 6.0, material > 1.5);
+        let cell_size = size / n;
+        let cell = clamp(floor(in.local_pt / cell_size), vec2<f32>(0.0), vec2<f32>(n - 1.0));
+        let centre = (cell + vec2<f32>(0.5)) / n;
+        // Motion blur: the frame averages a 1/30 s shutter.
+        var lit = 0.0;
+        for (var i = 0; i < 4; i = i + 1) {
+            lit += matrix_field(material, centre, time - f32(i) * (1.0 / 90.0));
+        }
+        lit = lit * 0.25;
+        if material > 1.5 {
+            // Four levels, as a pixel display would show them.
+            lit = floor(lit * 3.999) / 3.0;
+        }
+        // Round dots, square ones for Pixel, each about two thirds of its cell.
+        let f = (in.local_pt - (cell + vec2<f32>(0.5)) * cell_size) / cell_size;
+        let edge = select(length(f), max(abs(f.x), abs(f.y)), material > 1.5);
+        let aa_cell = aa / max(min(cell_size.x, cell_size.y), 1.0);
+        let dot_mask = 1.0 - smoothstep(0.33 - aa_cell, 0.33 + aa_cell, edge);
+        let alpha = (0.14 + 0.86 * lit) * dot_mask;
+        out_rgb = u.ink.rgb * alpha;
+        out_alpha = alpha;
+    } else if mode < 0.5 {
         // MODE 0: Composer hero bottom-edge pixel-matrix spectrum wave + detached sparkles + pointer rim
         let cad = clamp(u.cadence.x, 0.0, 1.0);
         let kick = clamp(u.cadence.y, 0.0, 1.0);
@@ -589,7 +686,11 @@ impl Default for DomoCompositor {
 
 impl Compositor<Ui> for DomoCompositor {
     fn render(&mut self, f: &mut Frame<'_, Ui>) {
-        if f.rt.state.theme != ThemePreset::PixelGlow {
+        // Other presets paint only the thinking matrix. Look for one while domo is thinking, and for as long as one
+        // was drawn (it fades out after the line goes); otherwise Rune draws the frame as it would without us.
+        let glow = f.rt.state.theme == ThemePreset::PixelGlow;
+        let has_matrix = |f: &Frame<'_, Ui>| f.rt.instances.iter().zip(&f.rt.marks).any(|(i, m)| i.params[1] == KIND_EFFECT && *m == MARK_MATRIX);
+        if !glow && !((f.rt.state.model.activity.is_some() || self.active) && has_matrix(f)) {
             self.active = false;
             self.animating = false;
             f.draw_ui();
@@ -625,7 +726,7 @@ impl Compositor<Ui> for DomoCompositor {
             self.composer_energy += (target_energy - self.composer_energy) * alpha;
         }
 
-        let time_sec = if f.rt.reduced_motion { 2.4 } else { f.rt.t as f32 + 2.4 };
+        let time_sec = if f.rt.reduced_motion { STILL_TIME } else { f.rt.t as f32 + STILL_TIME };
         let (shown, _) = f.rt.state.composer.display();
         let (mut cad, mut kick, wave_phase) = self.cadence.update(&shown, dt, f.rt.reduced_motion);
         if let Some(preview) = f.rt.state.fx_cadence_preview
@@ -664,9 +765,17 @@ impl Compositor<Ui> for DomoCompositor {
                 None => (0.0, 0.0, 0.0),
             };
 
-            let mode = site.data[0];
-            let energy = if site.mark == MARK_COMPOSER { smoothed_composer_energy } else { site.data[1] };
-            let seed = site.data[2];
+            let matrix = site.mark == MARK_MATRIX;
+            if !glow && !matrix {
+                return;
+            }
+            // A matrix carries `[material, r, g, b]`; the others `[mode, energy, seed, _]`.
+            let (mode, energy, seed, ink) = if matrix {
+                (MODE_MATRIX, 1.0, site.data[0], [site.data[1], site.data[2], site.data[3], 1.0])
+            } else {
+                let energy = if site.mark == MARK_COMPOSER { smoothed_composer_energy } else { site.data[1] };
+                (site.data[0], energy, site.data[2], [0.0; 4])
+            };
 
             let uniform = SlotUniform {
                 rect_origin: [rx, ry, rw, rh],
@@ -675,7 +784,8 @@ impl Compositor<Ui> for DomoCompositor {
                 pointer: [ptr_x, ptr_y, ptr_valid, time_sec],
                 params: [mode, energy, seed, 0.0],
                 cadence: if site.mark == MARK_COMPOSER { [cad, kick, wave_phase, 0.0] } else { [0.0; 4] },
-                _pad: [0.0; 40],
+                ink,
+                _pad: [0.0; 36],
             };
 
             let offset = (slot_idx as u64) * UNIFORM_STRIDE;
@@ -704,6 +814,14 @@ impl Compositor<Ui> for DomoCompositor {
 #[cfg(test)]
 mod tests {
     use super::TypingCadence;
+
+    /// The one shader every slot draws with, matrix included, compiles and links (wgpu panics on a validation error).
+    #[test]
+    fn the_compositor_shader_builds() {
+        let gpu = rune::render::Gpu::headless();
+        let mut res = super::GpuResources::new(&gpu.device);
+        res.pipeline(rune::render::OFFSCREEN_FORMAT);
+    }
 
     fn simulate_typing(keys_per_sec: usize, seconds: f32) -> (f32, f32, f32) {
         let mut cadence = TypingCadence::new();

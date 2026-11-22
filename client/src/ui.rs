@@ -4,7 +4,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use rune::{ClipboardContent, Color, Cursor, Cx, El, FileDialogOptions, ScrollSpec, SurfaceFit, TextEdit, Tx, col, edit_access, el, icon, row, text, text_input};
+use rune::{
+    ClipboardContent, Color, Cursor, Cx, El, FileDialogOptions, MotionIntent, ScrollSpec, SurfaceFit, TextEdit, Transition, Tx, col,
+    edit_access, el, icon, row, text, text_input,
+};
 use rune_kit::{Button, ButtonVariant, ControlSize, Markdown, TextInput};
 use serde_json::Value;
 
@@ -138,12 +141,19 @@ pub struct Ui {
     pub cancelling_schedules: HashSet<String>,
     /// Last 15s bucket drawn while Schedules sits idle so relative `Next: in ...` labels stay fresh.
     last_schedule_tick: Option<i64>,
-    /// Optimistically shown messages flying from the composer before domod echoes them back.
+    /// Messages shown as sent before domod echoes them back.
     pub pending_sends: Vec<PendingSend>,
     next_pending_send_id: u64,
-    /// Retains the `pending-send:<id>` element key for reconciled launched user messages so
-    /// Rune keeps the `NodeId` and finishes the `Tx::launch` flight uninterrupted across echoes.
-    launched_keys: HashMap<u64, u64>,
+    /// The element key a feed item keeps from the bubble that stood in for it before it arrived: a sent message's
+    /// `pending-send:<id>`, domo's streamed reply's `domo-reply:<n>`. Rune keeps the element, so an entrance under way
+    /// carries on and nothing mounts twice. Items without one are `item:<seq>`.
+    kept_keys: HashMap<u64, String>,
+    /// Bubbles that arrived while the window watched and have yet to lay out, by element key: they play their
+    /// material's entrance once. History, snapshots and a chat coming back into view mount quietly.
+    fresh: HashSet<String>,
+    /// The reply domo is streaming (`domo-reply:<n>`), while `model.typing` holds its words.
+    reply: Option<u64>,
+    replies_seen: u64,
     /// Open screenshot preview lightbox.
     pub lightbox: Option<Lightbox>,
     /// Optional fixed typing-cadence override (`0.0..=1.0`) for headless preview scenes.
@@ -206,7 +216,10 @@ impl Ui {
             last_schedule_tick: None,
             pending_sends: Vec::new(),
             next_pending_send_id: 1,
-            launched_keys: HashMap::new(),
+            kept_keys: HashMap::new(),
+            fresh: HashSet::new(),
+            reply: None,
+            replies_seen: 0,
             lightbox: None,
             fx_cadence_preview: None,
         }
@@ -226,24 +239,62 @@ impl Ui {
         true
     }
 
-    /// Stable element key for a feed item, preserving `pending-send:<id>` for messages launched from this window.
-    pub(crate) fn feed_item_key(&self, seq: u64) -> String {
-        self.launched_keys
-            .get(&seq)
-            .map_or_else(|| format!("item:{seq}"), |id| format!("pending-send:{id}"))
+    /// Stable element key for a feed item: the stand-in bubble's key it took over ([`Ui::kept_keys`]), or `item:<seq>`.
+    pub fn feed_item_key(&self, seq: u64) -> String {
+        self.kept_keys.get(&seq).cloned().unwrap_or_else(|| format!("item:{seq}"))
     }
 
-    fn reconcile_pending_user_item(&mut self, item: &FeedItem) {
-        if let Some(pos) = self.pending_sends.iter().position(|p| {
+    /// The sent message `item` echoes, if it is one still waiting.
+    fn pending_match(&self, item: &FeedItem) -> Option<usize> {
+        self.pending_sends.iter().position(|p| {
             p.text == item.body
                 && p.attachments.len() == item.attachments.len()
                 && p.attachments.iter().zip(&item.attachments).all(|(a, b)| a.id == b.id)
-        }) {
+        })
+    }
+
+    fn reconcile_pending_user_item(&mut self, item: &FeedItem) {
+        if let Some(pos) = self.pending_match(item) {
             let removed = self.pending_sends.remove(pos);
-            if !removed.text.is_empty() {
-                self.launched_keys.insert(item.seq, removed.id);
-            }
+            self.kept_keys.insert(item.seq, format!("pending-send:{}", removed.id));
         }
+    }
+
+    /// The element key of the reply domo is streaming.
+    fn reply_key(&self) -> String {
+        format!("domo-reply:{}", self.reply.unwrap_or_default())
+    }
+
+    fn next_reply(&mut self) -> u64 {
+        self.replies_seen += 1;
+        self.replies_seen
+    }
+
+    /// Whether `ev` moves the conversation on screen: domo starts to look, its reply starts, or a message arrives
+    /// in a bubble of its own. Rune lands a commit no input caused at once (`El::transition`), so these ask for
+    /// motion; an echo or a reply landing in the bubble already there, snapshots, tasks and the rest don't.
+    pub fn animates(&self, ev: &ServerEvent) -> bool {
+        match ev {
+            ServerEvent::Typing { .. } => self.model.typing.is_empty(),
+            ServerEvent::Activity { label } => label.is_some() && self.model.activity.is_none(),
+            ServerEvent::Feed { item } => {
+                let new = self.model.feed.binary_search_by_key(&item.seq, |f| f.seq).is_err();
+                match bubble_sender(item) {
+                    Some(true) => new && self.pending_match(item).is_none(),
+                    Some(false) => new && self.model.typing.is_empty(),
+                    None => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// An event from domod's stream, in the commit it arrived in.
+    pub fn receive(&mut self, ev: ServerEvent, tx: &mut Tx) {
+        if self.animates(&ev) {
+            tx.animated();
+        }
+        self.apply(ev);
     }
 
     /// Merges a `/state` snapshot and starts decoding any new artifact screenshots.
@@ -280,22 +331,45 @@ impl Ui {
         for item in &newly_added_user_items {
             self.reconcile_pending_user_item(item);
         }
+        if self.model.typing.is_empty() {
+            self.reply = None;
+        } else if self.reply.is_none() {
+            self.reply = Some(self.next_reply());
+        }
         self.cancelling_schedules.retain(|id| self.model.schedules.iter().any(|sc| &sc.id == id));
         self.sync_pending_decision();
         self.sync_images();
     }
 
     pub fn apply(&mut self, ev: ServerEvent) {
-        let new_user_item = match &ev {
-            ServerEvent::Feed { item }
-                if !self.pending_sends.is_empty()
-                    && item.kind == FeedKind::User
-                    && self.model.feed.binary_search_by_key(&item.seq, |f| f.seq).is_err() =>
-            {
-                Some(item.clone())
+        let mut new_user_item = None;
+        match &ev {
+            ServerEvent::Feed { item } if self.model.feed.binary_search_by_key(&item.seq, |f| f.seq).is_err() => match bubble_sender(item) {
+                Some(true) if self.pending_match(item).is_some() => new_user_item = Some(item.clone()),
+                Some(true) => {
+                    self.fresh.insert(format!("item:{}", item.seq));
+                }
+                // The reply takes over the bubble its words streamed into, or opens one of its own.
+                Some(false) => {
+                    let key = match self.reply.take() {
+                        Some(n) if !self.model.typing.is_empty() => format!("domo-reply:{n}"),
+                        _ => {
+                            let key = format!("domo-reply:{}", self.next_reply());
+                            self.fresh.insert(key.clone());
+                            key
+                        }
+                    };
+                    self.kept_keys.insert(item.seq, key);
+                }
+                None => {}
+            },
+            ServerEvent::Typing { .. } if self.model.typing.is_empty() => {
+                self.reply = Some(self.next_reply());
+                self.fresh.insert(self.reply_key());
             }
-            _ => None,
-        };
+            ServerEvent::TypingEnd => self.reply = None,
+            _ => {}
+        }
         self.model.apply(ev);
         if let Some(item) = &new_user_item {
             self.reconcile_pending_user_item(item);
@@ -341,7 +415,7 @@ impl Ui {
         self.api.post(req);
     }
 
-    fn send_composer(&mut self, tx: &mut Tx) {
+    fn send_composer(&mut self) {
         let Some(attachments) = self.staging.ready() else {
             self.error = Some(WAIT_FOR_UPLOADS.into());
             return;
@@ -354,9 +428,7 @@ impl Ui {
         let staged_metas: Vec<Attachment> = self.staging.files.iter().filter_map(|f| f.uploaded.clone()).collect();
         let id = self.next_pending_send_id;
         self.next_pending_send_id += 1;
-        if !text.is_empty() {
-            tx.launch("composer", format!("pending-send:{id}"));
-        }
+        self.fresh.insert(format!("pending-send:{id}"));
         self.pending_sends.push(PendingSend { id, text: text.clone(), attachments: staged_metas });
         self.error = None;
         self.api.post_with(
@@ -642,8 +714,10 @@ fn chat_empty(s: &Ui, t: &Theme) -> El {
 pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     let k = &t.kit;
     let c = &k.c;
+    let motion = t.material.motion();
+    // The thread moves as one: every bubble follows its new place on the material's spring.
     let mut stream = col().key("stream").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD)
-        .pt(rune_kit::shell::TOOLBAR_HEIGHT).gap(space::MD);
+        .pt(rune_kit::shell::TOOLBAR_HEIGHT).gap(space::MD).token_motion(motion.reflow);
     if s.model.feed.is_empty() && s.model.typing.is_empty() && s.model.activity.is_none() && t.is_editorial() {
         stream = stream.child(chat_empty(s, t));
     }
@@ -681,20 +755,20 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     for (offset, pending) in s.pending_sends.iter().enumerate() {
         let i = shown.len() + offset;
         let scope = format!("pending:{}", pending.id);
-        stream = stream.child(
-            user_bubble(s, &scope, &pending.text, &pending.attachments, run(i), t, scale)
-                .key(format!("pending-send:{}", pending.id)),
-        );
+        let key = format!("pending-send:{}", pending.id);
+        let bubble = user_bubble(s, &scope, &pending.text, &pending.attachments, run(i), t, scale);
+        stream = stream.child(arriving(s, bubble, key, motion.send, motion.intent));
     }
     if typing {
         let i = shown.len() + s.pending_sends.len();
-        stream = stream.child(bubble_row(false, run(i), markdown_text(&s.model.typing, "typing", c.text_muted, t), t).key("typing").opacity(0.6));
+        let words = prose(&s.model.typing, "typing", c.text_base, t, Some(motion.word_fade), true);
+        stream = stream.child(arriving(s, bubble_row(false, run(i), words, t), s.reply_key(), motion.open, motion.intent));
     }
     if let Some(label) = &s.model.activity {
-        // Where domo's reply will appear, until it does.
+        // Where domo's reply will appear, until it does: the material's dot matrix thinking.
         stream = stream.child(
             row().key("activity").w_full().gap(space::SM).center_y()
-                .child(domo_avatar(t, space::XXL))
+                .child(crate::fx::matrix(t.material, t.matrix_ink, space::XXL))
                 .child(text(format!("{label}…")).font(k.ty.small).color(c.text_muted).truncate().shrink()),
         );
     }
@@ -774,15 +848,15 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         .placeholder("Message domo", c.text_faint)
         .on_edit(|s: &mut Ui| &mut s.composer)
         // ⌘Return sends whichever key is set; plain Return sends or breaks the line as set.
-        .on_input_key(|s: &mut Ui, ev, tx| {
+        .on_input_key(|s: &mut Ui, ev, _| {
             let send = ev.key == rune::Key::Enter && ev.mods.cmd;
             if send {
-                s.send_composer(tx);
+                s.send_composer();
             }
             send
         })
-        .on_submit(|s: &mut Ui, tx| match s.send_key {
-            crate::prefs::SendKey::Enter => s.send_composer(tx),
+        .on_submit(|s: &mut Ui, _| match s.send_key {
+            crate::prefs::SendKey::Enter => s.send_composer(),
             crate::prefs::SendKey::CommandEnter => s.composer.insert("\n"),
         })
         .on_input_paste(|s: &mut Ui, content, _| s.paste_files(content));
@@ -796,7 +870,7 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         });
     let send = round_button("send", "Send", &icons::ARROW_UP, c.bg_contrast, c.text_contrast, t)
         .opacity(if ready { 1.0 } else { 0.40 })
-        .on_press_tx(|s: &mut Ui, tx: &mut Tx| s.send_composer(tx));
+        .on_press(|s: &mut Ui| s.send_composer());
     let bar_fill = if t.is_editorial() && !t.dark { t.card_bg } else { c.layer_01 };
     // One tree for both layouts, so the field keeps focus, caret and composition: + and send stay pinned to the
     // bottom corners and only the field's insets change, which the bar's height springs with.
@@ -973,25 +1047,42 @@ fn feed_item(s: &Ui, item: &FeedItem, run: Run, t: &Theme, scale: f32) -> El {
         }
         return decision_card(s, item, &card, t, scale, CardPlacement::Chat).key(key);
     }
+    let motion = t.material.motion();
     match item.kind {
-        FeedKind::User => user_bubble(s, &item.seq.to_string(), &item.body, &item.attachments, run, t, scale),
+        FeedKind::User => {
+            arriving(s, user_bubble(s, &item.seq.to_string(), &item.body, &item.attachments, run, t, scale), key, motion.send, motion.intent)
+        }
         FeedKind::Domo => {
+            // A reply that came in while the window watched keeps revealing its words; history shows them whole.
+            let reveal = key.starts_with("domo-reply:").then_some(motion.word_fade);
+            let words = || prose(&item.body, &item.seq.to_string(), t.kit.c.text_base, t, reveal, false);
             let content = if item.artifacts.is_empty() {
-                markdown_text(&item.body, &item.seq.to_string(), t.kit.c.text_base, t)
+                words()
             } else {
                 let mut col_el = col().gap(space::SM);
                 if !item.body.is_empty() {
-                    col_el = col_el.child(markdown_text(&item.body, &item.seq.to_string(), t.kit.c.text_base, t));
+                    col_el = col_el.child(words());
                 }
                 col_el.children(artifact_elements(s, &format!("msg:{}", item.seq), &item.artifacts, t, scale))
             };
-            bubble_row(false, run, content, t)
+            arriving(s, bubble_row(false, run, content, t), key, motion.open, motion.intent)
         }
-        FeedKind::Notice => notice_line(&item.body, t),
+        FeedKind::Notice => notice_line(&item.body, t).key(key),
         // Unknown kinds and cards whose data didn't decode.
-        _ => muted_line(&item.body, t),
+        _ => muted_line(&item.body, t).key(key),
     }
-    .key(key)
+}
+
+/// A bubble keyed `key`. One that arrived while the window watched ([`Ui::fresh`]) enters by its material, once:
+/// its first layout retires it, so the chat coming back into view later shows it whole.
+fn arriving(s: &Ui, bubble: El, key: String, entrance: Transition, intent: MotionIntent) -> El {
+    if !s.fresh.contains(&key) {
+        return bubble.key(key);
+    }
+    let fresh = key.clone();
+    bubble.key(key).transition(entrance).motion_intent(intent).on_layout(move |s: &mut Ui, _| {
+        s.fresh.remove(&fresh);
+    })
 }
 
 fn muted_line(body: &str, t: &Theme) -> El {
@@ -1015,12 +1106,22 @@ fn notice_line(body: &str, t: &Theme) -> El {
 /// Model-written Markdown: paragraphs, lists, links, and code blocks with a copy button keyed `copy:<at>:<n>`. Code
 /// is plain monospace whatever its language, a diff fence included: this is a chat, not a code viewer (spec §1.2).
 fn markdown_text(src: &str, at: &str, color: Color, t: &Theme) -> El {
+    prose(src, at, color, t, None, false)
+}
+
+/// [`markdown_text`] for domo's replies: words that arrive after it mounts fade in over `reveal` seconds, and
+/// `streaming` draws an unfinished tail as what it is about to become.
+fn prose(src: &str, at: &str, color: Color, t: &Theme, reveal: Option<f32>, streaming: bool) -> El {
     // An unstyled paragraph can use Rune's emergency word breaks directly.
     if let [rune_kit::markdown::Block::Para(p)] = rune_kit::markdown::parse_cached(src).as_slice()
         && p.spans.is_empty() && p.links.is_empty() && p.text == src
     {
-        return text(p.text.clone()).font(t.kit.ty.body).color(color).wrap_anywhere()
+        let line = text(p.text.clone()).font(t.kit.ty.body).color(color).wrap_anywhere()
             .exact_lines().selectable(true).selection_color(t.kit.selection()).dir_by_paragraph();
+        return match reveal {
+            Some(fade) => line.reveal(fade),
+            None => line,
+        };
     }
     let style = t.markdown_style(color);
     let at = at.to_owned();
@@ -1032,7 +1133,11 @@ fn markdown_text(src: &str, at: &str, color: Color, t: &Theme) -> El {
     let copy_glyph = t.kit.glyph.copy;
     let copy_font = t.kit.ty.small_medium;
     let sm = t.kit.radius.sm;
-    Markdown::new(src)
+    let mut md = Markdown::new(src).streaming(streaming);
+    if let Some(fade) = reveal {
+        md = md.reveal(fade);
+    }
+    md
         .selectable(true)
         .scroll_wide(true)
         .on_link_tx(|s: &mut Ui, url, tx| s.follow_link(url, tx))

@@ -1,0 +1,185 @@
+//! Bubble motion follows the theme's material: a sent bubble rises in place (no flight from the composer), domo's
+//! reply opens from where the thinking matrix was and becomes its feed item without remounting, and only the
+//! arrivals that move the conversation animate.
+
+mod common;
+
+use common::{click, press, runtime_with, settle, texts};
+use domo::design::ThemePreset;
+use domo::fx::MARK_MATRIX;
+use domo::protocol::{FeedItem, ServerEvent};
+use domo::ui::Ui;
+use rune::render::KIND_EFFECT;
+use rune::{Key, KeyEvent, Mods, Runtime};
+use serde_json::json;
+
+fn item(seq: u64, kind: &str, body: &str) -> FeedItem {
+    serde_json::from_value(json!({ "seq": seq, "at": 0, "kind": kind, "body": body, "data": null, "origin": null, "resolved": false }))
+        .unwrap()
+}
+
+fn next_seq(rt: &Runtime<Ui>) -> u64 {
+    rt.state.model.feed.last().map_or(1, |i| i.seq + 1)
+}
+
+/// What the events thread does with one event from domod.
+fn receive(rt: &mut Runtime<Ui>, ev: ServerEvent) {
+    rt.update(move |s, tx| s.receive(ev, tx));
+}
+
+fn matrix_slots(rt: &Runtime<Ui>) -> usize {
+    // An effect slot's record carries its mark (`rt.marks` is filled only under a compositor).
+    rt.instances.iter().filter(|i| i.params[1] == KIND_EFFECT && i.border[0] as u32 == MARK_MATRIX).count()
+}
+
+fn reply_keys(rt: &Runtime<Ui>) -> Vec<String> {
+    rt.elements().into_iter().filter_map(|e| e.key).filter(|k| k.starts_with("domo-reply:")).collect()
+}
+
+#[test]
+fn a_sent_bubble_enters_in_place_and_keeps_entering_through_the_echo() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("rise in place".into()));
+    rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+    rt.frame(1.0 / 60.0);
+
+    let pose = rt.presented_pose("pending-send:1").expect("the sent bubble mounts at once");
+    let (_, opacity) = rt.presented("pending-send:1").unwrap();
+    assert!(pose.scale() < 0.99, "it grows into place by its material (scale {})", pose.scale());
+    assert!(opacity < 0.99, "and fades in rather than flying in whole from the composer ({opacity})");
+
+    // A local domod echoes within a frame or two, mid-entrance.
+    let seq = next_seq(&rt);
+    receive(&mut rt, ServerEvent::Feed { item: item(seq, "user", "rise in place") });
+    rt.frame(1.0 / 60.0);
+    let (_, after) = rt.presented("pending-send:1").expect("the echo keeps the bubble's key");
+    assert!(after >= opacity, "the entrance carries on rather than starting over ({opacity} -> {after})");
+
+    settle(&mut rt);
+    assert!(rt.state.pending_sends.is_empty());
+    assert_eq!(rt.presented_pose("pending-send:1").unwrap().scale(), 1.0);
+    assert_eq!(texts(&rt).iter().filter(|t| *t == "rise in place").count(), 1);
+}
+
+#[test]
+fn coming_back_to_chat_does_not_replay_a_bubble_s_entrance() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("seen once".into()));
+    press(&mut rt, Key::Enter);
+    click(&mut rt, "page-inbox");
+
+    let (x, y) = rt.find("page-chat").unwrap();
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    let pose = rt.presented_pose("pending-send:1").expect("the bubble is back");
+    assert_eq!(pose.scale(), 1.0, "it comes back whole, not growing in again");
+}
+
+#[test]
+fn domo_s_reply_opens_where_the_matrix_was_and_lands_as_its_feed_item_without_remounting() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    receive(&mut rt, ServerEvent::Activity { label: Some("Reading a.ts".into()) });
+    settle(&mut rt);
+    assert!(rt.find("activity").is_some());
+    assert_eq!(matrix_slots(&rt), 1, "the thinking line shows a dot matrix");
+
+    receive(&mut rt, ServerEvent::Typing { delta: "Retries live in the ".into() });
+    rt.frame(1.0 / 60.0);
+    let keys = reply_keys(&rt);
+    assert_eq!(keys.len(), 1, "one reply bubble opens: {keys:?}");
+    let key = keys[0].clone();
+    let pose = rt.presented_pose(&key).unwrap();
+    assert!(pose.scale() < 0.99, "it opens from its corner (scale {})", pose.scale());
+    let (_, opacity) = rt.presented(&key).unwrap();
+    assert!(opacity > 0.0);
+
+    receive(&mut rt, ServerEvent::Typing { delta: "queue module.".into() });
+    settle(&mut rt);
+    assert!(rt.find("activity").is_none(), "the matrix gives way to the words");
+    assert_eq!(matrix_slots(&rt), 0);
+    assert_eq!(rt.presented(&key).unwrap().1, 1.0, "the reply is at full strength, not a dimmed draft");
+
+    // domod sends the reply, then ends the typing.
+    let seq = next_seq(&rt);
+    receive(&mut rt, ServerEvent::Feed { item: item(seq, "domo", "Retries live in the queue module.") });
+    receive(&mut rt, ServerEvent::TypingEnd);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(reply_keys(&rt), [key.as_str()], "the feed item takes over the streaming bubble's element");
+    assert_eq!(rt.presented(&key).unwrap().1, 1.0, "nothing enters again");
+    assert!(rt.elements().iter().all(|e| !e.exiting || e.text.as_deref() != Some("Retries live in the queue module.")));
+
+    settle(&mut rt);
+    assert_eq!(texts(&rt).iter().filter(|t| *t == "Retries live in the queue module.").count(), 1);
+}
+
+#[test]
+fn a_reply_that_arrives_whole_still_opens_and_reveals_its_words() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    let seq = next_seq(&rt);
+    receive(&mut rt, ServerEvent::Feed { item: item(seq, "domo", "All done here.") });
+    rt.frame(1.0 / 60.0);
+    let keys = reply_keys(&rt);
+    assert_eq!(keys.len(), 1, "{keys:?}");
+    assert!(rt.presented_pose(&keys[0]).unwrap().scale() < 0.99);
+    assert!(rt.elements().iter().any(|e| e.revealing), "its words come in one after another");
+    settle(&mut rt);
+    assert_eq!(rt.presented_pose(&keys[0]).unwrap().scale(), 1.0);
+}
+
+#[test]
+fn the_thinking_matrix_draws_under_every_theme_and_leaves_with_the_line() {
+    for preset in [ThemePreset::Monochrome, ThemePreset::WarmPaper, ThemePreset::PixelGlow] {
+        let (mut rt, _) = runtime_with(Ui::load_fixture);
+        rt.update(move |s, _| s.theme = preset);
+        settle(&mut rt);
+        assert_eq!(matrix_slots(&rt), 0, "{preset:?}: nothing thinks before domo does");
+
+        receive(&mut rt, ServerEvent::Activity { label: Some("Searching app".into()) });
+        settle(&mut rt);
+        assert_eq!(matrix_slots(&rt), 1, "{preset:?}");
+        assert!(texts(&rt).iter().any(|t| t == "Searching app…"), "{preset:?}: the label stays beside it");
+
+        receive(&mut rt, ServerEvent::Activity { label: None });
+        settle(&mut rt);
+        assert_eq!(matrix_slots(&rt), 0, "{preset:?}");
+        assert!(rt.find("activity").is_none());
+    }
+}
+
+#[test]
+fn only_arrivals_that_move_the_conversation_ask_for_motion() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    let s = &mut rt.state;
+    let seq = s.model.feed.last().unwrap().seq + 1;
+
+    assert!(s.animates(&ServerEvent::Activity { label: Some("Reading".into()) }), "domo starts to look");
+    s.apply(ServerEvent::Activity { label: Some("Reading".into()) });
+    assert!(!s.animates(&ServerEvent::Activity { label: Some("Searching".into()) }), "a new label in place");
+
+    assert!(s.animates(&ServerEvent::Typing { delta: "It".into() }), "the reply starts");
+    s.apply(ServerEvent::Typing { delta: "It".into() });
+    assert!(!s.animates(&ServerEvent::Typing { delta: " is".into() }), "more words in an open bubble");
+    assert!(!s.animates(&ServerEvent::Feed { item: item(seq, "domo", "It is") }), "the reply lands in its own bubble");
+    s.apply(ServerEvent::Feed { item: item(seq, "domo", "It is") });
+    s.apply(ServerEvent::TypingEnd);
+
+    assert!(s.animates(&ServerEvent::Feed { item: item(seq + 1, "domo", "Also") }), "a reply that arrives whole");
+    assert!(s.animates(&ServerEvent::Feed { item: item(seq + 1, "user", "From my phone") }), "a message sent elsewhere");
+    assert!(!s.animates(&ServerEvent::Feed { item: item(seq, "domo", "It is") }), "a replayed item");
+    assert!(!s.animates(&ServerEvent::Feed { item: item(seq + 1, "notice", "Restarted") }));
+    assert!(!s.animates(&ServerEvent::Tasks { tasks: vec![] }));
+    assert!(!s.animates(&ServerEvent::TypingEnd));
+}
+
+#[test]
+fn the_echo_of_a_sent_message_does_not_ask_for_motion() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("mine".into()));
+    press(&mut rt, Key::Enter);
+    let seq = next_seq(&rt);
+    assert!(!rt.state.animates(&ServerEvent::Feed { item: item(seq, "user", "mine") }), "the bubble is already there");
+}
