@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Event, RunActivity, RunInput, Tool } from "@aoa-dev/sdk";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, getSystemMessageText } from "@earendil-works/pi-ai";
-import { frontCompletion, frontRuntime } from "../src/front/index.ts";
+import { classifierReasoning, frontCompletion, frontRuntime } from "../src/front/index.ts";
 
 const tempDirs: string[] = [];
 
@@ -346,4 +346,55 @@ test("frontCompletion returns trimmed response text", async () => {
     providers: [faux.provider],
   });
   expect(await complete("Classify command", "<call>ls</call>")).toBe("allow");
+});
+
+test("classifierReasoning enables minimal reasoning only on Gemini 2.5 Pro and gemini-pro-latest", () => {
+  expect(classifierReasoning({ api: "google-generative-ai", id: "gemini-2.5-pro" })).toBe("minimal");
+  expect(classifierReasoning({ api: "google-generative-ai", id: "gemini-pro-latest" })).toBe("minimal");
+  expect(classifierReasoning({ api: "google-vertex", id: "gemini-2.5-pro" })).toBe("minimal");
+  expect(classifierReasoning({ api: "google-generative-ai", id: "gemini-2.5-flash" })).toBeUndefined();
+  expect(classifierReasoning({ api: "google-generative-ai", id: "gemini-3.1-pro-preview" })).toBeUndefined();
+  expect(classifierReasoning({ api: "anthropic-messages", id: "gemini-2.5-pro" })).toBeUndefined();
+});
+
+test("frontRuntime forwards thinkingLevel to the underlying model stream", async () => {
+  const root = makeTempDir("domo-front-think-");
+  const agentDir = join(root, "agent");
+  const sessionsDir = join(root, "sessions");
+  const workdir = join(root, "workdir");
+  mkdirSync(agentDir, { recursive: true });
+  mkdirSync(sessionsDir, { recursive: true });
+  mkdirSync(workdir, { recursive: true });
+
+  const faux = fauxProvider({ provider: "faux-think", models: [{ id: "m1", reasoning: true }] });
+  let seenReasoning: unknown;
+  faux.setResponses([
+    (_ctx, opts) => {
+      seenReasoning = opts?.reasoning;
+      return fauxAssistantMessage("done");
+    },
+  ]);
+
+  const rt = frontRuntime({
+    provider: "faux-think",
+    modelId: "m1",
+    thinkingLevel: "high",
+    agentDir,
+    sessionsDir,
+    cwd: workdir,
+    systemPrompt: "You are Domo.",
+    providers: [faux.provider],
+  });
+
+  await rt.run(
+    makeInput({
+      runId: "r-think",
+      sessionId: "s-think",
+      workdir,
+      ref: null,
+      resumed: false,
+      events: [userEvent("e-think", "hi")],
+    }),
+  );
+  expect(seenReasoning).toBe("high");
 });

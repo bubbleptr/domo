@@ -293,3 +293,39 @@ test("saving a Pi teammate without a pi field preserves existing pi overrides, w
   ).toEqual([]);
   expect(port.view().config.teammates![0]!.pi).toBeUndefined();
 });
+
+test("providers expose canonical pi-ai env keys & 1.6.0 Gemini models, and models.domo.thinking validates & round-trips", () => {
+  const { home } = tempHome();
+  const port = settings(home, new Set(["GEMINI_API_KEY"]));
+  const initialView = port.view();
+  const byId = new Map(initialView.providers.map((p) => [p.id, p]));
+  expect(byId.get("google")?.keyEnv).toBe("GEMINI_API_KEY");
+  expect(byId.get("google")?.models).toEqual(expect.arrayContaining(["gemini-4-neon", "gemini-4-carbon"]));
+  expect(byId.get("google-vertex")?.keyEnv).toBe("GOOGLE_CLOUD_API_KEY");
+  expect(byId.get("anthropic")?.keyEnv).toBe("ANTHROPIC_API_KEY");
+
+  const invalidThinking = validate(
+    { coders: 1, models: { domo: { provider: "google", modelId: "gemini-4-neon", thinking: "ultra" as never } } },
+    home,
+  );
+  expect(invalidThinking.map((e) => e.path)).toEqual(["models.domo.thinking"]);
+
+  expect(
+    port.save({
+      coders: 1,
+      models: { domo: { provider: "google", modelId: "gemini-4-neon", thinking: "high" } },
+    }),
+  ).toEqual([]);
+  expect(loadConfig(home).models.domo).toEqual({ provider: "google", modelId: "gemini-4-neon", thinking: "high" });
+  const savedView = port.view();
+  expect(savedView.config.models.domo.thinking).toBe("high");
+  expect(savedView.keys.GEMINI_API_KEY).toBe("environment");
+
+  expect(
+    port.save({
+      coders: 1,
+      models: { domo: { provider: "google", modelId: "gemini-4-neon", thinking: "" as never } },
+    }),
+  ).toEqual([]);
+  expect(loadConfig(home).models.domo.thinking).toBeUndefined();
+});

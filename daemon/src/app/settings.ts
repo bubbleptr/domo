@@ -11,6 +11,7 @@ import {
   generateTeammateWorkspace,
   isValidTeammateName,
   isValidTeammateWorkspace,
+  providerDefaultKeyEnv,
   teammateWorkspaceName,
   workspacesDirOf,
   workspacesProblem,
@@ -61,11 +62,8 @@ export type SettingsPort = {
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const ROLES = ["domo", "coder", "classifier"] as const;
 
-/** The variable a provider's key usually lives in, as a starting point for the screen. */
-const keyEnvFor = (provider: string) => `${provider.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`;
-
 function catalog(): SettingsView["providers"] {
-  return getBuiltinProviders().map((id) => ({ id, models: getBuiltinModels(id).map((m) => m.id), keyEnv: keyEnvFor(id) }));
+  return getBuiltinProviders().map((id) => ({ id, models: getBuiltinModels(id).map((m) => m.id), keyEnv: providerDefaultKeyEnv(id) }));
 }
 
 function readEnvFile(path: string): Map<string, string> {
@@ -87,14 +85,19 @@ function writeAtomic(path: string, content: string, mode?: number): void {
 
 /** `c` with what a client may send for "unset" left out: null/blank optional fields on teammates, `coderRuntime`, or `codex`. */
 function withoutBlanks(c: EditableConfig): EditableConfig {
-  const { coderRuntime, pi, codex, teammates, ...rest } = c;
+  const { coderRuntime, pi, codex, teammates, models, ...rest } = c;
   const blank = (k: string, v: unknown) => v == null || ((k === "model" || k === "bin" || k === "thinking") && v === "");
   const cleanModel = (m: ModelConfig | null | undefined): ModelConfig | undefined => {
     if (m == null) return undefined;
+    const thinking =
+      m.thinking == null || (typeof m.thinking === "string" && m.thinking.trim() === "")
+        ? undefined
+        : ((typeof m.thinking === "string" ? m.thinking.trim() : m.thinking) as ModelConfig["thinking"]);
     return {
       provider: m.provider,
       modelId: m.modelId,
       ...(m.apiKeyEnv == null || m.apiKeyEnv === "" ? {} : { apiKeyEnv: m.apiKeyEnv }),
+      ...(thinking !== undefined ? { thinking } : {}),
     };
   };
   const cleanTeammate = (tm: TeammateConfig): TeammateConfig => {
@@ -129,8 +132,16 @@ function withoutBlanks(c: EditableConfig): EditableConfig {
       ...(tmCodex && Object.keys(tmCodex).length > 0 ? { codex: tmCodex } : {}),
     };
   };
+  const cleanModels = models
+    ? {
+        ...(models.domo == null ? {} : { domo: cleanModel(models.domo)! }),
+        ...(models.coder === undefined ? {} : { coder: models.coder === null ? null : cleanModel(models.coder)! }),
+        ...(models.classifier === undefined ? {} : { classifier: models.classifier === null ? null : cleanModel(models.classifier)! }),
+      }
+    : undefined;
   return {
     ...rest,
+    models: (cleanModels ?? models) as EditableConfig["models"],
     ...(teammates == null ? {} : { teammates: Array.isArray(teammates) ? teammates.map(cleanTeammate) : teammates }),
     ...(coderRuntime == null ? {} : { coderRuntime }),
     ...(pi == null ? {} : { pi: Object.fromEntries(Object.entries(pi).filter(([k, v]) => !blank(k, v))) }),
@@ -148,6 +159,9 @@ export function validate(sent: EditableConfig, home: string): SettingsError[] {
     if (!providers.has(m.provider)) err(`${prefix}.provider`, `unknown provider ${m.provider}`);
     else if (!getBuiltinModels(m.provider as never).some((x) => x.id === m.modelId)) err(`${prefix}.modelId`, `${m.provider} has no model ${m.modelId}`);
     if (m.apiKeyEnv !== undefined && m.apiKeyEnv !== "" && !ENV_NAME.test(m.apiKeyEnv)) err(`${prefix}.apiKeyEnv`, "a variable name");
+    if (m.thinking !== undefined && !(PI_THINKING_LEVELS as readonly unknown[]).includes(m.thinking)) {
+      err(`${prefix}.thinking`, PI_THINKING_LEVELS.join(", "));
+    }
   };
 
   if (c.workspacesDir !== undefined) {
@@ -275,7 +289,7 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
       const hasCodex = teammates.some((tm) => tm.runtime === "codex");
       const codexKey = codex.auth === "apiKey" && (hasCodex || r.codex?.auth === "apiKey") ? [codex.apiKeyEnv] : [];
       const teammateKeys = teammates.flatMap((tm) => (tm.runtime === "pi" && tm.model?.apiKeyEnv ? [tm.model.apiKeyEnv] : []));
-      const modelKeys = Object.values(config.models ?? {}).flatMap((m) => (m?.apiKeyEnv ? [m.apiKeyEnv] : []));
+      const modelKeys = Object.values(config.models ?? {}).flatMap((m) => (m ? [m.apiKeyEnv || providerDefaultKeyEnv(m.provider)] : []));
       const names = new Set([...saved.keys(), ...modelKeys, ...teammateKeys, ...codexKey]);
       const keys = Object.fromEntries([...names].sort().map((n): [string, KeyStatus] => [n, saved.has(n) ? "saved" : keysAtStart.has(n) ? "environment" : "missing"]));
       return { config, keys, providers: catalog() };
@@ -294,6 +308,7 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
         provider: m.provider,
         modelId: m.modelId,
         ...(m.apiKeyEnv == null || m.apiKeyEnv === "" ? {} : { apiKeyEnv: m.apiKeyEnv }),
+        ...(m.thinking == null ? {} : { thinking: m.thinking }),
       });
       const classifier =
         c.models.classifier === undefined
@@ -302,8 +317,8 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
             ? undefined
             : cleanOptionalModel(c.models.classifier);
       const models: EditableConfig["models"] = {
-        domo: c.models.domo,
-        ...(c.models.coder ? { coder: c.models.coder } : {}),
+        domo: cleanOptionalModel(c.models.domo),
+        ...(c.models.coder ? { coder: cleanOptionalModel(c.models.coder) } : {}),
         ...(classifier ? { classifier } : {}),
       };
       const kept = {

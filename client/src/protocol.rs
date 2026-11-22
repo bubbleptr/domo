@@ -417,6 +417,8 @@ pub struct ModelConfig {
     pub model_id: String,
     #[serde(rename = "apiKeyEnv", default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -425,15 +427,18 @@ pub struct Models {
     pub domo: Option<ModelConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coder: Option<ModelConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classifier: Option<ModelConfig>,
 }
 
 impl Models {
-    pub const ROLES: [&str; 2] = ["domo", "coder"];
+    pub const ROLES: [&str; 3] = ["domo", "coder", "classifier"];
 
     pub fn get(&self, role: &str) -> Option<&ModelConfig> {
         match role {
             "domo" => self.domo.as_ref(),
             "coder" => self.coder.as_ref(),
+            "classifier" => self.classifier.as_ref(),
             _ => None,
         }
     }
@@ -442,6 +447,7 @@ impl Models {
         match role {
             "domo" => self.domo = m,
             "coder" => self.coder = m,
+            "classifier" => self.classifier = m,
             _ => {}
         }
     }
@@ -931,5 +937,23 @@ mod tests {
             pi_tm.pi,
             Some(TeammatePiConfig { model: Some("radius/balanced".into()), thinking: Some("high".into()) })
         );
+    }
+
+    #[test]
+    fn front_model_thinking_and_classifier_round_trip() {
+        let cfg: EditableConfig = serde_json::from_value(serde_json::json!({
+            "coders": 1,
+            "models": {
+                "domo": { "provider": "google", "modelId": "gemini-4-neon", "thinking": "high" },
+                "classifier": { "provider": "google", "modelId": "gemini-2.5-flash-lite", "apiKeyEnv": "GEMINI_API_KEY" }
+            }
+        }))
+        .unwrap();
+        assert_eq!(cfg.models.domo.as_ref().and_then(|m| m.thinking.as_deref()), Some("high"));
+        assert_eq!(cfg.models.classifier.as_ref().map(|m| m.model_id.as_str()), Some("gemini-2.5-flash-lite"));
+        let out = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(out["models"]["domo"]["thinking"], "high");
+        assert!(out["models"]["classifier"].get("thinking").is_none());
+        assert_eq!(out["models"]["classifier"]["modelId"], "gemini-2.5-flash-lite");
     }
 }

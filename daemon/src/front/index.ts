@@ -1,4 +1,5 @@
 export {
+  classifierReasoning,
   createFrontModelRuntime,
   frontCompletion,
   redactSecret,

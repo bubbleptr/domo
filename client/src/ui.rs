@@ -123,7 +123,7 @@ pub struct Ui {
     /// The key of the one open select (Agents, Settings), if any.
     pub open_select: Option<String>,
     /// Each role's searchable model list (Agents).
-    pub model_pickers: [rune_kit::ComboboxState; 2],
+    pub model_pickers: [rune_kit::ComboboxState; 3],
     /// Fallback picker state if a teammate is removed while its combobox closes.
     pub scratch_model_picker: rune_kit::ComboboxState,
     pub settings: crate::settings::Settings,
