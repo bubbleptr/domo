@@ -302,3 +302,30 @@ fn a_live_bubble_brought_back_by_load_earlier_mounts_whole() {
     let path = els.iter().find(|e| e.key.as_deref() == Some(key.as_str())).unwrap().path.clone();
     assert!(!els.iter().any(|e| e.path.starts_with(&path) && e.revealing), "no word reveal");
 }
+
+#[test]
+fn a_streamed_reply_keeps_its_first_paragraph_when_a_second_arrives() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    let first = |rt: &Runtime<Ui>| {
+        rt.elements().into_iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains("第一段正文"))).expect("first paragraph")
+    };
+    receive(&mut rt, ServerEvent::Typing { delta: "第一段正文".into() });
+    settle(&mut rt);
+    let before = first(&rt);
+    assert!(!before.revealing, "its words have faded in");
+
+    receive(&mut rt, ServerEvent::Typing { delta: "\n\n第二段正文".into() });
+    rt.frame(1.0 / 60.0);
+    let after = first(&rt);
+    assert_eq!(after.path, before.path, "the first paragraph stays the same node");
+    assert!(!after.revealing, "and does not fade in again");
+    assert!(rt.elements().iter().any(|e| e.text.as_deref().is_some_and(|t| t.contains("第二段正文")) && e.revealing), "only the new words reveal");
+
+    let seq = next_seq(&rt);
+    receive(&mut rt, ServerEvent::Feed { item: item(seq, "domo", "第一段正文\n\n第二段正文") });
+    receive(&mut rt, ServerEvent::TypingEnd);
+    rt.frame(1.0 / 60.0);
+    let sent = first(&rt);
+    assert_eq!(sent.path, before.path, "nor when the reply it streamed into arrives");
+    assert!(!sent.revealing);
+}

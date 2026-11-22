@@ -1205,8 +1205,10 @@ fn markdown_text(src: &str, at: &str, color: Color, t: &Theme) -> El {
 /// [`markdown_text`] for domo's replies: words that arrive after it mounts fade in over `reveal` seconds, and
 /// `streaming` draws an unfinished tail as what it is about to become.
 fn prose(src: &str, at: &str, color: Color, t: &Theme, reveal: Option<f32>, streaming: bool) -> El {
-    // An unstyled paragraph can use Rune's emergency word breaks directly.
-    if let [rune_kit::markdown::Block::Para(p)] = rune_kit::markdown::parse_cached(src).as_slice()
+    // An unstyled paragraph can use Rune's emergency word breaks directly. Words that stream or reveal stay in
+    // Markdown's tree throughout: a second paragraph or a `*` would otherwise remount the first and fade it in again.
+    if !streaming && reveal.is_none()
+        && let [rune_kit::markdown::Block::Para(p)] = rune_kit::markdown::parse_cached(src).as_slice()
         && p.spans.is_empty() && p.links.is_empty() && p.text == src
     {
         let line = text(p.text.clone()).font(t.kit.ty.body).color(color).wrap_anywhere()

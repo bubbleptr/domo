@@ -87,7 +87,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
     | `Pixel` | 0.42 s / 0.80 | 0.5→1（rune 下限），0.38 s | 0.5→1，0.52 s | 一次出现 | 6×6 单摆：方点、四级亮度 |
     rune 的出场/入场只走一条弹簧，参考稿中的 cubic-bezier、`steps()` 与较短淡入一律用同时长零回弹弹簧近似；气泡离场（发送失败、未发出的回复）只淡出。
   - 发送：输入胶囊提交后立即生成乐观气泡（`pending-send:<id>`），按材质在原位升起入场（不再从 `composer` 飞入）。`domod` 回显对应 `User` 记录后沿用 `pending-send:<id>` 节点键，入场不中断、不重播。
-  - 思考与回复：`activity` 行用 `fx::matrix` 在 GPU 合成器（`MARK_MATRIX`，任意主题）绘制 `layout::MATRIX`（28pt）见方的材质点阵（平涂圆点/方点，静止时约 26% 不透明、点亮时满，约 1/30 s 快门运动模糊，颜色取 `Theme.matrix_ink` 即主题强调墨色），旁边保留文字。首段 `Typing` 到来时回复气泡（`domo-reply:<n>`）以全强度从左上角展开，文字按材质逐词出现；最终 `domo` 记录接管同一节点键（`Ui::feed_item_key`），不重新挂载。
+  - 思考与回复：`activity` 行用 `fx::matrix` 在 GPU 合成器（`MARK_MATRIX`，任意主题）绘制 `layout::MATRIX`（28pt）见方的材质点阵（平涂圆点/方点，静止时约 26% 不透明、点亮时满，约 1/30 s 快门运动模糊，颜色取 `Theme.matrix_ink` 即主题强调墨色），旁边保留文字。首段 `Typing` 到来时回复气泡（`domo-reply:<n>`）以全强度从左上角展开，文字按材质逐词出现；最终 `domo` 记录接管同一节点键（`Ui::feed_item_key`），不重新挂载。正在流式或逐词出现的文字始终走 Markdown 树（不走纯段落 `text` 快捷路径），第二段或格式到来时第一段保持同一节点，只有新词淡入。
   - 无 `Activity` 时的思考：发送被确认（`Ack` 匹配到待发消息）且此时尚无回复在打字时，`Ui.thinking_until` 记下 60s 截止时间，点阵以 `Thinking` 显示；收到 `Typing` / `TypingEnd` / `Activity(None)` / `domo` 记录、快照（重连后的 `load`）或截止时间到（`poll_thinking`）即撤下，绝不常驻。显示条件统一由 `Ui::thinking_label()` 给出（还要求连接在线），合成器门控与输入框能量也读它。
   - 入场只播放一次：只有 Chat 在屏时到达的气泡（`Ui::fresh`）带材质入场与逐词出现；离开 Chat（`Ui::show`）即清空，被更新消息挤出 200 条窗口的气泡也随即移出（`Ui::forget_trimmed`），历史、快照、加载更早、在其他页面期间到达的消息与切回 Chat 都整体静默挂载。服务端推送的提交默认瞬时落地，`Ui::receive` 仅对「回复开始」「activity 出现」「新到的 user/domo 气泡」调用 `Tx::animated`。减弱动态时只保留淡入，点阵定格为一帧。
   - 任务卡片共享元素（`El::matched`）：`Tasks` 页每张任务卡绑定 `task-card:<id>`，在四列看板与列表视图切换或跨列流转时自动平滑滑行形变。
