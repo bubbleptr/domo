@@ -174,9 +174,32 @@ fn chat_paints_four_blurs_across_the_header_and_none_below_it() {
             assert_eq!(blurs.len(), 4);
             assert!(blurs.len() <= rune::MAX_BACKDROP_BLURS);
             for (blur, (height, sigma)) in blurs.iter().zip([(48.0, 1.0), (36.0, 3.0), (24.0, 6.0), (12.0, 10.0)]) {
-                assert_eq!(blur.rect, [left, top, width, height].map(|v| v * SCALE));
+                // Inset by the pane's 1 pt border on the top and both sides.
+                assert_eq!(blur.rect, [left + 1.0, top + 1.0, width - 2.0, height].map(|v| v * SCALE));
                 assert_eq!(blur.params[0], sigma * SCALE);
             }
+        }
+    }
+}
+
+#[test]
+fn chat_header_blur_leaves_the_panel_border_and_corners_sharp() {
+    for dark in [true, false] {
+        for scene in [Ui::load_fixture, domo::paper_chat] {
+            let (mut rt, _) = runtime_themed(scene, dark);
+            let [left, top, width, height] = rt.presented("chat").unwrap().0.map(|v| (v * SCALE) as usize);
+            let (stride, _, frame) = render(&mut rt);
+            let px = |x: usize, y: usize| {
+                let i = (y * stride as usize + x) * 4;
+                [frame[i], frame[i + 1], frame[i + 2]]
+            };
+            let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
+            // Outside the rounded corner the window background shows, as it does just above the panel.
+            let (corner, outside) = (px(left + 2, top + 2), px(left + 2, top - 4));
+            assert!(near(corner, outside), "dark {dark}: corner {corner:?} vs window {outside:?}");
+            // The top border, under the blur, matches the left border, which has none.
+            let (top_edge, side_edge) = (px(left + width / 5, top), px(left, top + height / 2));
+            assert!(near(top_edge, side_edge), "dark {dark}: top border {top_edge:?} vs side border {side_edge:?}");
         }
     }
 }
@@ -187,6 +210,8 @@ fn chat_header_loses_blur_gradually_between_pixel_rows() {
 
     let (mut rt, _) = runtime_themed(Ui::load_fixture, false);
     let [left, top, width, _] = rt.presented("chat").unwrap().0.map(|v| (v * SCALE) as usize);
+    // The header starts under the pane's 1 pt top border.
+    let top = top + SCALE as usize;
     let stride = (domo::SIZE.0 * SCALE) as usize;
     let stripe = (8.0 * SCALE) as usize;
     let bars = (0..width.div_ceil(stripe)).map(|n| {
