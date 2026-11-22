@@ -715,15 +715,19 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     if t.is_pixel_glow() {
         root = root.child(crate::fx::slot(crate::fx::MARK_AMBIENT, 2.0, 0.35, 0.0));
     }
+    // The header blur stays inside the framed pane's border and follows its rounded corners.
+    let (inset, corner) = (design::PANE_BORDER, t.kit.radius.lg - design::PANE_BORDER);
     root
         // Keep the clip on the moving midpoint while the input grows between pixels.
         .child(col().key("viewport").pixel_snap(false).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec { stick_bottom: true }).scroll_anchor().child(stream))
         .children(design::CHAT_BLUR_BANDS.map(|(height, sigma, alpha)| {
-            // The gradient paints the tint. The parent's linear clip fades the blur composite itself.
-            el().pin(Some(0.0), Some(0.0), Some(0.0), None).h(height).a11y_hidden()
+            // A radius caps at half the box, so a short band's blur runs at least two corners tall and the band's
+            // clip cuts it to height. The gradient paints the tint; the band's linear clip fades the blur composite.
+            let tall = height.max(2.0 * corner);
+            el().pin(Some(inset), Some(inset), Some(inset), None).h(height).a11y_hidden()
                 .clip_fade_linear(0.0, 0.0, 0.0, design::CHAT_BLUR_FADE)
-                .child(el().w_full().h_full().backdrop_blur(sigma).linear_gradient(
-                    std::f32::consts::PI, [(0.0, c.bg_base.alpha(alpha)), (1.0, c.bg_base.alpha(0.0))],
+                .child(el().w_full().h(tall).corners([corner, corner, 0.0, 0.0]).backdrop_blur(sigma).linear_gradient(
+                    std::f32::consts::PI, [(0.0, c.bg_base.alpha(alpha)), (height / tall, c.bg_base.alpha(0.0))],
                 ))
         }))
         .child(chat_capsule(s.conn, compact, t))
