@@ -136,6 +136,30 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 s.load_fixture();
                 s.theme = design::ThemePreset::PixelGlow;
             }),
+            ("8bit-chat", |s| {
+                s.load_fixture();
+                s.theme = design::ThemePreset::Pixel;
+            }),
+            ("8bit-busy", |s| {
+                busy(s);
+                s.theme = design::ThemePreset::Pixel;
+            }),
+            ("8bit-browsing", |s| {
+                browsing(s);
+                s.theme = design::ThemePreset::Pixel;
+            }),
+            ("8bit-reply", |s| {
+                reply_demo(s);
+                s.theme = design::ThemePreset::Pixel;
+            }),
+            ("8bit-cjk", |s| {
+                cjk_demo(s);
+                s.theme = design::ThemePreset::Pixel;
+            }),
+            ("8bit-gallery", |s| {
+                design_system(s);
+                s.theme = design::ThemePreset::Pixel;
+            }),
             ("pixel-busy", |s| {
                 busy(s);
                 s.conn = ui::Conn::Up;

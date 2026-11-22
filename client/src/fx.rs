@@ -25,13 +25,22 @@ pub const MARK_MATRIX: u32 = 5;
 /// The Aqua chat's pinstriped page ([`pinstripes`]).
 pub const MARK_PINSTRIPE: u32 = 6;
 
-/// The shader modes the matrix and the pinstripes draw in.
+/// A Pixel bubble's cells ([`pixel_bubble`]).
+pub const MARK_PIXEL_BUBBLE: u32 = 7;
+/// The Pixel chat's navy grid page ([`pixel_grid`]).
+pub const MARK_PIXEL_GRID: u32 = 8;
+
+/// The shader modes the matrix, the pinstripes and the Pixel bubble and page draw in.
 const MODE_MATRIX: f32 = 4.0;
 const MODE_PINSTRIPE: f32 = 5.0;
+const MODE_PIXEL_BUBBLE: f32 = 6.0;
+const MODE_PIXEL_GRID: f32 = 7.0;
 /// Where the clock stops under Reduce Motion: every matrix shows a lit, readable frame there.
 const STILL_TIME: f32 = 2.4;
 
-const MAX_SLOTS: usize = 64;
+/// Slots drawn in one frame. Every Pixel bubble on screen is one (rune draws no slot that is scrolled out of view),
+/// so this sits far above what a window shows; one past it is skipped, never drawn with another's uniforms.
+const MAX_SLOTS: usize = 256;
 const UNIFORM_STRIDE: u64 = 256;
 
 /// Places an effect slot covering its parent container's bounds (`pin(0, 0, 0, 0)`).
@@ -54,6 +63,61 @@ pub fn pinstripes([light, dark]: [Color; 2], stripe: f32) -> El {
     el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).effect(MARK_PINSTRIPE).effect_data([light.g, dark.g, stripe, 0.0]).a11y_hidden()
 }
 
+/// A Pixel bubble's cells: a slot over its parent bubble, one cell wider on every side (and the tail's reach wider on
+/// the sender's side when `tail`), so a cell whose centre is inside the bubble draws whole. `joins` says which corners
+/// (top-left, top-right, bottom-right, bottom-left) meet another bubble of the run.
+pub fn pixel_bubble(mine: bool, tail: bool, joins: [bool; 4]) -> El {
+    use crate::design::pixel::{CELL, TAIL_OUT};
+    let reach = if tail { CELL + TAIL_OUT } else { CELL };
+    let (left, right) = if mine { (CELL, reach) } else { (reach, CELL) };
+    let mut flags = u32::from(mine) | u32::from(tail) << 1;
+    for (i, joined) in joins.into_iter().enumerate() {
+        flags |= u32::from(joined) << (2 + i);
+    }
+    el().pin(Some(-left), Some(-CELL), Some(-right), Some(-CELL))
+        .effect(MARK_PIXEL_BUBBLE)
+        .effect_data([flags as f32, left, right, CELL])
+        .a11y_hidden()
+}
+
+/// The Pixel page under the chat: navy with faint lines on the bubbles' cell grid. Static.
+pub fn pixel_grid() -> El {
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).effect(MARK_PIXEL_GRID).a11y_hidden()
+}
+
+/// The Pixel modes' part of a slot's uniform: where the slot is in the window, the grid, and the material's paint
+/// (zero for every other slot).
+fn pixel_uniform(site: &EffectSite<'_>, env_scale: f32) -> SlotUniform {
+    use crate::design::pixel;
+    let rgba = |c: Color| [c.r, c.g, c.b, c.a];
+    let place = |flags: f32| {
+        let win = [site.instance.rect[0], site.instance.rect[1], site.origin[0], site.origin[1]];
+        (win, [env_scale, site.scale / env_scale, flags, pixel::CELL])
+    };
+    match site.mark {
+        MARK_PIXEL_BUBBLE => {
+            let flags = site.data[0];
+            let (win, cell) = place(flags);
+            let mine = (flags as u32) & 1 != 0;
+            SlotUniform {
+                win,
+                cell,
+                fill: rgba(pixel::fill(mine)),
+                outline: rgba(pixel::outline()),
+                reach: [site.data[1], site.data[3], site.data[2], site.data[3]],
+                corner: [pixel::RADIUS, pixel::JOIN, 0.0, 0.0],
+                tail: [pixel::TAIL_IN, pixel::TAIL_OUT, pixel::TAIL_H, 0.0],
+                ..SlotUniform::zeroed()
+            }
+        }
+        MARK_PIXEL_GRID => {
+            let (win, cell) = place(0.0);
+            SlotUniform { win, cell, fill: rgba(pixel::page()), outline: rgba(pixel::grid_line()), ..SlotUniform::zeroed() }
+        }
+        _ => SlotUniform::zeroed(),
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct SlotUniform {
@@ -71,8 +135,22 @@ struct SlotUniform {
     cadence: [f32; 4],
     /// Linear `[r, g, b, 1]` ink (the matrix's dots).
     ink: [f32; 4],
+    /// Pixel modes, in device pixels: `[slot_x, slot_y, pass_origin_x, pass_origin_y]` in the window.
+    win: [f32; 4],
+    /// Pixel modes: `[points_to_pixels, element_scale, flags, cell_pt]`.
+    cell: [f32; 4],
+    /// Pixel modes, linear premultiplied-free RGBA: the bubble's fill (the page's navy).
+    fill: [f32; 4],
+    /// Pixel modes: the outline (the page's grid line).
+    outline: [f32; 4],
+    /// Pixel bubble: the slot's reach past the bubble `[left, top, right, bottom]` in points.
+    reach: [f32; 4],
+    /// Pixel bubble: `[radius, join_radius, 0, 0]`.
+    corner: [f32; 4],
+    /// Pixel bubble: the tail `[in, out, height, 0]`.
+    tail: [f32; 4],
     /// Pad to 256 bytes so each slot aligns to WebGPU's `min_uniform_buffer_offset_alignment`.
-    _pad: [f32; 36],
+    _pad: [f32; 8],
 }
 
 const _: () = assert!(std::mem::size_of::<SlotUniform>() == UNIFORM_STRIDE as usize);
@@ -86,6 +164,13 @@ struct SlotUniform {
     params: vec4<f32>,
     cadence: vec4<f32>,
     ink: vec4<f32>,
+    win: vec4<f32>,
+    cell: vec4<f32>,
+    fill: vec4<f32>,
+    outline: vec4<f32>,
+    reach: vec4<f32>,
+    corner: vec4<f32>,
+    tail: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -259,6 +344,23 @@ fn matrix_field(material: f32, c: vec2<f32>, t: f32) -> f32 {
     return matrix_solid(c, t);
 }
 
+// Pixel: whether `p` (the bubble's own points, origin top-left) is inside a bubble `size` with corner `radii`, or
+// inside its stepped tail when it has one.
+fn pixel_inside(p: vec2<f32>, size: vec2<f32>, radii: vec4<f32>, mine: bool, tail: bool) -> bool {
+    if sd_rounded_box(p - 0.5 * size, 0.5 * size, radii) <= 0.0 {
+        return true;
+    }
+    if !tail {
+        return false;
+    }
+    let tx = select(-p.x, p.x - size.x, mine);
+    let ty = p.y - size.y;
+    let tin = u.tail.x;
+    let tout = u.tail.y;
+    let th = u.tail.z;
+    return tx >= -tin && tx <= tout && ty >= -th && ty <= 0.0 && ty >= -th + (tx + tin) * th / (tin + tout);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let size = max(u.rect_origin.zw, vec2<f32>(1.0, 1.0));
@@ -284,7 +386,41 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var out_rgb = vec3<f32>(0.0);
     var out_alpha = 0.0;
 
-    if mode > 4.5 {
+    if mode > 6.5 {
+        // MODE 7: the Pixel page: navy, with a one-point line on every cell edge, on the window's grid.
+        let win_pt = (in.pos.xy + u.win.zw) / max(u.cell.x, 1e-4);
+        let along = fract(win_pt / u.cell.w) * u.cell.w;
+        let line = select(0.0, u.outline.a, along.x < 1.0 || along.y < 1.0);
+        out_rgb = mix(u.fill.rgb, u.outline.rgb, line);
+        out_alpha = 1.0;
+    } else if mode > 5.5 {
+        // MODE 6: a Pixel bubble. Each cell of the window's grid tests its centre against the bubble's shape where the
+        // bubble is drawn now (scaled while it enters), so the bubble grows and moves cell by cell. Inside cells
+        // touching an outside one are the outline.
+        let px = max(u.cell.x, 1e-4);
+        let k = max(u.cell.y, 1e-4);
+        let flags = u32(u.cell.z + 0.5);
+        let mine = (flags & 1u) != 0u;
+        let tail = (flags & 2u) != 0u;
+        let radii = select(vec4<f32>(u.corner.x), vec4<f32>(u.corner.y), vec4<bool>(
+            (flags & 4u) != 0u, (flags & 8u) != 0u, (flags & 16u) != 0u, (flags & 32u) != 0u));
+        let cell_pt = u.cell.w;
+        let size = u.rect_origin.zw - vec2<f32>(u.reach.x + u.reach.z, u.reach.y + u.reach.w);
+        let origin = u.win.xy / px + u.reach.xy * k;
+        let win_pt = (in.pos.xy + u.win.zw) / px;
+        let centre = (floor(win_pt / cell_pt) + vec2<f32>(0.5)) * cell_pt;
+        let p = (centre - origin) / k;
+        if !pixel_inside(p, size, radii, mine, tail) {
+            discard;
+        }
+        let step = cell_pt / k;
+        let edge = !pixel_inside(p + vec2<f32>(step, 0.0), size, radii, mine, tail)
+            || !pixel_inside(p - vec2<f32>(step, 0.0), size, radii, mine, tail)
+            || !pixel_inside(p + vec2<f32>(0.0, step), size, radii, mine, tail)
+            || !pixel_inside(p - vec2<f32>(0.0, step), size, radii, mine, tail);
+        out_rgb = select(u.fill.rgb, u.outline.rgb, edge);
+        out_alpha = 1.0;
+    } else if mode > 4.5 {
         // MODE 5: pinstripes: `ink.x` and `ink.y` grey levels alternating every `ink.z` points down the slot.
         let band = fract(in.local_pt.y / (2.0 * u.ink.z));
         let level = select(u.ink.y, u.ink.x, band < 0.5);
@@ -706,7 +842,7 @@ impl Compositor<Ui> for DomoCompositor {
         // thinking, and for as long as one was drawn (it fades out after the line goes); otherwise Rune draws the
         // frame as it would without us.
         let glow = f.rt.state.theme == ThemePreset::PixelGlow;
-        let striped = f.rt.state.theme == ThemePreset::Aqua;
+        let striped = matches!(f.rt.state.theme, ThemePreset::Aqua | ThemePreset::Pixel);
         let has_matrix = |f: &Frame<'_, Ui>| f.rt.instances.iter().zip(&f.rt.marks).any(|(i, m)| i.params[1] == KIND_EFFECT && *m == MARK_MATRIX);
         if !glow && !striped && !((f.rt.state.thinking_label().is_some() || self.active) && has_matrix(f)) {
             self.active = false;
@@ -787,7 +923,8 @@ impl Compositor<Ui> for DomoCompositor {
 
             let matrix = site.mark == MARK_MATRIX;
             let stripes = site.mark == MARK_PINSTRIPE;
-            if !glow && !matrix && !stripes {
+            let pixel = site.mark == MARK_PIXEL_BUBBLE || site.mark == MARK_PIXEL_GRID;
+            if !glow && !matrix && !stripes && !pixel {
                 return;
             }
             moving |= glow || matrix;
@@ -797,6 +934,10 @@ impl Compositor<Ui> for DomoCompositor {
                 (MODE_MATRIX, 1.0, site.data[0], [site.data[1], site.data[2], site.data[3], 1.0])
             } else if stripes {
                 (MODE_PINSTRIPE, 1.0, 0.0, [site.data[0], site.data[1], site.data[2], 1.0])
+            } else if site.mark == MARK_PIXEL_BUBBLE {
+                (MODE_PIXEL_BUBBLE, 1.0, 0.0, [0.0; 4])
+            } else if site.mark == MARK_PIXEL_GRID {
+                (MODE_PIXEL_GRID, 1.0, 0.0, [0.0; 4])
             } else {
                 let energy = if site.mark == MARK_COMPOSER { smoothed_composer_energy } else { site.data[1] };
                 (site.data[0], energy, site.data[2], [0.0; 4])
@@ -810,7 +951,7 @@ impl Compositor<Ui> for DomoCompositor {
                 params: [mode, energy, seed, 0.0],
                 cadence: if site.mark == MARK_COMPOSER { [cad, kick, wave_phase, 0.0] } else { [0.0; 4] },
                 ink,
-                _pad: [0.0; 36],
+                ..pixel_uniform(site, env_scale)
             };
 
             let offset = (slot_idx as u64) * UNIFORM_STRIDE;

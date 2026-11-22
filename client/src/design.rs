@@ -348,6 +348,8 @@ pub enum ThemePreset {
     PixelGlow,
     /// Glossy jelly bubbles over pinstripes, always light.
     Aqua,
+    /// A retro game: bubbles drawn on a 4pt cell grid with a one-cell outline, over a navy grid, always dark.
+    Pixel,
 }
 
 impl ThemePreset {
@@ -356,6 +358,7 @@ impl ThemePreset {
         match self {
             ThemePreset::Monochrome | ThemePreset::WarmPaper | ThemePreset::PixelGlow => BubbleMaterial::Solid,
             ThemePreset::Aqua => BubbleMaterial::Aqua,
+            ThemePreset::Pixel => BubbleMaterial::Pixel,
         }
     }
 }
@@ -430,6 +433,41 @@ pub mod aqua {
     /// A bubble's corners: a capsule for one line, closing where two of a run meet on the sender's side.
     pub const RADIUS: f32 = 19.0;
     pub const JOIN: f32 = 5.0;
+}
+
+/// The Pixel material's paint: bubbles the compositor draws cell by cell on a fixed window grid (`fx::pixel_bubble`),
+/// over a navy grid page. Lengths are half the reference's (Domo's text is half its 28px).
+pub mod pixel {
+    use super::rgb;
+    use rune::Color;
+
+    /// One grid cell, in points: bubbles fill whole cells, and the page's lines fall on the same grid.
+    pub const CELL: f32 = 4.0;
+    /// A bubble's corner radius, and where two bubbles of a run meet.
+    pub const RADIUS: f32 = 8.0;
+    pub const JOIN: f32 = 2.0;
+    /// The stepped tail on the last bubble of a run, in the bubble's frame with its origin at the bottom corner on
+    /// the sender's side and x pointing outward: `-TAIL_IN <= x <= TAIL_OUT`, `-TAIL_H <= y <= 0`, under the
+    /// diagonal from `(-TAIL_IN, -TAIL_H)` to `(TAIL_OUT, 0)`.
+    pub const TAIL_IN: f32 = 5.0;
+    pub const TAIL_OUT: f32 = 7.0;
+    pub const TAIL_H: f32 = 8.0;
+
+    pub fn outline() -> Color {
+        rgb(14, 15, 34)
+    }
+
+    pub fn fill(mine: bool) -> Color {
+        if mine { rgb(93, 112, 232) } else { rgb(244, 243, 236) }
+    }
+
+    /// The page: navy, with one-point white lines at 3.5 % on every cell edge.
+    pub fn page() -> Color {
+        rgb(27, 30, 52)
+    }
+    pub fn grid_line() -> Color {
+        Color::WHITE.alpha(0.035)
+    }
 }
 
 /// What a chat bubble is made of. The material owns the bubble's motion: how the stream reflows, how a sent bubble
@@ -581,6 +619,8 @@ pub struct Theme {
     /// A bubble's corner radius, and the tighter one where two bubbles of a run meet on the sender's side.
     pub bubble_radius: f32,
     pub bubble_join: f32,
+    /// domo's words in its bubble: the body ink, unless the bubble is lighter than the page (Pixel).
+    pub domo_bubble_ink: Color,
 }
 
 struct ThemeTokens {
@@ -633,7 +673,12 @@ impl Theme {
             ThemePreset::WarmPaper => Self::warm_paper(dark),
             ThemePreset::PixelGlow => Self::pixel_glow(dark),
             ThemePreset::Aqua => Self::aqua(),
+            ThemePreset::Pixel => Self::pixel(),
         }
+    }
+
+    pub fn is_pixel(&self) -> bool {
+        self.preset == ThemePreset::Pixel
     }
 
     pub fn is_aqua(&self) -> bool {
@@ -1001,6 +1046,82 @@ impl Theme {
         t
     }
 
+    /// Pixel: a navy game screen, square corners, the reference's periwinkle accent, monospace words. Dark whatever
+    /// the system says, as the reference is.
+    fn pixel() -> Theme {
+        let text_base = rgb(244, 243, 236);
+        let layer_01 = rgb(36, 40, 68);
+        let card_bg = rgb(38, 42, 72);
+        let shadow = pixel::outline().alpha(0.55);
+        let tokens = ThemeTokens {
+            preset: ThemePreset::Pixel,
+            bg_deep: rgb(20, 22, 40),
+            bg_base: pixel::page(),
+            layer_01,
+            layer_02: rgb(46, 51, 84),
+            layer_03: rgb(56, 62, 100),
+            layer_04: rgb(68, 75, 116),
+            text_base,
+            text_muted: rgb(176, 180, 204),
+            text_faint: rgb(128, 134, 166),
+            border_muted: text_base.alpha(0.09),
+            border_base: text_base.alpha(0.15),
+            border_strong: text_base.alpha(0.28),
+            border_focus: pixel::fill(true),
+            hover: text_base.alpha(0.07),
+            pressed: text_base.alpha(0.12),
+            // A step darker than the bubble's periwinkle, so a button's white label clears 4.5:1.
+            accent_bg: rgb(76, 92, 214),
+            accent_fg: Color::WHITE,
+            text_accent: rgb(160, 172, 255),
+            user_bubble: pixel::fill(true),
+            user_bubble_ink: Color::WHITE,
+            user_bubble_border: pixel::outline(),
+            domo_bubble: pixel::fill(false),
+            domo_bubble_border: pixel::outline(),
+            card_bg,
+            card_footer_bg: rgb(31, 34, 60),
+            code_bg: rgb(22, 24, 44),
+            code_border: text_base.alpha(0.10),
+            bg_button_neutral: rgb(46, 51, 84),
+            shadow_color: shadow,
+            elevation_shadow: shadow,
+            success: StateColors {
+                bg: oklch(0.30, 0.050, 152.0),
+                fg: oklch(0.84, 0.15, 152.0),
+                border: oklch(0.42, 0.08, 152.0),
+                icon: oklch(0.80, 0.16, 152.0),
+            },
+            warning: StateColors {
+                bg: oklch(0.31, 0.050, 78.0),
+                fg: oklch(0.87, 0.14, 82.0),
+                border: oklch(0.44, 0.08, 78.0),
+                icon: oklch(0.84, 0.15, 80.0),
+            },
+            info: StateColors {
+                bg: oklch(0.31, 0.060, 270.0),
+                fg: oklch(0.85, 0.10, 270.0),
+                border: oklch(0.44, 0.09, 270.0),
+                icon: oklch(0.80, 0.12, 270.0),
+            },
+            danger: StateColors {
+                bg: oklch(0.30, 0.060, 25.0),
+                fg: oklch(0.83, 0.15, 25.0),
+                border: oklch(0.44, 0.10, 25.0),
+                icon: oklch(0.78, 0.17, 25.0),
+            },
+            radius: Some(Radius { xs: 0.0, sm: 0.0, md: 0.0, lg: 0.0, xl: 0.0 }),
+        };
+        let mut t = Self::build(true, tokens);
+        t.kit.ty.body = t.kit.ty.body.family(Family::SystemMono);
+        t.bubble_radius = pixel::RADIUS;
+        t.bubble_join = pixel::JOIN;
+        t.domo_bubble_ink = pixel::outline();
+        // A lit pendulum that reads on navy.
+        t.matrix_ink = rgb(255, 214, 102);
+        t
+    }
+
     fn pixel_glow(_dark: bool) -> Theme {
         // Obsidian OLED dark theme regardless of system light/dark mode.
         let text_base = oklch(0.955, 0.005, 260.0);
@@ -1185,6 +1306,7 @@ impl Theme {
             matrix_ink: t.text_accent,
             bubble_radius,
             bubble_join,
+            domo_bubble_ink: t.text_base,
         }
     }
 
@@ -1237,12 +1359,19 @@ impl Theme {
     /// Code blocks stay plain monospace without syntax colours (spec §1.2).
     pub fn markdown_style(&self, text_color: Color) -> MarkdownStyle {
         let c = &self.kit.c;
+        // domo's words on a bubble lighter than the page (Pixel) set code on the bubble's own tint, not the page's.
+        let on_light_bubble = text_color == self.domo_bubble_ink && self.domo_bubble_ink != c.text_base;
+        let (code_bg, code_border) = if on_light_bubble {
+            (self.domo_bubble_ink.alpha(0.08), self.domo_bubble_ink.alpha(0.16))
+        } else {
+            (self.code_bg, self.code_border)
+        };
         let style = MarkdownStyle::from_kit(&self.kit)
             .text(text_color)
             .link(c.text_accent)
             .link_underline(c.text_accent.alpha(0.45))
-            .inline_code_bg(self.code_bg)
-            .code_block(self.code_bg, self.code_border)
+            .inline_code_bg(code_bg)
+            .code_block(code_bg, code_border)
             .syntax_highlight(false)
             .diff(Color::TRANSPARENT, Color::TRANSPARENT)
             .diff_text(text_color, text_color)
@@ -1257,7 +1386,14 @@ impl Theme {
 /// A chat bubble's surface, before its padding and content: the preset's fill and hairline edge, or, for Aqua, the
 /// jelly: a gradient face, a one-point edge, a drop shadow, a glow pooled at the bottom and a gloss over the top half
 /// (a pinned child keyed `gloss`, first so the words draw over it).
-pub fn bubble_surface(t: &Theme, mine: bool, corners: [f32; 4]) -> El {
+///
+/// Pixel bubbles are cells the compositor fills (`fx::pixel_bubble`), with the stepped `tail` on the last bubble of a
+/// run; the element itself paints nothing and doesn't clip, so the tail can reach past its side.
+pub fn bubble_surface(t: &Theme, mine: bool, corners: [f32; 4], tail: bool) -> El {
+    if t.material == BubbleMaterial::Pixel {
+        let joins = corners.map(|r| r < t.bubble_radius);
+        return col().corners(corners).child(crate::fx::pixel_bubble(mine, tail, joins));
+    }
     let shell = col().corners(corners).clip_corners(corners);
     if t.material != BubbleMaterial::Aqua {
         let (fill, border) = if mine { (t.user_bubble, t.user_bubble_border) } else { (t.domo_bubble, t.domo_bubble_border) };
@@ -1757,6 +1893,16 @@ mod tests {
             assert_eq!(Theme::for_preset(false, preset).material, BubbleMaterial::Solid, "{preset:?}");
         }
         assert_eq!(Theme::for_preset(false, ThemePreset::Aqua).material, BubbleMaterial::Aqua);
+        assert_eq!(Theme::for_preset(false, ThemePreset::Pixel).material, BubbleMaterial::Pixel);
+    }
+
+    #[test]
+    fn pixel_meets_the_contrast_floors_with_its_reference_bubbles() {
+        assert_contrast_floors(ThemePreset::Pixel);
+        let t = Theme::for_preset(false, ThemePreset::Pixel);
+        assert!(t.dark, "Pixel is dark whatever the system says");
+        assert!(contrast_ratio(pixel::fill(false), t.domo_bubble_ink) >= 12.0, "domo's words on its light bubble");
+        assert!(contrast_ratio(pixel::page(), t.matrix_ink) >= 4.5, "the pendulum reads on navy");
     }
 
     /// The highest an entrance's scale reaches on its way in, sampled along its spring (presence extrapolates
@@ -1819,7 +1965,12 @@ mod tests {
             assert!(contrast_ratio(c.bg_contrast, c.text_contrast) >= min_btn, "{preset:?} dark={dark} contrast button={}", contrast_ratio(c.bg_contrast, c.text_contrast));
             // Aqua keeps the reference's white on Aqua blue, which measures about 3.2:1 at the face's middle: the
             // reference look, under review by the user. Every other preset holds 7:1.
-            let min_bubble = if preset == ThemePreset::Aqua { 3.0 } else { 7.0 };
+            // Pixel's white on periwinkle measures about 4.2:1, its reference look, likewise under review.
+            let min_bubble = match preset {
+                ThemePreset::Aqua => 3.0,
+                ThemePreset::Pixel => 4.0,
+                _ => 7.0,
+            };
             assert!(contrast_ratio(t.user_bubble, t.user_bubble_ink) >= min_bubble, "{preset:?} dark={dark} user bubble={}", contrast_ratio(t.user_bubble, t.user_bubble_ink));
             for tone in [Tone::Pass, Tone::Attention, Tone::Active, Tone::Danger] {
                 let sc = t.tone(tone);

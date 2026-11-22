@@ -269,6 +269,8 @@ mod tests {
         assert_eq!(theme(&Prefs::at(file.path())), ThemePreset::PixelGlow);
         ui.set_theme(ThemePreset::Aqua);
         assert_eq!(theme(&Prefs::at(file.path())), ThemePreset::Aqua);
+        ui.set_theme(ThemePreset::Pixel);
+        assert_eq!(theme(&Prefs::at(file.path())), ThemePreset::Pixel);
         file.write(r#"{ "theme": "swiss" }"#);
         assert_eq!(theme(&Prefs::at(file.path())), ThemePreset::Monochrome);
         file.write(r#"{ "theme": "neonCyber" }"#);

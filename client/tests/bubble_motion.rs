@@ -307,8 +307,46 @@ fn every_preset_lays_out_inline_code_and_cjk_as_tall_as_monochrome_does() {
         stream_h(&rt)
     };
     let mono = measure(ThemePreset::Monochrome);
-    for theme in [ThemePreset::WarmPaper, ThemePreset::PixelGlow, ThemePreset::Aqua] {
+    for theme in [ThemePreset::WarmPaper, ThemePreset::PixelGlow, ThemePreset::Aqua, ThemePreset::Pixel] {
         let h = measure(theme);
         assert!(h < mono * 1.3, "{theme:?}'s stream is {h}pt tall against Monochrome's {mono}pt");
     }
+}
+
+#[test]
+fn pixel_is_picked_in_settings_and_draws_each_bubble_from_grid_cells() {
+    use domo::fx::{MARK_PIXEL_BUBBLE, MARK_PIXEL_GRID};
+    let slots = |rt: &Runtime<Ui>, mark: u32| rt.instances.iter().filter(|i| i.params[1] == KIND_EFFECT && i.border[0] as u32 == mark).count();
+
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    assert_eq!(slots(&rt, MARK_PIXEL_BUBBLE), 0);
+    click(&mut rt, "page-settings");
+    click(&mut rt, "theme-picker/segment4");
+    assert_eq!(rt.state.theme, ThemePreset::Pixel);
+    click(&mut rt, "settings-close");
+    let bubbles = rt.state.model.feed.iter().filter(|i| matches!(i.kind, domo::protocol::FeedKind::User | domo::protocol::FeedKind::Domo) && i.decision().is_none()).count();
+    assert_eq!(slots(&rt, MARK_PIXEL_BUBBLE), bubbles, "one cell slot per bubble");
+    assert_eq!(slots(&rt, MARK_PIXEL_GRID), 1, "the chat sits on the navy grid");
+
+    click(&mut rt, "page-settings");
+    click(&mut rt, "theme-picker/segment3");
+    click(&mut rt, "settings-close");
+    assert_eq!(slots(&rt, MARK_PIXEL_BUBBLE), 0, "Aqua bubbles paint themselves");
+    assert_eq!(slots(&rt, MARK_PIXEL_GRID), 0);
+}
+
+/// Each Pixel bubble on screen is a compositor slot; one scrolled out of view must not be drawn, or a long history
+/// would run past the compositor's slot budget.
+#[test]
+fn pixel_bubbles_out_of_view_draw_no_slot() {
+    let (rt, _) = runtime_with(|s| {
+        let feed: Vec<_> = (1..=150u64)
+            .map(|seq| json!({ "seq": seq, "at": 0, "kind": if seq % 2 == 0 { "domo" } else { "user" }, "body": format!("message {seq}"), "data": null, "origin": null, "resolved": false }))
+            .collect();
+        s.load(serde_json::from_value(json!({ "feed": feed, "tasks": [], "typing": "" })).unwrap());
+        s.conn = domo::ui::Conn::Up;
+        s.theme = ThemePreset::Pixel;
+    });
+    let drawn = rt.instances.iter().filter(|i| i.params[1] == KIND_EFFECT && i.border[0] as u32 == domo::fx::MARK_PIXEL_BUBBLE).count();
+    assert!(drawn > 0 && drawn < 60, "only the bubbles in view: {drawn}");
 }

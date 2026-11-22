@@ -2028,8 +2028,10 @@ fn theme_card(s: &Ui, t: &Theme) -> El {
         ThemePreset::WarmPaper => 1,
         ThemePreset::PixelGlow => 2,
         ThemePreset::Aqua => 3,
+        ThemePreset::Pixel => 4,
     };
-    let picker = SegmentedControl::new(&["Monochrome", "Warm Paper", "Pixel Glow", "Aqua"], Some(picked))
+    // Five equal segments fit the dialog only with a short name for the default; the description names it in full.
+    let picker = SegmentedControl::new(&["Mono", "Warm Paper", "Pixel Glow", "Aqua", "Pixel"], Some(picked))
         .label("Theme")
         .fit()
         .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| {
@@ -2037,6 +2039,7 @@ fn theme_card(s: &Ui, t: &Theme) -> El {
                 1 => ThemePreset::WarmPaper,
                 2 => ThemePreset::PixelGlow,
                 3 => ThemePreset::Aqua,
+                4 => ThemePreset::Pixel,
                 _ => ThemePreset::Monochrome,
             };
             s.set_theme(preset);
@@ -2048,6 +2051,7 @@ fn theme_card(s: &Ui, t: &Theme) -> El {
         ThemePreset::WarmPaper => "Light warm cotton paper, muted terracotta accents, and humanist SVG illustrations.",
         ThemePreset::PixelGlow => "Obsidian dark canvas with GPU pixel-matrix spectrum waves and luminous particles.",
         ThemePreset::Aqua => "Glossy jelly bubbles in Aqua blue over pinstripes, always light.",
+        ThemePreset::Pixel => "Retro game screen: bubbles built from grid cells with a stepped outline on navy, always dark.",
     };
     design::surface_card(t)
         .key("theme-card")

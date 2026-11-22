@@ -844,7 +844,7 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     }
     if typing {
         let i = shown.len() + s.pending_sends.len();
-        let words = prose(&s.model.typing, "typing", c.text_base, t, s.fresh.contains(&s.reply_key()).then_some(motion.word_fade), true);
+        let words = prose(&s.model.typing, "typing", t.domo_bubble_ink, t, s.fresh.contains(&s.reply_key()).then_some(motion.word_fade), true);
         stream = stream.child(arriving(s, bubble_row(false, run(i), words, t), s.reply_key(), motion.open, motion.intent));
     }
     if let Some(label) = s.thinking_label() {
@@ -870,12 +870,15 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         })
         .on_drop_hover(|s: &mut Ui, over, _| s.drop_over = over);
     // Chat sits inside the framed pane's border; the header blur follows the border's inner corners.
-    let corner = t.kit.radius.lg - design::PANE_BORDER;
+    let corner = (t.kit.radius.lg - design::PANE_BORDER).max(0.0);
     if t.is_pixel_glow() {
         root = root.child(crate::fx::slot(crate::fx::MARK_AMBIENT, 2.0, 0.35, 0.0));
     }
     if t.is_aqua() {
         root = root.child(crate::fx::pinstripes(design::aqua::stripes(), design::aqua::STRIPE).radius(corner));
+    }
+    if t.is_pixel() {
+        root = root.child(crate::fx::pixel_grid().radius(corner));
     }
     root
         // Keep the clip on the moving midpoint while the input grows between pixels.
@@ -1141,7 +1144,7 @@ fn feed_item(s: &Ui, item: &FeedItem, run: Run, t: &Theme, scale: f32) -> El {
         FeedKind::Domo => {
             // A reply that came in while Chat watched reveals its words; history shows them whole.
             let reveal = s.fresh.contains(&key).then_some(motion.word_fade);
-            let words = || prose(&item.body, &item.seq.to_string(), t.kit.c.text_base, t, reveal, false);
+            let words = || prose(&item.body, &item.seq.to_string(), t.domo_bubble_ink, t, reveal, false);
             let content = if item.artifacts.is_empty() {
                 words()
             } else {
@@ -1255,7 +1258,7 @@ fn bubble_row(mine: bool, run: Run, content: El, t: &Theme) -> El {
     let bottom = if run.before { tight } else { round };
     // Top-left, top-right, bottom-right, bottom-left.
     let corners = if mine { [round, top, bottom, round] } else { [top, round, round, bottom] };
-    let bubble = design::bubble_surface(t, mine, corners).max_w(layout::BUBBLE_MAX_W).shrink().px(space::MD).py(space::SM)
+    let bubble = design::bubble_surface(t, mine, corners, !run.before).max_w(layout::BUBBLE_MAX_W).shrink().px(space::MD).py(space::SM)
         .child(content.shrink());
     let mut r = row().w_full();
     if run.after {
