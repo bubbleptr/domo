@@ -224,26 +224,8 @@ fn matrix_aqua(c: vec2<f32>, t: f32) -> f32 {
     return clamp(v, 0.0, 1.0);
 }
 
-fn dist_segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
-    let ab = b - a;
-    let h = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-5), 0.0, 1.0);
-    return length(p - a - ab * h);
-}
-
-// Pixel: a pendulum hung from the top middle, angle 0.9 cos(2πt / 1.1 s): the bob bright, the rod faint.
-fn matrix_pixel(c: vec2<f32>, t: f32) -> f32 {
-    let a = 0.9 * cos(6.2831853 * t / 1.1);
-    let pivot = vec2<f32>(0.5, 0.0);
-    let bob = pivot + 0.72 * vec2<f32>(sin(a), cos(a));
-    let db = length(c - bob) / 0.17;
-    let dr = dist_segment(c, pivot, bob) / 0.09;
-    return max(exp(-0.5 * db * db), 0.38 * exp(-0.5 * dr * dr));
-}
-
 fn matrix_field(material: f32, c: vec2<f32>, t: f32) -> f32 {
-    if material > 1.5 {
-        return matrix_pixel(c, t);
-    } else if material > 0.5 {
+    if material > 0.5 {
         return matrix_aqua(c, t);
     }
     return matrix_solid(c, t);
@@ -277,7 +259,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if mode > 3.5 {
         // MODE 4: the thinking matrix: flat dots, faint at rest and fuller as they light, one ink.
         let material = u.params.z;
-        let n = select(5.0, 6.0, material > 1.5);
+        let n = 5.0;
         let cell_size = size / n;
         let cell = clamp(floor(in.local_pt / cell_size), vec2<f32>(0.0), vec2<f32>(n - 1.0));
         let centre = (cell + vec2<f32>(0.5)) / n;
@@ -287,13 +269,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             lit += matrix_field(material, centre, time - f32(i) * (1.0 / 90.0));
         }
         lit = lit * 0.25;
-        if material > 1.5 {
-            // Four levels, as a pixel display would show them.
-            lit = floor(lit * 3.999) / 3.0;
-        }
-        // Round dots, square ones for Pixel, each about two thirds of its cell.
+        // Round dots, each about two thirds of its cell.
         let f = (in.local_pt - (cell + vec2<f32>(0.5)) * cell_size) / cell_size;
-        let edge = select(length(f), max(abs(f.x), abs(f.y)), material > 1.5);
+        let edge = length(f);
         let aa_cell = aa / max(min(cell_size.x, cell_size.y), 1.0);
         let dot_mask = 1.0 - smoothstep(0.36 - aa_cell, 0.36 + aa_cell, edge);
         let alpha = (0.26 + 0.74 * lit) * dot_mask;

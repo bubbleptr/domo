@@ -359,7 +359,7 @@ impl ThemePreset {
 
 /// What a chat bubble is made of. The material owns the bubble's motion: how the stream reflows, how a sent bubble
 /// enters, the dot matrix domo thinks with, how its reply opens and how fast its words come in. Paint stays with the
-/// preset's colour tokens (and, for Aqua and Pixel, the layers they add).
+/// preset's colour tokens (and, for Aqua, the layers it adds).
 ///
 /// Rune runs a presence entrance on one spring, so where the reference gives a cubic-bezier, `steps()` or a fade
 /// shorter than the scale, the material uses a zero-bounce spring of the same duration for the whole entrance.
@@ -370,8 +370,6 @@ pub enum BubbleMaterial {
     Solid,
     /// Glossy jelly: underdamped springs, ripples in the matrix.
     Aqua,
-    /// A 4pt grid: quick entrances, a square-dot pendulum, words typed in at once.
-    Pixel,
 }
 
 /// How a material's bubbles move.
@@ -423,13 +421,6 @@ impl BubbleMaterial {
                 intent: MotionIntent::OVERSHOOT,
                 word_fade: 0.30,
             },
-            BubbleMaterial::Pixel => BubbleMotion {
-                reflow: Spring::new(0.42, 0.20),
-                send: leave(rise.combined(Transition::scale_anchor(0.5, from_foot)).allow_small_scale(), Spring::new(0.38, 0.0)),
-                open: leave(Transition::scale_anchor(0.5, corner).allow_small_scale(), Spring::new(0.52, 0.0)),
-                intent: MotionIntent::NONE,
-                word_fade: 0.0,
-            },
         }
     }
 
@@ -438,7 +429,6 @@ impl BubbleMaterial {
         match self {
             BubbleMaterial::Solid => (0.0, 5),
             BubbleMaterial::Aqua => (1.0, 5),
-            BubbleMaterial::Pixel => (2.0, 6),
         }
     }
 }
@@ -1582,12 +1572,10 @@ mod tests {
 
     #[test]
     fn only_aqua_overshoots_and_its_jelly_stays_small_and_hangs_from_the_top() {
-        for material in [BubbleMaterial::Solid, BubbleMaterial::Pixel] {
-            let m = material.motion();
-            assert!(peak_scale(m.send) <= 1.0 + 1e-3, "{material:?} send never passes its size");
-            assert!(peak_scale(m.open) <= 1.0 + 1e-3, "{material:?} reply never passes its size");
-            assert_eq!(m.intent, MotionIntent::NONE);
-        }
+        let solid = BubbleMaterial::Solid.motion();
+        assert!(peak_scale(solid.send) <= 1.0 + 1e-3, "a Solid send never passes its size");
+        assert!(peak_scale(solid.open) <= 1.0 + 1e-3, "a Solid reply never passes its size");
+        assert_eq!(solid.intent, MotionIntent::NONE);
         let aqua = BubbleMaterial::Aqua.motion();
         let jelly = peak_scale(aqua.send);
         assert!(jelly > 1.03 && jelly < 1.1, "a visible wobble that stays a wobble: {jelly}");
@@ -1598,7 +1586,7 @@ mod tests {
 
     #[test]
     fn every_material_lets_a_bubble_leave_by_fading_only() {
-        for material in [BubbleMaterial::Solid, BubbleMaterial::Aqua, BubbleMaterial::Pixel] {
+        for material in [BubbleMaterial::Solid, BubbleMaterial::Aqua] {
             let m = material.motion();
             for t in [m.send, m.open] {
                 assert_eq!(t.removal.scale, 1.0, "{material:?}");
