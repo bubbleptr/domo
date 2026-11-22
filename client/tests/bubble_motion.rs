@@ -265,3 +265,40 @@ fn a_wait_for_a_reply_ends_on_a_snapshot_or_its_deadline() {
     settle(&mut rt);
     assert!(rt.find("activity").is_none(), "a run that ended in silence");
 }
+
+#[test]
+fn a_live_bubble_brought_back_by_load_earlier_mounts_whole() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    let seq = next_seq(&rt);
+    receive(&mut rt, ServerEvent::Feed { item: item(seq, "domo", "Arrived live, then scrolled out.") });
+    settle(&mut rt);
+    let key = rt.state.feed_item_key(seq);
+    for n in 1..=210 {
+        receive(&mut rt, ServerEvent::Feed { item: item(seq + n, "user", &format!("newer {n}")) });
+    }
+    settle(&mut rt);
+    assert!(rt.find(&key).is_none(), "pushed out of the window");
+
+    // Scroll to the top of the window and press Load earlier: the bubble mounts just above, in view.
+    let (w, h) = domo::SIZE;
+    for _ in 0..40 {
+        rt.wheel(w / 2.0, h / 2.0, 4000.0);
+        rt.frame(1.0 / 60.0);
+    }
+    settle(&mut rt);
+    let (x, y) = rt.find("load-earlier").expect("Load earlier");
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    let pose = rt.presented_pose(&key).expect("Load earlier draws it again");
+    let (rect, opacity) = rt.presented(&key).unwrap();
+    assert!((0.0..h).contains(&rect[1]), "in view to be seen entering");
+    // Load earlier fades its whole batch in; the bubble does no more than the history beside it.
+    let (_, beside) = rt.presented(&format!("item:{}", seq - 1)).expect("the item before it");
+    assert!(pose.scale() > 0.999 && (opacity - beside).abs() < 1e-3, "no entrance (scale {}, opacity {opacity} vs {beside})", pose.scale());
+    let els = rt.elements();
+    let path = els.iter().find(|e| e.key.as_deref() == Some(key.as_str())).unwrap().path.clone();
+    assert!(!els.iter().any(|e| e.path.starts_with(&path) && e.revealing), "no word reveal");
+}

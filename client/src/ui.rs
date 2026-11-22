@@ -289,6 +289,17 @@ impl Ui {
         }
     }
 
+    /// Drops the entrance and reveal of bubbles the chat window no longer draws: one brought back by Load earlier is
+    /// history by then and mounts whole.
+    fn forget_trimmed(&mut self) {
+        if self.fresh.is_empty() {
+            return;
+        }
+        let reply = self.reply_key();
+        let drawn: HashSet<String> = self.model.feed[self.chat_start()..].iter().map(|i| self.feed_item_key(i.seq)).collect();
+        self.fresh.retain(|k| drawn.contains(k) || k.starts_with("pending-send:") || *k == reply);
+    }
+
     /// The element key of the reply domo is streaming.
     fn reply_key(&self) -> String {
         format!("domo-reply:{}", self.reply.unwrap_or_default())
@@ -412,6 +423,7 @@ impl Ui {
         if let Some(item) = &new_user_item {
             self.reconcile_pending_user_item(item);
         }
+        self.forget_trimmed();
         self.cancelling_schedules.retain(|id| self.model.schedules.iter().any(|sc| &sc.id == id));
         self.sync_pending_decision();
         self.sync_images();
