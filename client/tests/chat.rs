@@ -1132,3 +1132,40 @@ fn a_domo_reply_renders_inline_image_and_file_artifacts_and_opens_them_on_click(
     );
     snap(&mut rt, "chat-domo-artifacts.png");
 }
+
+#[test]
+fn sidebar_toggle_collapses_and_reopens_with_a_single_button() {
+    let (mut rt, _) = runtime_with(two_bubbles);
+    let toggles = |rt: &Runtime<Ui>| {
+        rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("sidebar-toggle")).collect::<Vec<_>>()
+    };
+    let assert_rect_near = |actual: [f32; 4], expected: [f32; 4]| {
+        for (a, e) in actual.into_iter().zip(expected) {
+            assert!((a - e).abs() < 1.0, "expected rect {expected:?}, got {actual:?}");
+        }
+    };
+
+    let initial = toggles(&rt);
+    assert_eq!(initial.len(), 1);
+    assert!(rt.state.sidebar.is_open());
+    assert_eq!(initial[0].label.as_deref(), Some("Hide sidebar"));
+    let open_x = rt.state.sidebar.width() - 10.0 - 28.0;
+    assert_rect_near(rt.presented("sidebar-toggle").unwrap().0, [open_x, 18.0, 28.0, 28.0]);
+
+    click(&mut rt, "sidebar-toggle");
+    let collapsed = toggles(&rt);
+    assert_eq!(collapsed.len(), 1);
+    assert!(!rt.state.sidebar.is_open());
+    assert_eq!(collapsed[0].label.as_deref(), Some("Show sidebar"));
+    let toggle_rect = rt.presented("sidebar-toggle").unwrap().0;
+    assert_rect_near(toggle_rect, [18.0, 18.0, 28.0, 28.0]);
+    let capsule_rect = rt.presented("chat-capsule").unwrap().0;
+    assert!(toggle_rect[0] + toggle_rect[2] < capsule_rect[0]);
+
+    click(&mut rt, "sidebar-toggle");
+    let reopened = toggles(&rt);
+    assert_eq!(reopened.len(), 1);
+    assert!(rt.state.sidebar.is_open());
+    assert_eq!(reopened[0].label.as_deref(), Some("Hide sidebar"));
+    assert_rect_near(rt.presented("sidebar-toggle").unwrap().0, [open_x, 18.0, 28.0, 28.0]);
+}

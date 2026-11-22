@@ -2,7 +2,7 @@
 
 use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::Loader;
-use rune_kit::shell::{Sidebar, SidebarRow, SidebarToggle, SplitView, Toolbar};
+use rune_kit::shell::{Sidebar, SidebarRow, SplitView, TOOLBAR_HEIGHT, Toolbar};
 use rune_kit::{
     Button, ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, Select,
     SelectAppearance, ShortcutRecorder, Switch, TextInput, Toast,
@@ -70,10 +70,11 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
         .titlebar_inset(cx.titlebar_inset())
         .frame_inset(space::SM)
         .toolbar_in_panel()
-        .sidebar_padding(18.0, 10.0)
-        .sidebar_toggle(SidebarToggle::new().size(ControlSize::Large).past_lights(16.0).edge(18.0).gap(4.0).in_header())
+        .sidebar_padding(SIDEBAR_PAD_START, SIDEBAR_PAD_END)
+        .hide_sidebar_toggle()
         .reduced_motion(cx.is_reduced_motion())
-        .build(k);
+        .build(k)
+        .child(sidebar_toggle(s, cx.titlebar_inset(), k));
     if s.conn == Conn::Down {
         layer.push(domod_down(s, &t));
     }
@@ -84,6 +85,35 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
         lightbox_dialog(s, lb, &t, scale, cx, &mut layer);
     }
     rune_kit::root(split, layer)
+}
+
+const SIDEBAR_PAD_START: f32 = 18.0;
+const SIDEBAR_PAD_END: f32 = 10.0;
+const SIDEBAR_TOGGLE_SIDE: f32 = 28.0;
+const SIDEBAR_TOGGLE_PAST_LIGHTS: f32 = 16.0;
+const SIDEBAR_TOGGLE_EDGE: f32 = 18.0;
+const SIDEBAR_TOGGLE_SHORTCUT: &str = if cfg!(target_os = "macos") { "⇧⌘B" } else { "Ctrl+Shift+B" };
+
+/// Custom Lucide-icon sidebar toggle mirroring `SplitView`'s `in_header` placement and spring motion.
+fn sidebar_toggle(s: &Ui, inset: f32, k: &Kit) -> El {
+    let open = s.sidebar.is_open();
+    let label = if open { "Hide sidebar" } else { "Show sidebar" };
+    let inset = inset.max(0.0);
+    let lights = if inset > 0.0 { inset + SIDEBAR_TOGGLE_PAST_LIGHTS } else { SIDEBAR_TOGGLE_EDGE };
+    let x = if open { s.sidebar.width() - SIDEBAR_PAD_END - SIDEBAR_TOGGLE_SIDE } else { lights };
+    let y = space::SM + (TOOLBAR_HEIGHT - SIDEBAR_TOGGLE_SIDE) / 2.0;
+    IconButton::new(&icons::SIDEBAR)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Large)
+        .label(label)
+        .help(label)
+        .shortcut(SIDEBAR_TOGGLE_SHORTCUT)
+        .on_press(|s: &mut Ui| s.sidebar.toggle())
+        .build(k)
+        .expanded(open)
+        .key("sidebar-toggle")
+        .absolute(x, y)
+        .motion(k.motion.disclosure)
 }
 
 fn lightbox_dialog(s: &Ui, lb: &ui::Lightbox, t: &Theme, scale: f32, cx: &Cx<Ui>, layer: &mut Vec<El>) {
