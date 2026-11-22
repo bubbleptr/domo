@@ -1227,7 +1227,7 @@ impl Theme {
     /// Code blocks stay plain monospace without syntax colours (spec §1.2).
     pub fn markdown_style(&self, text_color: Color) -> MarkdownStyle {
         let c = &self.kit.c;
-        MarkdownStyle::from_kit(&self.kit)
+        let style = MarkdownStyle::from_kit(&self.kit)
             .text(text_color)
             .link(c.text_accent)
             .link_underline(c.text_accent.alpha(0.45))
@@ -1237,7 +1237,10 @@ impl Theme {
             .diff(Color::TRANSPARENT, Color::TRANSPARENT)
             .diff_text(text_color, text_color)
             .diff_hunk(text_color)
-            .body_font(self.kit.ty.body)
+            .body_font(self.kit.ty.body);
+        // Rune pads inline code with narrow spaces it then fits into the line box; with Lucida Grande as the body face
+        // that fit collapses and stretches the line thousands of points tall, so Aqua's chips go unpadded.
+        if self.material == BubbleMaterial::Aqua { style.inline_code_pad(0.0) } else { style }
     }
 }
 
