@@ -167,6 +167,11 @@ pub mod icons {
         view: 24.0,
         body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></g>"#,
     };
+    pub static SIDEBAR: Icon = Icon {
+        name: "lucide-panel-left",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></g>"#,
+    };
 }
 
 /// Handcrafted two-tone editorial SVG illustrations for the `WarmPaper` theme.
@@ -1788,7 +1793,7 @@ mod tests {
     #[test]
     fn every_icon_draws_ink() {
         use icons::*;
-        for i in [&DOMO, &PLUS, &ARROW_UP, &CHEVRON_RIGHT, &CHEVRON_DOWN, &ALERT, &CHAT, &INBOX, &TASKS, &CLOCK, &AGENTS, &SLIDERS, &CHECK, &CROSS, &DIFF] {
+        for i in [&DOMO, &PLUS, &ARROW_UP, &CHEVRON_RIGHT, &CHEVRON_DOWN, &ALERT, &CHAT, &INBOX, &TASKS, &CLOCK, &AGENTS, &SLIDERS, &CHECK, &CROSS, &DIFF, &SIDEBAR] {
             let ink = rune::text::icon_coverage(i, 32).iter().filter(|&&a| a > 0).count();
             assert!(ink > 20, "{} draws {ink} px", i.name);
         }
