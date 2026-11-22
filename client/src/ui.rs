@@ -911,11 +911,11 @@ fn chat_capsule(conn: Conn, compact: bool, t: &Theme) -> El {
     };
     row().key("chat-capsule").role("status").label(label).window_drag()
         .pin(None, Some(space::XXS), None, None).self_center().center_y()
-        .px(space::SM).py(space::XS).gap(space::SM).radius(space::XXL)
+        .px(space::SM).py(space::XS).gap(space::SM).radius(t.pill_radius)
         .fill(k.c.layer_01).shadow(space::XXS, space::SM, t.shadow_color)
         .child(domo_avatar(t, space::XXL))
         .children((!compact).then(|| text("Domo").key("chat-capsule-name").font(k.ty.ui_medium).color(k.c.text_base).a11y_hidden()))
-        .child(el().size(6.0, 6.0).radius(3.0).fill(t.tone(tone).fg).a11y_hidden())
+        .child(el().size(6.0, 6.0).radius(t.pill_radius.min(3.0)).fill(t.tone(tone).fg).a11y_hidden())
 }
 
 pub(crate) fn error_line(s: &Ui, t: &Theme) -> Option<El> {
@@ -969,7 +969,7 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         .pl(if wide { space::XS } else { beside }).pr(if wide { space::XS } else { beside }).pb(if wide { 6.0 + beside } else { 6.0 })
         .child(rune::auto_grow(input, 1, 8));
     let mut bar = col().key("composer-box").w_full().min_h(48.0).padding(space::SM).gap(space::SM)
-        .radius(space::XXL).fill(bar_fill).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color)
+        .radius(t.pill_radius).fill(bar_fill).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color)
         .on_background_press_tx(|_: &mut Ui, tx| tx.focus("composer", false));
     if t.is_pixel_glow() {
         let energy = if !s.model.typing.is_empty() || s.thinking_label().is_some() || s.drop_over {
@@ -979,7 +979,7 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         } else {
             0.28
         };
-        bar = bar.child(crate::fx::slot(crate::fx::MARK_COMPOSER, 0.0, energy, 0.0).radius(space::XXL));
+        bar = bar.child(crate::fx::slot(crate::fx::MARK_COMPOSER, 0.0, energy, 0.0).radius(t.pill_radius));
     }
     bar = bar
         // + first, as Tab reaches it; pinned, it takes no room in the column.
@@ -1023,7 +1023,7 @@ fn composer_wraps(s: &Ui, font: rune::TextStyle, cx: &Cx<Ui>) -> bool {
 /// A 32 pt round button, the composer's + and send.
 fn round_button(key: &str, label: &str, glyph: &'static rune::Icon, fill: Color, ink: Color, t: &Theme) -> El {
     el().key(key).role("button").label(label).focusable(true).focus_ring(2.0, 1.5, t.kit.c.border_focus).cursor(Cursor::Pointer)
-        .w(BUTTON).h(BUTTON).center().radius(BUTTON / 2.0).fill(fill)
+        .w(BUTTON).h(BUTTON).center().radius(t.pill_radius.min(BUTTON / 2.0)).fill(fill)
         .child(icon(glyph, 16.0).color(ink).a11y_hidden())
 }
 

@@ -619,6 +619,9 @@ pub struct Theme {
     /// A bubble's corner radius, and the tighter one where two bubbles of a run meet on the sender's side.
     pub bubble_radius: f32,
     pub bubble_join: f32,
+    /// The corner radius of the chat's pill controls: the composer, its round buttons (capped at half their size)
+    /// and the header capsule. Pixel squares them.
+    pub pill_radius: f32,
     /// domo's words in its bubble: the body ink, unless the bubble is lighter than the page (Pixel).
     pub domo_bubble_ink: Color,
 }
@@ -1116,6 +1119,7 @@ impl Theme {
         t.kit.ty.body = t.kit.ty.body.family(Family::SystemMono);
         t.bubble_radius = pixel::RADIUS;
         t.bubble_join = pixel::JOIN;
+        t.pill_radius = 0.0;
         t.domo_bubble_ink = pixel::outline();
         // A lit pendulum that reads on navy.
         t.matrix_ink = rgb(255, 214, 102);
@@ -1306,6 +1310,7 @@ impl Theme {
             matrix_ink: t.text_accent,
             bubble_radius,
             bubble_join,
+            pill_radius: space::XXL,
             domo_bubble_ink: t.text_base,
         }
     }

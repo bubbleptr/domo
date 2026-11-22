@@ -350,3 +350,18 @@ fn pixel_bubbles_out_of_view_draw_no_slot() {
     let drawn = rt.instances.iter().filter(|i| i.params[1] == KIND_EFFECT && i.border[0] as u32 == domo::fx::MARK_PIXEL_BUBBLE).count();
     assert!(drawn > 0 && drawn < 60, "only the bubbles in view: {drawn}");
 }
+
+#[test]
+fn pixel_squares_the_composer_its_buttons_and_the_header_capsule() {
+    let radius = |rt: &Runtime<Ui>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("{key}")).radius;
+    let controls = ["composer-box", "attach", "send", "chat-capsule"];
+    let (mono, _) = runtime_with(Ui::load_fixture);
+    assert!(controls.iter().all(|k| radius(&mono, k) > 0.0), "other presets keep their pills");
+    let (pixel, _) = runtime_with(|s| {
+        s.load_fixture();
+        s.theme = ThemePreset::Pixel;
+    });
+    for key in controls {
+        assert_eq!(radius(&pixel, key), 0.0, "{key} is square under Pixel");
+    }
+}
