@@ -1027,22 +1027,30 @@ impl Ui {
         } else {
             Some("Restart domod to apply.")
         };
-        self.settings.notice_until = detail.is_none().then(|| crate::shell::now_ms() + NOTICE_MS);
         self.settings.notice = Some(Notice { title: done.to_owned(), detail: detail.map(str::to_owned) });
+        self.time_notice();
     }
 
-    /// Takes down a notice whose time is up; true when it did.
-    pub fn poll_notice_at(&mut self, now_ms: f64) -> bool {
-        if self.settings.notice_until.is_some_and(|until| now_ms >= until) {
+    /// A notice that leaves the user nothing to do (no restart still owed) leaves by itself after [`NOTICE_MS`]; one
+    /// that does stays until it's closed.
+    pub fn time_notice(&mut self) {
+        self.settings.notice_until = (!self.settings.restart_pending).then(|| crate::shell::now_ms() + NOTICE_MS);
+    }
+
+    /// Takes down a notice whose time is up (true when it did), or wakes the window when it will be.
+    pub fn poll_notice_at(&mut self, now_ms: f64, tx: &mut rune::Tx) -> bool {
+        let Some(until) = self.settings.notice_until else { return false };
+        if now_ms >= until {
             self.settings.notice = None;
             self.settings.notice_until = None;
             return true;
         }
+        tx.wake_after(std::time::Duration::from_millis((until - now_ms).ceil() as u64));
         false
     }
 
-    pub fn poll_notice(&mut self) -> bool {
-        self.poll_notice_at(crate::shell::now_ms())
+    pub fn poll_notice(&mut self, tx: &mut rune::Tx) -> bool {
+        self.poll_notice_at(crate::shell::now_ms(), tx)
     }
 
     /// Sends the typed value for a key and clears the field at once: the request is the only copy.

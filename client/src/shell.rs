@@ -233,7 +233,7 @@ fn toasts(s: &Ui, t: &Theme) -> Option<El> {
     }
     let st = &s.settings;
     if let Some(n) = &st.notice {
-        let tone = if n.detail.is_some() { Tone::Attention } else { Tone::Pass };
+        let tone = if st.restart_pending { Tone::Attention } else { Tone::Pass };
         let mut toast = AlertToast::new("settings-notice", n.title.clone(), tone).on_close(|s: &mut Ui| {
             s.settings.notice = None;
             s.settings.notice_until = None;
@@ -247,6 +247,7 @@ fn toasts(s: &Ui, t: &Theme) -> Option<El> {
                     && let Some(n) = &mut s.settings.notice
                 {
                     n.detail = Some("Restarting domod…".into());
+                    s.time_notice();
                 }
             });
         }

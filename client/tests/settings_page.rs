@@ -305,33 +305,48 @@ fn text_fields_take_typing_alike_on_every_preset() {
     }
 }
 
+const PRESETS: [domo::design::ThemePreset; 2] = [domo::design::ThemePreset::Monochrome, domo::design::ThemePreset::Aqua];
+
+fn themed_at(category: Category, preset: domo::design::ThemePreset) -> (Runtime<Ui>, std::sync::Arc<common::Recorder>) {
+    let (mut rt, api) = opened_at(category);
+    rt.update(move |s, _| s.theme = preset);
+    common::settle(&mut rt);
+    (rt, api)
+}
+
+fn now_ms() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as f64
+}
+
 #[test]
 fn what_a_write_did_reports_in_a_toast_that_closes() {
-    let (mut rt, api) = opened_at(Category::Computer);
-    rt.update(|s, _| s.apply(domo::protocol::ServerEvent::Tasks { tasks: vec![] }));
-    rt.update(|s, _| s.add_teammate());
-    common::settle(&mut rt);
-    click(&mut rt, "settings-save");
-    api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
-    let toast = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("settings-notice")).expect("a toast says what the save did");
-    assert_eq!((toast.role, toast.label.as_deref()), ("status", Some("Saved")));
-    assert!(texts(&rt).iter().any(|t| t == "Restart domod to apply."));
-    assert!(rt.find("settings-banner").is_none(), "the dialog keeps no line for it");
-    click(&mut rt, "settings-notice/top/close");
-    assert!(rt.state.settings.notice.is_none());
-    assert!(rt.find("settings-notice").is_none());
+    for preset in PRESETS {
+        let (mut rt, api) = themed_at(Category::Computer, preset);
+        rt.update(|s, _| s.apply(domo::protocol::ServerEvent::Tasks { tasks: vec![] }));
+        rt.update(|s, _| s.add_teammate());
+        common::settle(&mut rt);
+        click(&mut rt, "settings-save");
+        api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
+        let toast = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("settings-notice")).expect("a toast says what the save did");
+        assert_eq!((toast.role, toast.label.as_deref()), ("status", Some("Saved")), "{preset:?}");
+        assert!(texts(&rt).iter().any(|t| t == "Restart domod to apply."), "{preset:?}");
+        assert!(rt.find("settings-banner").is_none(), "{preset:?}: the dialog keeps no line for it");
+        click(&mut rt, "settings-notice/top/close");
+        assert!(rt.state.settings.notice.is_none(), "{preset:?}");
+        assert!(rt.find("settings-notice").is_none(), "{preset:?}");
 
-    // A refusal no field shows is a toast of its own.
-    api.answer(&mut rt, Ok((200, settings_fixture())));
-    rt.update(|s, _| s.add_teammate());
-    common::settle(&mut rt);
-    click(&mut rt, "settings-save");
-    api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "rollover.maxTokens", "message": "not editable here" }] }))));
-    let toast = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("settings-error")).expect("an error toast");
-    assert_eq!(toast.label.as_deref(), Some("Couldn't save"));
-    assert!(texts(&rt).iter().any(|t| t == "rollover.maxTokens: not editable here"));
-    click(&mut rt, "settings-error/top/close");
-    assert!(rt.state.settings.banner.is_empty());
+        // A refusal no field shows is a toast of its own.
+        api.answer(&mut rt, Ok((200, settings_fixture())));
+        rt.update(|s, _| s.add_teammate());
+        common::settle(&mut rt);
+        click(&mut rt, "settings-save");
+        api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "rollover.maxTokens", "message": "not editable here" }] }))));
+        let toast = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("settings-error")).expect("an error toast");
+        assert_eq!((toast.role, toast.label.as_deref()), ("status", Some("Couldn't save")), "{preset:?}");
+        assert!(texts(&rt).iter().any(|t| t == "rollover.maxTokens: not editable here"), "{preset:?}");
+        click(&mut rt, "settings-error/top/close");
+        assert!(rt.state.settings.banner.is_empty(), "{preset:?}");
+    }
 }
 
 #[test]
@@ -341,10 +356,14 @@ fn a_plain_saved_toast_leaves_by_itself_and_a_restart_reminder_stays() {
     common::settle(&mut rt);
     click(&mut rt, "settings-save");
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": false }))));
-    let later = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as f64 + 10_000.0;
     assert!(rt.state.settings.notice.is_some());
-    rt.update(move |s, _| {
-        s.poll_notice_at(later);
+    rt.update(|s, tx| {
+        s.poll_notice_at(now_ms() + 1_000.0, tx);
+    });
+    assert!(rt.state.settings.notice.is_some(), "not before its time");
+    let later = now_ms() + 10_000.0;
+    rt.update(move |s, tx| {
+        s.poll_notice_at(later, tx);
     });
     assert!(rt.state.settings.notice.is_none(), "a plain Saved goes on its own");
 
@@ -353,9 +372,39 @@ fn a_plain_saved_toast_leaves_by_itself_and_a_restart_reminder_stays() {
     common::settle(&mut rt);
     click(&mut rt, "settings-save");
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
-    let later = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as f64 + 10_000.0;
-    rt.update(move |s, _| {
-        s.poll_notice_at(later);
+    let later = now_ms() + 10_000.0;
+    rt.update(move |s, tx| {
+        s.poll_notice_at(later, tx);
     });
     assert!(rt.state.settings.notice.is_some(), "what still needs doing stays until it's closed");
+}
+
+#[test]
+fn restart_now_in_the_toast_restarts_and_the_toast_then_leaves_on_every_preset() {
+    for preset in PRESETS {
+        let (mut rt, api) = themed_at(Category::Computer, preset);
+        // A managed domod in an empty home: nothing to stop, and its start fails harmlessly.
+        let home = std::env::temp_dir().join(format!("domo-toast-{}-{preset:?}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        rt.update(move |s, _| {
+            s.daemon = Some(domo::ui::Daemon {
+                managed: Some(domo::domod::Managed { root: "/nowhere".into(), bun: "/nowhere/bun".into() }),
+                sock: home.join("domo.sock"),
+                home: home.clone(),
+                report: std::sync::Arc::new(|_| {}),
+            });
+        });
+        rt.update(|s, _| s.add_teammate());
+        common::settle(&mut rt);
+        click(&mut rt, "settings-save");
+        api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
+        assert!(rt.state.settings.restart_pending, "{preset:?}: the fixture's running tasks hold the restart");
+        assert!(rt.state.settings.notice_until.is_none(), "{preset:?}: owed, so it stays");
+        let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("restart-now")).expect("Restart now");
+        assert!(button.path.contains("toast-region/settings-notice/actions/"), "{preset:?}: in the toast, at {}", button.path);
+        click(&mut rt, &button.path);
+        assert_eq!(rt.state.settings.notice.as_ref().and_then(|n| n.detail.as_deref()), Some("Restarting domod…"), "{preset:?}");
+        assert!(rt.state.settings.notice_until.is_some(), "{preset:?}: nothing left to do, so it goes by itself");
+        assert!(rt.find("restart-now").is_none(), "{preset:?}: offered once");
+    }
 }

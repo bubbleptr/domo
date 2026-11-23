@@ -215,7 +215,7 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
         families: ("System Font, Inter", "ui-monospace"),
         min_size: Some(MIN_SIZE),
         on_key: Some(shell::on_key),
-        poll: Some(|s, clock, tx| s.poll_demo(clock, tx) | s.poll_schedules(tx) | s.poll_notice()),
+        poll: Some(|s, clock, tx| s.poll_demo(clock, tx) | s.poll_schedules(tx) | s.poll_notice(tx)),
         ..rune::AppSpec::new("Domo", SIZE, offline, shell::view)
     }
 }
