@@ -18,7 +18,7 @@ cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo
 - **左栏页面**：`Chat · Inbox · Tasks · Schedules · Agents`，底部 `Settings`（或 `⌘,`）在当前页上打开设置对话框。
 - **Chat**：`Enter` 发送、`Shift+Enter` 换行（`Settings → General` 可改成 `⌘↵` 发送、`Enter` 换行），往上翻一页 50 条地拉更早的记录；截图可以直接粘贴，文件可以拖进窗口（单个最大 20 MB，存在 `~/.domo/uploads/`）。任务完成时，`domo` 的回复气泡内直接内联显示结果截图和产出文件芯片，点开即可用系统默认程序查看。
 - **Inbox**：统一收拢待回答的 `Question` 提问卡（以及历史/自定义决策卡）、待人工验收的 `in_review` 任务卡和连续失败的任务告警。Inbox 只管已读：审阅卡点 `Mark read` 移出 Inbox，任务仍留在 `In review`，验收结单在 Tasks 页或聊天里完成；返工后再次交付会重新出现。
-- **Tasks**：按生命周期分 `Queued · In progress · In review · Done` 四列看板（窗口较窄时自动退回列表视图）；明确区分未开跑的 `Queued` / `Queued for <worker>` 与已绑定工作区等待原队友槽位的 `Waiting for <worker>`；展开卡片可查看所属 `worker`、运行次数、完整摘要、`artifacts` 截图与文件，以及 `Answer in Chat` / `Complete` / `Stop` / `Discard` / `Continue` 操作。
+- **Tasks**：按生命周期分 `Queued · In progress · In review · Done` 四列看板（窗口较窄时自动退回列表视图，列表卡片默认展开、可点标题收起）；明确区分未开跑的 `Queued` / `Queued for <worker>` 与已绑定工作区等待原队友槽位的 `Waiting for <worker>`；展开卡片可查看所属 `worker`、运行次数、完整摘要、`artifacts` 截图与文件，以及 `Answer in Chat` / `Complete` / `Stop` / `Discard` / `Continue` 操作。
 - **Schedules**：展示活跃的一次性提醒与周期日程，支持一键取消。
 - **Agents**：配置 `domo` 与 1–8 位命名 `teammates`（名称支持中文与空格、保存后锁定不可改名、可选 `Open folder` 直达持久工作区 `agents/<workspace>/`、专长描述、`Pi` / `Codex` runtime 与对应模型/推理强度），并实时显示每个 teammate 正在运行或排队的任务。
 - **Settings**：分 `General`（唤起快捷键、发送键、主题 `Monochrome` / `Warm Paper`）、`Computer`（`workspacesDir` 与 `domod` 状态、日志、重启）和 `Vault`（所有 API Key）。两处编辑同一份草稿，多数改动保存即生效，不打断正在跑的任务；增删 teammate（删除保留磁盘工作区目录）、切换 runtime 或移动 `workspacesDir` 等拓扑改动需要重启 `domod`。key 写进 `~/.domo/env`（`0600`），Vault 只显示「`Saved` / `From environment` / `Missing`」，不回显值。

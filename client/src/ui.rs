@@ -1341,7 +1341,13 @@ fn permission_lines(permissions: &Value) -> Vec<String> {
 
 /// `line` with a chevron that says whether `key` is unfolded, folding or unfolding it when pressed.
 pub(crate) fn folding(s: &Ui, line: El, key: String, label: String, t: &Theme) -> El {
-    let chevron = if s.unfolded.contains(&key) { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT };
+    let open = s.unfolded.contains(&key);
+    toggling(line, key, label, open, t)
+}
+
+/// `line` with a chevron that says whether it is `open`, toggling `key` in `unfolded` when pressed.
+pub(crate) fn toggling(line: El, key: String, label: String, open: bool, t: &Theme) -> El {
+    let chevron = if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT };
     let line = line.child(icon(chevron, 12.0).color(t.kit.c.icon_muted).a11y_hidden());
     line.key(key.clone()).role("button").label(label).cursor(Cursor::Pointer).on_press(move |s: &mut Ui| {
         if !s.unfolded.remove(&key) {

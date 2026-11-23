@@ -191,13 +191,37 @@ fn done_shows_the_ten_newest_until_asked_for_all() {
 }
 
 #[test]
-fn list_view_is_the_cards_unfolded_and_the_choice_is_remembered() {
+fn list_view_opens_the_cards_and_the_choice_is_remembered() {
     let (mut rt, _) = runtime_with(board);
     click(&mut rt, "tasks-view/segment1");
     assert!(rt.find("column:in-progress").is_none(), "no board");
     assert!(rt.find("stop:task:9b1c04aa").is_some(), "the list's cards hold their actions");
     assert!(rt.find("task-reply:task:f20c258b").is_some(), "the list's cards show open decision actions");
     assert_eq!(domo::prefs::tasks_view(&rt.state.prefs), TasksView::List);
+}
+
+#[test]
+fn a_list_card_folds_and_reopens_from_its_title() {
+    let (mut rt, _) = runtime_with(board);
+    click(&mut rt, "tasks-view/segment1");
+    assert!(rt.find("stop:task:9b1c04aa").is_some(), "open by default");
+    click(&mut rt, "fold:task:9b1c04aa");
+    assert!(rt.find("stop:task:9b1c04aa").is_none(), "folded, the card holds no actions");
+    assert!(rt.find("task:task:9b1c04aa").is_some(), "the folded card stays");
+    assert!(rt.find("stop:task:3f2e7d10").is_some(), "other cards stay open");
+    click(&mut rt, "fold:task:9b1c04aa");
+    assert!(rt.find("stop:task:9b1c04aa").is_some(), "a second press opens it again");
+}
+
+#[test]
+fn a_list_card_folds_when_the_window_is_too_narrow_for_the_board() {
+    let (mut rt, _) = runtime_with(board);
+    rt.set_viewport(domo::MIN_SIZE, common::SCALE);
+    common::settle(&mut rt);
+    click(&mut rt, "fold:task:9b1c04aa");
+    assert!(rt.find("stop:task:9b1c04aa").is_none());
+    click(&mut rt, "fold:task:9b1c04aa");
+    assert!(rt.find("stop:task:9b1c04aa").is_some());
 }
 
 #[test]

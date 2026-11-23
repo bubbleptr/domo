@@ -428,6 +428,7 @@ fn review_inbox_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> 
                 .on_press(move |s: &mut Ui| {
                     s.show(Page::Tasks);
                     s.unfolded.insert(format!("expand:{id_show}"));
+                    s.unfolded.remove(&format!("fold:{id_show}"));
                 })
                 .key(format!("inbox-task:{}", tv.id))
                 .build(t),
@@ -467,6 +468,7 @@ fn dead_alert_card(tv: &TaskView, t: &Theme, now: f64) -> El {
                 .on_press(move |s: &mut Ui| {
                     s.show(Page::Tasks);
                     s.unfolded.insert(format!("expand:{id_show}"));
+                    s.unfolded.remove(&format!("fold:{id_show}"));
                 })
                 .key(format!("inbox-task:{}", tv.id))
                 .build(t),
@@ -684,6 +686,7 @@ fn task_card_fx_slot(tv: &TaskView, t: &Theme) -> Option<El> {
     Some(crate::fx::slot(crate::fx::MARK_CARD, 1.0, energy, seed).radius(t.kit.radius.lg))
 }
 
+/// A list card: open by default, its title row (keyed `fold:<id>`) folding it to the title, status and worker.
 fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     let k = &t.kit;
     let c = &k.c;
@@ -691,21 +694,25 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     if tv.updated_at > 0.0 {
         sub.push(ago(now, tv.updated_at));
     }
+    let fold_key = format!("fold:{}", tv.id);
+    let open = !s.unfolded.contains(&fold_key);
     let decision = is_open(tv.status).then(|| open_decision(s, &tv.id)).flatten();
+    let head = row()
+        .w_full()
+        .gap(space::SM)
+        .center_y()
+        .child(text(tv.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink())
+        .child(status_badge_for(tv, t));
     let mut card = design::lifted_card(t)
         .gap(space::SM)
         .py(space::MD)
         .children(task_card_fx_slot(tv, t))
-        .child(
-            row()
-                .w_full()
-                .gap(space::SM)
-                .center_y()
-                .child(text(tv.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink())
-                .child(status_badge_for(tv, t)),
-        );
+        .child(ui::toggling(head, fold_key, tv.title.clone(), open, t));
     if !sub.is_empty() {
         card = card.child(text(sub.join(" · ")).font(t.mono_small()).color(c.text_muted).truncate());
+    }
+    if !open {
+        return design::lift(card, t).key(format!("task:{}", tv.id)).matched(format!("task-card:{}", tv.id));
     }
     if let Some(p) = tv.pulse.as_ref().filter(|_| is_open(tv.status)) {
         card = card.child(pulse(tv, p, t, now));
