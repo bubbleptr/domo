@@ -334,7 +334,9 @@ fn a_streamed_reply_keeps_its_first_paragraph_when_a_second_arrives() {
 fn aqua_is_picked_in_settings_and_paints_glossy_bubbles_over_pinstripes() {
     use domo::fx::MARK_PINSTRIPE;
     let slots = |rt: &Runtime<Ui>, mark: u32| rt.instances.iter().filter(|i| i.params[1] == KIND_EFFECT && i.border[0] as u32 == mark).count();
-    let glosses = |rt: &Runtime<Ui>| rt.elements().iter().filter(|e| e.key.as_deref() == Some("gloss")).count();
+    let keyed = |rt: &Runtime<Ui>, key: &str| rt.elements().iter().filter(|e| e.key.as_deref() == Some(key)).count();
+    // Buttons standing on a face wear a gloss too.
+    let glosses = |rt: &Runtime<Ui>| keyed(rt, "gloss") - keyed(rt, "face");
 
     let (mut rt, _) = runtime_with(Ui::load_fixture);
     assert_eq!(glosses(&rt), 0, "Monochrome bubbles are flat");

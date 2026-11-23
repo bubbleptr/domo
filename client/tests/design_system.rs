@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{assert_button, click, render, runtime_themed, settle, texts};
+use common::{assert_button, click, render, runtime_themed, runtime_with, settle, texts};
 use domo::design::{ThemePreset, layout, space};
 use domo::protocol::DecisionCard;
 use domo::ui::Ui;
@@ -190,4 +190,22 @@ fn paper_empty_chat_on_first_run_points_to_the_vault() {
     assert!(rt.find("chat-setup-editorial").is_some(), "setup empty state");
     click(&mut rt, "chat-setup-vault");
     assert_eq!(rt.state.settings_open, Some(domo::settings::Category::Vault));
+}
+
+#[test]
+fn aqua_decision_buttons_stand_on_faces_and_still_settle() {
+    let (mut rt, api) = runtime_with(|s| {
+        domo::busy(s);
+        s.reply_open = None;
+        s.theme = ThemePreset::Aqua;
+    });
+    settle(&mut rt);
+    assert!(rt.find("face").is_some(), "Aqua's chat buttons stand on faces");
+    let id = "custom:deploy-long";
+    let approve = format!("approve:{id}");
+    assert_button(&rt, &approve, "Deploy", true);
+    click(&mut rt, &approve);
+    api.assert_decisions(&[(id, serde_json::json!({"outcome": "approve"}))]);
+    assert_button(&rt, &approve, "Working…", false);
+    assert_button(&rt, &format!("deny:{id}"), "Hold", false);
 }

@@ -1431,12 +1431,18 @@ pub struct PushButton {
     variant: ButtonVariant,
     size: Option<ControlSize>,
     disabled: bool,
-    key: String,
+    key: Option<String>,
 }
 
+/// The same builder as [`Button`], so a call site swaps `Button::new` for `PushButton::new` and builds with the theme.
 impl PushButton {
-    pub fn new(key: impl Into<String>, button: Button, variant: ButtonVariant) -> Self {
-        PushButton { button, variant, size: None, disabled: false, key: key.into() }
+    pub fn new(label: impl Into<String>) -> Self {
+        PushButton { button: Button::new(label), variant: ButtonVariant::Neutral, size: None, disabled: false, key: None }
+    }
+
+    pub fn variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self
     }
 
     pub fn control_size(mut self, size: ControlSize) -> Self {
@@ -1445,13 +1451,29 @@ impl PushButton {
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
+        self.disabled |= disabled;
         self
     }
 
     /// Forces a visual state, for galleries and snapshots.
     pub fn state(mut self, state: State) -> Self {
         self.button = self.button.state(state);
+        self
+    }
+
+    pub fn on_press<S: 'static>(mut self, f: impl Fn(&mut S) + 'static) -> Self {
+        self.button = self.button.on_press(f);
+        self
+    }
+
+    pub fn on_press_tx<S: 'static>(mut self, f: impl Fn(&mut S, &mut rune::Tx) + 'static) -> Self {
+        self.button = self.button.on_press_tx(f);
+        self
+    }
+
+    /// The key lookups and clicks reach: it goes on the button itself, not on the frame around its face.
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
         self
     }
 
@@ -1466,8 +1488,9 @@ impl PushButton {
             ButtonVariant::Neutral | ButtonVariant::Danger | ButtonVariant::Warning => Some(&f.secondary),
             _ => None,
         });
+        let keyed = |e: El| match key { Some(k) => e.key(k), None => e };
         let (Some(face), Some(kit)) = (face, t.face_kit.as_ref()) else {
-            return button.build(&t.kit).key(key);
+            return keyed(button.build(&t.kit));
         };
         // The heights rune-kit gives these sizes, which a face's gloss is measured against.
         let h = match size {
@@ -1483,7 +1506,7 @@ impl PushButton {
             surface = surface.layer_opacity(FACE_DISABLED);
         }
         // The face sits behind the button in a bare frame the button sizes; nothing clips, so the focus ring shows.
-        el().child(surface).child(button.build(kit).key(key))
+        el().child(surface).child(keyed(button.build(kit)))
     }
 }
 
@@ -1770,15 +1793,15 @@ pub fn gallery(t: &Theme) -> El {
                 .w_full()
                 .gap(space::SM)
                 .flex_wrap()
-                .child(PushButton::new("gallery-btn-contrast", Button::new("Send"), ButtonVariant::Contrast).build(t))
-                .child(PushButton::new("gallery-btn-neutral", Button::new("Cancel"), ButtonVariant::Neutral).build(t))
-                .child(PushButton::new("gallery-btn-outline", Button::new("Add teammate"), ButtonVariant::Outline).build(t))
-                .child(PushButton::new("gallery-btn-ghost", Button::new("Discard"), ButtonVariant::GhostMuted).build(t))
-                .child(PushButton::new("gallery-btn-danger", Button::new("Stop"), ButtonVariant::Danger).control_size(ControlSize::Small).build(t)),
+                .child(PushButton::new("Send").variant(ButtonVariant::Contrast).key("gallery-btn-contrast").build(t))
+                .child(PushButton::new("Cancel").variant(ButtonVariant::Neutral).key("gallery-btn-neutral").build(t))
+                .child(PushButton::new("Add teammate").variant(ButtonVariant::Outline).key("gallery-btn-outline").build(t))
+                .child(PushButton::new("Discard").variant(ButtonVariant::GhostMuted).key("gallery-btn-ghost").build(t))
+                .child(PushButton::new("Stop").variant(ButtonVariant::Danger).key("gallery-btn-danger").control_size(ControlSize::Small).build(t)),
         );
     // Aqua's gels in their forced states, so a snapshot shows the overlays the pointer would light.
     let buttons = if t.is_aqua() {
-        let forced = |key: &str, label: &str, variant: ButtonVariant| PushButton::new(key, Button::new(label), variant);
+        let forced = |key: &str, label: &str, variant: ButtonVariant| PushButton::new(label).variant(variant).key(key);
         buttons.child(
             row()
                 .w_full()
@@ -1830,8 +1853,8 @@ pub fn gallery(t: &Theme) -> El {
             .w_full()
             .gap(space::SM)
             .justify_end()
-            .child(PushButton::new("gallery-deny", Button::new("Hold"), ButtonVariant::Neutral).build(t))
-            .child(PushButton::new("gallery-approve", Button::new("Ship"), ButtonVariant::Contrast).build(t)),
+            .child(PushButton::new("Hold").variant(ButtonVariant::Neutral).key("gallery-deny").build(t))
+            .child(PushButton::new("Ship").variant(ButtonVariant::Contrast).key("gallery-approve").build(t)),
     )
     .key("gallery-approval");
 
@@ -1846,7 +1869,7 @@ pub fn gallery(t: &Theme) -> El {
             .w_full()
             .gap(space::SM)
             .justify_end()
-            .child(PushButton::new("gallery-send", Button::new("Send"), ButtonVariant::Contrast).build(t)),
+            .child(PushButton::new("Send").variant(ButtonVariant::Contrast).key("gallery-send").build(t)),
     )
     .key("gallery-question");
 
