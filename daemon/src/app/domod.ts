@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { createHost, dirMemory, systemClock, type Agent, type AgentRuntime, type Clock, type HarnessRuntime, type Memory } from "@aoa-dev/sdk";
+import { createHost, dirMemory, systemClock, type Agent, type AgentRuntime, type Clock, type HarnessRuntime, type Memory, type RunInput } from "@aoa-dev/sdk";
 import type { SqliteStore } from "@aoa-dev/sdk";
 import type { DomoConfig } from "../config.ts";
 import type { Origin } from "../domain/task.ts";
@@ -152,12 +152,14 @@ export function createDomod(o: DomodOptions) {
     name: DOMO_INBOX,
     description: "The front of house: talks with the user and directs kitchen teammates.",
     inbox: DOMO_INBOX,
-    // Text domo streams but never sends (say, after its notify) must not stay on screen as typing.
-    runtime: afterRun(replyFallback(models.runtimes.domo), () => {
+    runtime: beforeRun(replyFallback(models.runtimes.domo), (input) => decisions.runStarted(input)),
+    onRunEnd({ runId }) {
+      decisions.runEnded(runId);
+      // Discard text streamed after the last notify.
       if (typing === "") return;
       typing = "";
       feed.emit({ type: "typing_end" });
-    }),
+    },
     tools: (builtins) => domoTools(ctx, builtins, domoBashTools(ctx, bash, () => models.classify)),
     policy: { rules: [protectBrowseHome(o.config.home, o.config.workspacesDir)] },
     session: {
@@ -182,9 +184,8 @@ export function createDomod(o: DomodOptions) {
   // Registered before any client, so a reply clears the line before it reaches them.
   feed.subscribe((e) => {
     if (e.type === "feed" && e.item.kind === "domo") {
+      decisions.bubblePublished();
       sync.setActivity(null);
-      // Let every subscriber receive the bubble before publishing a card on the same stream.
-      queueMicrotask(() => decisions.flush());
     }
   });
   ctx.domo.activity((a) => {
@@ -346,9 +347,8 @@ export function createDomod(o: DomodOptions) {
   };
 }
 
-/** Calls `done` when each run ends, however it ends. */
-function afterRun(inner: AgentRuntime, done: () => void): AgentRuntime {
+function beforeRun(inner: AgentRuntime, start: (input: RunInput) => void): AgentRuntime {
   return inner.kind === "harness"
-    ? { kind: "harness", run: (input) => inner.run(input).finally(done) }
-    : { kind: "kernel", run: (input) => inner.run(input).finally(done) };
+    ? { kind: "harness", run(input) { start(input); return inner.run(input); } }
+    : { kind: "kernel", run(input) { start(input); return inner.run(input); } };
 }

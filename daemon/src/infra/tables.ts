@@ -104,6 +104,32 @@ function migrateLegacyTasks(db: Database, taskColumns: string[]): void {
   db.run("UPDATE domo_tasks SET status = 'active' WHERE status = 'verifying'");
 }
 
+function migratePendingDecisions(db: Database): void {
+  db.transaction(() => {
+    const legacy = db.query<{ name: string }, []>("PRAGMA table_info(domo_pending_decisions)").all()
+      .some((c) => c.name === "event_id");
+    if (legacy) db.run("ALTER TABLE domo_pending_decisions RENAME TO domo_pending_decisions_old");
+    db.run(`CREATE TABLE IF NOT EXISTS domo_pending_decisions (
+      id TEXT PRIMARY KEY, payload TEXT NOT NULL, phase TEXT NOT NULL, wait_for TEXT, due_at INTEGER,
+      CHECK (
+        (phase = 'queued' AND wait_for IS NOT NULL AND due_at IS NOT NULL) OR
+        (phase = 'active' AND wait_for IS NOT NULL AND due_at IS NULL) OR
+        (phase = 'delivery' AND wait_for IS NOT NULL AND due_at IS NOT NULL) OR
+        (phase = 'ready' AND wait_for IS NULL AND due_at IS NULL)
+      )
+    )`);
+    if (legacy) {
+      db.run(`INSERT INTO domo_pending_decisions (rowid, id, payload, phase, wait_for, due_at)
+        SELECT rowid, id, payload,
+          CASE WHEN message_id IS NOT NULL THEN 'delivery' WHEN event_id IS NOT NULL THEN 'queued' ELSE 'ready' END,
+          coalesce(message_id, event_id),
+          CASE WHEN coalesce(message_id, event_id) IS NOT NULL THEN due_at END
+        FROM domo_pending_decisions_old`);
+      db.run("DROP TABLE domo_pending_decisions_old");
+    }
+  })();
+}
+
 /** Domo's own tables, next to the host's in the same database and connection. */
 export function migrate(db: Database): void {
   db.run(`CREATE TABLE IF NOT EXISTS domo_tasks (
@@ -124,9 +150,7 @@ export function migrate(db: Database): void {
   migrateLegacyTasks(db, taskColumns);
 
   db.run("CREATE TABLE IF NOT EXISTS domo_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-  db.run(`CREATE TABLE IF NOT EXISTS domo_pending_decisions (
-    id TEXT PRIMARY KEY, payload TEXT NOT NULL, event_id TEXT, message_id TEXT, due_at INTEGER NOT NULL
-  )`);
+  migratePendingDecisions(db);
   db.run(`CREATE TABLE IF NOT EXISTS domo_feed (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     key TEXT NOT NULL UNIQUE,

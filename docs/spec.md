@@ -177,6 +177,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 
 - **只有 `ask_user` 会暂停任务**：当后厨调用 `ask_user` 时，SDK 暂停该任务所属的 `SessionId`，`Sync` 生成一张 `tag: "Question"`、`tone: "active"`、`chatSettles: true` 的 `DecisionCard`，并将任务状态置为 `awaiting_user`。
 - **前厅永不阻塞**：`domo` 的 `canvas:k` 保持空闲开放，用户在等待回答或并行讨论其他事项时发出的消息绝不会被误判为对挂起提问的答复。
+- **卡片发布时机**：同一前厅轮次产生的审批与提问卡依次跟在首条回复气泡后；长时间思考不会提前放出卡片。静默结束、重启恢复及排队与投递超时的处理见[客户端约定](protocol.md#客户端约定)。
 - **双通道作答**：用户既可以直接在 Chat 卡片或 **Inbox** 页面填写并发送（直达 `POST /decisions/:id` → `agent.answer(...)`），也可以在聊天里自然告诉 `domo`，由 `domo` 通过 `settle_decision` 转发给对应的 `Question` 卡片。
 
 ### 4.5 Session 生命周期、防搁浅与中断收口

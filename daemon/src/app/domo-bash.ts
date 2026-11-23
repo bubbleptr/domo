@@ -386,7 +386,7 @@ export class DomoBashManager {
     };
   }
 
-  async requestApproval(params: { command: string; cwd: string; origin: Origin }) {
+  async requestApproval(params: { command: string; cwd: string; origin: Origin; runId?: string }) {
     this.assertAllowedPaths(params.command, params.cwd);
     const jobId = `bash:${crypto.randomUUID().slice(0, 8)}`;
     const decisionId = `domo-bash:${jobId}`;
@@ -422,6 +422,7 @@ export class DomoBashManager {
     };
     this.ctx.decisions.raise({
       card,
+      runId: params.runId,
       body: `bash ${previewCommand(params.command)}${where}`,
       origin: params.origin,
     });
@@ -685,7 +686,7 @@ export function domoBashTools(
           throw new Error("Command blocked by safety policy.");
         }
         if (verdict === "unsure") {
-          return manager.requestApproval({ command, cwd, origin });
+          return manager.requestApproval({ command, cwd, origin, runId: c.runId });
         }
         return manager.run({
           command,
