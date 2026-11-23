@@ -2056,9 +2056,8 @@ fn settings_dialog(s: &Ui, t: &Theme, at: Category, layer: &mut Vec<El>) {
         .scroll(ScrollSpec { stick_bottom: false })
         .child(col().w_full().pl(space::MD).pr(space::XXL).pt(space::XS).pb(space::XXL).child(cards));
 
-    let mut header = row().key("settings-header").w_full().gap(space::SM).pl(space::XL).pr(space::MD).py(space::MD).center_y().child(
-        text("Settings").font(k.ty.ui_medium).color(c.text_base).grow(1.0),
-    );
+    let radius = t.faces.as_ref().and_then(|f| f.window.radius).unwrap_or(k.radius.xl);
+    let mut header = design::title_bar(t, "Settings", radius).key("settings-header");
     if s.settings.dirty() || s.settings.saving {
         header = header.child(save_button(s, t, "settings-save"));
     }
@@ -2078,13 +2077,18 @@ fn settings_dialog(s: &Ui, t: &Theme, at: Category, layer: &mut Vec<El>) {
         .max_w(layout::DIALOG_MAX_W)
         .h_full()
         .max_h(layout::DIALOG_MAX_H)
-        .radius(k.radius.xl)
-        .fill(c.bg_base)
-        .border(0.5, c.border_base)
+        .radius(radius);
+    // Under faces, the reference's window: its ring and drop stand in for the overlay elevation.
+    let panel = match &t.faces {
+        Some(f) => f.window.paint(panel, 0.0),
+        None => k.elevate(panel.fill(c.bg_base).border(0.5, c.border_base), &k.elevation.overlay),
+    };
+    let panel = panel
         .child(header)
         .child(row().w_full().grow(1.0).min_h(0.0).child(nav).child(body))
-        .token_motion(k.motion.overlay);
-    let panel = k.elevate(panel, &k.elevation.overlay).modal(true, |s: &mut Ui| s.close_settings()).modal_click_outside(true);
+        .token_motion(k.motion.overlay)
+        .modal(true, |s: &mut Ui| s.close_settings())
+        .modal_click_outside(true);
     layer.push(el().key("settings-scrim").absolute(0.0, 0.0).w_full().h_full().fill(c.scrim).token_motion(k.motion.overlay).a11y_hidden());
     layer.push(el().key("settings-layer").absolute(0.0, 0.0).w_full().h_full().padding(space::XXL).center().child(panel));
 }
