@@ -33,6 +33,16 @@ export function redactSecret(err: unknown, apiKey: string | undefined): unknown 
   return err;
 }
 
+/**
+ * Gemini 2.5 Pro and gemini-pro-latest reject `thinkingBudget: 0` when reasoning is omitted.
+ * Pass `"minimal"` so pi-ai maps it to their minimum budget instead of disabling thinking.
+ */
+export function classifierReasoning(model: { api: string; id: string }): "minimal" | undefined {
+  if (model.api !== "google-generative-ai" && model.api !== "google-vertex") return undefined;
+  const id = model.id.toLowerCase();
+  return id.includes("2.5-pro") || id === "gemini-pro-latest" ? "minimal" : undefined;
+}
+
 /** Single-turn Pi completion without tools, used by front-of-house helpers such as the bash safety classifier. */
 export function frontCompletion(config: FrontCompletionConfig): (systemPrompt: string, message: string) => Promise<string> {
   let models: Promise<ModelRuntime> | null = null;
@@ -41,10 +51,15 @@ export function frontCompletion(config: FrontCompletionConfig): (systemPrompt: s
       const runtime = await (models ??= createFrontModelRuntime(config));
       const model = runtime.getModel(config.provider, config.modelId);
       if (!model) throw new Error(`pi has no model ${config.provider}/${config.modelId}`);
-      const reply = await runtime.completeSimple(model, {
-        systemPrompt,
-        messages: [{ role: "user", content: message, timestamp: Date.now() }],
-      });
+      const reasoning = classifierReasoning(model);
+      const reply = await runtime.completeSimple(
+        model,
+        {
+          systemPrompt,
+          messages: [{ role: "user", content: message, timestamp: Date.now() }],
+        },
+        ...(reasoning ? [{ reasoning }] : []),
+      );
       if (reply.stopReason === "error") {
         throw new Error(`the classifier request failed: ${reply.errorMessage ?? "unknown error"}`);
       }

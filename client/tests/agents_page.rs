@@ -746,3 +746,73 @@ fn pi_connection_status_states_and_local_model_and_thinking_round_trip() {
     api.answer(&mut rt, Ok((404, json!({ "error": "not found" }))));
     assert!(rt.find("pi-status").is_none());
 }
+
+#[test]
+fn domo_thinking_and_optional_classifier_round_trip_and_clear() {
+    let (mut rt, api) = opened();
+    assert!(rt.find("domo-classifier").is_some());
+    assert!(rt.find("role:classifier").is_none());
+    assert!(rt.find("provider-2-trigger").is_none());
+
+    // Pick Domo thinking level, verify options, and test error placement.
+    click(&mut rt, "domo-thinking-trigger");
+    let opts: Vec<String> = rt.elements().into_iter().filter(|e| e.role == "option").filter_map(|e| e.label).collect();
+    assert_eq!(opts, ["Default", "off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    let high = rt.elements().into_iter().find(|e| e.role == "option" && e.label.as_deref() == Some("high")).unwrap();
+    click(&mut rt, &high.path);
+    assert_eq!(rt.state.settings.draft.as_ref().unwrap().roles[0].thinking.as_deref(), Some("high"));
+
+    // Enable optional bash safety classifier, switch it to Google, and verify Vault picks up GEMINI_API_KEY.
+    click(&mut rt, "classifier-switch");
+    assert!(rt.find("provider-2-trigger").is_some());
+    assert!(rt.find("model-2-trigger").is_some());
+    click(&mut rt, "provider-2-trigger");
+    let google = rt.elements().into_iter().find(|e| e.role == "option" && e.label.as_deref() == Some("google")).unwrap();
+    click(&mut rt, &google.path);
+    assert!(rt.state.settings.vault().iter().any(|(k, _)| k == "GEMINI_API_KEY"));
+
+    click(&mut rt, "agents-save");
+    let (_, path, body) = api.calls.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(path, "/settings");
+    let body = body.unwrap();
+    assert_eq!(body["models"]["domo"]["thinking"], "high");
+    assert_eq!(body["models"]["classifier"]["provider"], "google");
+    assert_eq!(body["models"]["classifier"]["modelId"], "gemini-3-pro");
+
+    // Validation errors land on role:0:thinking and role:2:model.
+    api.answer(
+        &mut rt,
+        Ok((400, json!({ "errors": [
+            { "path": "models.domo.thinking", "message": "invalid thinking" },
+            { "path": "models.classifier.modelId", "message": "unknown model" }
+        ] }))),
+    );
+    assert!(rt.find("error:role:0:thinking").is_some());
+    assert!(rt.find("error:role:2:model").is_some());
+
+    // Save succeeds, then toggling classifier off sends explicit `classifier: null` to clear it on domod.
+    rt.update(|s, _| s.settings.errors.clear());
+    click(&mut rt, "agents-save");
+    api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": false }))));
+    let mut reloaded = settings_fixture();
+    reloaded["config"]["models"]["domo"]["thinking"] = json!("high");
+    reloaded["config"]["models"]["classifier"] = json!({
+        "provider": "google",
+        "modelId": "gemini-3-pro",
+        "apiKeyEnv": "GEMINI_API_KEY"
+    });
+    api.answer(&mut rt, Ok((200, reloaded)));
+
+    // Reset Domo thinking to Default and turn classifier off.
+    click(&mut rt, "domo-thinking-trigger");
+    let default_opt = rt.elements().into_iter().find(|e| e.role == "option" && e.label.as_deref() == Some("Default")).unwrap();
+    click(&mut rt, &default_opt.path);
+    click(&mut rt, "classifier-switch");
+    assert!(rt.find("provider-2-trigger").is_none());
+
+    click(&mut rt, "agents-save");
+    let (_, _, clear_body) = api.calls.lock().unwrap().last().cloned().unwrap();
+    let clear_body = clear_body.unwrap();
+    assert!(clear_body["models"]["domo"].get("thinking").is_none());
+    assert_eq!(clear_body["models"]["classifier"], Value::Null);
+}

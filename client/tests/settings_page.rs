@@ -144,7 +144,7 @@ fn the_vault_lists_every_key_with_its_status_and_never_a_value() {
     // A role pointed at a provider whose key domod hasn't seen lists that key too.
     rt.update(|s, _| s.settings.choose_provider(0, "google"));
     common::settle(&mut rt);
-    assert_eq!(label(&rt, "vault-status:GOOGLE_API_KEY").as_deref(), Some("Missing"));
+    assert_eq!(label(&rt, "vault-status:GEMINI_API_KEY").as_deref(), Some("Missing"));
 
     let secret = "sk-ant-test-0123456789";
     let field = textbox(&rt, "vault-value:ANTHROPIC_API_KEY");

@@ -2,8 +2,9 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { ANTHROPIC_AUTH_TOKEN_ENV, ANTHROPIC_OAUTH_TOKEN_ENV, findEnvKeys } from "@earendil-works/pi-ai/compat";
 
-export type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string };
+export type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string; thinking?: PiThinkingLevel };
 
 /** Which runtime a teammate runs on: local `pi --mode rpc` or local `codex app-server`. */
 export type CoderRuntime = "pi" | "codex";
@@ -188,7 +189,13 @@ export const workspacesProblem = (home: string, ws: string) =>
 const cleanModel = (m: ModelConfig | null | undefined): ModelConfig | undefined => {
   if (!m) return undefined;
   const apiKeyEnv = typeof m.apiKeyEnv === "string" && m.apiKeyEnv.trim() !== "" ? m.apiKeyEnv.trim() : undefined;
-  return { provider: m.provider, modelId: m.modelId, ...(apiKeyEnv ? { apiKeyEnv } : {}) };
+  const thinking = typeof m.thinking === "string" && m.thinking.trim() !== "" ? (m.thinking.trim() as PiThinkingLevel) : undefined;
+  return {
+    provider: m.provider,
+    modelId: m.modelId,
+    ...(apiKeyEnv ? { apiKeyEnv } : {}),
+    ...(thinking ? { thinking } : {}),
+  };
 };
 
 /**
@@ -326,10 +333,19 @@ export function loadConfig(home = defaultHome()): DomoConfig {
     ...(raw.pi?.thinking !== undefined ? { thinking: raw.pi.thinking } : {}),
     ...(piBin ? { bin: piBin } : {}),
   };
-  const firstPiModel = teammates.find((tm) => tm.runtime === "pi")?.model ?? raw.models.coder;
+  const firstPiModel = cleanModel(teammates.find((tm) => tm.runtime === "pi")?.model ?? raw.models.coder);
+  const domoModel = cleanModel(raw.models.domo)!;
   const classifierModel = cleanModel(raw.models.classifier);
+  const checkThinking = (label: string, m: ModelConfig | undefined) => {
+    if (m?.thinking !== undefined && !PI_THINKING_LEVELS.includes(m.thinking)) {
+      throw new Error(`${file}: invalid ${label}.thinking ${JSON.stringify(m.thinking)}.`);
+    }
+  };
+  checkThinking("models.domo", domoModel);
+  checkThinking("models.coder", firstPiModel);
+  checkThinking("models.classifier", classifierModel);
   const models: DomoConfig["models"] = {
-    domo: raw.models.domo,
+    domo: domoModel,
     ...(firstPiModel ? { coder: firstPiModel } : {}),
     ...(classifierModel ? { classifier: classifierModel } : {}),
   };
@@ -350,14 +366,38 @@ export function loadConfig(home = defaultHome()): DomoConfig {
   };
 }
 
+const ALL_ENV = new Proxy({} as Record<string, string>, { get: () => "1" });
+const SKIP_KEY_ENVS = new Set([ANTHROPIC_AUTH_TOKEN_ENV, ANTHROPIC_OAUTH_TOKEN_ENV]);
+
+/** All env variable names pi-ai inspects for `provider`, in discovery order. */
+export function providerEnvKeys(provider: string): string[] {
+  return findEnvKeys(provider, ALL_ENV) ?? [];
+}
+
+function canonicalPiKey(provider: string): string | undefined {
+  return providerEnvKeys(provider).find((n) => !SKIP_KEY_ENVS.has(n));
+}
+
+/** Canonical API key env variable name for `provider`, falling back to `<PROVIDER>_API_KEY`. */
+export function providerDefaultKeyEnv(provider: string): string {
+  return canonicalPiKey(provider) ?? `${provider.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`;
+}
+
 /** Unique env variable names referenced for API keys across domo, Pi teammates, and Codex. */
 export function configKeyNames(c: DomoConfig): string[] {
   const codex = c.codex.auth === "apiKey" ? c.codex.apiKeyEnv : null;
-  const names = [
-    ...Object.values(c.models).map((m) => m?.apiKeyEnv),
-    ...c.teammates.map((t) => (t.runtime === "pi" ? t.model?.apiKeyEnv : undefined)),
-    codex,
-  ].filter((n): n is string => typeof n === "string" && n.trim() !== "");
+  const models = [
+    ...Object.values(c.models),
+    ...c.teammates.map((t) => (t.runtime === "pi" ? t.model : undefined)),
+  ];
+  const modelKeys = models.flatMap((m) => {
+    if (!m) return [];
+    const explicit = typeof m.apiKeyEnv === "string" ? m.apiKeyEnv.trim() : "";
+    if (explicit) return [explicit];
+    const key = canonicalPiKey(m.provider);
+    return key ? [key] : [];
+  });
+  const names = [...modelKeys, codex].filter((n): n is string => typeof n === "string" && n.trim() !== "");
   return [...new Set(names)];
 }
 

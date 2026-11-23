@@ -17,7 +17,8 @@ use crate::protocol::{
 };
 use crate::ui::Ui;
 
-pub const ROLES: [&str; 2] = Models::ROLES;
+pub const ROLES: [&str; 3] = Models::ROLES;
+pub const CLASSIFIER_ROLE: usize = 2;
 pub const MAX_TEAMMATES: usize = 8;
 pub const MAX_TEAMMATE_NAME_LEN: usize = 32;
 
@@ -26,6 +27,7 @@ pub struct RoleDraft {
     pub provider: String,
     pub model_id: String,
     pub key_env: TextEdit,
+    pub thinking: Option<String>,
 }
 
 pub struct TeammateDraft {
@@ -112,8 +114,15 @@ impl Draft {
                     provider: m.provider.clone(),
                     model_id: m.model_id.clone(),
                     key_env: edit(m.api_key_env.as_deref().unwrap_or("")),
+                    thinking: m.thinking.clone().filter(|t| !t.is_empty()),
                 },
-                None => RoleDraft { enabled: true, provider: String::new(), model_id: String::new(), key_env: edit("") },
+                None => RoleDraft {
+                    enabled: *role != "classifier",
+                    provider: String::new(),
+                    model_id: String::new(),
+                    key_env: edit(""),
+                    thinking: None,
+                },
             })
             .collect();
         let configured = c.models.domo.is_some();
@@ -201,12 +210,14 @@ impl Draft {
             }
             let set = r.enabled && !(r.provider.is_empty() && r.model_id.is_empty());
             let key_env = trimmed(&r.key_env);
+            let thinking = (*role == "domo").then(|| r.thinking.clone().filter(|t| !t.is_empty())).flatten();
             models.set(
                 role,
                 set.then(|| ModelConfig {
                     provider: r.provider.clone(),
                     model_id: r.model_id.clone(),
                     api_key_env: (!key_env.is_empty()).then_some(key_env),
+                    thinking,
                 }),
             );
         }
@@ -318,6 +329,7 @@ impl Draft {
             // The key variable follows the provider and has no field of its own: its complaints go under the provider.
             out.push((format!("models.{role}"), format!("role:{i}:provider")));
             out.push((format!("models.{role}.modelId"), format!("role:{i}:model")));
+            out.push((format!("models.{role}.thinking"), format!("role:{i}:thinking")));
         }
         out
     }
@@ -577,13 +589,15 @@ impl Settings {
         self.key_values.entry(name.to_owned()).or_insert_with(|| TextEdit::new("").secure())
     }
 
-    /// Every key the Vault lists: those domod reports, Domo's front-of-house key, and Codex's when using an API key.
+    /// Every key the Vault lists: those domod reports, Domo's front-of-house keys, and Codex's when using an API key.
     pub fn vault(&self) -> Vec<(String, Option<KeyStatus>)> {
         let mut out: BTreeMap<String, Option<KeyStatus>> = self.keys.iter().map(|(n, s)| (n.clone(), Some(*s))).collect();
-        if self.draft.as_ref().is_some_and(|d| d.roles.first().is_some_and(|r| r.enabled))
-            && let Some((name, status)) = self.key_status(0)
-        {
-            out.insert(name, Some(status));
+        for role in [0, CLASSIFIER_ROLE] {
+            if self.draft.as_ref().is_some_and(|d| d.roles.get(role).is_some_and(|r| r.enabled))
+                && let Some((name, status)) = self.key_status(role)
+            {
+                out.insert(name, Some(status));
+            }
         }
         if let Some((name, status)) = self.codex_key() {
             out.insert(name, status);
@@ -695,6 +709,43 @@ impl Settings {
             r.model_id = p.models.first().cloned().unwrap_or_default();
         }
         r.key_env = TextEdit::new(&p.key_env);
+    }
+
+    /// Toggles the optional bash safety classifier model; pre-fills from Domo or the first provider when enabled.
+    pub fn toggle_classifier(&mut self) {
+        let Some(cls) = self.draft.as_ref().and_then(|d| d.roles.get(CLASSIFIER_ROLE)) else { return };
+        if cls.enabled {
+            if let Some(cls) = self.draft.as_mut().and_then(|d| d.roles.get_mut(CLASSIFIER_ROLE)) {
+                cls.enabled = false;
+            }
+            self.errors.retain(|k, _| !k.starts_with(&format!("role:{CLASSIFIER_ROLE}:")));
+            return;
+        }
+        let prefill = if cls.provider.is_empty() {
+            let domo = self.draft.as_ref().and_then(|d| d.roles.first()).filter(|r| !r.provider.is_empty()).map(|r| {
+                let key_env = if r.key_env.text.trim().is_empty() {
+                    self.provider(&r.provider).map(|p| p.key_env.clone()).unwrap_or_default()
+                } else {
+                    r.key_env.text.trim().to_owned()
+                };
+                (r.provider.clone(), r.model_id.clone(), key_env)
+            });
+            domo.or_else(|| {
+                self.providers
+                    .first()
+                    .map(|p| (p.id.clone(), p.models.first().cloned().unwrap_or_default(), p.key_env.clone()))
+            })
+        } else {
+            None
+        };
+        if let Some(cls) = self.draft.as_mut().and_then(|d| d.roles.get_mut(CLASSIFIER_ROLE)) {
+            cls.enabled = true;
+            if let Some((provider, model_id, key_env)) = prefill {
+                cls.provider = provider;
+                cls.model_id = model_id;
+                cls.key_env = TextEdit::new(&key_env);
+            }
+        }
     }
 }
 
@@ -902,8 +953,12 @@ impl Ui {
         let paths = draft.wire_paths();
         let saved_teammates: HashMap<u64, String> = draft.teammates.iter().map(|t| (t.id, trimmed(&t.name))).collect();
         let configured = sent.models.domo.is_some();
+        let had_classifier = s.baseline.as_ref().is_some_and(|b| b.models.classifier.is_some());
         s.saving = true;
-        let body = serde_json::to_value(&sent).expect("config serialises");
+        let mut body = serde_json::to_value(&sent).expect("config serialises");
+        if had_classifier && sent.models.classifier.is_none() {
+            body["models"]["classifier"] = Value::Null;
+        }
         self.api.call("PUT", "/settings", Some(body), Box::new(move |ui: &mut Ui, answer: Answer, _: &mut Tx| {
             ui.settings.saving = false;
             if let Ok((200, body)) = &answer {
@@ -961,13 +1016,16 @@ impl Ui {
 
     /// Sends the typed value for a key and clears the field at once: the request is the only copy.
     pub fn save_key(&mut self, name: &str) {
-        // If Domo reads its provider's default variable, pin that variable name explicitly when saving it.
-        let reads = self.settings.key_status(0).is_some_and(|(n, _)| n == name);
-        if let Some(r) = self.settings.draft.as_mut().and_then(|d| d.roles.first_mut())
-            && reads
-            && r.key_env.text.trim().is_empty()
-        {
-            r.key_env = TextEdit::new(name);
+        // If a front role reads its provider's default variable, pin that variable name explicitly when saving it.
+        for role in [0, CLASSIFIER_ROLE] {
+            let reads = self.settings.key_status(role).is_some_and(|(n, _)| n == name);
+            if let Some(r) = self.settings.draft.as_mut().and_then(|d| d.roles.get_mut(role))
+                && r.enabled
+                && reads
+                && r.key_env.text.trim().is_empty()
+            {
+                r.key_env = TextEdit::new(name);
+            }
         }
         let Some(field) = self.settings.key_values.get_mut(name) else { return };
         let value = field.text.trim().to_owned();
@@ -1297,5 +1355,38 @@ mod tests {
         d.teammates[1].pi_thinking = None;
         let reset = serde_json::to_value(d.to_config()).unwrap();
         assert_eq!(reset["teammates"][1]["pi"], json!({}));
+    }
+
+    #[test]
+    fn front_thinking_and_classifier_round_trip_vault_and_error_paths() {
+        let mut s = Settings::default();
+        s.loaded(fixture());
+        assert!(!s.dirty());
+        assert!(!s.draft.as_ref().unwrap().roles[CLASSIFIER_ROLE].enabled);
+
+        s.draft.as_mut().unwrap().roles[0].thinking = Some("high".into());
+        assert!(s.dirty());
+        let cfg = s.draft.as_ref().unwrap().to_config();
+        assert_eq!(cfg.models.domo.as_ref().and_then(|m| m.thinking.as_deref()), Some("high"));
+
+        s.toggle_classifier();
+        assert!(s.draft.as_ref().unwrap().roles[CLASSIFIER_ROLE].enabled);
+        s.choose_provider(CLASSIFIER_ROLE, "google");
+        assert!(s.vault().iter().any(|(k, st)| k == "GEMINI_API_KEY" && *st == Some(KeyStatus::Missing)));
+
+        let paths = s.draft.as_ref().unwrap().wire_paths();
+        let (fields, _) = place(
+            &[
+                err("models.domo.thinking", "invalid thinking"),
+                err("models.classifier.modelId", "unknown model"),
+            ],
+            &paths,
+        );
+        assert_eq!(fields["role:0:thinking"], ["invalid thinking"]);
+        assert_eq!(fields["role:2:model"], ["unknown model"]);
+
+        s.toggle_classifier();
+        assert!(!s.draft.as_ref().unwrap().roles[CLASSIFIER_ROLE].enabled);
+        assert!(s.draft.as_ref().unwrap().to_config().models.classifier.is_none());
     }
 }

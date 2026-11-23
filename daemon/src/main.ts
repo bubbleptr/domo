@@ -31,14 +31,9 @@ import { codexStatus, findCodex } from "./codex/status.ts";
 import { piRuntime, piStatus } from "./harnesses/pi/index.ts";
 import { serve, type Served } from "./transport/server.ts";
 
-/**
- * Reads every named key from the environment, then removes them all, so nothing the agents spawn inherits them.
- * Roles may share one variable, so nothing is removed until all are read.
- */
-function takeKeys<K extends string>(names: Record<K, string | undefined>): Record<K, string | undefined> {
-  const out = Object.fromEntries(Object.entries(names).map(([k, n]) => [k, n ? process.env[n as string] : undefined])) as Record<K, string | undefined>;
-  for (const n of Object.values(names)) if (n) delete process.env[n as string];
-  return out;
+/** Removes all configured or canonical provider key env vars from `process.env` so child processes never inherit them. */
+function stripConfigKeys(c: DomoConfig): void {
+  for (const name of configKeyNames(c)) delete process.env[name];
 }
 
 function domoFrontRuntime(config: DomoConfig, m: ModelConfig, apiKey: string | undefined) {
@@ -47,6 +42,7 @@ function domoFrontRuntime(config: DomoConfig, m: ModelConfig, apiKey: string | u
   return frontRuntime({
     provider: m.provider,
     modelId: m.modelId,
+    ...(m.thinking !== undefined ? { thinkingLevel: m.thinking } : {}),
     ...(apiKey ? { apiKey } : {}),
     agentDir: dir,
     sessionsDir: join(dir, "sessions"),
@@ -270,15 +266,7 @@ async function main() {
   loadEnvFile(join(home, "env"));
   const config = loadConfig(home);
   const keysAtStart = new Set(Object.keys(shellEnv));
-  takeKeys({
-    domo: config.models.domo.apiKeyEnv,
-    coder: config.models.coder?.apiKeyEnv,
-    classifier: config.models.classifier?.apiKeyEnv,
-    codex: config.codex.auth === "apiKey" ? config.codex.apiKeyEnv : undefined,
-  });
-  for (const tm of config.teammates) {
-    if (tm.runtime === "pi" && tm.model?.apiKeyEnv) delete process.env[tm.model.apiKeyEnv];
-  }
+  stripConfigKeys(config);
   const models = (c: DomoConfig, key: (m: ModelConfig | undefined) => string | undefined): Models => {
     const cm = c.models.classifier ?? c.models.domo;
     const cmKey = key(cm);
@@ -305,9 +293,7 @@ async function main() {
     pi: piParts(config),
     codex: codexParts(config, keyNow),
     rebuild: (c) => {
-      for (const m of [c.models.domo, c.models.coder, c.models.classifier, ...c.teammates.map((t) => t.model)]) {
-        if (m?.apiKeyEnv) delete process.env[m.apiKeyEnv];
-      }
+      stripConfigKeys(c);
       return models(c, keyOf);
     },
   });

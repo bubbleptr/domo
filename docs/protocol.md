@@ -26,9 +26,9 @@
 
 ## 设置
 
-Agents 页和设置对话框（`General · Computer · Vault`，其中 `General` 存在客户端本机 `prefs.json`）只编辑 `~/.domo/config.json` 里的 `teammates`（及兼容镜像 `coders` / `coderRuntime`）、`models`、`workspacesDir`、`pi`、`codex`；其他手改字段（如 `rollover`、`debounceMs`）原样保留，`models.classifier` 可选配置前厅 `bash` 安全分类器模型（缺省时默认沿用 `models.domo`；客户端保存时不传此字段会保留原配置，传 `null` 可清除），旧版配置里遗留的未知字段（如 `repos`、`telegram`、`verifier`、顶层 `classifier`）安全忽略、不阻断读取与保存。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 `domod` 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
+Agents 页和设置对话框（`General · Computer · Vault`，其中 `General` 存在客户端本机 `prefs.json`）只编辑 `~/.domo/config.json` 里的 `teammates`（及兼容镜像 `coders` / `coderRuntime`）、`models`、`workspacesDir`、`pi`、`codex`；其他手改字段（如 `rollover`、`debounceMs`）原样保留。Agents 页 `Domo` 卡片可配置前厅 `models.domo`（含可选思考强度 `thinking`）及可选的 `models.classifier`（前厅 `bash` 安全分类器模型，缺省时默认沿用 `models.domo`；客户端开启时填写，关闭时传 `null` 清除，旧版或未修改时省略则保留原配置）；旧版配置里遗留的未知字段（如 `repos`、`telegram`、`verifier`、顶层 `classifier`）安全忽略、不阻断读取与保存。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 `domod` 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
 
-- 立即生效（`restartRequired: false`）：前厅或 `models.classifier` 的模型及其显式 `apiKeyEnv` key、teammate 的 `description`（立即更新前厅 `dispatch_task` schema），共享 `pi.*`（`bin`、`model`、`thinking`）及各 Pi teammate 的 `pi.model` / `pi.thinking`（或兼容字段 `model`），以及共享 `codex.*`（`auth`、`apiKeyEnv`、`bin`、`model`、`effort`）、各 Codex teammate 的 `codex.model`/`codex.effort`、`codex.auth` 为 `apiKey` 时 `codex.apiKeyEnv` 指的 key。Pi 与 Codex 的设置在各自 teammate 下一次 run 开始时重读。
+- 立即生效（`restartRequired: false`）：前厅或 `models.classifier` 的模型、`thinking` 及其显式 `apiKeyEnv` key、teammate 的 `description`（立即更新前厅 `dispatch_task` schema），共享 `pi.*`（`bin`、`model`、`thinking`）及各 Pi teammate 的 `pi.model` / `pi.thinking`（或兼容字段 `model`），以及共享 `codex.*`（`auth`、`apiKeyEnv`、`bin`、`model`、`effort`）、各 Codex teammate 的 `codex.model`/`codex.effort`、`codex.auth` 为 `apiKey` 时 `codex.apiKeyEnv` 指的 key。Pi 与 Codex 的设置在各自 teammate 下一次 run 开始时重读。
 - 要重启（`restartRequired: true`，内存里一项都不改，文件已写好）：增删或改名 teammate、切换某个 teammate 的 `runtime`（即 `teammates` 拓扑变更），改 `workspacesDir`、手改过的 `rollover` / `debounceMs`，以及前厅/分类器未写 `apiKeyEnv` 时改模型或改 key（它读 provider 默认的变量，只有重启才会重新载入）。客户端在没有任务运行时自己重启 `domod`，有任务时提示用户。
 - 拒绝（`400`）：在仍有开放任务（`queued` / `active` / `awaiting_user` / `in_review`）或 `closePending` 任务时移动 `workspacesDir`，或者移除、改名、切换 `runtime` 给正在承担这类任务的 teammate（`teammates` 或 `teammates.<i>.runtime`）。
 
@@ -72,7 +72,7 @@ type EditableConfig = {
     bin?: string;                      // codex 可执行文件的绝对路径；不设就在 domod 的 PATH 上找
   };
 };
-type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string };
+type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string; thinking?: PiThinkingLevel };
 
 type PiStatus = {
   status: "ready" | "not_found" | "error";
@@ -92,11 +92,11 @@ type CodexStatus = {
 type SettingsView = {
   config: EditableConfig;
   keys: Record<string, "saved" | "environment" | "missing">;      // saved: 在 ~/.domo/env；environment: domod 启动时环境里有
-  providers: { id: string; models: string[]; keyEnv: string }[]; // pi-ai 内置目录；keyEnv 是建议的变量名
+  providers: { id: string; models: string[]; keyEnv: string }[]; // pi-ai 内置目录；keyEnv 取 pi-ai 规范变量名（如 GEMINI_API_KEY、GOOGLE_CLOUD_API_KEY），无映射时回退 <PROVIDER>_API_KEY
 };
 ```
 
-校验错误的 `path` 指向字段，例如 `teammates`、`teammates.0.name`、`teammates.0.workspace`、`teammates.0.description`、`teammates.0.runtime`、`teammates.0.pi.model`、`teammates.0.pi.thinking`、`teammates.0.codex.effort`、`coders`、`models.domo.modelId`、`workspacesDir`、`coderRuntime`、`pi.model`、`pi.thinking`、`pi.bin`（要是绝对路径）、`codex.auth`、`codex.effort`（`low` 到 `max` 之一）、`codex.apiKeyEnv`（要是变量名）、`codex.bin`（要是绝对路径）。
+校验错误的 `path` 指向字段，例如 `teammates`、`teammates.0.name`、`teammates.0.workspace`、`teammates.0.description`、`teammates.0.runtime`、`teammates.0.pi.model`、`teammates.0.pi.thinking`、`teammates.0.codex.effort`、`coders`、`models.domo.modelId`、`models.domo.thinking`、`models.classifier.modelId`、`models.classifier.thinking`、`workspacesDir`、`coderRuntime`、`pi.model`、`pi.thinking`、`pi.bin`（要是绝对路径）、`codex.auth`、`codex.effort`（`low` 到 `max` 之一）、`codex.apiKeyEnv`（要是变量名）、`codex.bin`（要是绝对路径）。
 
 `GET /pi` 通过本机 `pi --list-models`（带 10 秒超时与非登录 PATH 探测，包含 `~/.local/bin`）探测 `pi` CLI 可用性与本机 `~/.pi` 可选模型列表，并读取 `~/.pi/agent/settings.json` 的默认模型。找不到 `pi` 或所需 `node` 时返回 `not_found`；端点本身不会报错。
 

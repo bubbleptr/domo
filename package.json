@@ -10,8 +10,8 @@
   },
   "dependencies": {
     "@aoa-dev/sdk": "0.2.0",
-    "@earendil-works/pi-ai": "1.5.2",
-    "@earendil-works/pi-coding-agent": "1.5.2",
+    "@earendil-works/pi-ai": "1.6.0",
+    "@earendil-works/pi-coding-agent": "1.6.0",
     "typebox": "1.3.27"
   },
   "devDependencies": {

@@ -14,7 +14,7 @@ use crate::protocol::{
     CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus,
     PI_THINKING_LEVELS, PiState, ScheduleKind, ScheduleView, TaskPulse, TaskStatus, TaskView,
 };
-use crate::settings::{Category, CodexCheck, FieldRef, Load, MAX_TEAMMATES, PiCheck, Surface, TeammateDraft};
+use crate::settings::{CLASSIFIER_ROLE, Category, CodexCheck, FieldRef, Load, MAX_TEAMMATES, PiCheck, Surface, TeammateDraft};
 use crate::ui::{self, Conn, Page, TasksView, Ui};
 
 pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
@@ -1269,7 +1269,21 @@ const ROLE_TEXT: [(&str, &str); 2] = [
     ("Teammates", "Named kitchen agents, each with its own persistent workspace."),
 ];
 
-/// A role's card: what it does, and once settings load, its provider and model.
+const THINKING_DEFAULT: &str = "Default";
+
+/// Builds the selectable thinking levels (`Default` + `PI_THINKING_LEVELS`), preserving an unknown saved value.
+fn thinking_options(current: Option<&str>) -> (Vec<String>, &str) {
+    let mut opts = vec![THINKING_DEFAULT.to_owned()];
+    opts.extend(PI_THINKING_LEVELS.iter().map(|lvl| (*lvl).to_owned()));
+    if let Some(th) = current
+        && !opts.iter().any(|o| o == th)
+    {
+        opts.push(th.to_owned());
+    }
+    (opts, current.unwrap_or(THINKING_DEFAULT))
+}
+
+/// A role's card: what it does, and once settings load, its provider, model, thinking level, and optional classifier.
 fn role(s: &Ui, t: &Theme, layer: &mut Vec<El>, i: usize) -> El {
     let k = &t.kit;
     let st = &s.settings;
@@ -1280,17 +1294,91 @@ fn role(s: &Ui, t: &Theme, layer: &mut Vec<El>, i: usize) -> El {
     let Some(r) = r.filter(|r| r.enabled) else { return block };
     let providers: Vec<String> = st.providers.iter().map(|p| p.id.clone()).collect();
     let models: Vec<String> = st.provider(&r.provider).map(|p| p.models.clone()).unwrap_or_default();
-    block.child(
-        row()
+    let (thinking_opts, current_thinking) = thinking_options(r.thinking.as_deref());
+    let mut main_row = row()
+        .w_full()
+        .gap(space::MD)
+        .flex_wrap()
+        .items_start()
+        .child(select(s, k, layer, format!("provider-{i}"), "Provider", 140.0, &providers, &r.provider, &format!("role:{i}:provider"), move |s, v| {
+            s.settings.choose_provider(i, v)
+        }))
+        .child(model_picker(s, k, layer, i, &models, &r.model_id));
+    if i == 0 {
+        main_row = main_row.child(select(
+            s,
+            k,
+            layer,
+            "domo-thinking".to_owned(),
+            "Thinking",
+            120.0,
+            &thinking_opts,
+            current_thinking,
+            "role:0:thinking",
+            move |s, v| {
+                if let Some(r) = s.settings.draft.as_mut().and_then(|d| d.roles.get_mut(i)) {
+                    r.thinking = (v != THINKING_DEFAULT).then(|| v.to_owned());
+                }
+            },
+        ));
+    }
+    let mut block = block.child(main_row);
+    if i == 0 {
+        let cls = st.draft.as_ref().and_then(|d| d.roles.get(CLASSIFIER_ROLE));
+        let cls_enabled = cls.is_some_and(|c| c.enabled);
+        let mut classifier = col()
+            .key("domo-classifier")
             .w_full()
-            .gap(space::MD)
-            .flex_wrap()
-            .items_start()
-            .child(select(s, k, layer, format!("provider-{i}"), "Provider", 140.0, &providers, &r.provider, &format!("role:{i}:provider"), move |s, v| {
-                s.settings.choose_provider(i, v)
-            }))
-            .child(model_picker(s, k, layer, i, &models, &r.model_id)),
-    )
+            .gap(space::SM)
+            .child(
+                row()
+                    .w_full()
+                    .gap(space::SM)
+                    .center_y()
+                    .child(text("Bash safety classifier").font(k.ty.small_medium).color(k.c.text_base))
+                    .child(
+                        text("Uses Domo when off")
+                            .font(k.ty.small)
+                            .color(k.c.text_faint)
+                            .grow(1.0)
+                            .shrink()
+                            .truncate(),
+                    )
+                    .child(
+                        Switch::new(cls_enabled)
+                            .label("Use a separate bash safety classifier")
+                            .hide_label()
+                            .on_toggle(|s: &mut Ui| s.settings.toggle_classifier())
+                            .build(k)
+                            .key("classifier-switch"),
+                    ),
+            );
+        if let Some(cls) = cls.filter(|c| c.enabled) {
+            let cls_models: Vec<String> = st.provider(&cls.provider).map(|p| p.models.clone()).unwrap_or_default();
+            classifier = classifier.child(
+                row()
+                    .w_full()
+                    .gap(space::MD)
+                    .flex_wrap()
+                    .items_start()
+                    .child(select(
+                        s,
+                        k,
+                        layer,
+                        format!("provider-{CLASSIFIER_ROLE}"),
+                        "Provider",
+                        140.0,
+                        &providers,
+                        &cls.provider,
+                        &format!("role:{CLASSIFIER_ROLE}:provider"),
+                        |s, v| s.settings.choose_provider(CLASSIFIER_ROLE, v),
+                    ))
+                    .child(model_picker(s, k, layer, CLASSIFIER_ROLE, &cls_models, &cls.model_id)),
+            );
+        }
+        block = block.child(classifier);
+    }
+    block
 }
 
 /// A segmented control as a field of a row, labelled like the selects beside it, with its errors under it. `width` holds
@@ -1757,15 +1845,7 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
             {
                 models.push(m.clone());
             }
-            let thinking_default = "Default";
-            let mut thinking_opts = vec![thinking_default.to_owned()];
-            thinking_opts.extend(PI_THINKING_LEVELS.iter().map(|lvl| (*lvl).to_owned()));
-            if let Some(th) = &tm.pi_thinking
-                && !thinking_opts.contains(th)
-            {
-                thinking_opts.push(th.clone());
-            }
-            let current_thinking = tm.pi_thinking.as_deref().unwrap_or(thinking_default);
+            let (thinking_opts, current_thinking) = thinking_options(tm.pi_thinking.as_deref());
             let thinking = select(
                 s,
                 k,
@@ -1778,7 +1858,7 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
                 &format!("teammate:{id}:pi.thinking"),
                 move |s, v| {
                     if let Some(t) = s.settings.draft.as_mut().and_then(|d| d.teammates.iter_mut().find(|t| t.id == id)) {
-                        t.pi_thinking = (v != thinking_default).then(|| v.to_owned());
+                        t.pi_thinking = (v != THINKING_DEFAULT).then(|| v.to_owned());
                     }
                 },
             );
