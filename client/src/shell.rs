@@ -4,11 +4,11 @@ use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::Loader;
 use rune_kit::shell::{Sidebar, SidebarRow, SplitView, TOOLBAR_HEIGHT, Toolbar};
 use rune_kit::{
-    ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, IconButton, IconButtonVariant, Kit, Select,
-    SelectAppearance, ShortcutRecorder, TextInput, Toast,
+    ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, IconButton, IconButtonVariant, Kit,
+    ShortcutRecorder, TextInput, Toast,
 };
 
-use crate::design::{self, PushButton, Segmented, Theme, ToggleSwitch, ThemePreset, Tone, icons, layout, space};
+use crate::design::{self, PopUpButton, PushButton, Segmented, Theme, ToggleSwitch, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
 use crate::protocol::{
     CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus,
@@ -1191,7 +1191,7 @@ fn input(s: &Ui, k: &Kit, label: &str, f: FieldRef, error_id: &str, width: Optio
 #[allow(clippy::too_many_arguments)]
 fn select(
     s: &Ui,
-    k: &Kit,
+    t: &Theme,
     layer: &mut Vec<El>,
     key: String,
     label: &str,
@@ -1203,8 +1203,8 @@ fn select(
 ) -> El {
     let open = s.open_select.as_deref() == Some(key.as_str());
     let toggle_key = key.clone();
-    let control = Select::new(key.clone(), options)
-        .appearance(SelectAppearance::Field)
+    let k = &t.kit;
+    let control = PopUpButton::new(key.clone(), options)
         .width(width)
         .label(label)
         .placeholder("Choose…")
@@ -1219,7 +1219,7 @@ fn select(
             choose(s, v);
             s.open_select = None;
         })
-        .build(k, layer);
+        .build(t, layer);
     let mut field = Field::new().label(label).control(control).build(k);
     if let Some(errors) = field_errors(s, k, error_id) {
         field = field.child(errors);
@@ -1229,19 +1229,19 @@ fn select(
 
 /// A role's model: a searchable list (openrouter alone has hundreds of ids, many sharing a long prefix) in a popover
 /// wide enough to show whole ids, behind a trigger the size of the other fields.
-fn model_picker(s: &Ui, k: &Kit, layer: &mut Vec<El>, i: usize, models: &[String], current: &str) -> El {
+fn model_picker(s: &Ui, t: &Theme, layer: &mut Vec<El>, i: usize, models: &[String], current: &str) -> El {
+    let k = &t.kit;
     let error_id = format!("role:{i}:model");
     let state = &s.model_pickers[i];
     let options: Vec<ComboboxOption> = models.iter().map(|m| ComboboxOption::new(m.clone(), m.clone())).collect();
-    let trigger = Select::new::<&str>(format!("model-{i}-value"), &[])
-        .appearance(SelectAppearance::Field)
+    let trigger = PopUpButton::<Ui>::new::<&str>(format!("model-{i}-value"), &[])
         .width(220.0)
         .label("Model")
         .placeholder("Choose…")
         .current((!current.is_empty()).then_some(current))
         .open(state.is_open())
         .invalid(!s.settings.errors_for(&error_id).is_empty())
-        .trigger(k)
+        .trigger(t)
         .key(format!("model-{i}-trigger"));
     let control = Combobox::new(format!("model-{i}"), state, &options, move |s: &mut Ui| &mut s.model_pickers[i])
         .label("Model")
@@ -1299,14 +1299,14 @@ fn role(s: &Ui, t: &Theme, layer: &mut Vec<El>, i: usize) -> El {
         .gap(space::MD)
         .flex_wrap()
         .items_start()
-        .child(select(s, k, layer, format!("provider-{i}"), "Provider", 140.0, &providers, &r.provider, &format!("role:{i}:provider"), move |s, v| {
+        .child(select(s, t, layer, format!("provider-{i}"), "Provider", 140.0, &providers, &r.provider, &format!("role:{i}:provider"), move |s, v| {
             s.settings.choose_provider(i, v)
         }))
-        .child(model_picker(s, k, layer, i, &models, &r.model_id));
+        .child(model_picker(s, t, layer, i, &models, &r.model_id));
     if i == 0 {
         main_row = main_row.child(select(
             s,
-            k,
+            t,
             layer,
             "domo-thinking".to_owned(),
             "Thinking",
@@ -1362,7 +1362,7 @@ fn role(s: &Ui, t: &Theme, layer: &mut Vec<El>, i: usize) -> El {
                     .items_start()
                     .child(select(
                         s,
-                        k,
+                        t,
                         layer,
                         format!("provider-{CLASSIFIER_ROLE}"),
                         "Provider",
@@ -1372,7 +1372,7 @@ fn role(s: &Ui, t: &Theme, layer: &mut Vec<El>, i: usize) -> El {
                         &format!("role:{CLASSIFIER_ROLE}:provider"),
                         |s, v| s.settings.choose_provider(CLASSIFIER_ROLE, v),
                     ))
-                    .child(model_picker(s, k, layer, CLASSIFIER_ROLE, &cls_models, &cls.model_id)),
+                    .child(model_picker(s, t, layer, CLASSIFIER_ROLE, &cls_models, &cls.model_id)),
             );
         }
         block = block.child(classifier);
@@ -1391,21 +1391,21 @@ fn segmented_field(s: &Ui, k: &Kit, label: &str, width: f32, control: El, error_
 }
 
 /// Searchable local Pi model selector (`Default (...)` or any `provider/modelId` reported by `GET /pi`).
-fn teammate_pi_model_picker(s: &Ui, k: &Kit, layer: &mut Vec<El>, tm: &TeammateDraft, models: &[String], default_label: String) -> El {
+fn teammate_pi_model_picker(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, models: &[String], default_label: String) -> El {
+    let k = &t.kit;
     let id = tm.id;
     let error_id = format!("teammate:{id}:pi.model");
     let state = &tm.model_picker;
     let current = tm.pi_model.as_deref().unwrap_or(default_label.as_str());
     let options: Vec<ComboboxOption> = models.iter().map(|m| ComboboxOption::new(m.clone(), m.clone())).collect();
-    let trigger = Select::new::<&str>(format!("teammate-pi-model-{id}-value"), &[])
-        .appearance(SelectAppearance::Field)
+    let trigger = PopUpButton::<Ui>::new::<&str>(format!("teammate-pi-model-{id}-value"), &[])
         .width(220.0)
         .label("Model")
         .placeholder("Default")
         .current(Some(current))
         .open(state.is_open())
         .invalid(!s.settings.errors_for(&error_id).is_empty())
-        .trigger(k)
+        .trigger(t)
         .key(format!("teammate-pi-model-{id}-trigger"));
     let default_for_choose = default_label.clone();
     let control = Combobox::new(format!("teammate-pi-model-{id}"), state, &options, move |s: &mut Ui| {
@@ -1848,7 +1848,7 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
             let (thinking_opts, current_thinking) = thinking_options(tm.pi_thinking.as_deref());
             let thinking = select(
                 s,
-                k,
+                t,
                 layer,
                 format!("teammate-pi-thinking-{id}"),
                 "Thinking",
@@ -1863,7 +1863,7 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
                 },
             );
             fields = fields
-                .child(teammate_pi_model_picker(s, k, layer, tm, &models, default_label))
+                .child(teammate_pi_model_picker(s, t, layer, tm, &models, default_label))
                 .child(thinking);
             card = card
                 .child(fields)
@@ -1889,7 +1889,7 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
             let default_label = default;
             let model = select(
                 s,
-                k,
+                t,
                 layer,
                 format!("teammate-codex-model-{id}"),
                 "Model",
@@ -1909,7 +1909,7 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
             }
             let effort = select(
                 s,
-                k,
+                t,
                 layer,
                 format!("teammate-codex-effort-{id}"),
                 "Reasoning",

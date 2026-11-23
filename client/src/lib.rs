@@ -191,6 +191,11 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 settings_at(s, settings::Category::Vault);
                 s.theme = design::ThemePreset::Aqua;
             }),
+            ("aqua-select", |s| {
+                agents_scene(s);
+                s.theme = design::ThemePreset::Aqua;
+                s.open_select = Some("provider-0".into());
+            }),
             ("aqua-gallery", |s| {
                 design_system(s);
                 s.theme = design::ThemePreset::Aqua;

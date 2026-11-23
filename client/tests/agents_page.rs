@@ -816,3 +816,47 @@ fn domo_thinking_and_optional_classifier_round_trip_and_clear() {
     assert!(clear_body["models"]["domo"].get("thinking").is_none());
     assert_eq!(clear_body["models"]["classifier"], Value::Null);
 }
+
+#[test]
+fn a_select_opens_chooses_and_closes_alike_on_every_preset() {
+    for preset in [domo::design::ThemePreset::Monochrome, domo::design::ThemePreset::Aqua] {
+        let (mut rt, _) = opened();
+        rt.update(move |s, _| s.theme = preset);
+        common::settle(&mut rt);
+        let el = |rt: &rune::Runtime<Ui>, key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
+        let trigger = el(&rt, "provider-0-trigger").expect("trigger");
+        assert_eq!((trigger.role, trigger.label.as_deref(), trigger.focusable), ("combobox", Some("Provider"), true), "{preset:?}");
+        // Aqua's popup button ends in the reference's gel arrow box.
+        let arrows = rt.elements().into_iter().any(|e| e.key.as_deref() == Some("arrows") && e.path.contains("provider-0-trigger"));
+        assert_eq!(arrows, preset == domo::design::ThemePreset::Aqua, "{preset:?}");
+
+        // Escape closes the list and gives focus back to the trigger.
+        click(&mut rt, "provider-0-trigger");
+        assert_eq!(rt.state.open_select.as_deref(), Some("provider-0"), "{preset:?}");
+        let options: Vec<String> = rt.elements().into_iter().filter(|e| e.role == "option").filter_map(|e| e.label).collect();
+        assert!(options.len() > 1 && options.iter().any(|o| o == "openai"), "{preset:?}: {options:?}");
+        press(&mut rt, Key::Escape);
+        assert_eq!(rt.state.open_select, None, "{preset:?}");
+        assert!(el(&rt, "provider-0-trigger").unwrap().focused, "{preset:?}: focus returns to the trigger");
+
+        // A press outside closes it.
+        click(&mut rt, "provider-0-trigger");
+        click(&mut rt, "provider-0-scrim");
+        assert_eq!(rt.state.open_select, None, "{preset:?}");
+
+        // The keyboard walks the list from the chosen option and Return picks.
+        let before = rt.state.settings.draft.as_ref().unwrap().roles[0].provider.clone();
+        click(&mut rt, "provider-0-trigger");
+        let focused = |rt: &rune::Runtime<Ui>| rt.elements().into_iter().find(|e| e.focused && e.role == "option").and_then(|e| e.label);
+        for _ in 0..4 {
+            press(&mut rt, Key::Down);
+            if focused(&rt).is_some_and(|l| l != before) {
+                break;
+            }
+        }
+        let picked = focused(&rt).expect("an option has focus");
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.open_select, None, "{preset:?}: choosing closes the list");
+        assert_eq!(rt.state.settings.draft.as_ref().unwrap().roles[0].provider, picked, "{preset:?}");
+    }
+}

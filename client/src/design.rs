@@ -467,6 +467,8 @@ pub struct Faces {
     /// A segmented control's segments, picked and not.
     pub segment: Face,
     pub segment_on: Face,
+    /// A pop-up menu's surface.
+    pub menu: Face,
 }
 
 impl Faces {
@@ -687,6 +689,22 @@ pub mod aqua {
             knob: knob(),
             segment: segment(false),
             segment_on: segment(true),
+            menu: Face {
+                fill: Color::WHITE,
+                stops: Vec::new(),
+                edge: Some((1.0, rgb(149, 153, 161))),
+                shadows: vec![
+                    Shadow { x: 0.0, y: 10.0, blur: 28.0, spread: 0.0, color: rgb(20, 30, 50).alpha(0.3), inset: false },
+                    Shadow { x: 0.0, y: 2.0, blur: 6.0, spread: 0.0, color: rgb(20, 30, 50).alpha(0.15), inset: false },
+                    inset(1.0, 0.0, 0.0, Color::WHITE.alpha(0.9)),
+                ],
+                gloss: None,
+                radius: Some(8.0),
+                hover: Color::TRANSPARENT,
+                pressed: Color::TRANSPARENT,
+                ink: None,
+                emboss: None,
+            },
         }
     }
 }
@@ -1889,6 +1907,244 @@ fn faced_segments<S: 'static>(
         root = root.child(seg);
     }
     root
+}
+
+type Act1<S> = std::rc::Rc<dyn Fn(&mut S)>;
+type Choose<S> = std::rc::Rc<dyn Fn(&mut S, &str, &mut rune::Tx)>;
+
+/// A faced pop-up button's height, its gel arrow box, and its list's tallest (six rows and most of a seventh, so a
+/// longer list reads as one that scrolls).
+const POPUP_H: f32 = 28.0;
+const POPUP_ARROWS: (f32, f32) = (18.0, 22.0);
+const POPUP_ROW: f32 = 24.0;
+const POPUP_LIST_MAX: f32 = 8.0 + 6.5 * POPUP_ROW;
+
+/// A pop-up button: a field showing the chosen option that opens a list to choose another (rune-kit's `Select` in
+/// its `Field` appearance). Under a preset without faces it is rune-kit's [`Select`](rune_kit::Select) as is. Under
+/// one with faces it draws the reference's popup button: a `segment` capsule ending in a `segment_on` arrow box,
+/// opening a `menu` whose rows light with the `segment_on` gel under the pointer or keyboard focus. Keys, roles,
+/// focus return, Escape and the outside press work as rune-kit's.
+pub struct PopUpButton<S: 'static> {
+    key: String,
+    options: Vec<String>,
+    width: f32,
+    label: Option<String>,
+    placeholder: String,
+    current: Option<String>,
+    open: bool,
+    invalid: bool,
+    toggle: Option<Act1<S>>,
+    close: Option<Act1<S>>,
+    choose: Option<Choose<S>>,
+}
+
+impl<S: 'static> PopUpButton<S> {
+    pub fn new<O: AsRef<str>>(key: impl Into<String>, options: &[O]) -> Self {
+        PopUpButton {
+            key: key.into(),
+            options: options.iter().map(|o| o.as_ref().to_owned()).collect(),
+            width: 280.0,
+            label: None,
+            placeholder: String::new(),
+            current: None,
+            open: false,
+            invalid: false,
+            toggle: None,
+            close: None,
+            choose: None,
+        }
+    }
+
+    pub fn width(mut self, w: f32) -> Self {
+        self.width = w;
+        self
+    }
+
+    /// The accessible name: what the choice is for ("Model").
+    pub fn label(mut self, l: impl Into<String>) -> Self {
+        self.label = Some(l.into());
+        self
+    }
+
+    pub fn placeholder(mut self, p: impl Into<String>) -> Self {
+        self.placeholder = p.into();
+        self
+    }
+
+    pub fn current(mut self, c: Option<&str>) -> Self {
+        self.current = c.map(str::to_owned);
+        self
+    }
+
+    pub fn open(mut self, o: bool) -> Self {
+        self.open = o;
+        self
+    }
+
+    pub fn invalid(mut self, i: bool) -> Self {
+        self.invalid = i;
+        self
+    }
+
+    /// The field's press (open or close the list).
+    pub fn on_toggle(mut self, f: impl Fn(&mut S) + 'static) -> Self {
+        self.toggle = Some(std::rc::Rc::new(f));
+        self
+    }
+
+    /// Presses outside and Escape close the list.
+    pub fn on_close(mut self, f: impl Fn(&mut S) + 'static) -> Self {
+        self.close = Some(std::rc::Rc::new(f));
+        self
+    }
+
+    pub fn on_choose(mut self, f: impl Fn(&mut S, &str, &mut rune::Tx) + 'static) -> Self {
+        self.choose = Some(std::rc::Rc::new(f));
+        self
+    }
+
+    fn select(&self) -> rune_kit::Select {
+        let mut sel = rune_kit::Select::new(self.key.clone(), &self.options)
+            .appearance(rune_kit::SelectAppearance::Field)
+            .width(self.width)
+            .placeholder(self.placeholder.clone())
+            .current(self.current.as_deref())
+            .open(self.open)
+            .invalid(self.invalid);
+        if let Some(l) = &self.label {
+            sel = sel.label(l.clone());
+        }
+        if let Some(f) = self.toggle.clone() {
+            sel = sel.on_toggle(move |s: &mut S| f(s));
+        }
+        if let Some(f) = self.close.clone() {
+            sel = sel.on_close(move |s: &mut S| f(s));
+        }
+        if let Some(f) = self.choose.clone() {
+            sel = sel.on_choose(move |s: &mut S, v: &str, tx: &mut rune::Tx| f(s, v, tx));
+        }
+        sel
+    }
+
+    /// The field alone, for a picker that opens its own list (a [`rune_kit::Combobox`] given it as its trigger).
+    pub fn trigger(self, t: &Theme) -> El {
+        match &t.faces {
+            None => self.select().trigger(&t.kit),
+            Some(faces) => self.field(t, faces),
+        }
+    }
+
+    pub fn build(self, t: &Theme, layer: &mut Vec<El>) -> El {
+        let Some(faces) = &t.faces else {
+            return self.select().build(&t.kit, layer);
+        };
+        let trigger = self.field(t, faces);
+        if self.open {
+            layer.extend(self.menu(t, faces));
+        }
+        trigger
+    }
+
+    fn name(&self) -> String {
+        self.label.clone().unwrap_or_else(|| self.placeholder.clone())
+    }
+
+    fn field(&self, t: &Theme, faces: &Faces) -> El {
+        let (k, c) = (&t.kit, &t.kit.c);
+        let (value, ink) = match &self.current {
+            Some(v) => (v.clone(), c.text_base),
+            None => (self.placeholder.clone(), c.text_faint),
+        };
+        let (aw, ah) = POPUP_ARROWS;
+        let arrows = faces
+            .segment_on
+            .paint(col().key("arrows").size(aw, ah).center().corners([4.0; 4]), ah)
+            .a11y_hidden()
+            .child(icon(k.glyph.chevron_up, 12.0).color(Color::WHITE))
+            .child(icon(k.glyph.chevron_down, 12.0).color(Color::WHITE).mt(-4.0));
+        let shell = row().key(format!("{}-trigger", self.key)).w(self.width).h(POPUP_H).pl(space::MD).pr(3.0).gap(space::SM).center_y().corners([6.0; 4]);
+        let mut trigger = faces
+            .segment
+            .paint(shell, POPUP_H)
+            .role("combobox")
+            .label(self.name())
+            .expanded(self.open)
+            .focusable(true)
+            .focus_ring(2.0, 1.0, c.border_focus)
+            .child(text(value).key("value").font(k.ty.ui_compact).color(ink).grow(1.0).shrink().truncate().a11y_hidden())
+            .child(arrows);
+        if let Some(v) = &self.current {
+            trigger = trigger.a11y_value(v.clone());
+        }
+        if self.invalid {
+            trigger = trigger.outline(1.0, -1.0, c.danger.fg);
+        }
+        if !self.open {
+            trigger = trigger.hover(faces.segment.hover).press(faces.segment.pressed);
+        }
+        if let Some(f) = self.toggle.clone() {
+            trigger = trigger.on_press(move |s: &mut S| f(s));
+        }
+        trigger
+    }
+
+    /// The open list and, when it closes on its own, the scrim that catches a press outside.
+    fn menu(self, t: &Theme, faces: &Faces) -> Vec<El> {
+        let (k, c) = (&t.kit, &t.kit.c);
+        let name = self.name();
+        let anchor = format!("{}-trigger", self.key);
+        let mut layer = Vec::new();
+        let modal = self.close.clone().map(|close| {
+            let outside = close.clone();
+            layer.push(rune_kit::scrim(format!("{}-scrim", self.key), move |s: &mut S| outside(s)));
+            move |e: El| e.modal(true, move |s: &mut S| close(s))
+        });
+        let count = self.options.len();
+        let mut list = col().key("rows").py(space::XS).items_stretch();
+        for (i, o) in self.options.iter().enumerate() {
+            let selected = self.current.as_deref() == Some(o.as_str());
+            let gel = faces.segment_on.paint(el().key("highlight").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)), POPUP_ROW);
+            let check = icon(k.glyph.check_small, 14.0).color(c.text_base).group_color(Color::WHITE).opacity(if selected { 1.0 } else { 0.0 });
+            let mut item = row()
+                .key(format!("option{i}"))
+                .role("option")
+                .focusable(true)
+                .focus_selected(selected)
+                .label(o.clone())
+                .position_in_set(i + 1, count)
+                .h(POPUP_ROW)
+                .pl(space::SM)
+                .pr(space::MD)
+                .gap(6.0)
+                .center_y()
+                .hover_group()
+                .focus_highlight(Color::TRANSPARENT)
+                .child(gel.group_opacity(0.0, 1.0).a11y_hidden())
+                .child(el().key("indicator").size(14.0, 14.0).center().a11y_hidden().child(check))
+                .child(text(o.clone()).key("label").font(k.ty.ui_compact).color(c.text_base).group_color(Color::WHITE).grow(1.0).shrink().truncate().a11y_hidden());
+            if let Some(f) = self.choose.clone() {
+                let v = o.clone();
+                item = item.on_press_tx(move |s: &mut S, tx: &mut rune::Tx| f(s, &v, tx));
+            }
+            list = list.child(item);
+        }
+        let listbox = col()
+            .key("listbox")
+            .role("listbox")
+            .label(name.clone())
+            .focus_group()
+            .max_h(POPUP_LIST_MAX)
+            .min_h(0.0)
+            .shrink()
+            .child(rune_kit::scroll_bar(k, &format!("{}-scroll-area", self.key), "scroll", rune_kit::popover::fit_scroll(list)).w_full().shrink().min_h(0.0));
+        let surface = col().key(format!("{}-content", self.key)).label(name).focus_return(&anchor).min_w(self.width).max_w(368.0).corners([faces.menu.radius.unwrap_or(8.0); 4]);
+        let mut content = faces.menu.paint(surface, 0.0).child(listbox);
+        if let Some(modal) = modal {
+            content = modal(content);
+        }
+        layer.push(rune_kit::popover::anchored(k, content, &anchor, rune_kit::Placement::BottomEnd, 2.0));
+        layer
+    }
 }
 
 /// Compact pill status indicator. Sets `role("status")` and `label(...)` for assistive tech and tests.
