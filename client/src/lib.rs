@@ -156,6 +156,8 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             ("aqua-busy", |s| {
                 busy(s);
                 s.theme = design::ThemePreset::Aqua;
+                // Words waiting in the composer, so send shows its blue gel.
+                s.composer = rune::TextEdit::new("Ship it once the build is green");
             }),
             ("aqua-browsing", |s| {
                 browsing(s);

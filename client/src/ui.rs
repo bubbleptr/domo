@@ -960,14 +960,25 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         .on_input_paste(|s: &mut Ui, content, _| s.paste_files(content));
     let ring = if s.drop_over { c.border_focus } else { c.border_base };
     let ready = !s.composer.text.trim().is_empty() || !s.staging.files.is_empty();
-    let attach = round_button("attach", "Attach files", &icons::PLUS, c.layer_02, c.icon_muted, t).border(0.5, c.border_base)
+    // Under faces (Aqua) the bar is a sunken white well and its two buttons are the only gel on the page: + in
+    // silver, send in blue.
+    let faces = t.faces.as_ref();
+    let attach = match faces {
+        Some(f) => round_button("attach", "Attach files", &icons::PLUS, c.layer_02, c.icon_muted, Some(&f.secondary), t),
+        None => round_button("attach", "Attach files", &icons::PLUS, c.layer_02, c.icon_muted, None, t).border(0.5, c.border_base),
+    }
         .on_press_tx(|_: &mut Ui, tx: &mut Tx| {
             tx.open_file(FileDialogOptions { title: "Attach".into(), ..Default::default() }, |s: &mut Ui, picked, _| {
                 if let Ok(Some(path)) = picked { s.attach(Upload::File(path)); }
             });
         });
-    let send = round_button("send", "Send", &icons::ARROW_UP, c.bg_contrast, c.text_contrast, t)
-        .opacity(if ready { 1.0 } else { 0.40 })
+    // With nothing to send it fades, its gel staying blue as the reference's disabled button does.
+    let send = match faces {
+        Some(f) => round_button("send", "Send", &icons::ARROW_UP, c.bg_contrast, Color::WHITE, Some(&f.primary), t)
+            .opacity(if ready { 1.0 } else { design::FACE_DISABLED }),
+        None => round_button("send", "Send", &icons::ARROW_UP, c.bg_contrast, c.text_contrast, None, t).opacity(if ready { 1.0 } else { 0.40 }),
+    };
+    let send = send
         .on_press(|s: &mut Ui| s.send_composer());
     let bar_fill = if t.is_editorial() && !t.dark { t.card_bg } else { c.layer_01 };
     // One tree for both layouts, so the field keeps focus, caret and composition: + and send stay pinned to the
@@ -977,9 +988,12 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     let field = el().key("composer-field").w_full().min_h(32.0).py(6.0).center_y()
         .pl(if wide { space::XS } else { beside }).pr(if wide { space::XS } else { beside }).pb(if wide { 6.0 + beside } else { 6.0 })
         .child(rune::auto_grow(input, 1, 8));
-    let mut bar = col().key("composer-box").w_full().min_h(48.0).padding(space::SM).gap(space::SM)
-        .radius(space::XXL).fill(bar_fill).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color)
-        .on_background_press_tx(|_: &mut Ui, tx| tx.focus("composer", false));
+    let bar = col().key("composer-box").w_full().min_h(48.0).padding(space::SM).gap(space::SM).radius(space::XXL);
+    let mut bar = match faces {
+        Some(f) => f.field.paint(bar, 0.0).shadow(1.0, 6.0, t.shadow_color).border(1.0, if s.drop_over { c.border_focus } else { f.field.edge.map_or(ring, |e| e.1) }),
+        None => bar.fill(bar_fill).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color),
+    }
+    .on_background_press_tx(|_: &mut Ui, tx| tx.focus("composer", false));
     if t.is_pixel_glow() {
         let energy = if !s.model.typing.is_empty() || s.thinking_label().is_some() || s.drop_over {
             1.0
@@ -1029,11 +1043,15 @@ fn composer_wraps(s: &Ui, font: rune::TextStyle, cx: &Cx<Ui>) -> bool {
     h > font.line_px() * 1.5
 }
 
-/// A 32 pt round button, the composer's + and send.
-fn round_button(key: &str, label: &str, glyph: &'static rune::Icon, fill: Color, ink: Color, t: &Theme) -> El {
-    el().key(key).role("button").label(label).focusable(true).focus_ring(2.0, 1.5, t.kit.c.border_focus).cursor(Cursor::Pointer)
-        .w(BUTTON).h(BUTTON).center().radius(BUTTON / 2.0).fill(fill)
-        .child(icon(glyph, 16.0).color(ink).a11y_hidden())
+/// A 32 pt round button, the composer's + and send: flat in `fill`, or painted with a preset's `face`.
+fn round_button(key: &str, label: &str, glyph: &'static rune::Icon, fill: Color, ink: Color, face: Option<&design::Face>, t: &Theme) -> El {
+    let b = el().key(key).role("button").label(label).focusable(true).focus_ring(2.0, 1.5, t.kit.c.border_focus).cursor(Cursor::Pointer)
+        .w(BUTTON).h(BUTTON).center().radius(BUTTON / 2.0);
+    let b = match face {
+        Some(f) => f.paint(b, BUTTON).hover(f.hover),
+        None => b.fill(fill),
+    };
+    b.child(icon(glyph, 16.0).color(ink).a11y_hidden())
 }
 
 /// A file waiting for the next message: a small thumbnail or its name, "uploading…" until domod has it, and ×.
