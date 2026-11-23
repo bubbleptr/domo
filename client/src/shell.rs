@@ -5,10 +5,10 @@ use rune_kit::Loader;
 use rune_kit::shell::{Sidebar, SidebarRow, SplitView, TOOLBAR_HEIGHT, Toolbar};
 use rune_kit::{
     ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, Select,
-    SelectAppearance, ShortcutRecorder, Switch, TextInput, Toast,
+    SelectAppearance, ShortcutRecorder, TextInput, Toast,
 };
 
-use crate::design::{self, PushButton, Theme, ThemePreset, Tone, icons, layout, space};
+use crate::design::{self, PushButton, Theme, ToggleSwitch, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
 use crate::protocol::{
     CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus,
@@ -1344,12 +1344,12 @@ fn role(s: &Ui, t: &Theme, layer: &mut Vec<El>, i: usize) -> El {
                             .truncate(),
                     )
                     .child(
-                        Switch::new(cls_enabled)
+                        ToggleSwitch::new(cls_enabled)
                             .label("Use a separate bash safety classifier")
                             .hide_label()
                             .on_toggle(|s: &mut Ui| s.settings.toggle_classifier())
-                            .build(k)
-                            .key("classifier-switch"),
+                            .key("classifier-switch")
+                            .build(t),
                     ),
             );
         if let Some(cls) = cls.filter(|c| c.enabled) {
@@ -2286,12 +2286,12 @@ fn summon(s: &Ui, t: &Theme) -> El {
                     t,
                 ))
                 .child(
-                    Switch::new(on)
+                    ToggleSwitch::new(on)
                         .label("Use a summon shortcut")
                         .hide_label()
                         .on_toggle(|s: &mut Ui| s.toggle_summon())
-                        .build(k)
-                        .key("summon-switch"),
+                        .key("summon-switch")
+                        .build(t),
                 ),
         )
         .child(

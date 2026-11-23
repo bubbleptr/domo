@@ -209,3 +209,32 @@ fn aqua_decision_buttons_stand_on_faces_and_still_settle() {
     assert_button(&rt, &approve, "Working…", false);
     assert_button(&rt, &format!("deny:{id}"), "Hold", false);
 }
+
+#[test]
+fn switches_keep_role_and_label_and_slide_their_thumb_on_every_preset() {
+    for preset in [ThemePreset::Monochrome, ThemePreset::Aqua] {
+        let (mut rt, _) = runtime_with(Ui::load_fixture);
+        rt.update(move |s, _| s.theme = preset);
+        click(&mut rt, "page-settings");
+        let part = |rt: &Runtime<Ui>, key: &str| {
+            let els = rt.elements();
+            let root = els.iter().position(|e| e.key.as_deref() == Some("summon-switch")).expect("summon-switch");
+            let found = els.iter().find(|e| e.key.as_deref() == Some(key) && e.parent.is_some_and(|p| p == root || els[p].parent == Some(root)));
+            found.map(|e| e.target).unwrap_or_else(|| panic!("{preset:?}: no {key} in the switch"))
+        };
+        let sw = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("summon-switch")).unwrap();
+        assert_eq!(sw.role, "switch", "{preset:?}");
+        assert_eq!(sw.label.as_deref(), Some("Use a summon shortcut"), "{preset:?}");
+        assert!(sw.focusable, "{preset:?}");
+        let track = part(&rt, "control");
+        // Aqua draws the reference's 44 × 24 gel well; other presets keep rune-kit's Mini NSSwitch.
+        let expected = if preset == ThemePreset::Aqua { (44.0, 24.0) } else { (36.0, 16.0) };
+        assert_eq!((track[2], track[3]), expected, "{preset:?}");
+        let on = rt.state.summon.enabled;
+        let before = part(&rt, "thumb")[0];
+        click(&mut rt, "summon-switch");
+        assert_ne!(rt.state.summon.enabled, on, "{preset:?}: the switch flips");
+        let after = part(&rt, "thumb")[0];
+        assert_eq!(after < before, on, "{preset:?}: the thumb slides towards the new state");
+    }
+}

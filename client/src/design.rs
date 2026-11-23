@@ -450,11 +450,19 @@ pub struct Faces {
     pub secondary: Face,
     pub bubble_mine: Face,
     pub bubble_theirs: Face,
+    /// A switch's well, on and off, and the knob that slides in it.
+    pub switch_on: Face,
+    pub switch_off: Face,
+    pub knob: Face,
 }
 
 impl Faces {
     pub fn bubble(&self, mine: bool) -> &Face {
         if mine { &self.bubble_mine } else { &self.bubble_theirs }
+    }
+
+    pub fn switch(&self, on: bool) -> &Face {
+        if on { &self.switch_on } else { &self.switch_off }
     }
 }
 
@@ -553,6 +561,39 @@ pub mod aqua {
         }
     }
 
+    /// The reference's `Switch` well: a sunken capsule with a shadow along its inner top edge, its gradient running
+    /// light to dark downwards when off and dark to light when on.
+    fn well(stops: Vec<(f32, Color)>, edge: Color, shade: Color) -> Face {
+        Face {
+            fill: stops[1].1,
+            stops,
+            edge: Some((1.0, edge)),
+            shadows: vec![inset(2.0, 3.0, 0.0, shade)],
+            gloss: None,
+            radius: Some(999.0),
+            hover: Color::TRANSPARENT,
+            pressed: Color::TRANSPARENT,
+        }
+    }
+
+    /// The reference's polished metal thumb (a radial highlight, drawn here top to bottom: rune paints linear
+    /// gradients only), lit along its top and dropping a soft shadow.
+    fn knob() -> Face {
+        Face {
+            fill: rgb(213, 217, 223),
+            stops: vec![(0.0, rgb(255, 255, 255)), (0.7, rgb(213, 217, 223)), (1.0, rgb(195, 200, 207))],
+            edge: Some((1.0, rgb(139, 144, 154))),
+            shadows: vec![
+                Shadow { x: 0.0, y: 1.0, blur: 3.0, spread: 0.0, color: rgb(20, 30, 50).alpha(0.35), inset: false },
+                inset(1.0, 0.0, 0.0, Color::WHITE.alpha(0.9)),
+            ],
+            gloss: None,
+            radius: Some(999.0),
+            hover: Color::TRANSPARENT,
+            pressed: Color::TRANSPARENT,
+        }
+    }
+
     pub fn faces() -> Faces {
         Faces {
             primary: gel(
@@ -571,6 +612,9 @@ pub mod aqua {
             ),
             bubble_mine: bubble(true),
             bubble_theirs: bubble(false),
+            switch_on: well(vec![(0.0, rgb(42, 111, 208)), (0.55, rgb(74, 144, 236)), (1.0, rgb(168, 208, 247))], rgb(28, 95, 184), rgb(10, 40, 90).alpha(0.35)),
+            switch_off: well(vec![(0.0, rgb(201, 204, 209)), (0.6, rgb(223, 226, 230)), (1.0, rgb(236, 238, 242))], rgb(139, 144, 154), rgb(20, 30, 50).alpha(0.25)),
+            knob: knob(),
         }
     }
 }
@@ -1515,6 +1559,118 @@ impl PushButton {
     }
 }
 
+/// A switch's well and knob under a preset with faces: the reference's size, whatever the control size.
+const SWITCH_WELL: (f32, f32) = (44.0, 24.0);
+const SWITCH_KNOB: f32 = 20.0;
+const SWITCH_INSET: f32 = 2.0;
+
+type Act = Box<dyn FnOnce(El) -> El>;
+
+/// An on/off switch. Under a preset without faces it is rune-kit's [`Switch`](rune_kit::Switch) as is. Under one
+/// with faces it draws the faces' well and knob in its place, with the same role, label, keys (`control`, `thumb`)
+/// and press as rune-kit's: rune-kit's knob moves inside its own track, so no face can sit behind it.
+pub struct ToggleSwitch {
+    checked: bool,
+    label: Option<String>,
+    hide_label: bool,
+    state: State,
+    acts: Vec<Act>,
+    key: Option<String>,
+}
+
+impl ToggleSwitch {
+    pub fn new(checked: bool) -> Self {
+        ToggleSwitch { checked, label: None, hide_label: false, state: State::Rest, acts: Vec::new(), key: None }
+    }
+
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// The label stays for assistive technology only.
+    pub fn hide_label(mut self) -> Self {
+        self.hide_label = true;
+        self
+    }
+
+    /// Forces a visual state, for galleries and snapshots.
+    pub fn state(mut self, state: State) -> Self {
+        self.state = state;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        if disabled {
+            self.state = State::Disabled;
+        }
+        self
+    }
+
+    /// Called with the switch's press (flip your own state there).
+    pub fn on_toggle<S: 'static>(mut self, f: impl Fn(&mut S) + 'static) -> Self {
+        self.acts.push(Box::new(move |e: El| e.on_press(f)));
+        self
+    }
+
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    pub fn build(self, t: &Theme) -> El {
+        let ToggleSwitch { checked, label, hide_label, state, acts, key } = self;
+        let disabled = state == State::Disabled;
+        let mut root = match &t.faces {
+            None => {
+                let mut sw = rune_kit::Switch::new(checked).state(state);
+                if let Some(l) = label {
+                    sw = sw.label(l);
+                }
+                if hide_label {
+                    sw = sw.hide_label();
+                }
+                sw.build(&t.kit)
+            }
+            Some(faces) => faced_switch(t, faces, checked, label, hide_label, state),
+        };
+        if !disabled {
+            for act in acts {
+                root = act(root);
+            }
+        }
+        match key {
+            Some(k) => root.key(k),
+            None => root,
+        }
+    }
+}
+
+/// rune-kit's compact switch, its track and knob painted from `faces`.
+fn faced_switch(t: &Theme, faces: &Faces, checked: bool, label: Option<String>, hide_label: bool, state: State) -> El {
+    let (k, c) = (&t.kit, &t.kit.c);
+    let disabled = state == State::Disabled;
+    let (w, h) = SWITCH_WELL;
+    let x = if checked { w - SWITCH_INSET - SWITCH_KNOB } else { SWITCH_INSET };
+    let knob = el().key("thumb").size(SWITCH_KNOB, SWITCH_KNOB).absolute(x, SWITCH_INSET).radius(SWITCH_KNOB / 2.0);
+    let knob = faces.knob.paint(knob, SWITCH_KNOB).motion(k.motion.control);
+    let mut well = faces.switch(checked).paint(el().size(w, h).radius(h / 2.0), h).motion(k.motion.control).child(knob);
+    if disabled {
+        well = well.layer_opacity(FACE_DISABLED);
+    }
+    if state == State::Focus {
+        well = well.outline(2.0, 1.0, c.border_focus);
+    }
+    let mut root = row().role("switch").checked(checked).gap(space::SM).center_y();
+    if let Some(l) = label {
+        root = root.label(l.clone());
+        if !hide_label {
+            root = root.child(text(l).key("label").font(TextStyle { line_height: 16.0, ..k.ty.small }).color(c.text_faint).a11y_hidden());
+        }
+    }
+    root.child(well.key("control").focus_ring(2.0, 1.0, c.border_focus).a11y_hidden()).focusable(!disabled).disabled(disabled)
+}
+
 /// Compact pill status indicator. Sets `role("status")` and `label(...)` for assistive tech and tests.
 pub fn status_pill(label: impl Into<String>, tone: Tone, dot: bool, t: &Theme) -> El {
     let label = label.into();
@@ -1819,6 +1975,14 @@ pub fn gallery(t: &Theme) -> El {
                 .child(forced("gallery-gel-grey-pressed", "Pressed", ButtonVariant::Neutral).state(State::Pressed).build(t))
                 .child(forced("gallery-gel-grey-off", "Disabled", ButtonVariant::Neutral).disabled(true).build(t))
                 .child(forced("gallery-gel-small", "Small", ButtonVariant::Contrast).control_size(ControlSize::Small).build(t)),
+        )
+        .child(
+            row()
+                .gap(space::LG)
+                .center_y()
+                .child(ToggleSwitch::new(true).label("On").key("gallery-switch-on").build(t))
+                .child(ToggleSwitch::new(false).label("Off").key("gallery-switch-off").build(t))
+                .child(ToggleSwitch::new(true).label("Disabled").disabled(true).key("gallery-switch-disabled").build(t)),
         )
     } else {
         buttons
