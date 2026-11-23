@@ -67,6 +67,11 @@ fn faced_buttons_keep_their_key_label_and_focus() {
         assert_eq!(faced, preset == ThemePreset::Aqua, "{preset:?}: a face only under presets that have faces");
         assert_button(&rt, "gallery-btn-contrast", "Send", true);
         assert_button(&rt, "gallery-btn-neutral", "Cancel", true);
+        // Aqua's pills are plumper: each size builds one step up (Regular 24 → 28, Small 20 → 24).
+        let height = |key: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap().target[3];
+        let step = if faced { 4.0 } else { 0.0 };
+        assert_eq!(height("gallery-btn-contrast"), 24.0 + step, "{preset:?}");
+        assert_eq!(height("gallery-btn-danger"), 20.0 + step, "{preset:?}");
         if faced {
             assert_button(&rt, "gallery-gel-off", "Disabled", false);
         }

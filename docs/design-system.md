@@ -113,7 +113,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 3. 辅助/添加操作（`Add teammate`、`Open in Finder`、`Open log`、`Open Vault`）：`ButtonVariant::Outline`。
 4. 低危/破坏性次操作（`Discard`、`Remove`）：`ButtonVariant::GhostMuted`；在途强制中断（Tasks 页 `Stop` / `Discard`）使用 `ButtonVariant::Danger`。
 
-**按钮经 `design::PushButton` 构建**：`PushButton::new(label).variant(v).key(key).build(t)`，与 rune-kit `Button` 同一套构建方法。主题有表面（§5.3）时，`Contrast` / `Submit` 取 `primary`，`Neutral` / `Danger` / `Warning` 取 `secondary`，其余变体与无表面主题直接交给 rune-kit 原样绘制。键、标签与焦点留在内部的 rune-kit 按钮上，无头测试照常按键查找。
+**按钮经 `design::PushButton` 构建**：`PushButton::new(label).variant(v).key(key).build(t)`，与 rune-kit `Button` 同一套构建方法。主题有表面（§5.3）时，`Contrast` / `Submit` 取 `primary`，`Danger` 取红色果冻 `danger`，`Neutral` / `Warning` 取 `secondary`；`Faces.buttons_step_up` 为真时（Aqua），所有按钮（含无表面变体）都按大一档尺寸构建，Regular 按 Large（28pt）构建、Small 按 Regular（24pt）构建，混排一行仍然等高；表面带 `ink` / `emboss` 时，用 `Button::label_with` 自绘标签；其余变体与无表面主题直接交给 rune-kit 原样绘制。键、标签与焦点留在内部的 rune-kit 按钮上，无头测试照常按键查找。
 
 Chat、Inbox 和 Tasks 共享决策卡的提交状态。点击后立即禁用决策按钮，所选按钮显示 `Working…`。结算期间仍可切换页面和发送消息。失败时在当前 Chat、Inbox 或 Tasks 页显示错误，保留回复草稿供重试。
 
@@ -121,9 +121,9 @@ Chat、Inbox 和 Tasks 共享决策卡的提交状态。点击后立即禁用决
 
 rune-kit 控件只会画扁平色、`Elevation` 阴影和两段渐变。主题需要更丰富的材质时，不为每个主题另写组件，而是按角色交出一组表面数据，控件统一读取：
 
-- **`Face`**：一块表面的画法——底色 `fill`、可选竖向渐变 `stops`、描边 `edge`、按顺序叠加的阴影 `shadows`（含 `inset`）、可选高光 `gloss`、控件圆角 `radius`（`None` 沿用 `kit.radius`），以及悬停/按下叠色 `hover` / `pressed`。`Face::paint(el, height)` 把它画到元素上。
+- **`Face`**：一块表面的画法——底色 `fill`、可选竖向渐变 `stops`、描边 `edge`、按顺序叠加的阴影 `shadows`（含 `inset`）、可选高光 `gloss`、控件圆角 `radius`（`None` 沿用 `kit.radius`），悬停/按下叠色 `hover` / `pressed`，以及可选的文字色 `ink` 和浮雕 `emboss`（`(dy, 颜色)`：在文字后面偏移 `dy` 点再画一份，近似参考稿的 `text-shadow`，因为 rune 不支持文字阴影）。`Face::paint(el, height)` 把它画到元素上。
 - **`Gloss`**：顶部白色渐隐高光层（键 `gloss`、无障碍隐藏、位于内容之下）。位置与尺寸用 `Span`：`Points(pt)` 固定点数（气泡），`Share(f)` 按控件高度比例（按钮随尺寸缩放）。
-- **`Faces`**：按角色给出的表面，目前为 `primary`、`secondary`、`bubble_mine`、`bubble_theirs`、`switch_on`、`switch_off`、`knob`、`segment`、`segment_on`。只在有控件真正读取时才新增角色。
+- **`Faces`**：按角色给出的表面，目前为 `primary`、`secondary`、`danger`、`bubble_mine`、`bubble_theirs`、`switch_on`、`switch_off`、`knob`、`segment`、`segment_on`。只在有控件真正读取时才新增角色。
 - **`Theme.faces: Option<Faces>`**：目前只有 Aqua 提供（`design::aqua::faces()`）；`None` 的主题保持 rune-kit 原有绘制，快照不变。
 
 控件读取方式：
@@ -132,7 +132,7 @@ rune-kit 控件只会画扁平色、`Elevation` 阴影和两段渐变。主题�
 - `design::ToggleSwitch`：与 rune-kit `Switch` 同一套构建方法（`label` / `hide_label` / `disabled` / `on_toggle` / `key`），用主题 `build(t)`。无表面时就是 rune-kit `Switch`。有表面时改为自绘：rune-kit 的滑块在它自己的轨道里移动，表面无法垫在下面。自绘版固定为参考稿尺寸，轨道 44×24 取 `switch_on` / `switch_off`，滑块 20pt 取 `knob`，内缩 2pt，随 `kit.motion.control` 滑动。角色 `switch`、`checked`、标签、焦点环以及 `control` / `thumb` 键与 rune-kit 一致，由 `switches_keep_role_and_label_and_slide_their_thumb_on_every_preset` 锁定。
 - `design::Segmented`：等宽分段（rune-kit 的 `fit`），构建方法为 `new(labels, selected)` / `label` / `on_pick` / `key` / `build(t)`。无表面时就是 rune-kit 的 `SegmentedControl`。有表面时把各段拼成 24pt 高的胶囊：两端圆角，相邻段共用 1pt 分隔线，选中段取 `segment_on` 并用白字（`text_contrast`），其余段取 `segment`，悬停与按下色取自表面。角色 `radiogroup` / `radio`、标签和 `segment{i}` 键与 rune-kit 一致。选中项直接换面，不像 rune-kit 那样滑动指示块。由 `segmented_controls_keep_their_radios_and_pick_on_every_preset` 锁定。
 
-已知限制：rune 只有线性渐变，参考稿滑块的径向高光画成自上而下的渐变；rune 没有文字阴影，果冻按钮白字无描影；画廊里强制 `State::Pressed` 用 `over()` 叠色，比真实按下（`press_over`）略深。
+已知限制：浮雕只是不带模糊的错位文字；rune 只有线性渐变，参考稿滑块的径向高光画成自上而下的渐变；rune 没有文字阴影，果冻按钮白字无描影；画廊里强制 `State::Pressed` 用 `over()` 叠色，比真实按下（`press_over`）略深。
 
 ---
 

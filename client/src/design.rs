@@ -412,6 +412,11 @@ pub struct Face {
     pub radius: Option<f32>,
     pub hover: Color,
     pub pressed: Color,
+    /// The label's colour on this face; `None` keeps the control's own.
+    pub ink: Option<Color>,
+    /// A copy of the label `dy` points off, in this colour, behind it: the reference's `text-shadow` (rune draws
+    /// none), dark above white words, light below dark ones.
+    pub emboss: Option<(f32, Color)>,
 }
 
 impl Face {
@@ -448,6 +453,11 @@ impl Face {
 pub struct Faces {
     pub primary: Face,
     pub secondary: Face,
+    /// A destructive button (`Danger`): the reference's red gel.
+    pub danger: Face,
+    /// Buttons build one control size up on these faces (Regular as Large, Small as Regular): the reference's pills
+    /// are plumper than AppKit's.
+    pub buttons_step_up: bool,
     pub bubble_mine: Face,
     pub bubble_theirs: Face,
     /// A switch's well, on and off, and the knob that slides in it.
@@ -543,13 +553,15 @@ pub mod aqua {
             radius: None,
             hover: Color::TRANSPARENT,
             pressed: Color::TRANSPARENT,
+            ink: None,
+            emboss: None,
         }
     }
 
     /// A pill button's gel: the reference's `Button`, its gloss over the top 46 %, lit under the pointer and darkened
     /// while held (its `brightness`).
-    fn gel(stops: Vec<(f32, Color)>, edge: Color, mut shadows: Vec<Shadow>, drop: f32, gloss: f32) -> Face {
-        shadows.insert(0, Shadow { x: 0.0, y: 1.0, blur: 2.0, spread: 0.0, color: rgb(20, 60, 130).alpha(drop), inset: false });
+    fn gel(stops: Vec<(f32, Color)>, edge: Color, mut shadows: Vec<Shadow>, drop: Color, gloss: f32, emboss: (f32, Color)) -> Face {
+        shadows.insert(0, Shadow { x: 0.0, y: 1.0, blur: 2.0, spread: 0.0, color: drop, inset: false });
         Face {
             fill: stops[2].1,
             stops,
@@ -565,6 +577,8 @@ pub mod aqua {
             radius: Some(999.0),
             hover: Color::WHITE.alpha(0.18),
             pressed: rgb(0, 30, 80).alpha(0.30),
+            ink: None,
+            emboss: Some(emboss),
         }
     }
 
@@ -580,6 +594,8 @@ pub mod aqua {
             radius: Some(999.0),
             hover: Color::TRANSPARENT,
             pressed: Color::TRANSPARENT,
+            ink: None,
+            emboss: None,
         }
     }
 
@@ -598,6 +614,8 @@ pub mod aqua {
             radius: Some(999.0),
             hover: Color::TRANSPARENT,
             pressed: Color::TRANSPARENT,
+            ink: None,
+            emboss: None,
         }
     }
 
@@ -627,6 +645,8 @@ pub mod aqua {
             radius: Some(999.0),
             hover,
             pressed: rgb(0, 30, 80).alpha(0.12),
+            ink: None,
+            emboss: None,
         }
     }
 
@@ -636,16 +656,30 @@ pub mod aqua {
                 vec![(0.0, rgb(185, 220, 255)), (0.42, rgb(108, 176, 247)), (0.50, rgb(47, 125, 224)), (0.78, rgb(77, 156, 242)), (1.0, rgb(159, 215, 255))],
                 rgb(28, 95, 184),
                 vec![inset(1.0, 1.0, 0.0, Color::WHITE.alpha(0.75)), inset(-2.0, 5.0, 0.0, Color::WHITE.alpha(0.6))],
-                0.35,
+                rgb(20, 60, 130).alpha(0.35),
                 1.0,
+                (-1.0, rgb(10, 40, 90).alpha(0.45)),
             ),
             secondary: gel(
                 vec![(0.0, rgb(253, 253, 254)), (0.48, rgb(228, 231, 236)), (0.52, rgb(211, 215, 222)), (0.76, rgb(225, 228, 233)), (1.0, rgb(236, 238, 242))],
                 rgb(174, 179, 188),
                 vec![inset(1.0, 1.0, 0.0, Color::WHITE.alpha(0.9))],
-                0.2,
+                rgb(20, 60, 130).alpha(0.2),
                 0.6,
+                (1.0, Color::WHITE.alpha(0.8)),
             ),
+            danger: Face {
+                ink: Some(Color::WHITE),
+                ..gel(
+                    vec![(0.0, rgb(255, 196, 196)), (0.42, rgb(247, 130, 108)), (0.50, rgb(224, 58, 47)), (0.78, rgb(242, 96, 77)), (1.0, rgb(255, 176, 159))],
+                    rgb(168, 31, 31),
+                    vec![inset(1.0, 1.0, 0.0, Color::WHITE.alpha(0.75)), inset(-2.0, 5.0, 0.0, Color::WHITE.alpha(0.5))],
+                    rgb(130, 20, 20).alpha(0.35),
+                    1.0,
+                    (-1.0, rgb(90, 10, 10).alpha(0.45)),
+                )
+            },
+            buttons_step_up: true,
             bubble_mine: bubble(true),
             bubble_theirs: bubble(false),
             switch_on: well(vec![(0.0, rgb(42, 111, 208)), (0.55, rgb(74, 144, 236)), (1.0, rgb(168, 208, 247))], rgb(28, 95, 184), rgb(10, 40, 90).alpha(0.35)),
@@ -1515,6 +1549,7 @@ const FACE_DISABLED: f32 = 0.5;
 /// as before.
 pub struct PushButton {
     button: Button,
+    label: String,
     variant: ButtonVariant,
     size: Option<ControlSize>,
     disabled: bool,
@@ -1524,7 +1559,8 @@ pub struct PushButton {
 /// The same builder as [`Button`], so a call site swaps `Button::new` for `PushButton::new` and builds with the theme.
 impl PushButton {
     pub fn new(label: impl Into<String>) -> Self {
-        PushButton { button: Button::new(label), variant: ButtonVariant::Neutral, size: None, disabled: false, key: None }
+        let label = label.into();
+        PushButton { button: Button::new(label.clone()), label, variant: ButtonVariant::Neutral, size: None, disabled: false, key: None }
     }
 
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
@@ -1565,26 +1601,48 @@ impl PushButton {
     }
 
     pub fn build(self, t: &Theme) -> El {
-        let PushButton { mut button, variant, size, disabled, key } = self;
-        button = button.variant(variant).disabled(disabled);
-        if let Some(size) = size {
-            button = button.control_size(size);
-        }
-        let face = t.faces.as_ref().and_then(|f| match variant {
-            ButtonVariant::Contrast | ButtonVariant::Submit => Some(&f.primary),
-            ButtonVariant::Neutral | ButtonVariant::Danger | ButtonVariant::Warning => Some(&f.secondary),
-            _ => None,
-        });
-        let keyed = |e: El| match key { Some(k) => e.key(k), None => e };
-        let (Some(face), Some(kit)) = (face, t.face_kit.as_ref()) else {
-            return keyed(button.build(&t.kit));
+        let PushButton { button, label, variant, size, disabled, key } = self;
+        let button = button.variant(variant).disabled(disabled);
+        let sized = |b: Button, size: Option<ControlSize>| match size {
+            Some(size) => b.control_size(size),
+            None => b,
         };
+        let keyed = |e: El| match key { Some(k) => e.key(k), None => e };
+        let faced = t.faces.as_ref().zip(t.face_kit.as_ref()).and_then(|(f, kit)| {
+            let face = match variant {
+                ButtonVariant::Contrast | ButtonVariant::Submit => &f.primary,
+                ButtonVariant::Danger => &f.danger,
+                ButtonVariant::Neutral | ButtonVariant::Warning => &f.secondary,
+                _ => return None,
+            };
+            Some((face, kit))
+        });
+        // Every button steps up, faced or not, so a row of mixed variants keeps one height.
+        let size = match t.faces.as_ref().filter(|f| f.buttons_step_up) {
+            Some(_) => Some(step_up(size.unwrap_or(ControlSize::Regular))),
+            None => size,
+        };
+        let Some((face, kit)) = faced else {
+            return keyed(sized(button, size).build(&t.kit));
+        };
+        let size = size.unwrap_or(ControlSize::Regular);
+        let mut button = sized(button, Some(size));
+        if face.ink.is_some() || face.emboss.is_some() {
+            let (ink, emboss) = (face.ink, face.emboss);
+            button = button.label_with(move |font, own| {
+                let words = text(label.clone()).font(font).color(ink.unwrap_or(own));
+                match emboss {
+                    Some((dy, shade)) => el().child(text(label).font(font).color(shade).absolute(0.0, dy)).child(words),
+                    None => words,
+                }
+            });
+        }
         // The heights rune-kit gives these sizes, which a face's gloss is measured against.
         let h = match size {
-            Some(ControlSize::Mini) => 16.0,
-            Some(ControlSize::Small) => 20.0,
-            None | Some(ControlSize::Regular) => 24.0,
-            Some(ControlSize::ExtraLarge) => 36.0,
+            ControlSize::Mini => 16.0,
+            ControlSize::Small => 20.0,
+            ControlSize::Regular => 24.0,
+            ControlSize::ExtraLarge => 36.0,
             _ => 28.0,
         };
         let shape = el().key("face").a11y_hidden().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(face.radius.unwrap_or(kit.radius.md));
@@ -1594,6 +1652,16 @@ impl PushButton {
         }
         // The face sits behind the button in a bare frame the button sizes; nothing clips, so the focus ring shows.
         el().child(surface).child(keyed(button.build(kit)))
+    }
+}
+
+/// The next control size up, ExtraLarge staying itself.
+fn step_up(size: ControlSize) -> ControlSize {
+    match size {
+        ControlSize::Mini => ControlSize::Small,
+        ControlSize::Small => ControlSize::Regular,
+        ControlSize::Regular => ControlSize::Large,
+        _ => ControlSize::ExtraLarge,
     }
 }
 
@@ -2430,6 +2498,9 @@ mod tests {
         for &(_, band) in &faces.bubble_theirs.stops {
             assert!(contrast_ratio(band, t.kit.c.text_base) >= 12.0);
         }
+        // A destructive button's white words on the red gel's horizon, where the label sits.
+        let ink = faces.danger.ink.expect("the red gel sets its own ink");
+        assert!(contrast_ratio(faces.danger.stops[2].1, ink) >= 3.0);
         // The matrix reads on both pinstripes.
         for stripe in aqua::stripes() {
             assert!(contrast_ratio(stripe, t.matrix_ink) >= 3.0);
