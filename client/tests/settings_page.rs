@@ -408,3 +408,21 @@ fn restart_now_in_the_toast_restarts_and_the_toast_then_leaves_on_every_preset()
         assert!(rt.find("restart-now").is_none(), "{preset:?}: offered once");
     }
 }
+
+/// Under every preset Settings is the same window: a `dialog` named Settings, its title shown once, Save and Close in
+/// its header.
+#[test]
+fn the_settings_window_keeps_its_parts_on_every_preset() {
+    for preset in PRESETS {
+        let (mut rt, _) = themed_at(Category::Computer, preset);
+        rt.update(|s, _| s.add_teammate());
+        common::settle(&mut rt);
+        let dialog = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("settings-dialog")).expect("the window");
+        assert_eq!((dialog.role, dialog.label.as_deref()), ("dialog", Some("Settings")), "{preset:?}");
+        let titles = rt.elements().into_iter().filter(|e| e.path.contains("settings-header") && e.text.as_deref() == Some("Settings")).count();
+        assert_eq!(titles, 1, "{preset:?}: one title");
+        for key in ["settings-save", "settings-close"] {
+            assert!(rt.elements().iter().any(|e| e.path.contains("settings-header/") && e.key.as_deref() == Some(key)), "{preset:?}: {key}");
+        }
+    }
+}

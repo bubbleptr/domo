@@ -489,6 +489,10 @@ pub struct Faces {
     pub card: Face,
     pub well: Face,
     pub bar: Face,
+    /// A window over the page (Settings): its content grey under a dark ring and a deep drop, and the metal
+    /// title bar along its top, its title embossed in its ink.
+    pub window: Face,
+    pub titlebar: Face,
 }
 
 impl Faces {
@@ -798,6 +802,29 @@ pub mod aqua {
                 rgb(169, 173, 181),
                 vec![inset(1.0, 4.0, 0.0, rgb(20, 30, 50).alpha(0.14))],
             ),
+            // The reference's Window: its content grey (`#f4f5f8`) inside the window's dark ring and two-layer drop.
+            window: Face {
+                radius: Some(10.0),
+                ..surface(
+                    vec![(0.0, rgb(244, 245, 248)), (1.0, rgb(244, 245, 248))],
+                    rgb(40, 45, 55).alpha(0.35),
+                    vec![
+                        Shadow { x: 0.0, y: 18.0, blur: 40.0, spread: 0.0, color: rgb(30, 40, 60).alpha(0.3), inset: false },
+                        Shadow { x: 0.0, y: 4.0, blur: 10.0, spread: 0.0, color: rgb(30, 40, 60).alpha(0.2), inset: false },
+                    ],
+                )
+            },
+            // Its brushed title bar (`#d9dbde` → `#c3c6ca`, kept to the band a bar spans), lit along its top, with the
+            // reference's semibold `#43484f` title and white emboss.
+            titlebar: Face {
+                ink: Some(rgb(67, 72, 79)),
+                emboss: Some((1.0, Color::WHITE.alpha(0.6))),
+                ..surface(
+                    vec![(0.0, rgb(226, 228, 231)), (1.0, rgb(207, 210, 214))],
+                    rgb(40, 45, 55).alpha(0.25),
+                    vec![inset(1.0, 0.0, 0.0, Color::WHITE.alpha(0.7))],
+                )
+            },
             // The tab segments' metal, kept to its light half: a bar under a hairline, lit along its top.
             bar: surface(
                 vec![(0.0, rgb(244, 245, 248)), (1.0, rgb(228, 231, 236))],
@@ -2466,6 +2493,30 @@ pub fn lift(card: El, t: &Theme) -> El {
     }
 }
 
+/// A window's header row with its title. Without faces, the title leads the row; with them, the row is the
+/// reference's metal title bar (rounded to `radius` along its top, a hairline under it) and the title sits embossed
+/// in its middle. The caller adds the controls at its end.
+pub fn title_bar(t: &Theme, title: &str, radius: f32) -> El {
+    let k = &t.kit;
+    let bar = row().w_full().gap(space::SM).pl(space::XL).pr(space::MD).py(space::MD).center_y();
+    let Some(f) = &t.faces else {
+        return bar.child(text(title.to_owned()).font(k.ty.ui_medium).color(k.c.text_base).grow(1.0));
+    };
+    let face = &f.titlebar;
+    let ink = face.ink.unwrap_or(k.c.text_base);
+    let font = TextStyle { weight: 600.0, ..k.ty.ui };
+    let mut words = el();
+    if let Some((dy, shade)) = face.emboss {
+        words = words.child(text(title.to_owned()).font(font).color(shade).absolute(0.0, dy).a11y_hidden());
+    }
+    let name = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().child(words.child(text(title.to_owned()).font(font).color(ink)));
+    let bar = face.shadows.iter().fold(bar.fill(face.fill).linear_gradient(std::f32::consts::PI, &face.stops), |e, s| e.box_shadow(*s));
+    bar.border_sides([0.0, 0.0, 1.0, 0.0], face.edge.map_or(k.c.border_base, |e| e.1))
+        .corners([radius, radius, 0.0, 0.0])
+        .child(name)
+        .child(el().grow(1.0))
+}
+
 /// A group set into a card (a teammate inside Teammates): under a preset with faces, a well sunk into it.
 pub fn inset_group(t: &Theme) -> El {
     let c = &t.kit.c;
@@ -3089,6 +3140,19 @@ mod tests {
                 assert!(contrast_ratio(band, t.tone(Tone::Danger).fg) >= 4.5, "{name}: failure line");
             }
         }
+    }
+
+    /// The Settings window's title reads on every band of its bar, and its body text on its content grey.
+    #[test]
+    fn aqua_window_title_and_body_keep_the_text_floors() {
+        let t = Theme::for_preset(false, ThemePreset::Aqua);
+        let faces = t.faces.as_ref().expect("Aqua has faces");
+        let ink = faces.titlebar.ink.expect("the title sets its own ink");
+        for &(_, band) in &faces.titlebar.stops {
+            assert!(contrast_ratio(band, ink) >= 4.5, "title");
+        }
+        assert!(contrast_ratio(faces.window.fill, t.kit.c.text_base) >= 7.0, "body");
+        assert!(contrast_ratio(faces.window.fill, t.kit.c.text_muted) >= 4.5, "muted body");
     }
 
     /// A one-name `Family::Named` is the family's literal name: quoting it, as a CSS list would, names no font
