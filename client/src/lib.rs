@@ -196,6 +196,11 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 s.theme = design::ThemePreset::Aqua;
                 s.open_select = Some("provider-0".into());
             }),
+            ("toasts", toasts),
+            ("aqua-toasts", |s| {
+                toasts(s);
+                s.theme = design::ThemePreset::Aqua;
+            }),
             ("aqua-gallery", |s| {
                 design_system(s);
                 s.theme = design::ThemePreset::Aqua;
@@ -210,7 +215,7 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
         families: ("System Font, Inter", "ui-monospace"),
         min_size: Some(MIN_SIZE),
         on_key: Some(shell::on_key),
-        poll: Some(|s, clock, tx| s.poll_demo(clock, tx) | s.poll_schedules(tx)),
+        poll: Some(|s, clock, tx| s.poll_demo(clock, tx) | s.poll_schedules(tx) | s.poll_notice(tx)),
         ..rune::AppSpec::new("Domo", SIZE, offline, shell::view)
     }
 }
@@ -550,7 +555,15 @@ fn agents_codex(s: &mut ui::Ui) {
     });
 }
 
-/// An edited draft that domod refused: errors under their fields, one in the banner, one on Agents.
+/// Every toast at once over Settings: domod down, a save that still owes a restart, and a refusal no field shows.
+fn toasts(s: &mut ui::Ui) {
+    settings_at(s, settings::Category::General);
+    s.conn = ui::Conn::Down;
+    s.settings.notice = Some(settings::Notice { title: "Saved".into(), detail: Some("Restart domod to apply.".into()) });
+    s.settings.banner = vec!["rollover.maxTokens: not editable here".into()];
+}
+
+/// An edited draft that domod refused: errors under their fields, one in an error toast, one on Agents.
 fn settings_errors(s: &mut ui::Ui) {
     settings_at(s, settings::Category::Computer);
     let Some(d) = s.settings.draft.as_mut() else { return };

@@ -83,7 +83,7 @@ fn poll(s: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     let thought = s.poll_thinking();
     // Scenes' scripted domod events (none in a window talking to domod).
     let demo = s.poll_demo(clock, tx);
-    s.poll_schedules(tx) | thought | demo
+    s.poll_schedules(tx) | s.poll_notice(tx) | thought | demo
 }
 
 fn open_log(s: &mut Ui, _: &mut Tx) {
