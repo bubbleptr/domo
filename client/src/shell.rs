@@ -239,17 +239,14 @@ fn toasts(s: &Ui, t: &Theme) -> Option<El> {
             s.settings.notice = None;
             s.settings.notice_until = None;
         });
-        if let Some(d) = &n.detail {
+        if st.restart_pending && st.restart_scheduled {
+            toast = toast.detail(RESTART_AFTER_TASKS);
+        } else if let Some(d) = &n.detail {
             toast = toast.detail(d.clone());
         }
-        if st.restart_pending && managed {
+        if st.restart_pending && managed && !st.restart_scheduled {
             toast = toast.action("restart-now", "Restart now", |s: &mut Ui, _| {
-                if s.restart_domod()
-                    && let Some(n) = &mut s.settings.notice
-                {
-                    n.detail = Some("Restarting domod…".into());
-                    s.time_notice();
-                }
+                s.restart_domod();
             });
         }
         list.push(toast.build(t));
@@ -2205,6 +2202,8 @@ fn workspaces(s: &Ui, t: &Theme) -> El {
         .child(row().w_full().gap(space::SM).items_start().child(field).child(open))
 }
 
+const RESTART_AFTER_TASKS: &str = "Tasks are running. domod will restart automatically when they finish.";
+
 fn domod_status(s: &Ui, t: &Theme) -> El {
     let (label, tone, dot) = match (s.conn, &s.settings.setup) {
         (Conn::Up, Some(_)) => ("Setup", Tone::Attention, true),
@@ -2212,12 +2211,30 @@ fn domod_status(s: &Ui, t: &Theme) -> El {
         (Conn::Connecting, _) => ("Connecting", Tone::Muted, false),
         (Conn::Down, _) => ("Not running", Tone::Danger, false),
     };
-    let mut actions = row().gap(space::SM).center_y().child(PushButton::new("Open log").variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.open_domod_log()).key("open-log").build(t));
-    if s.daemon.as_ref().is_some_and(|d| d.managed.is_some()) {
-        actions = actions.child(PushButton::new("Restart").variant(ButtonVariant::GhostMuted).on_press(|s: &mut Ui| {
-            s.restart_domod();
-        }).key("restart-domod").build(t));
+    let managed = s.daemon.as_ref().is_some_and(|d| d.managed.is_some());
+    let mut actions = row().gap(space::SM).center_y();
+    if managed {
+        actions = actions.child(
+            PushButton::new("Restart")
+                .variant(ButtonVariant::Outline)
+                .disabled(s.settings.restart_scheduled || s.conn == Conn::Connecting)
+                .on_press(Ui::request_domod_restart)
+                .key("restart-domod")
+                .build(t),
+        );
     }
+    actions = actions.child(
+        PushButton::new("Open log")
+            .variant(if managed { ButtonVariant::GhostMuted } else { ButtonVariant::Outline })
+            .on_press(Ui::open_domod_log)
+            .key("open-log")
+            .build(t),
+    );
+    let description = if s.settings.restart_scheduled {
+        RESTART_AFTER_TASKS.to_owned()
+    } else {
+        format!("The service the agents run in, at {}.", s.sock)
+    };
     design::surface_card(t)
         .key("domod")
         .child(
@@ -2225,7 +2242,7 @@ fn domod_status(s: &Ui, t: &Theme) -> El {
                 .w_full()
                 .gap(space::MD)
                 .center_y()
-                .child(design::section_head("domod", &format!("The service the agents run in, at {}.", s.sock), t))
+                .child(design::section_head("domod", &description, t))
                 .child(design::status_pill(label, tone, dot, t).key("domod-status")),
         )
         .child(actions)

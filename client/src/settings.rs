@@ -549,6 +549,8 @@ pub struct Settings {
     pub notice_until: Option<f64>,
     /// A saved change waits for domod to restart; later changes that apply at once don't settle it.
     pub restart_pending: bool,
+    /// The user requested a restart after the last queued or running task finishes.
+    pub restart_scheduled: bool,
     /// Why domod is in setup mode, from `/state`; none once it runs its agents.
     pub setup: Option<String>,
     pub saving: bool,

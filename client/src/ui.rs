@@ -239,12 +239,29 @@ impl Ui {
         }
     }
 
+    pub(crate) fn request_domod_restart(&mut self) {
+        self.settings.restart_scheduled = true;
+        self.restart_if_idle();
+    }
+
+    fn restart_if_idle(&mut self) {
+        if self.settings.restart_scheduled && !self.model.tasks_running() {
+            self.restart_domod();
+        }
+    }
+
     /// Restarts domod when the app manages it (off the UI thread); false when it doesn't.
     pub fn restart_domod(&mut self) -> bool {
         let Some(Daemon { managed: Some(m), sock, home, report }) = &self.daemon else { return false };
         let (m, sock, home, report) = (m.clone(), sock.clone(), home.clone(), report.clone());
         self.error = None;
-        self.settings.restart_pending = false;
+        if self.settings.restart_pending || self.settings.restart_scheduled {
+            let notice = self.settings.notice.get_or_insert_with(|| crate::settings::Notice { title: "domod".into(), detail: None });
+            notice.detail = Some("Restarting domod…".into());
+            self.settings.restart_pending = false;
+            self.settings.restart_scheduled = false;
+            self.time_notice();
+        }
         std::thread::spawn(move || {
             if let Err(e) = crate::domod::restart(&m, &sock, &home) {
                 report(e);
@@ -368,6 +385,7 @@ impl Ui {
                 .collect()
         };
         self.model.load(snapshot);
+        self.restart_if_idle();
         for item in &newly_added_user_items {
             self.reconcile_pending_user_item(item);
         }
@@ -419,7 +437,11 @@ impl Ui {
         {
             self.thinking_until = None;
         }
+        let tasks_updated = matches!(ev, ServerEvent::Tasks { .. });
         self.model.apply(ev);
+        if tasks_updated {
+            self.restart_if_idle();
+        }
         if let Some(item) = &new_user_item {
             self.reconcile_pending_user_item(item);
         }

@@ -141,9 +141,9 @@ impl Model {
         }
     }
 
-    /// Whether any task is actively running or waiting on the user: work a domod restart would stop.
+    /// Whether queued or in-flight work should hold a domod restart.
     pub fn tasks_running(&self) -> bool {
-        self.tasks.iter().any(|t| matches!(t.status, TaskStatus::Active | TaskStatus::AwaitingUser))
+        self.tasks.iter().any(|t| matches!(t.status, TaskStatus::Queued | TaskStatus::Active | TaskStatus::AwaitingUser))
     }
 }
 
@@ -247,7 +247,9 @@ mod tests {
         assert!(m.tasks_running());
         m.apply(ServerEvent::Tasks { tasks: vec![task("l", "verifying")] });
         assert!(m.tasks_running());
-        m.apply(ServerEvent::Tasks { tasks: vec![task("d", "completed"), task("q", "queued"), task("x", "closed"), task("z", "dead")] });
+        m.apply(ServerEvent::Tasks { tasks: vec![task("q", "queued")] });
+        assert!(m.tasks_running());
+        m.apply(ServerEvent::Tasks { tasks: vec![task("d", "completed"), task("r", "in_review"), task("x", "closed"), task("z", "dead")] });
         assert!(!m.tasks_running());
     }
 
