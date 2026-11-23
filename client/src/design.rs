@@ -162,6 +162,11 @@ pub mod icons {
         view: 24.0,
         body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></g>"#,
     };
+    pub static CIRCLE_INFO: Icon = Icon {
+        name: "lucide-info",
+        view: 24.0,
+        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></g>"#,
+    };
     pub static CIRCLE_X: Icon = Icon {
         name: "lucide-circle-x",
         view: 24.0,
@@ -417,6 +422,8 @@ pub struct Face {
     /// A copy of the label `dy` points off, in this colour, behind it: the reference's `text-shadow` (rune draws
     /// none), dark above white words, light below dark ones.
     pub emboss: Option<(f32, Color)>,
+    /// A glyph's colour on this face (a notice's icon); `None` keeps the control's own.
+    pub accent: Option<Color>,
 }
 
 impl Face {
@@ -473,6 +480,21 @@ pub struct Faces {
     pub field: Face,
     /// The ring a focused control wears: a field's edge, and the halo outside it.
     pub focus: Color,
+    /// Notices (toasts) by how much they ask: a note, a caution, a stop.
+    pub note: Face,
+    pub caution: Face,
+    pub stop: Face,
+}
+
+impl Faces {
+    /// The notice face a tone reads as.
+    pub fn notice(&self, tone: Tone) -> &Face {
+        match tone {
+            Tone::Attention => &self.caution,
+            Tone::Danger => &self.stop,
+            _ => &self.note,
+        }
+    }
 }
 
 impl Faces {
@@ -561,6 +583,7 @@ pub mod aqua {
             pressed: Color::TRANSPARENT,
             ink: None,
             emboss: None,
+            accent: None,
         }
     }
 
@@ -585,6 +608,7 @@ pub mod aqua {
             pressed: rgb(0, 30, 80).alpha(0.30),
             ink: None,
             emboss: Some(emboss),
+            accent: None,
         }
     }
 
@@ -602,6 +626,7 @@ pub mod aqua {
             pressed: Color::TRANSPARENT,
             ink: None,
             emboss: None,
+            accent: None,
         }
     }
 
@@ -622,6 +647,7 @@ pub mod aqua {
             pressed: Color::TRANSPARENT,
             ink: None,
             emboss: None,
+            accent: None,
         }
     }
 
@@ -653,6 +679,29 @@ pub mod aqua {
             pressed: rgb(0, 30, 80).alpha(0.12),
             ink: None,
             emboss: None,
+            accent: None,
+        }
+    }
+
+    /// The reference's `Alert`: a soft two-stop gradient, a tinted edge, a white line under the top and a slight
+    /// drop, raised further as a toast floats (`0 10px 28px`); its words and glyph in the flavour's own inks.
+    fn notice(top: Color, bottom: Color, edge: Color, ink: Color, accent: Color) -> Face {
+        Face {
+            fill: bottom,
+            stops: vec![(0.0, top), (1.0, bottom)],
+            edge: Some((1.0, edge)),
+            shadows: vec![
+                Shadow { x: 0.0, y: 10.0, blur: 28.0, spread: 0.0, color: rgb(20, 30, 50).alpha(0.3), inset: false },
+                Shadow { x: 0.0, y: 1.0, blur: 3.0, spread: 0.0, color: rgb(20, 30, 50).alpha(0.12), inset: false },
+                inset(1.0, 0.0, 0.0, Color::WHITE.alpha(0.8)),
+            ],
+            gloss: None,
+            radius: Some(8.0),
+            hover: Color::TRANSPARENT,
+            pressed: Color::TRANSPARENT,
+            ink: Some(ink),
+            emboss: Some((1.0, Color::WHITE.alpha(0.6))),
+            accent: Some(accent),
         }
     }
 
@@ -704,8 +753,12 @@ pub mod aqua {
                 pressed: Color::TRANSPARENT,
                 ink: None,
                 emboss: None,
+                accent: None,
             },
             focus: rgb(108, 176, 247),
+            note: notice(rgb(244, 249, 254), rgb(226, 238, 251), rgb(147, 167, 194), rgb(44, 62, 85), rgb(28, 95, 184)),
+            caution: notice(rgb(255, 251, 227), rgb(253, 243, 188), rgb(194, 176, 110), rgb(92, 77, 26), rgb(143, 116, 18)),
+            stop: notice(rgb(253, 242, 241), rgb(250, 223, 220), rgb(217, 149, 141), rgb(122, 42, 34), rgb(168, 31, 31)),
             menu: Face {
                 fill: Color::WHITE,
                 stops: Vec::new(),
@@ -721,6 +774,7 @@ pub mod aqua {
                 pressed: Color::TRANSPARENT,
                 ink: None,
                 emboss: None,
+                accent: None,
             },
         }
     }
@@ -2200,6 +2254,121 @@ impl<S: 'static> PopUpButton<S> {
         }
         layer.push(rune_kit::popover::anchored(k, content, &anchor, rune_kit::Placement::BottomEnd, 2.0));
         layer
+    }
+}
+
+type Act2<S> = std::rc::Rc<dyn Fn(&mut S, &mut rune::Tx)>;
+
+/// A toast: what just happened, a line on what's left to do, and an action or a close. Under a preset without faces
+/// it is rune-kit's [`Toast`](rune_kit::Toast) with the tone's icon. Under one with faces it is the reference's
+/// alert panel in the tone's notice face (note, caution, stop). Either way it is a `status` named by its title, with
+/// the keys rune-kit gives (`close`, `actions`).
+pub struct AlertToast<S: 'static> {
+    key: String,
+    title: String,
+    tone: Tone,
+    detail: Option<String>,
+    action: Option<(String, String, Act2<S>)>,
+    close: Option<Act1<S>>,
+}
+
+impl<S: 'static> AlertToast<S> {
+    pub fn new(key: impl Into<String>, title: impl Into<String>, tone: Tone) -> Self {
+        AlertToast { key: key.into(), title: title.into(), tone, detail: None, action: None, close: None }
+    }
+
+    pub fn detail(mut self, d: impl Into<String>) -> Self {
+        self.detail = Some(d.into());
+        self
+    }
+
+    /// One action button under the words, keyed `key`.
+    pub fn action(mut self, key: impl Into<String>, label: impl Into<String>, f: impl Fn(&mut S, &mut rune::Tx) + 'static) -> Self {
+        self.action = Some((key.into(), label.into(), std::rc::Rc::new(f)));
+        self
+    }
+
+    /// Shows the close button; `f` dismisses.
+    pub fn on_close(mut self, f: impl Fn(&mut S) + 'static) -> Self {
+        self.close = Some(std::rc::Rc::new(f));
+        self
+    }
+
+    fn glyph(&self) -> &'static rune::Icon {
+        match self.tone {
+            Tone::Attention => &icons::ALERT,
+            Tone::Danger => &icons::CIRCLE_X,
+            Tone::Pass => &icons::CIRCLE_CHECK,
+            _ => &icons::CIRCLE_INFO,
+        }
+    }
+
+    pub fn build(self, t: &Theme) -> El {
+        let glyph = self.glyph();
+        let Some(faces) = &t.faces else {
+            let k = &t.kit;
+            let lead = if self.tone == Tone::Danger { &icons::ALERT } else { glyph };
+            let mut toast = rune_kit::Toast::new(self.key, self.title).lead(icon(lead, 16.0).color(t.tone(self.tone).icon));
+            if let Some(d) = self.detail {
+                toast = toast.description(d);
+            }
+            if let Some(f) = self.close {
+                toast = toast.on_close(move |s: &mut S| f(s));
+            }
+            // rune-kit's own action row, with the button keyed.
+            let mut built = toast.build(k);
+            if let Some((key, label, f)) = self.action {
+                let button = PushButton::new(label).variant(ButtonVariant::Neutral).on_press_tx(move |s: &mut S, tx: &mut rune::Tx| f(s, tx)).key(key).build(t);
+                built = built.child(row().key("actions").pl(16.0 + 12.0).gap(8.0).flex_wrap().child(button));
+            }
+            return built;
+        };
+        let (k, c) = (&t.kit, &t.kit.c);
+        let face = faces.notice(self.tone);
+        let ink = face.ink.unwrap_or(c.text_base);
+        let words = |line: String, font: TextStyle| {
+            let front = text(line.clone()).font(font).color(ink).wrap().w_full();
+            match face.emboss {
+                Some((dy, shade)) => el().w_full().child(text(line).font(font).color(shade).wrap().w_full().absolute(0.0, dy)).child(front),
+                None => front,
+            }
+        };
+        let bold = TextStyle { weight: 700.0, ..k.ty.ui };
+        let mut content = col().key("content").grow(1.0).shrink().gap(4.0).a11y_hidden().child(words(self.title.clone(), bold).key("title"));
+        if let Some(d) = &self.detail {
+            content = content.child(words(d.clone(), k.ty.ui).key("description"));
+        }
+        let mut top = row()
+            .key("top")
+            .w_full()
+            .gap(space::MD)
+            .items_start()
+            .child(el().key("icon").size(16.0, 20.0).center().a11y_hidden().child(icon(glyph, 16.0).color(face.accent.unwrap_or(ink))))
+            .child(content);
+        if let Some(f) = self.close {
+            top = top.child(
+                row()
+                    .key("close")
+                    .role("button")
+                    .label("Close")
+                    .size(20.0, 20.0)
+                    .center()
+                    .radius(10.0)
+                    .focusable(true)
+                    .focus_ring(2.0, 0.0, faces.focus)
+                    .hover(ink.alpha(0.1))
+                    .press(ink.alpha(0.18))
+                    .child(icon(k.glyph.close, 14.0).color(ink))
+                    .on_press(move |s: &mut S| f(s)),
+            );
+        }
+        let shell = col().key(self.key).w(320.0).padding(space::MD).gap(space::MD).corners([face.radius.unwrap_or(8.0); 4]);
+        let mut root = face.paint(shell, 0.0).role("status").label(self.title).description(self.detail.unwrap_or_default()).child(top);
+        if let Some((key, label, f)) = self.action {
+            let button = PushButton::new(label).control_size(ControlSize::Small).on_press_tx(move |s: &mut S, tx: &mut rune::Tx| f(s, tx)).key(key).build(t);
+            root = root.child(row().key("actions").pl(16.0 + space::MD).gap(space::SM).child(button));
+        }
+        root.transition(Transition::move_edge(rune::Edge::Bottom)).motion(Spring::new(0.28, 0.0))
     }
 }
 

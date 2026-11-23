@@ -160,7 +160,7 @@ fn the_vault_lists_every_key_with_its_status_and_never_a_value() {
     assert!(!config.contains(secret), "the value is no part of the config Save would send");
 
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
-    assert!(texts(&rt).iter().any(|t| t == "ANTHROPIC_API_KEY saved. Restart domod to apply."));
+    assert!(texts(&rt).iter().any(|t| t == "ANTHROPIC_API_KEY saved") && texts(&rt).iter().any(|t| t == "Restart domod to apply."));
     assert_eq!(api.calls.lock().unwrap().last().map(|c| c.1.clone()).as_deref(), Some("/settings"), "statuses refresh");
     api.answer(&mut rt, Ok((200, settings_fixture())));
 
@@ -222,7 +222,7 @@ fn a_saved_draft_becomes_the_baseline_and_says_how_to_apply_it() {
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
     assert!(!rt.state.settings.dirty());
     assert!(rt.find("settings-save").is_none(), "nothing left to save");
-    assert!(texts(&rt).iter().any(|t| t == "Saved. Restart domod to apply."), "this window doesn't manage domod");
+    assert!(texts(&rt).iter().any(|t| t == "Saved") && texts(&rt).iter().any(|t| t == "Restart domod to apply."), "this window doesn't manage domod");
 }
 
 #[test]
@@ -232,14 +232,14 @@ fn a_change_domod_applied_at_once_says_saved_and_asks_for_no_restart() {
     common::settle(&mut rt);
     click(&mut rt, "settings-save");
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": false }))));
-    assert!(texts(&rt).iter().any(|t| t == "Saved."));
+    assert!(texts(&rt).iter().any(|t| t == "Saved"));
     assert!(rt.find("restart-now").is_none());
     // The save's reload of what domod now has.
     api.answer(&mut rt, Ok((200, settings_fixture())));
 
     save_anthropic_key(&mut rt);
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": false }))));
-    assert!(texts(&rt).iter().any(|t| t == "ANTHROPIC_API_KEY saved."));
+    assert!(texts(&rt).iter().any(|t| t == "ANTHROPIC_API_KEY saved"));
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn a_restart_while_tasks_run_waits_for_the_user() {
     common::settle(&mut rt);
     click(&mut rt, "settings-save");
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
-    assert!(texts(&rt).iter().any(|t| t == "Saved. Restart domod to apply; the running tasks stop with it."));
+    assert!(texts(&rt).iter().any(|t| t == "Restart domod to apply; the running tasks stop with it."));
 }
 
 #[test]
@@ -267,7 +267,7 @@ fn a_restart_still_owed_stays_offered_after_a_change_that_applied_at_once() {
     save_anthropic_key(&mut rt);
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": false }))));
     assert!(rt.state.settings.restart_pending, "the coder count still waits for domod to restart");
-    assert!(texts(&rt).iter().any(|t| t.starts_with("ANTHROPIC_API_KEY saved. Restart domod to apply")));
+    assert!(texts(&rt).iter().any(|t| t.starts_with("Restart domod to apply")));
 }
 
 #[test]
@@ -303,4 +303,59 @@ fn text_fields_take_typing_alike_on_every_preset() {
         press(&mut rt, Key::Text("/Users/me/elsewhere".into()));
         assert_eq!(rt.state.settings.get(FieldRef::WorkspacesDir).text, "/Users/me/elsewhere", "{preset:?}");
     }
+}
+
+#[test]
+fn what_a_write_did_reports_in_a_toast_that_closes() {
+    let (mut rt, api) = opened_at(Category::Computer);
+    rt.update(|s, _| s.apply(domo::protocol::ServerEvent::Tasks { tasks: vec![] }));
+    rt.update(|s, _| s.add_teammate());
+    common::settle(&mut rt);
+    click(&mut rt, "settings-save");
+    api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
+    let toast = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("settings-notice")).expect("a toast says what the save did");
+    assert_eq!((toast.role, toast.label.as_deref()), ("status", Some("Saved")));
+    assert!(texts(&rt).iter().any(|t| t == "Restart domod to apply."));
+    assert!(rt.find("settings-banner").is_none(), "the dialog keeps no line for it");
+    click(&mut rt, "settings-notice/top/close");
+    assert!(rt.state.settings.notice.is_none());
+    assert!(rt.find("settings-notice").is_none());
+
+    // A refusal no field shows is a toast of its own.
+    api.answer(&mut rt, Ok((200, settings_fixture())));
+    rt.update(|s, _| s.add_teammate());
+    common::settle(&mut rt);
+    click(&mut rt, "settings-save");
+    api.answer(&mut rt, Ok((400, json!({ "errors": [{ "path": "rollover.maxTokens", "message": "not editable here" }] }))));
+    let toast = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("settings-error")).expect("an error toast");
+    assert_eq!(toast.label.as_deref(), Some("Couldn't save"));
+    assert!(texts(&rt).iter().any(|t| t == "rollover.maxTokens: not editable here"));
+    click(&mut rt, "settings-error/top/close");
+    assert!(rt.state.settings.banner.is_empty());
+}
+
+#[test]
+fn a_plain_saved_toast_leaves_by_itself_and_a_restart_reminder_stays() {
+    let (mut rt, api) = opened_at(Category::Vault);
+    rt.update(|s, _| s.add_teammate());
+    common::settle(&mut rt);
+    click(&mut rt, "settings-save");
+    api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": false }))));
+    let later = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as f64 + 10_000.0;
+    assert!(rt.state.settings.notice.is_some());
+    rt.update(move |s, _| {
+        s.poll_notice_at(later);
+    });
+    assert!(rt.state.settings.notice.is_none(), "a plain Saved goes on its own");
+
+    api.answer(&mut rt, Ok((200, settings_fixture())));
+    rt.update(|s, _| s.add_teammate());
+    common::settle(&mut rt);
+    click(&mut rt, "settings-save");
+    api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
+    let later = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as f64 + 10_000.0;
+    rt.update(move |s, _| {
+        s.poll_notice_at(later);
+    });
+    assert!(rt.state.settings.notice.is_some(), "what still needs doing stays until it's closed");
 }

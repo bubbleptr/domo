@@ -447,6 +447,16 @@ pub fn place(errors: &[SettingsError], paths: &[(String, String)]) -> (HashMap<S
     (fields, banner)
 }
 
+/// What a write did, as a toast says it: what happened, and what's left to do about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub detail: Option<String>,
+}
+
+/// How long a notice with nothing left to do stays up.
+pub const NOTICE_MS: f64 = 5_000.0;
+
 /// The Settings dialog's categories, in the order its list shows them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Category {
@@ -531,8 +541,12 @@ pub struct Settings {
     pub draft: Option<Draft>,
     /// Messages under fields, by field id (`teammate:<id>:name`, `role:<i>:model`, …).
     pub errors: HashMap<String, Vec<String>>,
+    /// Refusals no field shows, from the last write: an error toast until it's closed or the next write.
     pub banner: Vec<String>,
-    pub notice: Option<String>,
+    /// What the last write did: a toast.
+    pub notice: Option<Notice>,
+    /// When a notice with nothing left to do leaves by itself (ms since the epoch).
+    pub notice_until: Option<f64>,
     /// A saved change waits for domod to restart; later changes that apply at once don't settle it.
     pub restart_pending: bool,
     /// Why domod is in setup mode, from `/state`; none once it runs its agents.
@@ -922,6 +936,7 @@ impl Ui {
             return;
         }
         s.notice = None;
+        s.notice_until = None;
         s.banner.clear();
         s.errors.clear();
         let local = draft.local_errors();
@@ -1003,15 +1018,31 @@ impl Ui {
         let restart = body.get("restartRequired").and_then(Value::as_bool).unwrap_or(true) || self.settings.restart_pending;
         let busy = self.model.tasks_running();
         self.settings.restart_pending = restart;
-        self.settings.notice = Some(if !restart {
-            format!("{done}.")
+        let detail = if !restart {
+            None
         } else if busy {
-            format!("{done}. Restart domod to apply; the running tasks stop with it.")
+            Some("Restart domod to apply; the running tasks stop with it.")
         } else if auto && self.restart_domod() {
-            format!("{done}. Restarting domod…")
+            Some("Restarting domod…")
         } else {
-            format!("{done}. Restart domod to apply.")
-        });
+            Some("Restart domod to apply.")
+        };
+        self.settings.notice_until = detail.is_none().then(|| crate::shell::now_ms() + NOTICE_MS);
+        self.settings.notice = Some(Notice { title: done.to_owned(), detail: detail.map(str::to_owned) });
+    }
+
+    /// Takes down a notice whose time is up; true when it did.
+    pub fn poll_notice_at(&mut self, now_ms: f64) -> bool {
+        if self.settings.notice_until.is_some_and(|until| now_ms >= until) {
+            self.settings.notice = None;
+            self.settings.notice_until = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn poll_notice(&mut self) -> bool {
+        self.poll_notice_at(crate::shell::now_ms())
     }
 
     /// Sends the typed value for a key and clears the field at once: the request is the only copy.
@@ -1045,6 +1076,7 @@ impl Ui {
 
     fn put_key(&mut self, name: String, value: String) {
         self.settings.notice = None;
+        self.settings.notice_until = None;
         self.settings.banner.clear();
         let removed = value.is_empty();
         let body = json!({ "name": name, "value": value });

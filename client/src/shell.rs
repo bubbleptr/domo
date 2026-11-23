@@ -5,10 +5,10 @@ use rune_kit::Loader;
 use rune_kit::shell::{Sidebar, SidebarRow, SplitView, TOOLBAR_HEIGHT, Toolbar};
 use rune_kit::{
     ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, IconButton, IconButtonVariant, Kit,
-    ShortcutRecorder, TextInput, Toast,
+    ShortcutRecorder, TextInput,
 };
 
-use crate::design::{self, PopUpButton, Themed, PushButton, Segmented, Theme, ToggleSwitch, ThemePreset, Tone, icons, layout, space};
+use crate::design::{self, AlertToast, PopUpButton, Themed, PushButton, Segmented, Theme, ToggleSwitch, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
 use crate::protocol::{
     CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus,
@@ -75,11 +75,11 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
         .reduced_motion(cx.is_reduced_motion())
         .build(k)
         .child(sidebar_toggle(s, cx.titlebar_inset(), k));
-    if s.conn == Conn::Down {
-        layer.push(domod_down(s, &t));
-    }
     if let Some(at) = s.settings_open {
         settings_dialog(s, &t, at, &mut layer);
+    }
+    if let Some(region) = toasts(s, &t) {
+        layer.push(region);
     }
     if let Some(lb) = &s.lightbox {
         lightbox_dialog(s, lb, &t, scale, cx, &mut layer);
@@ -216,19 +216,47 @@ fn lightbox_dialog(s: &Ui, lb: &ui::Lightbox, t: &Theme, scale: f32, cx: &Cx<Ui>
     layer.push(el().key("lightbox-layer").absolute(0.0, 0.0).w_full().h_full().padding(space::XXL).center().child(panel));
 }
 
-/// While domod can't be reached: a toast that stays until it can, top right under the toolbar (the composer holds the
-/// bottom), with a restart when the app runs domod itself.
-fn domod_down(s: &Ui, t: &Theme) -> El {
-    let k = &t.kit;
-    let mut toast = Toast::new("domod-down", "domod is not running")
-        .description(format!("Reconnecting to {}", s.sock))
-        .lead(icon(&icons::ALERT, 16.0).color(t.tone(Tone::Danger).icon));
-    if s.daemon.as_ref().is_some_and(|d| d.managed.is_some()) {
-        toast = toast.action(k, "Restart domod", true, |s: &mut Ui, _| {
-            s.restart_domod();
-        });
+/// Toasts, top right under the toolbar (the composer holds the bottom), above any dialog: domod being unreachable
+/// (until it is, with a restart when the app runs domod itself), what the last settings write did, and what it
+/// refused that no field shows.
+fn toasts(s: &Ui, t: &Theme) -> Option<El> {
+    let managed = s.daemon.as_ref().is_some_and(|d| d.managed.is_some());
+    let mut list: Vec<El> = Vec::new();
+    if s.conn == Conn::Down {
+        let mut toast = AlertToast::new("domod-down", "domod is not running", Tone::Danger).detail(format!("Reconnecting to {}", s.sock));
+        if managed {
+            toast = toast.action("restart-domod", "Restart domod", |s: &mut Ui, _| {
+                s.restart_domod();
+            });
+        }
+        list.push(toast.build(t));
     }
-    col().key("toast-region").role("region").label("Notifications").pin(None, Some(64.0), Some(space::XXL), None).child(toast.build(k))
+    let st = &s.settings;
+    if let Some(n) = &st.notice {
+        let tone = if n.detail.is_some() { Tone::Attention } else { Tone::Pass };
+        let mut toast = AlertToast::new("settings-notice", n.title.clone(), tone).on_close(|s: &mut Ui| {
+            s.settings.notice = None;
+            s.settings.notice_until = None;
+        });
+        if let Some(d) = &n.detail {
+            toast = toast.detail(d.clone());
+        }
+        if st.restart_pending && managed {
+            toast = toast.action("restart-now", "Restart now", |s: &mut Ui, _| {
+                if s.restart_domod()
+                    && let Some(n) = &mut s.settings.notice
+                {
+                    n.detail = Some("Restarting domod…".into());
+                }
+            });
+        }
+        list.push(toast.build(t));
+    }
+    if !st.banner.is_empty() {
+        let toast = AlertToast::new("settings-error", "Couldn't save", Tone::Danger).detail(st.banner.join("\n")).on_close(|s: &mut Ui| s.settings.banner.clear());
+        list.push(toast.build(t));
+    }
+    (!list.is_empty()).then(|| col().key("toast-region").role("region").label("Notifications").gap(space::SM).pin(None, Some(64.0), Some(space::XXL), None).children(list))
 }
 
 fn review_tasks(s: &Ui) -> Vec<&TaskView> {
@@ -1572,8 +1600,8 @@ fn settings_status(s: &Ui, t: &Theme) -> El {
     status.w_full().py(24.0)
 }
 
-/// What the last load or write said, errors to look at, and why domod waits in setup; shared by both surfaces of the
-/// one draft.
+/// Why domod waits in setup, a failed refresh, and the fields to look at; shared by both surfaces of the one draft.
+/// What a write did or refused beyond its fields is a toast ([`toasts`]).
 fn banner(s: &Ui, t: &Theme, here: Surface) -> Option<El> {
     let k = &t.kit;
     let c = &k.c;
@@ -1595,22 +1623,7 @@ fn banner(s: &Ui, t: &Theme, here: Surface) -> Option<El> {
     {
         notes.push(text(format!("Couldn't refresh from domod: {why}")).font(k.ty.small).color(danger).wrap());
     }
-    notes.extend(st.attention(here).into_iter().chain(st.banner.iter().cloned()).map(|b| text(b).font(k.ty.small).color(danger).wrap()));
-    if let Some(n) = &st.notice {
-        let mut line = row().w_full().gap(space::SM).center_y().child(text(n.clone()).font(k.ty.small).color(c.text_base).grow(1.0).shrink().wrap());
-        if st.restart_pending && s.daemon.as_ref().is_some_and(|d| d.managed.is_some()) {
-            line = line.child(
-                PushButton::new("Restart now").control_size(ControlSize::Small).on_press(|s: &mut Ui| {
-                    if s.restart_domod() {
-                        s.settings.notice = Some("Restarting domod…".into());
-                    }
-                })
-                .key("restart-now")
-                .build(t),
-            );
-        }
-        notes.push(line);
-    }
+    notes.extend(st.attention(here).into_iter().map(|b| text(b).font(k.ty.small).color(danger).wrap()));
     (!notes.is_empty()).then(|| col().key("settings-banner").w_full().gap(6.0).px(14.0).py(10.0).radius(k.radius.lg).fill(c.layer_01).border(0.5, c.border_base).children(notes))
 }
 
