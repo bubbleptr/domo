@@ -4,11 +4,11 @@ use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::Loader;
 use rune_kit::shell::{Sidebar, SidebarRow, SplitView, TOOLBAR_HEIGHT, Toolbar};
 use rune_kit::{
-    Button, ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, Select,
+    ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, Select,
     SelectAppearance, ShortcutRecorder, Switch, TextInput, Toast,
 };
 
-use crate::design::{self, Theme, ThemePreset, Tone, icons, layout, space};
+use crate::design::{self, PushButton, Theme, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
 use crate::protocol::{
     CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus,
@@ -54,7 +54,7 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
                     .children(ui::error_line(s, &t));
                 (Some("Schedules"), page, None)
             }
-            Page::Agents => (Some("Agents"), agents(s, &t, &mut layer), Some(save_button(s, k, "agents-save"))),
+            Page::Agents => (Some("Agents"), agents(s, &t, &mut layer), Some(save_button(s, &t, "agents-save"))),
         }
     };
     let mut split = SplitView::new(main);
@@ -154,16 +154,16 @@ fn lightbox_dialog(s: &Ui, lb: &ui::Lightbox, t: &Theme, scale: f32, cx: &Cx<Ui>
         text("Loading image…").font(k.ty.small).color(c.text_muted)
     };
     let open_btn = match lb.source.clone() {
-        ui::LightboxSource::File(path) => Button::new("Open in Finder")
+        ui::LightboxSource::File(path) => PushButton::new("Open in Finder")
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut Ui| s.api.open_path(&path))
-            .build(k),
-        ui::LightboxSource::Upload { id, extension } => Button::new("Open")
+            .build(t),
+        ui::LightboxSource::Upload { id, extension } => PushButton::new("Open")
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut Ui| s.api.open_upload(&id, extension))
-            .build(k),
+            .build(t),
     }
     .key("lightbox-open");
     let header = row()
@@ -392,23 +392,23 @@ fn review_inbox_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> 
         .gap(space::SM)
         .center_y()
         .child(
-            Button::new("Show in Tasks")
+            PushButton::new("Show in Tasks")
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut Ui| {
                     s.show(Page::Tasks);
                     s.unfolded.insert(format!("expand:{id_show}"));
                 })
-                .build(k)
-                .key(format!("inbox-task:{}", tv.id)),
+                .key(format!("inbox-task:{}", tv.id))
+                .build(t),
         )
         .child(el().grow(1.0))
         .child(
-            Button::new("Mark read")
+            PushButton::new("Mark read")
                 .variant(ButtonVariant::Neutral)
                 .on_press(move |s: &mut Ui| s.read_review(&id_read))
-                .build(k)
-                .key(format!("inbox-read:{}", tv.id)),
+                .key(format!("inbox-read:{}", tv.id))
+                .build(t),
         );
     design::wide_ticket_card(Tone::Attention, "In review", &tv.title, &sub_parts.join(" · "), t, body, footer).key(format!("inbox-review:{}", tv.id))
 }
@@ -431,23 +431,23 @@ fn dead_alert_card(tv: &TaskView, t: &Theme, now: f64) -> El {
         .gap(space::SM)
         .center_y()
         .child(
-            Button::new("Show in Tasks")
+            PushButton::new("Show in Tasks")
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut Ui| {
                     s.show(Page::Tasks);
                     s.unfolded.insert(format!("expand:{id_show}"));
                 })
-                .build(k)
-                .key(format!("inbox-task:{}", tv.id)),
+                .key(format!("inbox-task:{}", tv.id))
+                .build(t),
         )
         .child(el().grow(1.0))
         .child(
-            Button::new("Dismiss")
+            PushButton::new("Dismiss")
                 .variant(ButtonVariant::Neutral)
                 .on_press(move |s: &mut Ui| s.dismiss_task(&id_dismiss))
-                .build(k)
-                .key(format!("inbox-dismiss:{}", tv.id)),
+                .key(format!("inbox-dismiss:{}", tv.id))
+                .build(t),
         );
     design::wide_ticket_card(Tone::Danger, "Failed", &tv.title, &sub_parts.join(" · "), t, body, footer).key(format!("inbox-dead:{}", tv.id))
 }
@@ -603,40 +603,40 @@ fn tasks(s: &Ui, t: &Theme, board: bool, scale: f32) -> El {
     )
 }
 
-fn task_control_actions(tv: &TaskView, allow_continue: bool, k: &Kit) -> Vec<El> {
+fn task_control_actions(tv: &TaskView, allow_continue: bool, t: &Theme) -> Vec<El> {
     let stalled = is_stalled(tv);
     let waiting_turn = tv.status == TaskStatus::Active && running_on(tv).is_none() && queued_on(tv).is_some();
     let running = tv.pulse.as_ref().is_some_and(|p| p.run_started_at.is_some())
         || (tv.status == TaskStatus::Active && !stalled && !waiting_turn);
     let stop_id = tv.id.clone();
     let mut actions = vec![
-        Button::new(if running { "Stop" } else { "Discard" })
+        PushButton::new(if running { "Stop" } else { "Discard" })
             .variant(ButtonVariant::Danger)
             .control_size(ControlSize::Small)
             .on_press(move |s: &mut Ui| s.discard_task(&stop_id))
-            .build(k)
-            .key(format!("stop:{}", tv.id)),
+            .key(format!("stop:{}", tv.id))
+            .build(t),
     ];
     if tv.status == TaskStatus::InReview {
         let complete_id = tv.id.clone();
         actions.push(
-            Button::new("Complete")
+            PushButton::new("Complete")
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut Ui| s.complete_task(&complete_id))
-                .build(k)
-                .key(format!("complete:{}", tv.id)),
+                .key(format!("complete:{}", tv.id))
+                .build(t),
         );
     }
     if stalled && allow_continue {
         let cont_id = tv.id.clone();
         actions.push(
-            Button::new("Continue")
+            PushButton::new("Continue")
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut Ui| s.continue_task(&cont_id))
-                .build(k)
-                .key(format!("continue:{}", tv.id)),
+                .key(format!("continue:{}", tv.id))
+                .build(t),
         );
     }
     actions
@@ -711,10 +711,10 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     }
     let mut actions: Vec<El> = Vec::new();
     if let Some((item, d)) = &decision {
-        actions.extend(decision_actions(s, item.seq, d, &tv.id, k));
+        actions.extend(decision_actions(s, item.seq, d, &tv.id, t));
     }
     if is_open(tv.status) {
-        actions.extend(task_control_actions(tv, decision.is_none(), k));
+        actions.extend(task_control_actions(tv, decision.is_none(), t));
     }
     if !actions.is_empty() {
         card = card.child(row().w_full().flex_wrap().gap(space::SM).justify_end().children(actions));
@@ -763,7 +763,6 @@ fn tasks_view_picker(s: &Ui, k: &Kit) -> El {
 }
 
 fn tasks_board(s: &Ui, t: &Theme, scale: f32, now: f64) -> El {
-    let k = &t.kit;
     let mut columns = row().key("tasks-board").w_full().gap(space::MD);
     for (which, key, title) in [
         (Lane::Queued, "queued", "Queued"),
@@ -778,12 +777,12 @@ fn tasks_board(s: &Ui, t: &Theme, scale: f32, now: f64) -> El {
         let mut cards: Vec<El> = mine.iter().take(shown).map(|tv| board_card(s, tv, t, scale, now)).collect();
         if shown < count {
             cards.push(
-                Button::new(format!("Show all {count}"))
+                PushButton::new(format!("Show all {count}"))
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
                     .on_press(|s: &mut Ui| s.done_all = true)
-                    .build(k)
-                    .key("done-all"),
+                    .key("done-all")
+                    .build(t),
             );
         }
         columns = columns.child(design::board_column(key, title, count, t, cards));
@@ -957,12 +956,12 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
 
     let mut actions: Vec<El> = Vec::new();
     if let Some((item, d)) = &decision {
-        actions.extend(decision_actions(s, item.seq, d, &tv.id, k));
+        actions.extend(decision_actions(s, item.seq, d, &tv.id, t));
     }
     // Show Stop/Discard when no binary approval buttons are present (including reply-only questions).
     let has_binary = decision.as_ref().is_some_and(|(_, d)| d.offers.approve.is_some() || d.offers.deny.is_some());
     if is_open(tv.status) && !has_binary {
-        actions.extend(task_control_actions(tv, decision.is_none(), k));
+        actions.extend(task_control_actions(tv, decision.is_none(), t));
     }
     if !actions.is_empty() {
         card = card.child(row().w_full().flex_wrap().gap(space::SM).justify_end().children(actions));
@@ -971,7 +970,7 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
 }
 
 /// The open decision's own answers, labelled as it labels them. A reply needs words, so it opens on the card in Chat.
-fn decision_actions(s: &Ui, seq: u64, d: &DecisionCard, task_id: &str, k: &Kit) -> Vec<El> {
+fn decision_actions(s: &Ui, seq: u64, d: &DecisionCard, task_id: &str, t: &Theme) -> Vec<El> {
     let mut out = Vec::new();
     let three_way = d.offers.approve.is_some() && d.offers.deny.is_some() && d.offers.reply.is_some();
     if let Some(deny) = &d.offers.deny {
@@ -981,8 +980,8 @@ fn decision_actions(s: &Ui, seq: u64, d: &DecisionCard, task_id: &str, k: &Kit) 
                 .variant(if three_way { ButtonVariant::GhostMuted } else { ButtonVariant::Neutral })
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut Ui| s.decide(seq, &id, DecisionOutcome::Deny, None))
-                .build(k)
-                .key(format!("task-deny:{task_id}")),
+                .key(format!("task-deny:{task_id}"))
+                .build(t),
         );
     }
     if let Some(reply) = &d.offers.reply {
@@ -1000,8 +999,8 @@ fn decision_actions(s: &Ui, seq: u64, d: &DecisionCard, task_id: &str, k: &Kit) 
                     s.reply_open = Some(id.clone());
                     tx.scroll_into_view(s.feed_item_key(seq));
                 })
-                .build(k)
-                .key(format!("task-reply:{task_id}")),
+                .key(format!("task-reply:{task_id}"))
+                .build(t),
         );
     }
     if let Some(approve) = &d.offers.approve {
@@ -1011,8 +1010,8 @@ fn decision_actions(s: &Ui, seq: u64, d: &DecisionCard, task_id: &str, k: &Kit) 
                 .variant(ButtonVariant::Contrast)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut Ui| s.decide(seq, &id, DecisionOutcome::Approve, None))
-                .build(k)
-                .key(format!("task-approve:{task_id}")),
+                .key(format!("task-approve:{task_id}"))
+                .build(t),
         );
     }
     out
@@ -1060,13 +1059,13 @@ fn schedule_card(s: &Ui, sc: &ScheduleView, t: &Theme, now: f64) -> El {
         .child(text(sc.title.clone()).font(k.ty.ui_medium).color(c.text_base).min_w(0.0).truncate().grow(1.0).shrink())
         .child(pill)
         .child(
-            Button::new(if cancelling { "Cancelling…" } else { "Cancel" })
+            PushButton::new(if cancelling { "Cancelling…" } else { "Cancel" })
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .disabled(cancelling)
                 .on_press(move |s: &mut Ui| s.cancel_schedule(&cancel_id))
-                .build(k)
-                .key(format!("cancel-schedule:{}", sc.id)),
+                .key(format!("cancel-schedule:{}", sc.id))
+                .build(t),
         );
     let mut meta = Vec::new();
     if let Some(cad) = extra_cadence {
@@ -1146,15 +1145,15 @@ fn schedules(s: &Ui, t: &Theme) -> El {
 
 // Settings
 
-fn save_button(s: &Ui, k: &Kit, key: &str) -> El {
+fn save_button(s: &Ui, t: &Theme, key: &str) -> El {
     let st = &s.settings;
     let label = if st.saving { "Saving…" } else { "Save" };
-    Button::new(label)
+    PushButton::new(label)
         .variant(ButtonVariant::Submit)
         .disabled(st.saving || !st.dirty())
         .on_press(|s: &mut Ui| s.save_settings())
-        .build(k)
         .key(key.to_owned())
+        .build(t)
 }
 
 fn field_errors(s: &Ui, k: &Kit, field: &str) -> Option<El> {
@@ -1545,7 +1544,7 @@ fn codex_shared(s: &Ui, t: &Theme) -> El {
         }
         block = block.child(
             key.child(el().grow(1.0))
-                .child(Button::new("Open Vault").control_size(ControlSize::Small).variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.open_settings_at(Category::Vault)).build(k).key("codex-open-vault")),
+                .child(PushButton::new("Open Vault").control_size(ControlSize::Small).variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.open_settings_at(Category::Vault)).key("codex-open-vault").build(t)),
         );
     }
     block.children(["codex.model", "codex.effort"].into_iter().filter_map(|f| field_errors(s, k, f)))
@@ -1558,14 +1557,15 @@ fn scroll_page(key: &str, page: El) -> El {
 }
 
 /// Until domod's settings are in: loading, or why they aren't, with a retry.
-fn settings_status(s: &Ui, k: &Kit) -> El {
+fn settings_status(s: &Ui, t: &Theme) -> El {
+    let k = &t.kit;
     let c = &k.c;
     let status = match &s.settings.load {
         Load::Failed(why) => col()
             .gap(12.0)
             .items_center()
             .child(text(format!("Couldn't load settings: {why}")).font(k.ty.body).color(c.text_muted).wrap())
-            .child(Button::new("Retry").on_press(|s: &mut Ui| s.load_settings()).build(k).key("settings-retry")),
+            .child(PushButton::new("Retry").on_press(|s: &mut Ui| s.load_settings()).key("settings-retry").build(t)),
         _ => col().items_center().child(text("Loading settings…").font(k.ty.body).color(c.text_muted)),
     };
     status.w_full().py(24.0)
@@ -1584,7 +1584,7 @@ fn banner(s: &Ui, t: &Theme, here: Surface) -> Option<El> {
         line = match here {
             Surface::Agents => line
                 .child(text(format!("{why}. Choose the models, add their keys in Settings → Vault, and save to start domod.")).font(k.ty.small).color(c.text_base).grow(1.0).shrink().wrap())
-                .child(Button::new("Open Vault").control_size(ControlSize::Small).on_press(|s: &mut Ui| s.open_settings_at(Category::Vault)).build(k).key("setup-keys")),
+                .child(PushButton::new("Open Vault").control_size(ControlSize::Small).on_press(|s: &mut Ui| s.open_settings_at(Category::Vault)).key("setup-keys").build(t)),
             Surface::Settings(_) => line.child(text(format!("{why}. Add the models' keys in Vault, then save to start domod.")).font(k.ty.small).color(c.text_base).wrap()),
         };
         notes.push(line);
@@ -1599,13 +1599,13 @@ fn banner(s: &Ui, t: &Theme, here: Surface) -> Option<El> {
         let mut line = row().w_full().gap(space::SM).center_y().child(text(n.clone()).font(k.ty.small).color(c.text_base).grow(1.0).shrink().wrap());
         if st.restart_pending && s.daemon.as_ref().is_some_and(|d| d.managed.is_some()) {
             line = line.child(
-                Button::new("Restart now").control_size(ControlSize::Small).on_press(|s: &mut Ui| {
+                PushButton::new("Restart now").control_size(ControlSize::Small).on_press(|s: &mut Ui| {
                     if s.restart_domod() {
                         s.settings.notice = Some("Restarting domod…".into());
                     }
                 })
-                .build(k)
-                .key("restart-now"),
+                .key("restart-now")
+                .build(t),
             );
         }
         notes.push(line);
@@ -1649,7 +1649,7 @@ fn agents(s: &Ui, t: &Theme, layer: &mut Vec<El>) -> El {
         page = page.child(b);
     }
     if s.settings.draft.is_none() {
-        page = page.child(settings_status(s, k));
+        page = page.child(settings_status(s, t));
     }
     let now = now_ms();
     scroll_page("agents", page.child(role(s, t, layer, 0)).child(teammates_section(s, t, layer, now)))
@@ -1771,22 +1771,22 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
         let mut actions = row().gap(space::XS).center_y();
         if tm.workspace.is_some() {
             actions = actions.child(
-                Button::new("Open folder")
+                PushButton::new("Open folder")
                     .variant(ButtonVariant::Outline)
                     .control_size(ControlSize::Small)
                     .on_press(move |s: &mut Ui| s.open_teammate_workspace(id))
-                    .build(k)
-                    .key(format!("open-teammate-workspace:{id}")),
+                    .key(format!("open-teammate-workspace:{id}"))
+                    .build(t),
             );
         }
         if can_remove {
             actions = actions.child(
-                Button::new("Remove")
+                PushButton::new("Remove")
                     .variant(ButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
                     .on_press(move |s: &mut Ui| s.remove_teammate(id))
-                    .build(k)
-                    .key(format!("remove-teammate:{id}")),
+                    .key(format!("remove-teammate:{id}"))
+                    .build(t),
             );
         }
         card = card.child(row().w_full().gap(space::SM).center_y().child(identity).child(actions));
@@ -1803,11 +1803,11 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
             .child(desc_input);
         if can_remove {
             top = top.child(design::field_aligned(
-                Button::new("Remove")
+                PushButton::new("Remove")
                     .variant(ButtonVariant::GhostMuted)
                     .on_press(move |s: &mut Ui| s.remove_teammate(id))
-                    .build(k)
-                    .key(format!("remove-teammate:{id}")),
+                    .key(format!("remove-teammate:{id}"))
+                    .build(t),
             ));
         }
         card = card.child(top);
@@ -1948,13 +1948,13 @@ fn teammates_section(s: &Ui, t: &Theme, layer: &mut Vec<El>, now: f64) -> El {
         ));
     if let Some(d) = s.settings.draft.as_ref() {
         head = head.child(
-            Button::new("Add teammate")
+            PushButton::new("Add teammate")
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
                 .disabled(d.teammates.len() >= MAX_TEAMMATES)
                 .on_press(|s: &mut Ui| s.add_teammate())
-                .build(k)
-                .key("add-teammate"),
+                .key("add-teammate")
+                .build(t),
         );
     }
     let mut block = design::surface_card(t).key("role:teammates").child(head);
@@ -2057,7 +2057,7 @@ fn settings_dialog(s: &Ui, t: &Theme, at: Category, layer: &mut Vec<El>) {
         text("Settings").font(k.ty.ui_medium).color(c.text_base).grow(1.0),
     );
     if s.settings.dirty() || s.settings.saving {
-        header = header.child(save_button(s, k, "settings-save"));
+        header = header.child(save_button(s, t, "settings-save"));
     }
     header = header.child(
         IconButton::new(k.glyph.close)
@@ -2091,8 +2091,8 @@ fn category(s: &Ui, t: &Theme, at: Category) -> Vec<El> {
     // General and domod's status need no domod settings; Vault edits keys after settings load.
     match at {
         Category::General => return vec![summon(s, t), send_key(s, t), theme_card(s, t)],
-        Category::Computer if s.settings.draft.is_none() => return vec![settings_status(s, k), domod_status(s, t)],
-        _ if s.settings.draft.is_none() => return vec![settings_status(s, k)],
+        Category::Computer if s.settings.draft.is_none() => return vec![settings_status(s, t), domod_status(s, t)],
+        _ if s.settings.draft.is_none() => return vec![settings_status(s, t)],
         _ => {}
     }
     match at {
@@ -2177,14 +2177,14 @@ fn workspaces(s: &Ui, t: &Theme) -> El {
     let k = &t.kit;
     let field = input(s, k, "Workspaces folder", FieldRef::WorkspacesDir, "workspacesDir", None, "~/.domo-workspaces");
     let open = design::field_aligned(
-        Button::new("Open in Finder")
+        PushButton::new("Open in Finder")
             .variant(ButtonVariant::Outline)
             .on_press(|s: &mut Ui| {
                 let path = expand_home(s.settings.get(FieldRef::WorkspacesDir).text.trim());
                 s.api.open_path(&path);
             })
-            .build(k)
-            .key("open-workspaces"),
+            .key("open-workspaces")
+            .build(t),
     );
     design::surface_card(t)
         .key("workspaces")
@@ -2193,18 +2193,17 @@ fn workspaces(s: &Ui, t: &Theme) -> El {
 }
 
 fn domod_status(s: &Ui, t: &Theme) -> El {
-    let k = &t.kit;
     let (label, tone, dot) = match (s.conn, &s.settings.setup) {
         (Conn::Up, Some(_)) => ("Setup", Tone::Attention, true),
         (Conn::Up, None) => ("Running", Tone::Pass, true),
         (Conn::Connecting, _) => ("Connecting", Tone::Muted, false),
         (Conn::Down, _) => ("Not running", Tone::Danger, false),
     };
-    let mut actions = row().gap(space::SM).center_y().child(Button::new("Open log").variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.open_domod_log()).build(k).key("open-log"));
+    let mut actions = row().gap(space::SM).center_y().child(PushButton::new("Open log").variant(ButtonVariant::Outline).on_press(|s: &mut Ui| s.open_domod_log()).key("open-log").build(t));
     if s.daemon.as_ref().is_some_and(|d| d.managed.is_some()) {
-        actions = actions.child(Button::new("Restart").variant(ButtonVariant::GhostMuted).on_press(|s: &mut Ui| {
+        actions = actions.child(PushButton::new("Restart").variant(ButtonVariant::GhostMuted).on_press(|s: &mut Ui| {
             s.restart_domod();
-        }).build(k).key("restart-domod"));
+        }).key("restart-domod").build(t));
     }
     design::surface_card(t)
         .key("domod")
@@ -2251,11 +2250,11 @@ fn vault_key(t: &Theme, s: &Ui, name: String, status: Option<KeyStatus>) -> El {
                 .grow(1.0)
                 .min_w(0.0),
         )
-        .child(Button::new(if saved { "Replace" } else { "Save" }).on_press(move |s: &mut Ui| s.save_key(&press)).build(k).key(format!("vault-save:{name}")));
+        .child(PushButton::new(if saved { "Replace" } else { "Save" }).on_press(move |s: &mut Ui| s.save_key(&press)).key(format!("vault-save:{name}")).build(t));
     if saved {
         let remove = name.clone();
         actions = actions.child(
-            Button::new("Remove").variant(ButtonVariant::GhostMuted).on_press(move |s: &mut Ui| s.remove_key(&remove)).build(k).key(format!("vault-remove:{name}")),
+            PushButton::new("Remove").variant(ButtonVariant::GhostMuted).on_press(move |s: &mut Ui| s.remove_key(&remove)).key(format!("vault-remove:{name}")).build(t),
         );
     }
     let mut head = row()

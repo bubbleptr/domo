@@ -8,12 +8,12 @@ use rune::{
     ClipboardContent, Color, Cursor, Cx, El, FileDialogOptions, MotionIntent, ScrollSpec, SurfaceFit, TextEdit, Transition, Tx, col,
     edit_access, el, icon, row, text, text_input,
 };
-use rune_kit::{Button, ButtonVariant, ControlSize, Markdown, TextInput};
+use rune_kit::{ButtonVariant, ControlSize, Markdown, TextInput};
 use serde_json::Value;
 
 use crate::api::{Api, Upload};
 use crate::attachments::Staging;
-use crate::design::{self, Theme, Tone, icons, layout, space};
+use crate::design::{self, PushButton, Theme, Tone, icons, layout, space};
 use crate::images::{self, Images};
 use crate::link::Link;
 use crate::markdown::{LinkTarget, link_target, split_links};
@@ -638,13 +638,13 @@ impl Ui {
         }
     }
 
-    pub(crate) fn decision_button(&self, id: &str, outcome: DecisionOutcome, label: &str) -> Button {
+    pub(crate) fn decision_button(&self, id: &str, outcome: DecisionOutcome, label: &str) -> PushButton {
         let label = if self.pending.as_ref().is_some_and(|p| p.id == id && p.outcome == outcome) {
             "Working…"
         } else {
             label
         };
-        Button::new(label).disabled(self.pending.is_some())
+        PushButton::new(label).disabled(self.pending.is_some())
     }
 
     pub(crate) fn decide(&mut self, seq: u64, id: &str, outcome: DecisionOutcome, text: Option<String>) {
@@ -797,11 +797,11 @@ fn chat_empty(s: &Ui, t: &Theme) -> El {
         return empty;
     }
     empty.child(
-        Button::new("Open Vault")
+        PushButton::new("Open Vault")
             .variant(ButtonVariant::Contrast)
             .on_press(|s: &mut Ui| s.open_settings_at(crate::settings::Category::Vault))
-            .build(k)
-            .key("chat-setup-vault"),
+            .key("chat-setup-vault")
+            .build(t),
     )
 }
 
@@ -821,13 +821,13 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         let loading = start == 0 && s.model.older == Older::Loading;
         stream = stream.child(
             row().w_full().justify_center().child(
-                Button::new(if loading { "Loading…" } else { "Load earlier" })
+                PushButton::new(if loading { "Loading…" } else { "Load earlier" })
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
                     .disabled(loading)
                     .on_press_tx(|s: &mut Ui, tx: &mut Tx| s.load_earlier(tx))
-                    .build(k)
-                    .key("load-earlier"),
+                    .key("load-earlier")
+                    .build(t),
             ),
         );
     }
@@ -1497,7 +1497,7 @@ pub(crate) fn decision_card(
     let reply_only = offers.reply.is_some() && offers.approve.is_none() && offers.deny.is_none();
     let chat_btn = show_in_chat.map(|seq| {
         let cid = id.clone();
-        Button::new("View in Chat")
+        PushButton::new("View in Chat")
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Small)
             .on_press_tx(move |s: &mut Ui, tx: &mut Tx| {
@@ -1505,8 +1505,8 @@ pub(crate) fn decision_card(
                 s.reveal(seq);
                 tx.scroll_into_view(s.feed_item_key(seq));
             })
-            .build(k)
             .key(format!("inbox-chat:{cid}"))
+            .build(t)
     });
 
     let footer = if reply_only {
@@ -1521,8 +1521,8 @@ pub(crate) fn decision_card(
             s.decision_button(&id, DecisionOutcome::Reply, &reply_offer.label)
                 .variant(ButtonVariant::Contrast)
                 .on_press(move |s: &mut Ui| s.submit_reply(seq, &send_id, optional))
-                .build(k)
-                .key(format!("reply:{id}")),
+                .key(format!("reply:{id}"))
+                .build(t),
         )
     } else if s.reply_open.as_deref() == Some(id.as_str())
         && let Some(reply_offer) = &offers.reply
@@ -1538,19 +1538,19 @@ pub(crate) fn decision_card(
             bar = bar.justify_end();
         }
         bar.child(
-            Button::new("Cancel")
+            PushButton::new("Cancel")
                 .disabled(s.pending.is_some())
                 .variant(ButtonVariant::Neutral)
                 .on_press(move |s: &mut Ui| s.reply_open = None)
-                .build(k)
-                .key(format!("cancel-reply:{id}")),
+                .key(format!("cancel-reply:{id}"))
+                .build(t),
         )
         .child(
             s.decision_button(&id, DecisionOutcome::Reply, submit_label)
                 .variant(ButtonVariant::Contrast)
                 .on_press(move |s: &mut Ui| s.submit_reply(seq, &send_id, optional))
-                .build(k)
-                .key(format!("send-reply:{id}")),
+                .key(format!("send-reply:{id}"))
+                .build(t),
         )
     } else {
         let three_way = offers.approve.is_some() && offers.deny.is_some() && offers.reply.is_some();
@@ -1563,8 +1563,8 @@ pub(crate) fn decision_card(
             s.decision_button(&id, DecisionOutcome::Deny, &deny.label)
                 .variant(variant)
                 .on_press(move |s: &mut Ui| s.decide(seq, &did, DecisionOutcome::Deny, None))
-                .build(k)
                 .key(format!("deny:{id}"))
+                .build(t)
         });
         if three_way {
             if let Some(btn) = deny_btn {
@@ -1591,8 +1591,8 @@ pub(crate) fn decision_card(
                         s.replies.entry(rid.clone()).or_insert_with(|| TextEdit::new("")).focused = true;
                         s.reply_open = Some(rid.clone());
                     })
-                    .build(k)
-                    .key(format!("reply:{id}")),
+                    .key(format!("reply:{id}"))
+                    .build(t),
             );
         }
         if let Some(approve) = &offers.approve {
@@ -1601,8 +1601,8 @@ pub(crate) fn decision_card(
                 s.decision_button(&id, DecisionOutcome::Approve, &approve.label)
                     .variant(ButtonVariant::Contrast)
                     .on_press(move |s: &mut Ui| s.decide(seq, &aid, DecisionOutcome::Approve, None))
-                    .build(k)
-                    .key(format!("approve:{id}")),
+                    .key(format!("approve:{id}"))
+                    .build(t),
             );
         }
         bar
