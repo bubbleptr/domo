@@ -12,6 +12,7 @@ import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Provider } from "@earendil-works/pi-ai";
 import {
   type AgentSession,
+  DEFAULT_COMPACTION_SETTINGS,
   createAgentSession,
   createExtensionRuntime,
   loadSkillsFromDir,
@@ -46,6 +47,23 @@ export type FrontRuntimeConfig = {
 
 const DEFERRED_PLACEHOLDER =
   "This call needs the user's decision. It has not been executed. The run stops here; the answer arrives in a later message.";
+
+/** Cap front-of-house auto-compaction so 1M-window models don't accumulate ~1M tokens per turn and blow TPM quotas. */
+export const FRONT_COMPACTION_THRESHOLD = 500_000;
+
+/**
+ * Computes Pi's `compaction.reserveTokens` so auto-compaction triggers once context exceeds
+ * `min(contextWindow - defaultReserve, threshold)`. Smaller-window models keep Pi's default reserve.
+ */
+export function frontCompactionReserveTokens(
+  contextWindow: number,
+  threshold = FRONT_COMPACTION_THRESHOLD,
+  defaultReserve = DEFAULT_COMPACTION_SETTINGS.reserveTokens,
+): number {
+  if (!Number.isFinite(contextWindow) || contextWindow <= 0) return defaultReserve;
+  if (!Number.isFinite(threshold) || threshold <= 0) return defaultReserve;
+  return Math.max(defaultReserve, Math.floor(contextWindow - threshold));
+}
 
 /** Custom Pi SDK runtime serving the front-of-house kernel inbox without depending on `@aoa-dev/sdk/pi`. */
 export function frontRuntime(config: FrontRuntimeConfig): KernelRuntime {
@@ -85,7 +103,9 @@ async function executeRun(config: FrontRuntimeConfig, models: ModelRuntime, inpu
     ...(config.thinkingLevel !== undefined ? { thinkingLevel: config.thinkingLevel } : {}),
     resourceLoader: frontResources(config.systemPrompt, config.agentDir, config.loadAgentResources ?? true),
     sessionManager,
-    settingsManager: SettingsManager.inMemory(),
+    settingsManager: SettingsManager.inMemory({
+      compaction: { reserveTokens: frontCompactionReserveTokens(model.contextWindow) },
+    }),
     noTools: "builtin",
     customTools: input.tools.map((t) => toPiTool(t, ids, stop)),
   });

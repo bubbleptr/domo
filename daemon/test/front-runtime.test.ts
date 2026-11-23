@@ -1,10 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Event, RunActivity, RunInput, Tool } from "@aoa-dev/sdk";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, getSystemMessageText } from "@earendil-works/pi-ai";
-import { classifierReasoning, frontCompletion, frontRuntime } from "../src/front/index.ts";
+import {
+  FRONT_COMPACTION_THRESHOLD,
+  classifierReasoning,
+  frontCompactionReserveTokens,
+  frontCompletion,
+  frontRuntime,
+} from "../src/front/index.ts";
 
 const tempDirs: string[] = [];
 
@@ -397,4 +403,112 @@ test("frontRuntime forwards thinkingLevel to the underlying model stream", async
     }),
   );
   expect(seenReasoning).toBe("high");
+});
+
+test("frontCompactionReserveTokens caps auto-compaction at 500K and preserves Pi default on smaller windows", () => {
+  expect(FRONT_COMPACTION_THRESHOLD).toBe(500_000);
+  expect(frontCompactionReserveTokens(1_048_576)).toBe(548_576);
+  expect(frontCompactionReserveTokens(1_000_000)).toBe(500_000);
+  expect(frontCompactionReserveTokens(516_384)).toBe(16_384);
+  expect(frontCompactionReserveTokens(516_385)).toBe(16_385);
+  expect(frontCompactionReserveTokens(200_000)).toBe(16_384);
+  expect(frontCompactionReserveTokens(128_000)).toBe(16_384);
+  expect(frontCompactionReserveTokens(0)).toBe(16_384);
+  expect(frontCompactionReserveTokens(-1)).toBe(16_384);
+  expect(frontCompactionReserveTokens(Number.NaN)).toBe(16_384);
+});
+
+test("frontRuntime auto-compacts a 1M-window model around 500K tokens", async () => {
+  const root = makeTempDir("domo-front-compact-");
+  const agentDir = join(root, "agent");
+  const sessionsDir = join(root, "sessions");
+  const workdir = join(root, "workdir");
+  mkdirSync(agentDir, { recursive: true });
+  mkdirSync(sessionsDir, { recursive: true });
+  mkdirSync(workdir, { recursive: true });
+
+  const faux = fauxProvider({
+    provider: "faux-compact",
+    models: [{ id: "m1", contextWindow: 1_048_576 }],
+  });
+
+  let run3PromptText = "";
+  faux.setResponses([
+    fauxAssistantMessage("Turn 1 ok"),
+    fauxAssistantMessage("Turn 2 ok"),
+    fauxAssistantMessage("Compacted history summary"),
+    (ctx) => {
+      run3PromptText = ctx.messages
+        .map((m) =>
+          typeof m.content === "string"
+            ? m.content
+            : m.content.map((c) => (c.type === "text" ? c.text : "")).join(""),
+        )
+        .join("\n");
+      return fauxAssistantMessage("Turn 3 ok");
+    },
+  ]);
+
+  const rt = frontRuntime({
+    provider: "faux-compact",
+    modelId: "m1",
+    agentDir,
+    sessionsDir,
+    cwd: workdir,
+    systemPrompt: "You are Domo.",
+    providers: [faux.provider],
+  });
+
+  const turn1Body = `TURN1_MARKER ${"a".repeat(1_050_000)}`;
+  const turn2Body = `TURN2_MARKER ${"b".repeat(1_050_000)}`;
+
+  const r1 = await rt.run(
+    makeInput({
+      runId: "run-1",
+      sessionId: "sess-compact",
+      workdir,
+      ref: null,
+      resumed: false,
+      events: [userEvent("e1", turn1Body)],
+    }),
+  );
+  expect(r1.reply).toBe("Turn 1 ok");
+  const entries1 = readFileSync(r1.sessionRef!, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { type: string; summary?: string });
+  expect(entries1.filter((e) => e.type === "compaction")).toHaveLength(0);
+
+  const r2 = await rt.run(
+    makeInput({
+      runId: "run-2",
+      sessionId: "sess-compact",
+      workdir,
+      ref: r1.sessionRef!,
+      resumed: true,
+      events: [userEvent("e2", turn2Body, 1_700_000_001_000)],
+    }),
+  );
+  expect(r2.reply).toBe("Turn 2 ok");
+  const entries2 = readFileSync(r2.sessionRef!, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as { type: string; summary?: string });
+  const compactions = entries2.filter((e) => e.type === "compaction");
+  expect(compactions).toHaveLength(1);
+  expect(compactions[0]!.summary).toContain("Compacted history summary");
+
+  const r3 = await rt.run(
+    makeInput({
+      runId: "run-3",
+      sessionId: "sess-compact",
+      workdir,
+      ref: r2.sessionRef!,
+      resumed: true,
+      events: [userEvent("e3", "follow up", 1_700_000_002_000)],
+    }),
+  );
+  expect(r3.reply).toBe("Turn 3 ok");
+  expect(run3PromptText).toContain("Compacted history summary");
+  expect(run3PromptText).not.toContain("TURN1_MARKER");
 });
