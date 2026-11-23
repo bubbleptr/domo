@@ -1496,7 +1496,7 @@ impl PushButton {
         let h = match size {
             Some(ControlSize::Mini) => 16.0,
             Some(ControlSize::Small) => 20.0,
-            Some(ControlSize::Regular) => 24.0,
+            None | Some(ControlSize::Regular) => 24.0,
             Some(ControlSize::ExtraLarge) => 36.0,
             _ => 28.0,
         };

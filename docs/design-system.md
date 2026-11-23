@@ -94,7 +94,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
   - 图片默认灯箱（`lightbox:<scope>:<idx>`）：已解码的产物截图缩略图（`artifact:<scope>:<idx>`）与用户上传图片（`attachment:<scope>:<idx>`）默认点击即在全窗磨砂灯箱中放大预览，支持自适应视口尺寸、共享元素弹簧缩放与 `Esc` / 点击遮罩关闭，并在灯箱头部提供 `Open in Finder` / `Open` 操作按钮（未就绪/缺失图片及非图片产物仍保持直接打开文件）。
 
 ### 5.2 Domo 专属原语与操作层级
-基础表单控件直接使用 `rune-kit`（`Button`、`TextInput`、`Select`、`Combobox`、`Switch`、`SegmentedControl`、`Toast`、`Sidebar`、`SplitView`、`Toolbar`），Domo 专属布局与凭据一律使用 `design.rs` 导出原语：
+基础表单控件直接使用 `rune-kit`（`TextInput`、`Select`、`Combobox`、`Switch`、`SegmentedControl`、`Toast`、`Sidebar`、`SplitView`、`Toolbar`），按钮用 `design::PushButton`（见下文按钮层级规则），Domo 专属布局与凭据一律使用 `design.rs` 导出原语：
 
 - **`design::surface_card(t)`**：标准卡片容器（`layer_01`、`0.5pt` `border_base`、`radius.lg`），用于 Tasks / Agents / Settings / 画廊（铺满所属列宽）。
 - **`design::board_column(key, title, count, t, cards)`**：Tasks 看板的一列（`bg_deep` 下沉泳道 + 大写列名 + 计数），按工作生命周期分 **4 列 `Queued` / `In progress` / `In review` / `Done`** 等宽，单列不窄于 `layout::COLUMN_MIN_W = 146.0`；页面放不下 4 列时 Tasks 自动退回列表视图。看板卡片默认折叠（标题、两行摘要、状态行），展开后显示 `worker`、运行次数、完整摘要、产物图片/文件与操作按钮。

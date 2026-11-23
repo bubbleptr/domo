@@ -169,6 +169,28 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 cjk_demo(s);
                 s.theme = design::ThemePreset::Aqua;
             }),
+            ("aqua-tasks", |s| {
+                board_tasks(s);
+                s.page = ui::Page::Tasks;
+                s.theme = design::ThemePreset::Aqua;
+                s.unfolded.insert("expand:task:f20c258b".into());
+            }),
+            ("aqua-inbox", |s| {
+                inbox_scene(s);
+                s.theme = design::ThemePreset::Aqua;
+            }),
+            ("aqua-agents", |s| {
+                agents_scene(s);
+                s.theme = design::ThemePreset::Aqua;
+            }),
+            ("aqua-settings", |s| {
+                settings_errors(s);
+                s.theme = design::ThemePreset::Aqua;
+            }),
+            ("aqua-vault", |s| {
+                settings_at(s, settings::Category::Vault);
+                s.theme = design::ThemePreset::Aqua;
+            }),
             ("aqua-gallery", |s| {
                 design_system(s);
                 s.theme = design::ThemePreset::Aqua;
