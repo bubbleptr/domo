@@ -356,7 +356,7 @@ pub enum ThemePreset {
     Monochrome,
     WarmPaper,
     PixelGlow,
-    /// Glossy jelly bubbles over pinstripes, always light.
+    /// Calm gradient bubbles and gel controls over pinstripes, always light.
     Aqua,
 }
 
@@ -520,7 +520,7 @@ impl Faces {
     }
 }
 
-/// The Aqua material's paint: the reference's glossy jelly. Bubbles are at Domo's body size (half the reference's
+/// The Aqua material's paint: gel on what can be pressed, a calm gradient on bubbles. Bubbles are at Domo's body size (half the reference's
 /// 28px text, so every length is half of its); buttons at Domo's control size (about two thirds of the reference's).
 pub mod aqua {
     use super::{Face, Faces, Gloss, Span, rgb};
@@ -542,7 +542,12 @@ pub mod aqua {
 
     /// A bubble's edge colour, one point wide.
     pub fn bubble_edge(mine: bool) -> Color {
-        if mine { rgb(21, 80, 160) } else { rgb(141, 148, 159) }
+        if mine { rgb(146, 182, 230) } else { rgb(196, 201, 209) }
+    }
+
+    /// The words on your own bubble: deep navy on its pale blue.
+    pub fn mine_ink() -> Color {
+        rgb(22, 40, 72)
     }
 
     fn inset(y: f32, blur: f32, spread: f32, color: Color) -> Shadow {
@@ -554,39 +559,24 @@ pub mod aqua {
         [(0.0, Color::WHITE.alpha(top)), (1.0, Color::WHITE.alpha(bottom))]
     }
 
-    /// A bubble: light top, a hard horizon at 48–54 %, a lit bottom; a glow pooled inside its bottom edge, a white
-    /// line under its top, a drop shadow (`0 4px 8px -2px rgb(0 30 80 / .32)` at half size), and a gloss over the
-    /// top half (`min(46 %, 36px)` at half size, taken at a one-line bubble, where the two nearly meet).
+    /// A bubble: the reference chat's calm face, not its jelly. Gel marks what can be pressed, so a bubble keeps
+    /// only a soft top-to-bottom gradient, a light edge, a white line under its top and a soft drop; dark words on a
+    /// pale face, so a long reply reads like body text.
     fn bubble(mine: bool) -> Face {
-        let (fill, stops, glow) = if mine {
-            (
-                rgb(58, 146, 242),
-                vec![(0.0, rgb(116, 188, 255)), (0.48, rgb(58, 146, 242)), (0.54, rgb(28, 111, 220)), (0.78, rgb(43, 132, 236)), (1.0, rgb(138, 210, 255))],
-                rgb(160, 228, 255).alpha(0.95),
-            )
+        let (fill, stops) = if mine {
+            (rgb(196, 220, 249), vec![(0.0, rgb(221, 236, 253)), (1.0, rgb(172, 205, 245))])
         } else {
-            (
-                rgb(236, 238, 241),
-                vec![(0.0, rgb(253, 253, 254)), (0.48, rgb(236, 238, 241)), (0.54, rgb(220, 223, 228)), (0.78, rgb(228, 231, 235)), (1.0, rgb(251, 252, 253))],
-                Color::WHITE.alpha(0.95),
-            )
+            (rgb(244, 246, 248), vec![(0.0, rgb(255, 255, 255)), (1.0, rgb(234, 237, 242))])
         };
         Face {
             fill,
             stops,
             edge: Some((1.0, bubble_edge(mine))),
             shadows: vec![
-                Shadow { x: 0.0, y: 2.0, blur: 4.0, spread: -1.0, color: rgb(0, 30, 80).alpha(0.32), inset: false },
-                inset(-7.0, 9.0, -4.0, glow),
-                inset(1.0, 1.0, 0.0, Color::WHITE.alpha(0.5)),
+                Shadow { x: 0.0, y: 1.0, blur: 3.0, spread: 0.0, color: rgb(0, 30, 80).alpha(0.12), inset: false },
+                inset(1.0, 0.0, 0.0, Color::WHITE.alpha(0.7)),
             ],
-            gloss: Some(Gloss {
-                top: 1.5,
-                side: Span::Points(8.0),
-                height: Span::Points(17.0),
-                corners: [15.0, 15.0, 9.0, 9.0],
-                stops: white_fade(0.92, 0.12),
-            }),
+            gloss: None,
             radius: None,
             hover: Color::TRANSPARENT,
             pressed: Color::TRANSPARENT,
@@ -1342,7 +1332,7 @@ impl Theme {
         Self::build(dark, tokens)
     }
 
-    /// Aqua: brushed light greys, Aqua blue for every accent, glossy jelly bubbles over pinstripes. Light whatever
+    /// Aqua: brushed light greys, Aqua blue for every accent, calm bubbles and gel controls over pinstripes. Light whatever
     /// the system says, as the reference is.
     fn aqua() -> Theme {
         let text_base = rgb(29, 29, 31);
@@ -1373,10 +1363,10 @@ impl Theme {
             accent_fg: Color::WHITE,
             text_accent: blue,
             // The face's middle, where the text sits; the gradient paints over it.
-            user_bubble: rgb(58, 146, 242),
-            user_bubble_ink: Color::WHITE,
+            user_bubble: rgb(196, 220, 249),
+            user_bubble_ink: aqua::mine_ink(),
             user_bubble_border: aqua::bubble_edge(true),
-            domo_bubble: rgb(236, 238, 241),
+            domo_bubble: rgb(244, 246, 248),
             domo_bubble_border: aqua::bubble_edge(false),
             card_bg,
             card_footer_bg: rgb(236, 238, 241),
@@ -1703,8 +1693,7 @@ pub fn bubble_short_side(t: &Theme) -> f32 {
 }
 
 /// A chat bubble's surface, before its padding and content: the preset's bubble face where it has faces (for Aqua
-/// the jelly, its gloss a pinned child keyed `gloss`, first so the words draw over it), otherwise its fill and
-/// hairline edge.
+/// its gradient), otherwise its fill and hairline edge.
 pub fn bubble_surface(t: &Theme, mine: bool, corners: [f32; 4]) -> El {
     let round = corners.into_iter().fold(0.0, f32::max);
     let shell = smooth_corners(col().corners(corners).clip_corners(corners), round, bubble_short_side(t));
@@ -1766,7 +1755,7 @@ impl Themed for rune_kit::TextInput {
 }
 
 /// How far a disabled control's face fades, as the reference dims the whole control.
-const FACE_DISABLED: f32 = 0.5;
+pub(crate) const FACE_DISABLED: f32 = 0.5;
 
 /// A text push button. Under a preset without faces it is rune-kit's [`Button`] as is. Under one with faces the
 /// primary and secondary variants stand on that face, and the button, built without a surface of its own, draws its
@@ -3118,10 +3107,7 @@ mod tests {
             }
             let min_btn = if preset == ThemePreset::Monochrome { 10.0 } else { 4.5 };
             assert!(contrast_ratio(c.bg_contrast, c.text_contrast) >= min_btn, "{preset:?} dark={dark} contrast button={}", contrast_ratio(c.bg_contrast, c.text_contrast));
-            // Aqua keeps the reference's white on Aqua blue, which measures about 3.2:1 at the face's middle: the
-            // reference look, under review by the user. Every other preset holds 7:1.
-            let min_bubble = if preset == ThemePreset::Aqua { 3.0 } else { 7.0 };
-            assert!(contrast_ratio(t.user_bubble, t.user_bubble_ink) >= min_bubble, "{preset:?} dark={dark} user bubble={}", contrast_ratio(t.user_bubble, t.user_bubble_ink));
+            assert!(contrast_ratio(t.user_bubble, t.user_bubble_ink) >= 7.0, "{preset:?} dark={dark} user bubble={}", contrast_ratio(t.user_bubble, t.user_bubble_ink));
             for tone in [Tone::Pass, Tone::Attention, Tone::Active, Tone::Danger] {
                 let sc = t.tone(tone);
                 assert!(contrast_ratio(sc.bg, sc.fg) >= 4.5, "{preset:?} dark={dark} tone {tone:?} contrast={}", contrast_ratio(sc.bg, sc.fg));
@@ -3149,13 +3135,14 @@ mod tests {
         assert_contrast_floors(ThemePreset::Aqua);
         let t = Theme::for_preset(true, ThemePreset::Aqua);
         assert!(!t.dark, "Aqua is light whatever the system says");
-        // The face around the words is no lighter than the token the floor measures.
+        // Bubbles are calm: no gel gloss over the words, which only controls wear, and every band of either face
+        // holds body contrast for the ink written on it.
         let faces = t.faces.as_ref().expect("Aqua has faces");
-        let mid = faces.bubble_mine.stops[1].1;
-        assert!(contrast_ratio(mid, t.user_bubble_ink) >= 3.0);
-        // domo's words on the lightest and darkest bands of its face.
-        for &(_, band) in &faces.bubble_theirs.stops {
-            assert!(contrast_ratio(band, t.kit.c.text_base) >= 12.0);
+        for (face, ink, floor) in [(&faces.bubble_mine, t.user_bubble_ink, 7.0), (&faces.bubble_theirs, t.kit.c.text_base, 12.0)] {
+            assert!(face.gloss.is_none(), "bubbles carry no gel gloss");
+            for &(_, band) in &face.stops {
+                assert!(contrast_ratio(band, ink) >= floor, "band {band:?} ink {ink:?} = {}", contrast_ratio(band, ink));
+            }
         }
         // A destructive button's white words on the red gel's horizon, where the label sits.
         let ink = faces.danger.ink.expect("the red gel sets its own ink");
