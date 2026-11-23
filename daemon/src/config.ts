@@ -374,12 +374,13 @@ export function providerEnvKeys(provider: string): string[] {
   return findEnvKeys(provider, ALL_ENV) ?? [];
 }
 
+function canonicalPiKey(provider: string): string | undefined {
+  return providerEnvKeys(provider).find((n) => !SKIP_KEY_ENVS.has(n));
+}
+
 /** Canonical API key env variable name for `provider`, falling back to `<PROVIDER>_API_KEY`. */
 export function providerDefaultKeyEnv(provider: string): string {
-  return (
-    providerEnvKeys(provider).find((n) => !SKIP_KEY_ENVS.has(n)) ??
-    `${provider.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`
-  );
+  return canonicalPiKey(provider) ?? `${provider.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}_API_KEY`;
 }
 
 /** Unique env variable names referenced for API keys across domo, Pi teammates, and Codex. */
@@ -392,7 +393,9 @@ export function configKeyNames(c: DomoConfig): string[] {
   const modelKeys = models.flatMap((m) => {
     if (!m) return [];
     const explicit = typeof m.apiKeyEnv === "string" ? m.apiKeyEnv.trim() : "";
-    return explicit ? [explicit] : providerEnvKeys(m.provider);
+    if (explicit) return [explicit];
+    const key = canonicalPiKey(m.provider);
+    return key ? [key] : [];
   });
   const names = [...modelKeys, codex].filter((n): n is string => typeof n === "string" && n.trim() !== "");
   return [...new Set(names)];
