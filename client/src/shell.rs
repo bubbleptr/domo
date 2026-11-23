@@ -8,7 +8,7 @@ use rune_kit::{
     ShortcutRecorder, TextInput, Toast,
 };
 
-use crate::design::{self, PopUpButton, PushButton, Segmented, Theme, ToggleSwitch, ThemePreset, Tone, icons, layout, space};
+use crate::design::{self, PopUpButton, Themed, PushButton, Segmented, Theme, ToggleSwitch, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
 use crate::protocol::{
     CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus,
@@ -1166,7 +1166,8 @@ fn field_errors(s: &Ui, k: &Kit, field: &str) -> Option<El> {
 }
 
 /// A labelled text field bound to the draft, with domod's complaints about it underneath.
-fn input(s: &Ui, k: &Kit, label: &str, f: FieldRef, error_id: &str, width: Option<f32>, placeholder: &str) -> El {
+fn input(s: &Ui, t: &Theme, label: &str, f: FieldRef, error_id: &str, width: Option<f32>, placeholder: &str) -> El {
+    let k = &t.kit;
     let e = s.settings.get(f);
     let invalid = !s.settings.errors_for(error_id).is_empty();
     let control = TextInput::new(&e)
@@ -1175,7 +1176,7 @@ fn input(s: &Ui, k: &Kit, label: &str, f: FieldRef, error_id: &str, width: Optio
         .width(width)
         .invalid(invalid)
         .on_edit(rune::edit_access(move |s: &mut Ui| s.settings.field(f)))
-        .build(k);
+        .themed(t);
     let mut field = Field::new().label(label).control(control).build(k);
     if let Some(errors) = field_errors(s, k, error_id) {
         field = field.child(errors);
@@ -1738,7 +1739,7 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
 
     let desc_input = input(
         s,
-        k,
+        t,
         "Description",
         FieldRef::TeammateDescription(id),
         &format!("teammate:{id}:description"),
@@ -1799,7 +1800,7 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
             .w_full()
             .gap(space::SM)
             .items_start()
-            .child(input(s, k, "Name", FieldRef::TeammateName(id), &format!("teammate:{id}:name"), Some(160.0), "alice / 前端"))
+            .child(input(s, t, "Name", FieldRef::TeammateName(id), &format!("teammate:{id}:name"), Some(160.0), "alice / 前端"))
             .child(desc_input);
         if can_remove {
             top = top.child(design::field_aligned(
@@ -2172,8 +2173,7 @@ fn expand_home(path: &str) -> String {
 }
 
 fn workspaces(s: &Ui, t: &Theme) -> El {
-    let k = &t.kit;
-    let field = input(s, k, "Workspaces folder", FieldRef::WorkspacesDir, "workspacesDir", None, "~/.domo-workspaces");
+    let field = input(s, t, "Workspaces folder", FieldRef::WorkspacesDir, "workspacesDir", None, "~/.domo-workspaces");
     let open = design::field_aligned(
         PushButton::new("Open in Finder")
             .variant(ButtonVariant::Outline)
@@ -2243,7 +2243,7 @@ fn vault_key(t: &Theme, s: &Ui, name: String, status: Option<KeyStatus>) -> El {
                 .width(None)
                 .on_edit(rune::edit_access(move |s: &mut Ui| s.settings.key_value(&edit)))
                 .on_submit(move |s: &mut Ui, _: &mut Tx| s.save_key(&submit))
-                .build(k)
+                .themed(t)
                 .key(format!("vault-value:{name}"))
                 .grow(1.0)
                 .min_w(0.0),

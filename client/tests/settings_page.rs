@@ -285,3 +285,22 @@ fn the_summon_shortcut_takes_typing_from_a_settings_field_to_the_composer() {
     assert_eq!(rt.state.composer.text, "hi");
     assert!(rt.state.settings.key_values.get("ANTHROPIC_API_KEY").is_none_or(|e| e.text.is_empty()), "the key field got none of it");
 }
+
+#[test]
+fn text_fields_take_typing_alike_on_every_preset() {
+    for preset in [domo::design::ThemePreset::Monochrome, domo::design::ThemePreset::Aqua] {
+        let (mut rt, _) = opened_at(Category::Computer);
+        rt.update(move |s, _| s.theme = preset);
+        common::settle(&mut rt);
+        let field = textbox(&rt, "workspacesDir");
+        let theme = domo::design::Theme::for_preset(false, preset);
+        // Aqua's field is the reference's white well; other presets keep their base surface.
+        let well = if preset == domo::design::ThemePreset::Aqua { rune::Color::WHITE } else { theme.kit.c.bg_base };
+        let box_fill = rt.elements().into_iter().find(|e| e.path == field).map(|e| e.fill);
+        assert_eq!(box_fill, Some(well), "{preset:?}");
+        click(&mut rt, &field);
+        press(&mut rt, Key::Command('a'));
+        press(&mut rt, Key::Text("/Users/me/elsewhere".into()));
+        assert_eq!(rt.state.settings.get(FieldRef::WorkspacesDir).text, "/Users/me/elsewhere", "{preset:?}");
+    }
+}

@@ -469,6 +469,10 @@ pub struct Faces {
     pub segment_on: Face,
     /// A pop-up menu's surface.
     pub menu: Face,
+    /// A text field's well.
+    pub field: Face,
+    /// The ring a focused control wears: a field's edge, and the halo outside it.
+    pub focus: Color,
 }
 
 impl Faces {
@@ -689,6 +693,19 @@ pub mod aqua {
             knob: knob(),
             segment: segment(false),
             segment_on: segment(true),
+            field: Face {
+                fill: Color::WHITE,
+                stops: Vec::new(),
+                edge: Some((1.0, rgb(149, 153, 161))),
+                shadows: vec![inset(2.0, 3.0, 0.0, rgb(20, 30, 50).alpha(0.15))],
+                gloss: None,
+                radius: Some(8.0),
+                hover: Color::TRANSPARENT,
+                pressed: Color::TRANSPARENT,
+                ink: None,
+                emboss: None,
+            },
+            focus: rgb(108, 176, 247),
             menu: Face {
                 fill: Color::WHITE,
                 stops: Vec::new(),
@@ -853,6 +870,8 @@ pub struct Theme {
     /// The kit faced controls build with: their rune-kit surface cleared (no fill, shadow or sheen) and shaped as
     /// the face says, so only the label, focus ring and hover/press overlays draw over the face.
     face_kit: Option<Kit>,
+    /// The kit text fields build with: their box the faces' `field` well, ringed in `focus` (see [`Themed`]).
+    field_kit: Option<Kit>,
 }
 
 struct ThemeTokens {
@@ -1272,6 +1291,7 @@ impl Theme {
         t.bubble_join = aqua::JOIN;
         let faces = aqua::faces();
         t.face_kit = Some(face_kit(&t.kit, &faces));
+        t.field_kit = Some(field_kit(&t.kit, &faces));
         t.faces = Some(faces);
         t
     }
@@ -1462,6 +1482,7 @@ impl Theme {
             bubble_join,
             faces: None,
             face_kit: None,
+            field_kit: None,
         }
     }
 
@@ -1556,6 +1577,41 @@ fn face_kit(kit: &Kit, faces: &Faces) -> Kit {
         k.radius = Radius { xs: r, sm: r, md: r, lg: r, xl: r };
     }
     k
+}
+
+/// The kit text fields build with under faces. rune-kit paints a field's box from tokens alone: its fill
+/// (`bg_base`), corners (`radius.md`), the input elevation it drops while focused, and the focus outline
+/// (`border_focus`). So the well's edge becomes a one-point inset ring in that elevation, beside its own inset
+/// shadow, and the pointer lights nothing.
+fn field_kit(kit: &Kit, faces: &Faces) -> Kit {
+    let mut k = kit.clone();
+    let well = &faces.field;
+    k.c.bg_base = well.fill;
+    k.c.hover = well.hover;
+    k.c.border_focus = faces.focus;
+    if let Some(r) = well.radius {
+        k.radius.md = r;
+    }
+    let mut layers: Vec<Shadow> = well.edge.map(|(w, c)| Shadow { x: 0.0, y: 0.0, blur: 0.0, spread: w, color: c, inset: true }).into_iter().collect();
+    layers.extend(well.shadows.iter().copied());
+    k.elevation = std::mem::take(&mut k.elevation).with_input(layers);
+    k
+}
+
+/// Builds a rune-kit control with the theme: under faces, with the kit their face asks for.
+pub trait Themed {
+    fn themed(self, t: &Theme) -> El;
+}
+
+/// A text field: under faces the `field` well, and while focus is in it the reference's 3-point halo in `focus`
+/// around the box.
+impl Themed for rune_kit::TextInput {
+    fn themed(self, t: &Theme) -> El {
+        match (&t.faces, &t.field_kit) {
+            (Some(faces), Some(kit)) => self.build(kit).focus_within_ring(3.0, 0.0, faces.focus.alpha(0.7)),
+            _ => self.build(&t.kit),
+        }
+    }
 }
 
 /// How far a disabled control's face fades, as the reference dims the whole control.

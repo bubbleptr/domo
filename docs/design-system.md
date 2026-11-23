@@ -94,7 +94,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
   - 图片默认灯箱（`lightbox:<scope>:<idx>`）：已解码的产物截图缩略图（`artifact:<scope>:<idx>`）与用户上传图片（`attachment:<scope>:<idx>`）默认点击即在全窗磨砂灯箱中放大预览，支持自适应视口尺寸、共享元素弹簧缩放与 `Esc` / 点击遮罩关闭，并在灯箱头部提供 `Open in Finder` / `Open` 操作按钮（未就绪/缺失图片及非图片产物仍保持直接打开文件）。
 
 ### 5.2 Domo 专属原语与操作层级
-基础表单控件直接使用 `rune-kit`（`TextInput`、`Combobox`、`Toast`、`Sidebar`、`SplitView`、`Toolbar`），按钮用 `design::PushButton`（见下文按钮层级规则），开关用 `design::ToggleSwitch`、分段控件用 `design::Segmented`、下拉选择用 `design::PopUpButton`（见 §5.3），Domo 专属布局与凭据一律使用 `design.rs` 导出原语：
+基础表单控件直接使用 `rune-kit`（`TextInput` 以 `.themed(t)` 构建、`Combobox`、`Toast`、`Sidebar`、`SplitView`、`Toolbar`），按钮用 `design::PushButton`（见下文按钮层级规则），开关用 `design::ToggleSwitch`、分段控件用 `design::Segmented`、下拉选择用 `design::PopUpButton`（见 §5.3），Domo 专属布局与凭据一律使用 `design.rs` 导出原语：
 
 - **`design::surface_card(t)`**：标准卡片容器（`layer_01`、`0.5pt` `border_base`、`radius.lg`），用于 Tasks / Agents / Settings / 画廊（铺满所属列宽）。
 - **`design::board_column(key, title, count, t, cards)`**：Tasks 看板的一列（`bg_deep` 下沉泳道 + 大写列名 + 计数），按工作生命周期分 **4 列 `Queued` / `In progress` / `In review` / `Done`** 等宽，单列不窄于 `layout::COLUMN_MIN_W = 146.0`；页面放不下 4 列时 Tasks 自动退回列表视图。看板卡片默认折叠（标题、两行摘要、状态行），展开后显示 `worker`、运行次数、完整摘要、产物图片/文件与操作按钮。
@@ -123,7 +123,7 @@ rune-kit 控件只会画扁平色、`Elevation` 阴影和两段渐变。主题�
 
 - **`Face`**：一块表面的画法——底色 `fill`、可选竖向渐变 `stops`、描边 `edge`、按顺序叠加的阴影 `shadows`（含 `inset`）、可选高光 `gloss`、控件圆角 `radius`（`None` 沿用 `kit.radius`），悬停/按下叠色 `hover` / `pressed`，以及可选的文字色 `ink` 和浮雕 `emboss`（`(dy, 颜色)`：在文字后面偏移 `dy` 点再画一份，近似参考稿的 `text-shadow`，因为 rune 不支持文字阴影）。`Face::paint(el, height)` 把它画到元素上。
 - **`Gloss`**：顶部白色渐隐高光层（键 `gloss`、无障碍隐藏、位于内容之下）。位置与尺寸用 `Span`：`Points(pt)` 固定点数（气泡），`Share(f)` 按控件高度比例（按钮随尺寸缩放）。
-- **`Faces`**：按角色给出的表面，目前为 `primary`、`secondary`、`danger`、`bubble_mine`、`bubble_theirs`、`switch_on`、`switch_off`、`knob`、`segment`、`segment_on`、`menu`。只在有控件真正读取时才新增角色。
+- **`Faces`**：按角色给出的表面，目前为 `primary`、`secondary`、`danger`、`bubble_mine`、`bubble_theirs`、`switch_on`、`switch_off`、`knob`、`segment`、`segment_on`、`menu`、`field`，以及聚焦色 `focus`。只在有控件真正读取时才新增角色。
 - **`Theme.faces: Option<Faces>`**：目前只有 Aqua 提供（`design::aqua::faces()`）；`None` 的主题保持 rune-kit 原有绘制，快照不变。
 
 控件读取方式：
@@ -132,6 +132,7 @@ rune-kit 控件只会画扁平色、`Elevation` 阴影和两段渐变。主题�
 - `design::ToggleSwitch`：与 rune-kit `Switch` 同一套构建方法（`label` / `hide_label` / `disabled` / `on_toggle` / `key`），用主题 `build(t)`。无表面时就是 rune-kit `Switch`。有表面时改为自绘：rune-kit 的滑块在它自己的轨道里移动，表面无法垫在下面。自绘版固定为参考稿尺寸，轨道 44×24 取 `switch_on` / `switch_off`，滑块 20pt 取 `knob`，内缩 2pt，随 `kit.motion.control` 滑动。角色 `switch`、`checked`、标签、焦点环以及 `control` / `thumb` 键与 rune-kit 一致，由 `switches_keep_role_and_label_and_slide_their_thumb_on_every_preset` 锁定。
 - `design::Segmented`：等宽分段（rune-kit 的 `fit`），构建方法为 `new(labels, selected)` / `label` / `on_pick` / `key` / `build(t)`。无表面时就是 rune-kit 的 `SegmentedControl`。有表面时把各段拼成 24pt 高的胶囊：两端圆角，相邻段共用 1pt 分隔线，选中段取 `segment_on` 并用白字（`text_contrast`），其余段取 `segment`，悬停与按下色取自表面。角色 `radiogroup` / `radio`、标签和 `segment{i}` 键与 rune-kit 一致。选中项直接换面，不像 rune-kit 那样滑动指示块。由 `segmented_controls_keep_their_radios_and_pick_on_every_preset` 锁定。
 - `design::PopUpButton`：rune-kit `Select` 的 `Field` 外观，构建方法为 `new(key, options)` / `width` / `label` / `placeholder` / `current` / `open` / `invalid` / `on_toggle` / `on_close` / `on_choose`，再调用 `build(t, layer)`；也可以用 `trigger(t)` 只取字段，交给 `Combobox` 作触发器。无表面时就是 rune-kit `Select`。有表面时自绘参考稿的弹出按钮，字段 28pt 高、圆角 6，取 `segment` 表面，右端是 `segment_on` 果冻箭头框。展开的列表铺在 `menu` 表面上（白底、灰边、柔和投影），选中项打勾；指针悬停或键盘聚焦的行亮起 `segment_on` 果冻条并转为白字：每行是 `hover_group`，内含一层 `group_opacity(0, 1)` 的果冻，文字用 `group_color`。键名、角色、Esc 与点外部关闭、焦点回到触发器都与 rune-kit 一致，由 `a_select_opens_chooses_and_closes_alike_on_every_preset` 对两种主题逐项比对。模型选择器的搜索弹层仍是 rune-kit `Combobox` 原样，只有它的触发器换成了果冻字段。
+- 文本框（`rune_kit::TextInput`）用 `design::Themed` 的 `.themed(t)` 构建，代替 `.build(k)`。rune-kit 只从 token 绘制文本框外壳（`bg_base` 填充、`radius.md` 圆角、聚焦时撤掉的输入阴影、`border_focus` 聚焦描边），所以无需自绘：有表面时改用主题的 `field_kit` 构建，这份 kit 由 `field` 和 `focus` 派生。`field` 的描边改成输入阴影里的 1pt 内环，再叠上它自己的内阴影；悬停不再变色；聚焦描边用 `focus`。另外用 `focus_within_ring(3, 0)` 在框外加一圈 70% 的 `focus` 光晕，对应参考稿的白色凹槽和蓝色聚焦光晕。无表面时等同于 `.build(&t.kit)`。由 `text_fields_take_typing_alike_on_every_preset` 锁定。Chat 输入胶囊是自绘的，不在此列。
 
 已知限制：浮雕只是不带模糊的错位文字；rune 只有线性渐变，参考稿滑块的径向高光画成自上而下的渐变；rune 没有文字阴影，果冻按钮白字无描影；画廊里强制 `State::Pressed` 用 `over()` 叠色，比真实按下（`press_over`）略深。
 
