@@ -747,7 +747,7 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     if !actions.is_empty() {
         card = card.child(row().w_full().flex_wrap().gap(space::SM).justify_end().children(actions));
     }
-    design::lift(card.key(format!("task:{}", tv.id)).matched(format!("task-card:{}", tv.id)), t)
+    design::lift(card, t).key(format!("task:{}", tv.id)).matched(format!("task-card:{}", tv.id))
 }
 
 // Tasks: the board
@@ -951,7 +951,7 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     }
     if !open {
         let card = card.child(board_status(tv, open_dec, t, now));
-        return design::lift(card.key(format!("task:{}", tv.id)).matched(format!("task-card:{}", tv.id)), t);
+        return design::lift(card, t).key(format!("task:{}", tv.id)).matched(format!("task-card:{}", tv.id));
     }
 
     if let Some(task_summary) = tv.summary.as_deref().filter(|s| !s.trim().is_empty())
@@ -991,7 +991,7 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     if !actions.is_empty() {
         card = card.child(row().w_full().flex_wrap().gap(space::SM).justify_end().children(actions));
     }
-    design::lift(card.key(format!("task:{}", tv.id)).matched(format!("task-card:{}", tv.id)), t)
+    design::lift(card, t).key(format!("task:{}", tv.id)).matched(format!("task-card:{}", tv.id))
 }
 
 /// The open decision's own answers, labelled as it labels them. A reply needs words, so it opens on the card in Chat.
