@@ -2443,11 +2443,27 @@ pub fn surface_card(t: &Theme) -> El {
     }
 }
 
-/// A task's [`surface_card`], clipped to its corners for the Pixel Glow light inside it; a card with a face keeps its
-/// drop shadow, which a clip would cut.
+/// A task's [`surface_card`], clipped to its corners so images and the Pixel Glow light stay inside. A clip cuts
+/// the element's own drop shadow, so under a preset with faces the card keeps only its inner light and
+/// [`lift`] draws the drop outside the clip.
 pub fn lifted_card(t: &Theme) -> El {
-    let card = surface_card(t);
-    if t.faces.is_some() { card } else { card.clip_rounded(t.kit.radius.lg) }
+    let r = t.kit.radius.lg;
+    match &t.faces {
+        Some(f) => {
+            let card = col().w_full().gap(space::MD).px(space::LG).py(14.0).radius(r);
+            let inner = Face { shadows: f.card.shadows.iter().copied().filter(|s| s.inset).collect(), ..f.card.clone() };
+            inner.paint(card, 0.0).clip_rounded(r)
+        }
+        None => surface_card(t).clip_rounded(r),
+    }
+}
+
+/// Finishes a [`lifted_card`]: under a preset with faces, a box around it casting the card's drop shadow.
+pub fn lift(card: El, t: &Theme) -> El {
+    match &t.faces {
+        Some(f) => f.card.shadows.iter().filter(|s| !s.inset).fold(el().w_full().radius(t.kit.radius.lg), |e, s| e.box_shadow(*s)).child(card),
+        None => card,
+    }
 }
 
 /// A group set into a card (a teammate inside Teammates): under a preset with faces, a well sunk into it.
