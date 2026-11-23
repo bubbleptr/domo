@@ -551,6 +551,8 @@ pub struct Settings {
     pub restart_pending: bool,
     /// The user requested a restart after the last queued or running task finishes.
     pub restart_scheduled: bool,
+    /// Closing the scheduled-restart toast leaves the request active on the Computer card.
+    pub restart_toast_hidden: bool,
     /// Why domod is in setup mode, from `/state`; none once it runs its agents.
     pub setup: Option<String>,
     pub saving: bool,

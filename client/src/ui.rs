@@ -241,7 +241,12 @@ impl Ui {
 
     pub(crate) fn request_domod_restart(&mut self) {
         self.settings.restart_scheduled = true;
+        self.settings.restart_toast_hidden = false;
         self.restart_if_idle();
+    }
+
+    pub(crate) fn cancel_scheduled_restart(&mut self) {
+        self.settings.restart_scheduled = false;
     }
 
     fn restart_if_idle(&mut self) {

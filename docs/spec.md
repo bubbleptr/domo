@@ -220,7 +220,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 - **Agents**：配置前厅 `Domo` 模型与 1–8 位命名 `Teammates`（名称支持中文与空格、保存后锁定仅可新增或移除，支持 `Open folder` 直达 `agents/<workspace>/`，可选 `description`、`Pi` / `Codex` runtime 与对应模型/推理强度，有 Codex 队友时显示共享 `Codex connection` 状态），实时展示每位队友的 `running` / `queued` / `idle` 状态条。**无 `Verifier` 卡片。**
 - **Settings 对话框**：固定分为 **`General · Computer · Vault`** 三栏（无 `Repositories` 与 `Permissions`）：
   - `General`：全局唤起快捷键（默认 `⌃⌥⌘D`）、发送键（`Return` / `⌘ Return`）、主题预设（`Monochrome` / `Warm Paper`）。
-  - `Computer`：`workspacesDir` 配置与「Open in Finder」（说明内部 `domo/` 与 `agents/<slug>-<hash>/` 持久化工作区），以及 `domod` 运行状态与日志。由客户端管理时，首个按钮为「Restart」：空闲时立即重启；有排队、执行中或等待用户答复的任务时，卡片显示提醒，客户端在这些任务结束后自动重启。任务进入审阅后，若队友还在收尾，也会等本轮执行结束。
+  - `Computer`：`workspacesDir` 配置与「Open in Finder」（说明内部 `domo/` 与 `agents/<slug>-<hash>/` 持久化工作区），以及 `domod` 运行状态与日志。由客户端管理时，首个按钮为「Restart」：空闲时立即重启；有排队、执行中或等待用户答复的任务时，卡片和右上通知提示待重启，两处均可点「Cancel restart」取消；只关闭通知会保留预约。客户端在这些任务结束后自动重启。任务进入审阅后，若队友还在收尾，也会等本轮执行结束。
   - `Vault`：管理 `~/.domo/env`（`0600`）中的 API Key（仅展示 `Saved` / `From environment` / `Missing`，不回显值）。
 - **Headless 无头视觉自验闭环**：保留 Rune Headless 模式，后厨修改客户端界面时可在无头测试中验证元素树并导出截图 PNG，通过 `complete_task` 的 `artifacts` 直接呈交在 Chat 气泡中查验。
 

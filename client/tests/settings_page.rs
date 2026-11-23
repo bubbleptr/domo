@@ -171,7 +171,10 @@ fn a_scheduled_restart_waits_for_the_last_task_in_an_event_or_snapshot() {
         common::assert_button(&rt, "restart-domod", "Restart", false);
         assert!(texts(&rt).iter().any(|t| t.contains("will restart automatically when they finish")));
         click(&mut rt, "restart-domod");
-        click(&mut rt, "settings-close");
+        if snapshot {
+            click(&mut rt, "restart-scheduled/top/close");
+        }
+        press(&mut rt, Key::Escape);
 
         let mut state: StateSnapshot = serde_json::from_str(domo::ui::FIXTURE).unwrap();
         state.tasks.truncate(1);
@@ -200,6 +203,7 @@ fn a_scheduled_restart_waits_for_the_last_task_in_an_event_or_snapshot() {
         assert!(!rt.state.settings.restart_scheduled);
         common::settle(&mut rt);
         assert!(texts(&rt).iter().any(|t| t == "Restarting domod…"));
+        assert!(rt.find("restart-scheduled").is_none());
         rt.update(|s, _| s.apply(ServerEvent::Tasks { tasks: vec![] }));
         drop(rt);
         assert_eq!(attempts.iter().count(), 1);
@@ -207,11 +211,34 @@ fn a_scheduled_restart_waits_for_the_last_task_in_an_event_or_snapshot() {
 }
 
 #[test]
+fn the_scheduled_restart_toast_persists_and_can_cancel_without_a_settings_write() {
+    let (mut rt, _) = opened_at(Category::Computer);
+    let attempts = manage_domod(&mut rt);
+    click(&mut rt, "restart-domod");
+    press(&mut rt, Key::Escape);
+    rt.update(|s, tx| { s.poll_notice_at(now_ms() + 60_000.0, tx); });
+    common::settle(&mut rt);
+    let toast = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("restart-scheduled")).unwrap();
+    assert!(toast.path.contains("toast-region/"));
+    assert_eq!((toast.role, toast.label.as_deref()), ("status", Some("Restart scheduled")));
+    assert!(texts(&rt).iter().any(|t| t.contains("will restart automatically when they finish")));
+    click(&mut rt, "cancel-toast-restart");
+    assert!(!rt.state.settings.restart_scheduled);
+    assert!(rt.find("restart-scheduled").is_none());
+    click(&mut rt, "page-settings");
+    common::assert_button(&rt, "restart-domod", "Restart", true);
+    assert!(rt.find("cancel-card-restart").is_none());
+    rt.update(|s, _| s.apply(ServerEvent::Tasks { tasks: vec![] }));
+    drop(rt);
+    assert_eq!(attempts.iter().count(), 0);
+}
+
+#[test]
 fn restarting_from_the_down_toast_consumes_a_scheduled_restart_immediately() {
     let (mut rt, _) = opened_at(Category::Computer);
     let attempts = manage_domod(&mut rt);
     click(&mut rt, "restart-domod");
-    click(&mut rt, "settings-close");
+    press(&mut rt, Key::Escape);
     rt.update(|s, _| s.conn = domo::ui::Conn::Down);
     common::settle(&mut rt);
     click(&mut rt, "restart-domod");
@@ -340,7 +367,7 @@ fn a_change_domod_applied_at_once_says_saved_and_asks_for_no_restart() {
 }
 
 #[test]
-fn the_card_keeps_a_scheduled_restart_after_the_save_notice_is_dismissed() {
+fn the_card_can_cancel_after_toast_dismissal_and_restore_the_settings_reminder() {
     let (mut rt, api) = opened_at(Category::Computer);
     let attempts = manage_domod(&mut rt);
     assert!(rt.state.model.tasks_running(), "the fixture has work in flight");
@@ -351,11 +378,24 @@ fn the_card_keeps_a_scheduled_restart_after_the_save_notice_is_dismissed() {
     assert!(texts(&rt).iter().any(|t| t == "Restart domod to apply; the running tasks stop with it."));
     click(&mut rt, "restart-domod");
     assert!(rt.find("restart-now").is_none());
-    click(&mut rt, "settings-notice/top/close");
+    click(&mut rt, "restart-scheduled/top/close");
+    assert!(rt.find("restart-scheduled").is_none());
     assert!(rt.find("settings-notice").is_none());
     assert!(texts(&rt).iter().any(|t| t.contains("will restart automatically when they finish")));
     assert!(rt.state.settings.restart_scheduled);
-    assert!(attempts.try_recv().is_err());
+    click(&mut rt, "cancel-card-restart");
+    assert!(!rt.state.settings.restart_scheduled);
+    assert!(rt.state.settings.restart_pending);
+    assert!(rt.find("restart-now").is_some());
+    assert!(texts(&rt).iter().any(|t| t == "Restart domod to apply; the running tasks stop with it."));
+    common::assert_button(&rt, "restart-domod", "Restart", true);
+    assert!(rt.find("cancel-card-restart").is_none());
+    click(&mut rt, "restart-domod");
+    assert!(rt.find("restart-scheduled").is_some(), "a new request shows its toast again");
+    click(&mut rt, "cancel-card-restart");
+    rt.update(|s, _| s.apply(ServerEvent::Tasks { tasks: vec![] }));
+    drop(rt);
+    assert_eq!(attempts.iter().count(), 0);
 }
 
 #[test]

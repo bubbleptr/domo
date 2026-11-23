@@ -233,18 +233,26 @@ fn toasts(s: &Ui, t: &Theme) -> Option<El> {
         list.push(toast.build(t));
     }
     let st = &s.settings;
-    if let Some(n) = &st.notice {
+    if st.restart_scheduled && !st.restart_toast_hidden {
+        list.push(
+            AlertToast::new("restart-scheduled", "Restart scheduled", Tone::Attention)
+                .detail(RESTART_AFTER_TASKS)
+                .action("cancel-toast-restart", "Cancel restart", |s: &mut Ui, _| s.cancel_scheduled_restart())
+                .on_close(|s: &mut Ui| s.settings.restart_toast_hidden = true)
+                .build(t),
+        );
+    }
+    // The scheduled restart takes care of a saved change. Keep its reminder for cancellation.
+    if let Some(n) = &st.notice && !(st.restart_scheduled && st.restart_pending) {
         let tone = if st.restart_pending { Tone::Attention } else { Tone::Pass };
         let mut toast = AlertToast::new("settings-notice", n.title.clone(), tone).on_close(|s: &mut Ui| {
             s.settings.notice = None;
             s.settings.notice_until = None;
         });
-        if st.restart_pending && st.restart_scheduled {
-            toast = toast.detail(RESTART_AFTER_TASKS);
-        } else if let Some(d) = &n.detail {
+        if let Some(d) = &n.detail {
             toast = toast.detail(d.clone());
         }
-        if st.restart_pending && managed && !st.restart_scheduled {
+        if st.restart_pending && managed {
             toast = toast.action("restart-now", "Restart now", |s: &mut Ui, _| {
                 s.restart_domod();
             });
@@ -2230,6 +2238,15 @@ fn domod_status(s: &Ui, t: &Theme) -> El {
             .key("open-log")
             .build(t),
     );
+    if s.settings.restart_scheduled {
+        actions = actions.child(
+            PushButton::new("Cancel restart")
+                .variant(ButtonVariant::Outline)
+                .on_press(Ui::cancel_scheduled_restart)
+                .key("cancel-card-restart")
+                .build(t),
+        );
+    }
     let description = if s.settings.restart_scheduled {
         RESTART_AFTER_TASKS.to_owned()
     } else {
