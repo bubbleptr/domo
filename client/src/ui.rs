@@ -148,9 +148,9 @@ pub struct Ui {
     /// `pending-send:<id>`, domo's streamed reply's `domo-reply:<n>`. Rune keeps the element, so an entrance under way
     /// carries on and nothing mounts twice. Items without one are `item:<seq>`.
     kept_keys: HashMap<u64, String>,
-    /// Bubbles that arrived while Chat was on screen, by element key, since it last came into view: they enter by
-    /// their material and domo's reveal its words. Leaving Chat clears them, so history, snapshots, what arrived
-    /// on another page and a chat coming back into view mount whole.
+    /// The latest bubbles to arrive while Chat was on screen, by element key: they enter by their material and
+    /// domo's reveal its words. The next arrival ends theirs ([`Ui::arrive`]) and leaving Chat clears them, so
+    /// history, snapshots, what arrived on another page and a chat coming back into view mount whole.
     fresh: HashSet<String>,
     /// The reply domo is streaming (`domo-reply:<n>`), while `model.typing` holds its words.
     reply: Option<u64>,
@@ -282,9 +282,19 @@ impl Ui {
         self.page = page;
     }
 
-    /// Marks the bubble keyed `key` as arriving in view, when Chat is on screen to see it.
+    /// Whether the bubble keyed `key` still arrives by its material: an entrance on mount and, for domo, its words
+    /// revealed.
+    pub fn entering(&self, key: &str) -> bool {
+        self.fresh.contains(key)
+    }
+
+    /// Marks the bubble keyed `key` as arriving in view, when Chat is on screen to see it. The bubbles that arrived
+    /// before it have landed and are history from here, so the next animated commit can't replay their entrance or
+    /// reveal; only the reply domo is still streaming keeps revealing the words still to come.
     fn arrive(&mut self, key: String) {
         if self.page == Page::Chat {
+            let streaming = (self.reply.is_some() && !self.model.typing.is_empty()).then(|| self.reply_key());
+            self.fresh.retain(|k| Some(k) == streaming.as_ref());
             self.fresh.insert(key);
         }
     }

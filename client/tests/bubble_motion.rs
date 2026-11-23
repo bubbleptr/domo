@@ -331,6 +331,35 @@ fn a_streamed_reply_keeps_its_first_paragraph_when_a_second_arrives() {
 }
 
 #[test]
+fn a_landed_reply_stops_entering_when_the_next_message_arrives() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    let seq = next_seq(&rt);
+    receive(&mut rt, ServerEvent::Feed { item: item(seq, "domo", "All done here.") });
+    settle(&mut rt);
+    let reply = reply_keys(&rt)[0].clone();
+    assert!(rt.state.entering(&reply), "it arrived while Chat watched");
+
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("thanks".into()));
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.entering("pending-send:1"), "the new message enters");
+    assert!(!rt.state.entering(&reply), "the reply above it is history now, so the send can't replay its entrance");
+}
+
+#[test]
+fn a_reply_still_streaming_keeps_revealing_when_the_user_sends() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    receive(&mut rt, ServerEvent::Typing { delta: "Working on ".into() });
+    settle(&mut rt);
+    let reply = reply_keys(&rt)[0].clone();
+
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("also this".into()));
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.entering(&reply), "its words still to come keep fading in");
+}
+
+#[test]
 fn aqua_is_picked_in_settings_and_keeps_its_gel_on_controls_not_bubbles() {
     use domo::fx::MARK_PINSTRIPE;
     let slots = |rt: &Runtime<Ui>, mark: u32| rt.instances.iter().filter(|i| i.params[1] == KIND_EFFECT && i.border[0] as u32 == mark).count();
