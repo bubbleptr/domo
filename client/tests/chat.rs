@@ -46,6 +46,34 @@ fn domo_s_markdown_shows_code_lists_and_links_without_their_markers() {
 }
 
 #[test]
+fn a_mermaid_fence_in_domo_s_reply_draws_as_a_diagram_with_its_source_to_copy() {
+    let (mut rt, _) = runtime_with(domo::mermaid_chat);
+    snap(&mut rt, "chat-mermaid.png");
+    let shown = texts(&rt);
+    for label in ["Queued", "In progress", "In review", "Done", "accept", "rework"] {
+        assert!(shown.iter().any(|t| t == label), "the diagram shows {label:?} in {shown:?}");
+    }
+    assert!(!shown.iter().any(|t| t.contains("flowchart LR") || t.contains("-->")), "no Mermaid source on screen: {shown:?}");
+    assert_eq!(rt.elements().into_iter().filter(|e| e.role == "code").count(), 0, "the fence isn't a code block");
+
+    let reply = rt.state.model.feed.last().unwrap().seq;
+    click(&mut rt, &format!("copy:{reply}:0"));
+    let copied = rt.copy_request.take().expect("Copy puts the diagram's source on the clipboard");
+    assert!(copied.starts_with("flowchart LR\n") && copied.contains("R -->|rework| A"), "copied {copied:?}");
+}
+
+#[test]
+fn an_open_mermaid_fence_in_domo_s_typing_draws_its_complete_lines() {
+    let (rt, _) = runtime_with(|s| {
+        s.load_fixture();
+        s.apply(domo::protocol::ServerEvent::Typing { delta: "Drawing:\n\n```mermaid\nflowchart LR\n  A[Queued] --> B[In progress]\n  B --> C".into() });
+    });
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|t| t == "Queued") && shown.iter().any(|t| t == "In progress"), "the arrived edge draws: {shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("-->")), "no Mermaid source while it streams: {shown:?}");
+}
+
+#[test]
 fn an_unterminated_fence_in_domo_s_typing_is_already_a_code_block() {
     let (rt, _) = runtime_with(|s| {
         s.load_fixture();

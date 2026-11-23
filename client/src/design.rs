@@ -1661,7 +1661,10 @@ impl Theme {
             .diff(Color::TRANSPARENT, Color::TRANSPARENT)
             .diff_text(text_color, text_color)
             .diff_hunk(text_color)
-            .body_font(self.kit.ty.body);
+            .body_font(self.kit.ty.body)
+            // A ```mermaid fence draws on the code block's card, sized to the bubble's text column.
+            .diagram_surface(self.code_bg, self.code_border, text_color.alpha(0.04))
+            .diagram_max_width(layout::BUBBLE_MAX_W - 2.0 * space::MD);
         // Rune pads inline code with narrow spaces it then fits into the line box; with Lucida Grande as the body face
         // that fit collapses and stretches the line thousands of points tall, so Aqua's chips go unpadded.
         if self.material == BubbleMaterial::Aqua { style.inline_code_pad(0.0) } else { style }
