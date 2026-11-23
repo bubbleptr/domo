@@ -28,7 +28,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 - **`ThemePreset::Monochrome`（默认）**：纯中性黑白墨色，主按钮对比度 `≥ 10:1`。
 - **`ThemePreset::WarmPaper`**：轻暖棉纸表面阶梯与柔和圆角、淡赤陶主按钮（对比度门限 `≥ 4.5:1`，经 `design::tests` 单元测试锁定），常规 UI、对话气泡与按钮维持 `SF Pro` + `SF Mono`，仅在空状态与插画区域使用 `Iowan Old Style` 衬线，并搭配 `design::illustrations::*` 的双色自适应（`ColorAndCurrent`）SVG 插画（卡片状态徽标统一用 Lucide 图标 `CIRCLE_CHECK` / `CIRCLE_ALERT` / `CIRCLE_HELP` / `CIRCLE_X`，按 `Tone` 着色，不再手绘印章）：插画统一 160 视框、3px 圆头墨线、单一主体与错位颜料色块；Chat 空状态按连接状态切换（domod 未运行 → `DOMO_RESTING`，首次运行待配置 → `VAULT_KEYS` + Open Vault，其余 → `WRITING_DESK`），Inbox / Tasks / Schedules 分别使用 `ARCHIVAL_LEDGER` / `KITCHEN_POT` / `SCHEDULE_CALENDAR`。
 - **`ThemePreset::PixelGlow`**：深黑 OLED 炭墨表面搭配原生 Metal/WGSL GPU 合成器（`client/src/fx.rs`、`DomoCompositor`）。仅在该主题下挂载 `El::effect` 槽位：`MARK_COMPOSER` 在输入胶囊底缘绘制随输入/生成状态、实时键入频率（`TypingCadence` 漏桶积分 + 连续波相位，打字越快波峰越高、粒子跃升越高且每次敲击带瞬态脉冲）与指针位置律动的像素矩阵光谱波、离散发光粒子与 SDF 边缘高光（光谱底色为无缝循环调色板，随连续波相位与低频噪声沿底缘持续流动、打字越快流得越快；空闲时为冰蓝/长春花/紫/玫瑰/薄荷柔和流光，活跃/发送时升起全彩光谱），`MARK_CARD` 为进行中/待审阅任务卡与凭据卡表头顶缘添加极细的像素微光，`MARK_AMBIENT` 在主背景撒入极低透明度的闪烁像素尘，`MARK_SIDEBAR` 在左侧栏用嵌套域扭曲 fBm（Domain-Warped fBm）采样 `3pt` 像素点阵绘制非周期有机暗调像素星云并向主栏边界自然衰减，绝不喧宾夺主；系统减弱动态（`reduced_motion`）开启时自动冻结为静态帧。切换回 `Monochrome` / `WarmPaper` 时只为 Domo 的思考点阵（`MARK_MATRIX`，见 §5.1）运行合成管线；没有点阵在屏的帧直接走 rune 默认绘制（零额外 GPU 开销）。
-- **`ThemePreset::Aqua`**：固定亮色（忽略系统暗色），材质为 `BubbleMaterial::Aqua`。整套界面取自 Aqua：浅灰钢蓝表面阶梯、`rgb(29 29 31)` 正文、Aqua 蓝 `rgb(28 111 220)` 主按钮/链接/焦点/思考点阵。气泡按参考稿原色绘制（`design::aqua`，长度按 Domo 正文字号减半）：五段竖向渐变面、1pt 边、外投影、底部内发光与顶部 `inset` 高光（rune `box_shadow` 支持 `inset`），以及顶部半高的白色渐隐高光层（固定在气泡内、键为 `gloss`、无障碍隐藏，位于文字之下）；没有文字阴影（rune 不支持）。气泡与正文（`kit.ty.body`）使用 `Lucida Grande`（`Family::Named("Lucida Grande")`：rune 只在含逗号时按 CSS 列表解析，单个名字若带引号会找不到字体、悄悄回落到无衬线，由 `aqua_body_text_sets_in_lucida_grande` 锁定）。Aqua 的 Markdown 行内代码不加内边距（`inline_code_pad(0.0)`）：rune 会把代码块两侧的窄空格塞进行盒，正文为 Lucida Grande 时这一步塌陷，整行被拉高到数万点；由 `every_preset_lays_out_inline_code_and_cjk_as_tall_as_monochrome_does` 锁定。Chat 底板为 3pt 横向细条纹（`fx::pinstripes`，`MARK_PINSTRIPE`，静态，不请求动画帧），其他页面用条纹均值灰 `bg_base`。用户气泡白字对 Aqua 蓝中段约 3.2:1，是用户选定、仍在评审中的参考外观，`design::tests` 仅对该预设放宽到 3.0:1，其余对比度门限不变。
+- **`ThemePreset::Aqua`**：固定亮色（忽略系统暗色），材质为 `BubbleMaterial::Aqua`。整套界面取自 Aqua：浅灰钢蓝表面阶梯、`rgb(29 29 31)` 正文、Aqua 蓝 `rgb(28 111 220)` 主按钮/链接/焦点/思考点阵。主按钮与次按钮为果冻胶囊（`aqua::faces()` 的 `primary` / `secondary`，见 §5.3）。气泡按参考稿原色绘制（`aqua::faces()` 的 `bubble_mine` / `bubble_theirs`，长度按 Domo 正文字号减半）：五段竖向渐变面、1pt 边、外投影、底部内发光与顶部 `inset` 高光（rune `box_shadow` 支持 `inset`），以及顶部半高的白色渐隐高光层（固定在气泡内、键为 `gloss`、无障碍隐藏，位于文字之下）；没有文字阴影（rune 不支持）。气泡与正文（`kit.ty.body`）使用 `Lucida Grande`（`Family::Named("Lucida Grande")`：rune 只在含逗号时按 CSS 列表解析，单个名字若带引号会找不到字体、悄悄回落到无衬线，由 `aqua_body_text_sets_in_lucida_grande` 锁定）。Aqua 的 Markdown 行内代码不加内边距（`inline_code_pad(0.0)`）：rune 会把代码块两侧的窄空格塞进行盒，正文为 Lucida Grande 时这一步塌陷，整行被拉高到数万点；由 `every_preset_lays_out_inline_code_and_cjk_as_tall_as_monochrome_does` 锁定。Chat 底板为 3pt 横向细条纹（`fx::pinstripes`，`MARK_PINSTRIPE`，静态，不请求动画帧），其他页面用条纹均值灰 `bg_base`。用户气泡白字对 Aqua 蓝中段约 3.2:1，是用户选定、仍在评审中的参考外观，`design::tests` 仅对该预设放宽到 3.0:1，其余对比度门限不变。
 
 ---
 
@@ -113,7 +113,24 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 3. 辅助/添加操作（`Add teammate`、`Open in Finder`、`Open log`、`Open Vault`）：`ButtonVariant::Outline`。
 4. 低危/破坏性次操作（`Discard`、`Remove`）：`ButtonVariant::GhostMuted`；在途强制中断（Tasks 页 `Stop` / `Discard`）使用 `ButtonVariant::Danger`。
 
+**按钮经 `design::PushButton` 构建**（`shell.rs` / `ui.rs` 的存量 `Button` 尚在迁移，目前只有画廊使用）：`PushButton::new(key, Button::new(label), variant).build(t)`。主题有表面（§5.3）时，`Contrast` / `Submit` 取 `primary`，`Neutral` / `Danger` / `Warning` 取 `secondary`，其余变体与无表面主题直接交给 rune-kit 原样绘制。键、标签与焦点留在内部的 rune-kit 按钮上，无头测试照常按键查找。
+
 Chat、Inbox 和 Tasks 共享决策卡的提交状态。点击后立即禁用决策按钮，所选按钮显示 `Working…`。结算期间仍可切换页面和发送消息。失败时在当前 Chat、Inbox 或 Tasks 页显示错误，保留回复草稿供重试。
+
+### 5.3 主题表面（`design::Face` / `design::Faces`）
+
+rune-kit 控件只会画扁平色、`Elevation` 阴影和两段渐变。主题需要更丰富的材质时，不为每个主题另写组件，而是按角色交出一组表面数据，控件统一读取：
+
+- **`Face`**：一块表面的画法——底色 `fill`、可选竖向渐变 `stops`、描边 `edge`、按顺序叠加的阴影 `shadows`（含 `inset`）、可选高光 `gloss`、控件圆角 `radius`（`None` 沿用 `kit.radius`），以及悬停/按下叠色 `hover` / `pressed`。`Face::paint(el, height)` 把它画到元素上。
+- **`Gloss`**：顶部白色渐隐高光层（键 `gloss`、无障碍隐藏、位于内容之下）。位置与尺寸用 `Span`：`Points(pt)` 固定点数（气泡），`Share(f)` 按控件高度比例（按钮随尺寸缩放）。
+- **`Faces`**：按角色给出的表面，目前为 `primary`、`secondary`、`bubble_mine`、`bubble_theirs`。只在有控件真正读取时才新增角色。
+- **`Theme.faces: Option<Faces>`**：目前只有 Aqua 提供（`design::aqua::faces()`）；`None` 的主题保持 rune-kit 原有绘制，快照不变。
+
+控件读取方式：
+- `design::bubble_surface`：有表面时按 `faces.bubble(mine)` 绘制，否则为扁平底色加 `0.5pt` 描边。
+- `design::PushButton`：外层为无样式框，先放钉满四边的表面层（键 `face`、无障碍隐藏），再放 rune-kit 按钮本体。按钮本体使用主题内部的 `face_kit`（主按钮/中性按钮底色透明、清空按钮阴影、圆角与悬停/按下色取自表面），因此焦点环与交互状态仍由 rune-kit 负责。禁用时表面层整体 50% 不透明。由 `client/tests/design_system.rs` 的 `faced_buttons_keep_their_key_label_and_focus` 锁定。
+
+已知限制：rune 没有文字阴影，果冻按钮白字无描影；画廊里强制 `State::Pressed` 用 `over()` 叠色，比真实按下（`press_over`）略深。
 
 ---
 
