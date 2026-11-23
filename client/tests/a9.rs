@@ -330,7 +330,7 @@ fn the_tasks_page_shows_each_open_task_s_pulse_and_stops_it_from_its_opened_card
     click(&mut rt, "stop:task:9b1c04aa");
     assert_eq!(api.wire(), [("/tasks/task:9b1c04aa/discard".to_owned(), serde_json::json!({}))]);
 
-    // The list keeps every card open, with Discard for a task between runs.
+    // The list opens every card by default, with Discard for a task between runs.
     click(&mut rt, "tasks-view/segment1");
     assert_eq!(label(&mut rt, "stop:task:f20c258b").as_deref(), Some("Discard"), "a waiting task is discarded, not stopped");
     let shown = common::texts(&rt);

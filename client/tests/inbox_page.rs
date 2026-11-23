@@ -110,6 +110,17 @@ fn review_tasks_in_inbox_link_to_tasks() {
 }
 
 #[test]
+fn show_in_tasks_reopens_a_card_folded_in_the_list() {
+    let (mut rt, _) = runtime_with(domo::inbox_scene);
+    rt.update(|s, _| {
+        s.unfolded.insert("fold:task:c57a3762".into());
+    });
+    reveal(&mut rt, "inbox-task:task:c57a3762");
+    click(&mut rt, "inbox-task:task:c57a3762");
+    assert!(!rt.state.unfolded.contains("fold:task:c57a3762"));
+}
+
+#[test]
 fn dead_alerts_link_to_tasks_and_dismiss_persistently() {
     let (mut rt, _) = runtime_with(domo::inbox_scene);
     let dead_texts = texts_in(&rt, "inbox-dead:task:dead0001");
