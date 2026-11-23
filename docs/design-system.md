@@ -94,7 +94,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
   - 图片默认灯箱（`lightbox:<scope>:<idx>`）：已解码的产物截图缩略图（`artifact:<scope>:<idx>`）与用户上传图片（`attachment:<scope>:<idx>`）默认点击即在全窗磨砂灯箱中放大预览，支持自适应视口尺寸、共享元素弹簧缩放与 `Esc` / 点击遮罩关闭，并在灯箱头部提供 `Open in Finder` / `Open` 操作按钮（未就绪/缺失图片及非图片产物仍保持直接打开文件）。
 
 ### 5.2 Domo 专属原语与操作层级
-基础表单控件直接使用 `rune-kit`（`TextInput`、`Select`、`Combobox`、`Switch`、`SegmentedControl`、`Toast`、`Sidebar`、`SplitView`、`Toolbar`），按钮用 `design::PushButton`（见下文按钮层级规则），Domo 专属布局与凭据一律使用 `design.rs` 导出原语：
+基础表单控件直接使用 `rune-kit`（`TextInput`、`Select`、`Combobox`、`SegmentedControl`、`Toast`、`Sidebar`、`SplitView`、`Toolbar`），按钮用 `design::PushButton`（见下文按钮层级规则），开关用 `design::ToggleSwitch`（见 §5.3），Domo 专属布局与凭据一律使用 `design.rs` 导出原语：
 
 - **`design::surface_card(t)`**：标准卡片容器（`layer_01`、`0.5pt` `border_base`、`radius.lg`），用于 Tasks / Agents / Settings / 画廊（铺满所属列宽）。
 - **`design::board_column(key, title, count, t, cards)`**：Tasks 看板的一列（`bg_deep` 下沉泳道 + 大写列名 + 计数），按工作生命周期分 **4 列 `Queued` / `In progress` / `In review` / `Done`** 等宽，单列不窄于 `layout::COLUMN_MIN_W = 146.0`；页面放不下 4 列时 Tasks 自动退回列表视图。看板卡片默认折叠（标题、两行摘要、状态行），展开后显示 `worker`、运行次数、完整摘要、产物图片/文件与操作按钮。
@@ -123,14 +123,15 @@ rune-kit 控件只会画扁平色、`Elevation` 阴影和两段渐变。主题�
 
 - **`Face`**：一块表面的画法——底色 `fill`、可选竖向渐变 `stops`、描边 `edge`、按顺序叠加的阴影 `shadows`（含 `inset`）、可选高光 `gloss`、控件圆角 `radius`（`None` 沿用 `kit.radius`），以及悬停/按下叠色 `hover` / `pressed`。`Face::paint(el, height)` 把它画到元素上。
 - **`Gloss`**：顶部白色渐隐高光层（键 `gloss`、无障碍隐藏、位于内容之下）。位置与尺寸用 `Span`：`Points(pt)` 固定点数（气泡），`Share(f)` 按控件高度比例（按钮随尺寸缩放）。
-- **`Faces`**：按角色给出的表面，目前为 `primary`、`secondary`、`bubble_mine`、`bubble_theirs`。只在有控件真正读取时才新增角色。
+- **`Faces`**：按角色给出的表面，目前为 `primary`、`secondary`、`bubble_mine`、`bubble_theirs`、`switch_on`、`switch_off`、`knob`。只在有控件真正读取时才新增角色。
 - **`Theme.faces: Option<Faces>`**：目前只有 Aqua 提供（`design::aqua::faces()`）；`None` 的主题保持 rune-kit 原有绘制，快照不变。
 
 控件读取方式：
 - `design::bubble_surface`：有表面时按 `faces.bubble(mine)` 绘制，否则为扁平底色加 `0.5pt` 描边。
 - `design::PushButton`：外层为无样式框，先放钉满四边的表面层（键 `face`、无障碍隐藏），再放 rune-kit 按钮本体。按钮本体使用主题内部的 `face_kit`（主按钮/中性按钮底色透明、清空按钮阴影、圆角与悬停/按下色取自表面），因此焦点环与交互状态仍由 rune-kit 负责。禁用时表面层整体 50% 不透明。由 `client/tests/design_system.rs` 的 `faced_buttons_keep_their_key_label_and_focus` 锁定。
+- `design::ToggleSwitch`：与 rune-kit `Switch` 同一套构建方法（`label` / `hide_label` / `disabled` / `on_toggle` / `key`），用主题 `build(t)`。无表面时就是 rune-kit `Switch`。有表面时改为自绘：rune-kit 的滑块在它自己的轨道里移动，表面无法垫在下面。自绘版固定为参考稿尺寸，轨道 44×24 取 `switch_on` / `switch_off`，滑块 20pt 取 `knob`，内缩 2pt，随 `kit.motion.control` 滑动。角色 `switch`、`checked`、标签、焦点环以及 `control` / `thumb` 键与 rune-kit 一致，由 `switches_keep_role_and_label_and_slide_their_thumb_on_every_preset` 锁定。
 
-已知限制：rune 没有文字阴影，果冻按钮白字无描影；画廊里强制 `State::Pressed` 用 `over()` 叠色，比真实按下（`press_over`）略深。
+已知限制：rune 只有线性渐变，参考稿滑块的径向高光画成自上而下的渐变；rune 没有文字阴影，果冻按钮白字无描影；画廊里强制 `State::Pressed` 用 `over()` 叠色，比真实按下（`press_over`）略深。
 
 ---
 
