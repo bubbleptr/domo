@@ -266,3 +266,34 @@ fn segmented_controls_keep_their_radios_and_pick_on_every_preset() {
         assert_ne!(rt.state.send_key, before, "{preset:?}: picking a segment reaches the handler");
     }
 }
+
+/// Cards, lanes and groups are the same elements under every preset: Aqua repaints them and changes nothing a
+/// screen reader or a test reaches by key.
+#[test]
+fn cards_lanes_and_groups_keep_their_keys_and_roles_on_every_preset() {
+    let card = |key: &str| ["column:", "task:", "board:", "inbox-", "teammate:", "role:", "schedule:"].iter().any(|p| key.starts_with(p));
+    let mut seen: Vec<Vec<(String, &'static str, Option<String>)>> = Vec::new();
+    for preset in [ThemePreset::Monochrome, ThemePreset::Aqua] {
+        let (mut rt, api) = runtime_with(Ui::load_fixture);
+        rt.update(move |s, _| s.theme = preset);
+        settle(&mut rt);
+        let mut found = Vec::new();
+        for page in ["page-tasks", "page-inbox", "page-agents", "page-schedules"] {
+            click(&mut rt, page);
+            if page == "page-agents" {
+                api.answer(&mut rt, Ok((200, serde_json::from_str(domo::SETTINGS_FIXTURE).unwrap())));
+            }
+            found.extend(
+                rt.elements()
+                    .into_iter()
+                    .filter(|e| e.key.as_deref().is_some_and(card))
+                    .map(|e| (e.key.clone().unwrap_or_default(), e.role, e.label.clone())),
+            );
+        }
+        assert!(found.iter().any(|(k, role, _)| k.starts_with("column:") && *role == "group"), "{preset:?}: lanes");
+        assert!(found.iter().any(|(k, _, _)| k.starts_with("teammate:")), "{preset:?}: teammates");
+        assert!(found.iter().any(|(k, role, _)| k.starts_with("inbox-") && *role == "group"), "{preset:?}: inbox tickets");
+        seen.push(found);
+    }
+    assert_eq!(seen[0], seen[1]);
+}

@@ -691,8 +691,7 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
         sub.push(ago(now, tv.updated_at));
     }
     let decision = is_open(tv.status).then(|| open_decision(s, &tv.id)).flatten();
-    let mut card = design::surface_card(t)
-        .clip_rounded(k.radius.lg)
+    let mut card = design::lifted_card(t)
         .gap(space::SM)
         .py(space::MD)
         .children(task_card_fx_slot(tv, t))
@@ -748,7 +747,7 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     if !actions.is_empty() {
         card = card.child(row().w_full().flex_wrap().gap(space::SM).justify_end().children(actions));
     }
-    card.key(format!("task:{}", tv.id)).matched(format!("task-card:{}", tv.id))
+    design::lift(card, t).key(format!("task:{}", tv.id)).matched(format!("task-card:{}", tv.id))
 }
 
 // Tasks: the board
@@ -939,8 +938,7 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
         .center_y()
         .child(text(tv.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink());
     let head = ui::folding(s, head, key, tv.title.clone(), t);
-    let mut card = design::surface_card(t)
-        .clip_rounded(k.radius.lg)
+    let mut card = design::lifted_card(t)
         .px(space::MD)
         .py(space::MD)
         .gap(space::SM)
@@ -952,10 +950,8 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
         card = card.child(if open { line } else { line.max_lines(2) });
     }
     if !open {
-        return card
-            .child(board_status(tv, open_dec, t, now))
-            .key(format!("task:{}", tv.id))
-            .matched(format!("task-card:{}", tv.id));
+        let card = card.child(board_status(tv, open_dec, t, now));
+        return design::lift(card, t).key(format!("task:{}", tv.id)).matched(format!("task-card:{}", tv.id));
     }
 
     if let Some(task_summary) = tv.summary.as_deref().filter(|s| !s.trim().is_empty())
@@ -995,7 +991,7 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     if !actions.is_empty() {
         card = card.child(row().w_full().flex_wrap().gap(space::SM).justify_end().children(actions));
     }
-    card.key(format!("task:{}", tv.id)).matched(format!("task-card:{}", tv.id))
+    design::lift(card, t).key(format!("task:{}", tv.id)).matched(format!("task-card:{}", tv.id))
 }
 
 /// The open decision's own answers, labelled as it labels them. A reply needs words, so it opens on the card in Chat.
@@ -1741,15 +1737,7 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
     let st = &s.settings;
     let id = tm.id;
 
-    let mut card = col()
-        .key(format!("teammate:{id}"))
-        .w_full()
-        .gap(space::SM)
-        .px(space::MD)
-        .py(space::MD)
-        .radius(k.radius.md)
-        .fill(c.bg_base)
-        .border(0.5, c.border_base);
+    let mut card = design::inset_group(t).key(format!("teammate:{id}"));
 
     let desc_input = input(
         s,

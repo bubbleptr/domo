@@ -201,6 +201,10 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
                 toasts(s);
                 s.theme = design::ThemePreset::Aqua;
             }),
+            ("aqua-schedules", |s| {
+                (schedules_scene)(s);
+                s.theme = design::ThemePreset::Aqua;
+            }),
             ("aqua-gallery", |s| {
                 design_system(s);
                 s.theme = design::ThemePreset::Aqua;
@@ -561,6 +565,7 @@ fn toasts(s: &mut ui::Ui) {
     s.conn = ui::Conn::Down;
     s.settings.notice = Some(settings::Notice { title: "Saved".into(), detail: Some("Restart domod to apply.".into()) });
     s.settings.banner = vec!["rollover.maxTokens: not editable here".into()];
+    s.settings.restart_pending = true;
 }
 
 /// An edited draft that domod refused: errors under their fields, one in an error toast, one on Agents.
