@@ -152,6 +152,9 @@ pub struct Ui {
     /// domo's reveal its words. The next arrival ends theirs ([`Ui::arrive`]) and leaving Chat clears them, so
     /// history, snapshots, what arrived on another page and a chat coming back into view mount whole.
     fresh: HashSet<String>,
+    /// Every bubble that arrived while Chat was on screen, since it last came into view: domo's keep the word tree
+    /// they mounted with ([`prose`]), so ending their reveal doesn't mount their words again.
+    live: HashSet<String>,
     /// The reply domo is streaming (`domo-reply:<n>`), while `model.typing` holds its words.
     reply: Option<u64>,
     replies_seen: u64,
@@ -230,6 +233,7 @@ impl Ui {
             next_pending_send_id: 1,
             kept_keys: HashMap::new(),
             fresh: HashSet::new(),
+            live: HashSet::new(),
             reply: None,
             replies_seen: 0,
             lightbox: None,
@@ -278,6 +282,7 @@ impl Ui {
     pub fn show(&mut self, page: Page) {
         if page != Page::Chat {
             self.fresh.clear();
+            self.live.clear();
         }
         self.page = page;
     }
@@ -295,6 +300,7 @@ impl Ui {
         if self.page == Page::Chat {
             let streaming = (self.reply.is_some() && !self.model.typing.is_empty()).then(|| self.reply_key());
             self.fresh.retain(|k| Some(k) == streaming.as_ref());
+            self.live.insert(key.clone());
             self.fresh.insert(key);
         }
     }
@@ -302,12 +308,14 @@ impl Ui {
     /// Drops the entrance and reveal of bubbles the chat window no longer draws: one brought back by Load earlier is
     /// history by then and mounts whole.
     fn forget_trimmed(&mut self) {
-        if self.fresh.is_empty() {
+        if self.live.is_empty() {
             return;
         }
         let reply = self.reply_key();
         let drawn: HashSet<String> = self.model.feed[self.chat_start()..].iter().map(|i| self.feed_item_key(i.seq)).collect();
-        self.fresh.retain(|k| drawn.contains(k) || k.starts_with("pending-send:") || *k == reply);
+        let keep = |k: &String| drawn.contains(k) || k.starts_with("pending-send:") || *k == reply;
+        self.fresh.retain(keep);
+        self.live.retain(keep);
     }
 
     /// The element key of the reply domo is streaming.
@@ -866,7 +874,7 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     }
     if typing {
         let i = shown.len() + s.pending_sends.len();
-        let words = prose(&s.model.typing, "typing", c.text_base, t, s.fresh.contains(&s.reply_key()).then_some(motion.word_fade), true);
+        let words = prose(&s.model.typing, "typing", c.text_base, t, s.fresh.contains(&s.reply_key()).then_some(motion.word_fade), true, true);
         stream = stream.child(arriving(s, bubble_row(false, run(i), words, t), s.reply_key(), motion.open, motion.intent));
     }
     if let Some(label) = s.thinking_label() {
@@ -1181,7 +1189,7 @@ fn feed_item(s: &Ui, item: &FeedItem, run: Run, t: &Theme, scale: f32) -> El {
         FeedKind::Domo => {
             // A reply that came in while Chat watched reveals its words; history shows them whole.
             let reveal = s.fresh.contains(&key).then_some(motion.word_fade);
-            let words = || prose(&item.body, &item.seq.to_string(), t.kit.c.text_base, t, reveal, false);
+            let words = || prose(&item.body, &item.seq.to_string(), t.kit.c.text_base, t, reveal, false, s.live.contains(&key));
             let content = if item.artifacts.is_empty() {
                 words()
             } else {
@@ -1230,15 +1238,17 @@ fn notice_line(body: &str, t: &Theme) -> El {
 /// Model-written Markdown: paragraphs, lists, links, and code blocks with a copy button keyed `copy:<at>:<n>`. Code
 /// is plain monospace whatever its language, a diff fence included: this is a chat, not a code viewer (spec §1.2).
 fn markdown_text(src: &str, at: &str, color: Color, t: &Theme) -> El {
-    prose(src, at, color, t, None, false)
+    prose(src, at, color, t, None, false, false)
 }
 
 /// [`markdown_text`] for domo's replies: words that arrive after it mounts fade in over `reveal` seconds, and
-/// `streaming` draws an unfinished tail as what it is about to become.
-fn prose(src: &str, at: &str, color: Color, t: &Theme, reveal: Option<f32>, streaming: bool) -> El {
-    // An unstyled paragraph can use Rune's emergency word breaks directly. Words that stream or reveal stay in
-    // Markdown's tree throughout: a second paragraph or a `*` would otherwise remount the first and fade it in again.
-    if !streaming && reveal.is_none()
+/// `streaming` draws an unfinished tail as what it is about to become. A `live` reply, one that arrived on screen,
+/// keeps Markdown's tree after its reveal ends.
+fn prose(src: &str, at: &str, color: Color, t: &Theme, reveal: Option<f32>, streaming: bool, live: bool) -> El {
+    // An unstyled paragraph can use Rune's emergency word breaks directly. Words that stream, reveal or once did stay
+    // in Markdown's tree throughout: a second paragraph, a `*` or the reveal ending would otherwise remount them and
+    // fade them in again.
+    if !streaming && !live && reveal.is_none()
         && let [rune_kit::markdown::Block::Para(p)] = rune_kit::markdown::parse_cached(src).as_slice()
         && p.spans.is_empty() && p.links.is_empty() && p.text == src
     {
