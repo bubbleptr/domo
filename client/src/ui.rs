@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::api::{Api, Upload};
 use crate::attachments::Staging;
-use crate::design::{self, PushButton, Theme, Tone, icons, layout, space};
+use crate::design::{self, PushButton, Themed, Theme, Tone, icons, layout, space};
 use crate::images::{self, Images};
 use crate::link::Link;
 use crate::markdown::{LinkTarget, link_target, split_links};
@@ -1416,7 +1416,7 @@ pub fn reply_placeholder(chat_settles: bool) -> &'static str {
     if chat_settles { "What should change? Or just tell domo." } else { "What should change?" }
 }
 
-fn reply_input(s: &Ui, k: &rune_kit::Kit, seq: u64, id: &str, optional: bool, placeholder: &str) -> El {
+fn reply_input(s: &Ui, t: &Theme, seq: u64, id: &str, optional: bool, placeholder: &str) -> El {
     let field_id = id.to_owned();
     let submit_id = id.to_owned();
     let edit = s.replies.get(id).cloned().unwrap_or_else(|| TextEdit::new(""));
@@ -1427,7 +1427,7 @@ fn reply_input(s: &Ui, k: &rune_kit::Kit, seq: u64, id: &str, optional: bool, pl
         .width(None)
         .on_edit(edit_access(move |s: &mut Ui| s.replies.entry(field_id.clone()).or_insert_with(|| TextEdit::new(""))))
         .on_submit(move |s: &mut Ui, _| s.submit_reply(seq, &submit_id, optional))
-        .build(k)
+        .themed(t)
         .key(format!("reply-input:{id}"))
 }
 
@@ -1517,7 +1517,7 @@ pub(crate) fn decision_card(
         if let Some(btn) = chat_btn {
             bar = bar.child(btn);
         }
-        bar.child(reply_input(s, k, seq, &id, optional, placeholder).grow(1.0).min_w(0.0)).child(
+        bar.child(reply_input(s, t, seq, &id, optional, placeholder).grow(1.0).min_w(0.0)).child(
             s.decision_button(&id, DecisionOutcome::Reply, &reply_offer.label)
                 .variant(ButtonVariant::Contrast)
                 .on_press(move |s: &mut Ui| s.submit_reply(seq, &send_id, optional))
@@ -1530,7 +1530,7 @@ pub(crate) fn decision_card(
         let optional = reply_offer.optional;
         let submit_label = reply_offer.submit_label.as_deref().unwrap_or(&reply_offer.label);
         let send_id = id.clone();
-        children.push(reply_input(s, k, seq, &id, optional, placeholder));
+        children.push(reply_input(s, t, seq, &id, optional, placeholder));
         let mut bar = row().w_full().gap(space::SM);
         if let Some(btn) = chat_btn {
             bar = bar.center_y().child(btn).child(el().grow(1.0));
