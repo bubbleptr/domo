@@ -1678,11 +1678,36 @@ impl Theme {
     }
 }
 
+/// How far along each edge Apple's continuous corner runs, in radii (rune's `CONTINUOUS_K`).
+const CONTINUOUS_K: f32 = 1.528_664_8;
+
+/// Whether a corner of `radius` has room for the continuous curve on a box whose shorter side can be as small as
+/// `short`. The curve needs `CONTINUOUS_K` radii of edge from each corner; a pill or circle hasn't that much, and
+/// rune would square it off.
+pub fn continuous_fits(radius: f32, short: f32) -> bool {
+    CONTINUOUS_K * radius <= short / 2.0
+}
+
+/// `e`, rounded to `radius`, with continuous corners where they fit its shortest possible side `short`, so a surface
+/// that can shrink to a pill keeps circular ends.
+pub fn smooth_corners(e: El, radius: f32, short: f32) -> El {
+    if continuous_fits(radius, short) { e.continuous_corners() } else { e }
+}
+
+/// A chat bubble's padding above and below its words.
+pub const BUBBLE_PAD_Y: f32 = space::SM;
+
+/// The height of a one-line bubble, its shortest side: `bubble_row` keeps it at least this wide.
+pub fn bubble_short_side(t: &Theme) -> f32 {
+    2.0 * BUBBLE_PAD_Y + t.kit.ty.body.line_height
+}
+
 /// A chat bubble's surface, before its padding and content: the preset's bubble face where it has faces (for Aqua
 /// the jelly, its gloss a pinned child keyed `gloss`, first so the words draw over it), otherwise its fill and
 /// hairline edge.
 pub fn bubble_surface(t: &Theme, mine: bool, corners: [f32; 4]) -> El {
-    let shell = col().corners(corners).clip_corners(corners);
+    let round = corners.into_iter().fold(0.0, f32::max);
+    let shell = smooth_corners(col().corners(corners).clip_corners(corners), round, bubble_short_side(t));
     if let Some(faces) = &t.faces {
         return faces.bubble(mine).paint(shell, 0.0);
     }
@@ -2319,7 +2344,7 @@ impl<S: 'static> PopUpButton<S> {
             .min_h(0.0)
             .shrink()
             .child(rune_kit::scroll_bar(k, &format!("{}-scroll-area", self.key), "scroll", rune_kit::popover::fit_scroll(list)).w_full().shrink().min_h(0.0));
-        let surface = col().key(format!("{}-content", self.key)).label(name).focus_return(&anchor).min_w(self.width).max_w(368.0).corners([faces.menu.radius.unwrap_or(8.0); 4]);
+        let surface = col().key(format!("{}-content", self.key)).label(name).focus_return(&anchor).min_w(self.width).max_w(368.0).corners([faces.menu.radius.unwrap_or(8.0); 4]).continuous_corners();
         let mut content = faces.menu.paint(surface, 0.0).child(listbox);
         if let Some(modal) = modal {
             content = modal(content);
@@ -2434,7 +2459,7 @@ impl<S: 'static> AlertToast<S> {
                     .on_press(move |s: &mut S| f(s)),
             );
         }
-        let shell = col().key(self.key).w(320.0).padding(space::MD).gap(space::MD).corners([face.radius.unwrap_or(8.0); 4]);
+        let shell = col().key(self.key).w(320.0).padding(space::MD).gap(space::MD).corners([face.radius.unwrap_or(8.0); 4]).continuous_corners();
         let mut root = face.paint(shell, 0.0).role("status").label(self.title).description(self.detail.unwrap_or_default()).child(top);
         if let Some((key, label, f)) = self.action {
             let button = PushButton::new(label).control_size(ControlSize::Small).on_press_tx(move |s: &mut S, tx: &mut rune::Tx| f(s, tx)).key(key).build(t);
@@ -2463,7 +2488,7 @@ pub fn status_pill(label: impl Into<String>, tone: Tone, dot: bool, t: &Theme) -
 /// Standard raised surface card used in Agents, Settings, Tasks, and the Design System gallery.
 pub fn surface_card(t: &Theme) -> El {
     let c = &t.kit.c;
-    let card = col().w_full().gap(space::MD).px(space::LG).py(14.0).radius(t.kit.radius.lg);
+    let card = col().w_full().gap(space::MD).px(space::LG).py(14.0).radius(t.kit.radius.lg).continuous_corners();
     match &t.faces {
         Some(f) => f.card.paint(card, 0.0),
         None => card.fill(c.layer_01).border(0.5, c.border_base),
@@ -2477,7 +2502,7 @@ pub fn lifted_card(t: &Theme) -> El {
     let r = t.kit.radius.lg;
     match &t.faces {
         Some(f) => {
-            let card = col().w_full().gap(space::MD).px(space::LG).py(14.0).radius(r);
+            let card = col().w_full().gap(space::MD).px(space::LG).py(14.0).radius(r).continuous_corners();
             let inner = Face { shadows: f.card.shadows.iter().copied().filter(|s| s.inset).collect(), ..f.card.clone() };
             inner.paint(card, 0.0).clip_rounded(r)
         }
@@ -2514,6 +2539,7 @@ pub fn title_bar(t: &Theme, title: &str, radius: f32) -> El {
     let bar = face.shadows.iter().fold(bar.fill(face.fill).linear_gradient(std::f32::consts::PI, &face.stops), |e, s| e.box_shadow(*s));
     bar.border_sides([0.0, 0.0, 1.0, 0.0], face.edge.map_or(k.c.border_base, |e| e.1))
         .corners([radius, radius, 0.0, 0.0])
+        .continuous_corners()
         .child(name)
         .child(el().grow(1.0))
 }
@@ -2521,7 +2547,7 @@ pub fn title_bar(t: &Theme, title: &str, radius: f32) -> El {
 /// A group set into a card (a teammate inside Teammates): under a preset with faces, a well sunk into it.
 pub fn inset_group(t: &Theme) -> El {
     let c = &t.kit.c;
-    let group = col().w_full().gap(space::SM).px(space::MD).py(space::MD).radius(t.kit.radius.md);
+    let group = col().w_full().gap(space::SM).px(space::MD).py(space::MD).radius(t.kit.radius.md).continuous_corners();
     match &t.faces {
         Some(f) => f.well.paint(group, 0.0),
         None => group.fill(c.bg_base).border(0.5, c.border_base),
@@ -2560,6 +2586,8 @@ pub fn board_column(key: &str, title: &str, count: usize, t: &Theme, cards: Vec<
         .padding(space::SM)
         // Cards inside are `surface_card`s (`radius.lg`), inset by the padding.
         .radius(k.radius.lg + space::SM);
+    // An empty lane is only its header, too short for the continuous curve; one card makes it tall enough.
+    let lane = if cards.is_empty() { lane } else { lane.continuous_corners() };
     let lane = match &t.faces {
         Some(f) => f.well.paint(lane, 0.0),
         None => lane.fill(c.bg_deep).border(0.5, c.border_muted),
@@ -2642,7 +2670,7 @@ fn build_ticket_card(head: TicketHeader<'_>, t: &Theme, body: impl IntoIterator<
             .border_sides([1.0, 0.0, 0.0, 0.0], bar.edge.map_or(c.border_base, |e| e.1)),
         None => foot.fill(t.card_footer_bg).border_sides([0.5, 0.0, 0.0, 0.0], c.border_base),
     };
-    let footer = foot.border_layout().corners([0.0, 0.0, inner_r, inner_r]).child(footer);
+    let footer = foot.border_layout().corners([0.0, 0.0, inner_r, inner_r]).continuous_corners().child(footer);
 
     let card = col()
         .role("group")
@@ -2652,7 +2680,7 @@ fn build_ticket_card(head: TicketHeader<'_>, t: &Theme, body: impl IntoIterator<
     } else {
         card.shrink().min_w(layout::CARD_MIN_W).max_w(layout::CARD_MAX_W)
     };
-    let sized = sized.radius(r);
+    let sized = sized.radius(r).continuous_corners();
     let sized = match &t.faces {
         Some(f) => f.card.paint(sized, 0.0),
         None => sized.fill(t.card_bg).border(0.5, c.border_base).box_shadow(Shadow { y: 1.0, blur: 3.0, color: t.shadow_color, ..Shadow::default() }),
@@ -2838,13 +2866,13 @@ pub fn gallery(t: &Theme) -> El {
                 .gap(space::SM)
                 .child(
                     row().w_full().justify_end().child(
-                        el().px(space::MD).py(space::SM).radius(k.radius.xl).fill(t.user_bubble).border(0.5, t.user_bubble_border)
+                        smooth_corners(el().px(space::MD).py(BUBBLE_PAD_Y).radius(k.radius.xl), k.radius.xl, bubble_short_side(t)).fill(t.user_bubble).border(0.5, t.user_bubble_border)
                             .child(text("Add the feature file and clean the build.").font(k.ty.body).color(t.user_bubble_ink)),
                     ),
                 )
                 .child(
                     row().w_full().justify_start().child(
-                        el().px(space::MD).py(space::SM).radius(k.radius.xl).fill(t.domo_bubble).border(0.5, t.domo_bubble_border)
+                        smooth_corners(el().px(space::MD).py(BUBBLE_PAD_Y).radius(k.radius.xl), k.radius.xl, bubble_short_side(t)).fill(t.domo_bubble).border(0.5, t.domo_bubble_border)
                             .child(text("Both tasks are running in their agent workspaces.").font(k.ty.body).color(c.text_base)),
                     ),
                 ),
@@ -3014,6 +3042,17 @@ pub fn gallery(t: &Theme) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pills_and_circles_never_take_continuous_corners() {
+        for side in [6.0, 20.0, 37.0, 48.0] {
+            assert!(!continuous_fits(side / 2.0, side), "a pill or circle {side}pt across stays circular");
+        }
+        assert!(continuous_fits(10.0, 37.0), "a 10pt corner on a 37pt bubble has room for the curve");
+        assert!(!continuous_fits(13.0, 37.0), "13pt needs 19.9pt of edge, more than half of 37pt");
+        let aqua = Theme::for_preset(false, ThemePreset::Aqua);
+        assert!(!continuous_fits(aqua.bubble_radius, bubble_short_side(&aqua)), "Aqua's one-line jelly is a pill");
+    }
 
     #[test]
     fn each_preset_wears_its_material() {

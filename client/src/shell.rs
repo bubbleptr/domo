@@ -190,6 +190,7 @@ fn lightbox_dialog(s: &Ui, lb: &ui::Lightbox, t: &Theme, scale: f32, cx: &Cx<Ui>
         .gap(space::MD)
         .padding(space::LG)
         .radius(k.radius.xl)
+        .continuous_corners()
         .fill(c.bg_base)
         .border(0.5, c.border_base)
         .token_motion(k.motion.overlay)
@@ -2077,7 +2078,8 @@ fn settings_dialog(s: &Ui, t: &Theme, at: Category, layer: &mut Vec<El>) {
         .max_w(layout::DIALOG_MAX_W)
         .h_full()
         .max_h(layout::DIALOG_MAX_H)
-        .radius(radius);
+        .radius(radius)
+        .continuous_corners();
     // Under faces, the reference's window: its ring and drop stand in for the overlay elevation.
     let panel = match &t.faces {
         Some(f) => f.window.paint(panel, 0.0),
