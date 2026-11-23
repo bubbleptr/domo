@@ -6,4 +6,9 @@ export {
   type FrontCompletionConfig,
   type FrontModelConfig,
 } from "./models.ts";
-export { frontRuntime, type FrontRuntimeConfig } from "./runtime.ts";
+export {
+  FRONT_COMPACTION_THRESHOLD,
+  frontCompactionReserveTokens,
+  frontRuntime,
+  type FrontRuntimeConfig,
+} from "./runtime.ts";
