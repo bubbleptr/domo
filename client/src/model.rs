@@ -143,7 +143,11 @@ impl Model {
 
     /// Whether queued or in-flight work should hold a domod restart.
     pub fn tasks_running(&self) -> bool {
-        self.tasks.iter().any(|t| matches!(t.status, TaskStatus::Queued | TaskStatus::Active | TaskStatus::AwaitingUser))
+        self.tasks.iter().any(|t| {
+            matches!(t.status, TaskStatus::Queued | TaskStatus::Active | TaskStatus::AwaitingUser)
+                // A task can enter review before the worker finishes its run.
+                || t.pulse.as_ref().is_some_and(|p| p.run_started_at.is_some() || p.running_on.is_some() || p.queued_on.is_some())
+        })
     }
 }
 

@@ -5,7 +5,7 @@
 mod common;
 
 use common::{click, press, runtime_themed, texts};
-use domo::protocol::{ServerEvent, StateSnapshot, TaskStatus};
+use domo::protocol::{ServerEvent, StateSnapshot, TaskPulse, TaskStatus};
 use domo::settings::{Category, FieldRef};
 use domo::ui::{Page, Ui};
 use rune::{Key, KeyEvent, Mods, Runtime};
@@ -175,8 +175,16 @@ fn a_scheduled_restart_waits_for_the_last_task_in_an_event_or_snapshot() {
 
         let mut state: StateSnapshot = serde_json::from_str(domo::ui::FIXTURE).unwrap();
         state.tasks.truncate(1);
-        for status in [TaskStatus::Queued, TaskStatus::AwaitingUser, TaskStatus::Active, TaskStatus::InReview] {
-            state.tasks[0].status = status;
+        state.tasks[0].status = TaskStatus::InReview;
+        // submit_for_review publishes the card before the worker finishes its run.
+        for pulse in [
+            Some(TaskPulse { queued_on: Some("coder-1".into()), ..Default::default() }),
+            Some(TaskPulse { run_started_at: Some(10.0), ..Default::default() }),
+            Some(TaskPulse { running_on: Some("coder-1".into()), ..Default::default() }),
+            None,
+        ] {
+            let busy = pulse.is_some();
+            state.tasks[0].pulse = Some(pulse.unwrap_or_default());
             if snapshot {
                 let state = state.clone();
                 rt.update(move |s, _| s.load(state));
@@ -184,7 +192,7 @@ fn a_scheduled_restart_waits_for_the_last_task_in_an_event_or_snapshot() {
                 let tasks = state.tasks.clone();
                 rt.update(move |s, tx| s.receive(ServerEvent::Tasks { tasks }, tx));
             }
-            if status != TaskStatus::InReview {
+            if busy {
                 assert!(rt.state.settings.restart_scheduled);
                 assert!(attempts.try_recv().is_err());
             }
