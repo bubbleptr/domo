@@ -1697,7 +1697,7 @@ pub fn smooth_corners(e: El, radius: f32, short: f32) -> El {
 /// A chat bubble's padding above and below its words.
 pub const BUBBLE_PAD_Y: f32 = space::SM;
 
-/// The height of a one-line bubble, the shortest it gets.
+/// The height of a one-line bubble, its shortest side: `bubble_row` keeps it at least this wide.
 pub fn bubble_short_side(t: &Theme) -> f32 {
     2.0 * BUBBLE_PAD_Y + t.kit.ty.body.line_height
 }

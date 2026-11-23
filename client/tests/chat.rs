@@ -1169,3 +1169,22 @@ fn sidebar_toggle_collapses_and_reopens_with_a_single_button() {
     assert_eq!(reopened[0].label.as_deref(), Some("Hide sidebar"));
     assert_rect_near(rt.presented("sidebar-toggle").unwrap().0, [open_x, 18.0, 28.0, 28.0]);
 }
+
+/// A one-character bubble is still at least as wide as it is tall, so its continuous corners keep their room.
+#[test]
+fn a_one_character_bubble_is_never_narrower_than_it_is_tall() {
+    let (rt, _) = runtime_with(|s| {
+        let item = serde_json::json!({ "seq": 1, "at": 0, "kind": "user", "body": ".", "data": null, "origin": null, "resolved": false });
+        s.load(serde_json::from_value(serde_json::json!({ "feed": [item], "tasks": [], "typing": "" })).unwrap());
+        s.conn = domo::ui::Conn::Up;
+    });
+    let all = rt.elements();
+    let dot = all.iter().find(|e| e.text.as_deref() == Some(".")).expect("the dot");
+    let bubble = all
+        .iter()
+        .filter(|e| dot.path.starts_with(&format!("{}/", e.path)) && e.rect[3] >= dot.rect[3] + 2.0 * space::SM - 0.5 && e.rect[2] < 200.0)
+        .min_by(|a, b| (a.rect[2] * a.rect[3]).total_cmp(&(b.rect[2] * b.rect[3])))
+        .expect("the bubble around the dot");
+    let [_, _, w, h] = bubble.rect;
+    assert!(w >= h - 0.5, "a {w}x{h} bubble squeezes its corners");
+}
