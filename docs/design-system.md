@@ -74,6 +74,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 - **4pt 间距阶梯**：`XXS (2)` · `XS (4)` · `SM (8)` · `MD (12)` · `LG (16)` · `XL (20)` · `XXL (24)`。
 - **统一版心**：Chat、Inbox、Agents 页面与 Tasks 列表视图内容列统一 `layout::PAGE_MAX_W = 720.0`；Tasks 看板最宽 `layout::BOARD_MAX_W = 1280.0`（见 `board_column`）；Settings 对话框 `760 × 600`。
 - **嵌套圆角同心**：内层贴着外层边角、间距 `gap` 小于外层圆角时，内外圆角应满足 `outer = inner + gap`，让两条圆弧同一圆心（如 `board_column` 为 `radius.lg + SM`，卡片保持 `radius.lg`）。胶囊（半径 = 高度/2）不受此限；`gap ≥ outer` 时规则不再约束。
+- **连续曲率圆角**：大面积表面（卡片、票据卡、看板列、内嵌分组、Settings 窗口与标题栏、Lightbox、菜单、Toast）用 `El::continuous_corners()`（Apple 的 continuous 曲线），消除圆弧接直边处的曲率突变。贴着父元素圆角的子层（票据卡头部光效与底部操作条、标题栏顶角）要一起开。胶囊与圆形（状态徽标、圆点、开关、圆按钮、输入胶囊）一律保持圆弧：连续曲线从角上要占约 1.53 倍半径的边长，放不下时 rune 会把它画成方块。尺寸会缩成胶囊的表面用 `design::smooth_corners(e, radius, short)`，只在 `continuous_fits` 成立时开启。气泡按单行高度判断，所以 Monochrome 的气泡开启，WarmPaper 与 Aqua 的单行气泡保持胶囊。由 `pills_and_circles_never_take_continuous_corners` 锁定。Pixel Glow 光效着色器只画圆弧，比同半径的连续曲线略往里收，不会露出边界。
 - **Chat 裁切**：自动贴底时，最后一条消息的外缘与输入胶囊上沿留出 `space::XL`（20pt）。消息视口延伸到输入胶囊的垂直中线。胶囊用不透明表面盖住气泡，上半部圆角外仍可看到经过的内容，中线以下全宽裁切。底部没有模糊或渐变，顶部 48pt 使用四层磨砂（σ1 / 3 / 6 / 10），每隔 12pt 交叉淡出，染色取自当前主题的 `bg_base`。整个 Chat 页内缩 `PANE_BORDER`（1pt）放在主面板描边以内：子元素会画在父元素的描边之上，不内缩的话滚到顶部的消息会盖住描边。磨砂顶角圆角取 `radius.lg - PANE_BORDER`。圆角写在模糊元素自身的 `corners` 上，不用 `clip_corners`：按 rune 文档，复杂的裁切交集会画成独立图层，而图层里的 backdrop 只有图层自己已经画过的内容，实测模糊几乎消失。圆角最大只能取盒子高度的一半，所以较矮的磨砂层，模糊元素至少要有两倍圆角高，再由本层的渐隐裁切截回原高度。
 - **Chat 双侧对话泳道**：
   - 用户气泡居右、Domo 气泡居左（上限 `BUBBLE_MAX_W = 540.0`）；`domo` 气泡内紧随正文展示任务内联图片与产物文件芯片。
