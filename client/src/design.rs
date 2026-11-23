@@ -7,7 +7,7 @@
 //! exploration inspired by classic Anthropic craft).
 
 use rune::{Color, El, Family, MotionIntent, ScrollSpec, Shadow, Spring, SpringPair, TextStyle, Transition, Vec2, col, el, icon, oklch, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, MarkdownStyle, Radius, StateColors};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, MarkdownStyle, Radius, State, StateColors};
 use serde::{Deserialize, Serialize};
 
 fn contrast_ratio(a: Color, b: Color) -> f32 {
@@ -366,60 +366,102 @@ fn rgb(r: u8, g: u8, b: u8) -> Color {
     Color { r: d(r), g: d(g), b: d(b), a: 1.0 }
 }
 
-/// The Aqua material's paint: the reference's glossy jelly, at Domo's body size (half the reference's 28px text, so
-/// every length here is half of its).
+/// How long a part of a [`Face`] is: in points, or as a share of the control's height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Span {
+    Points(f32),
+    Share(f32),
+}
+
+impl Span {
+    fn of(self, height: f32) -> f32 {
+        match self {
+            Span::Points(p) => p,
+            Span::Share(s) => (height * s).round(),
+        }
+    }
+}
+
+/// A highlight over the top of a face: inset from its top and sides, fading out downward.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gloss {
+    pub top: f32,
+    pub side: Span,
+    pub height: Span,
+    /// Top-left, top-right, bottom-right, bottom-left.
+    pub corners: [f32; 4],
+    pub stops: [(f32, Color); 2],
+}
+
+/// A surface a preset paints a control or bubble with: its fill (with an optional top-to-bottom gradient over it),
+/// edge, shadows and gloss, and the overlays a control lights with under the pointer and while held. The control
+/// keeps its own shape, content and behaviour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Face {
+    pub fill: Color,
+    pub stops: Vec<(f32, Color)>,
+    pub edge: Option<(f32, Color)>,
+    pub shadows: Vec<Shadow>,
+    pub gloss: Option<Gloss>,
+    /// A control's corner radius on this face; `None` keeps the control's own.
+    pub radius: Option<f32>,
+    pub hover: Color,
+    pub pressed: Color,
+}
+
+impl Face {
+    /// Paints the face on `e`, a control `height` points tall. The gloss is pinned as `e`'s next child, so content
+    /// added after it draws over it.
+    pub fn paint(&self, mut e: El, height: f32) -> El {
+        e = e.fill(self.fill);
+        if !self.stops.is_empty() {
+            e = e.linear_gradient(std::f32::consts::PI, &self.stops);
+        }
+        if let Some((w, c)) = self.edge {
+            e = e.border(w, c);
+        }
+        e = self.shadows.iter().fold(e, |e, s| e.box_shadow(*s));
+        if let Some(g) = &self.gloss {
+            let side = g.side.of(height);
+            e = e.child(
+                el().key("gloss")
+                    .a11y_hidden()
+                    .pin(Some(side), Some(g.top), Some(side), None)
+                    .h(g.height.of(height))
+                    .corners(g.corners)
+                    .linear_gradient(std::f32::consts::PI, g.stops),
+            );
+        }
+        e
+    }
+}
+
+/// The faces a preset paints by role, not by control: one face serves every control in its role (the primary face
+/// is a primary button, and later a switch turned on or a selected segment). A preset without faces leaves its
+/// controls to rune-kit's flat paint.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Faces {
+    pub primary: Face,
+    pub secondary: Face,
+    pub bubble_mine: Face,
+    pub bubble_theirs: Face,
+}
+
+impl Faces {
+    pub fn bubble(&self, mine: bool) -> &Face {
+        if mine { &self.bubble_mine } else { &self.bubble_theirs }
+    }
+}
+
+/// The Aqua material's paint: the reference's glossy jelly. Bubbles are at Domo's body size (half the reference's
+/// 28px text, so every length is half of its); buttons at Domo's control size (about two thirds of the reference's).
 pub mod aqua {
-    use super::rgb;
-    use rune::{Color, Family};
+    use super::{Face, Faces, Gloss, Span, rgb};
+    use rune::{Color, Family, Shadow};
 
     /// Lucida Grande, the classic Aqua face (macOS ships it), for bubble and body text. One family, so its bare name:
     /// rune reads a list only when it has a comma, and a quoted single name finds no font.
     pub const FAMILY: Family = Family::Named("Lucida Grande");
-
-    /// A face's vertical gradient: light top, a hard horizon at 48–54 %, a lit bottom.
-    pub fn face(mine: bool) -> [(f32, Color); 5] {
-        if mine {
-            [(0.0, rgb(116, 188, 255)), (0.48, rgb(58, 146, 242)), (0.54, rgb(28, 111, 220)), (0.78, rgb(43, 132, 236)), (1.0, rgb(138, 210, 255))]
-        } else {
-            [(0.0, rgb(253, 253, 254)), (0.48, rgb(236, 238, 241)), (0.54, rgb(220, 223, 228)), (0.78, rgb(228, 231, 235)), (1.0, rgb(251, 252, 253))]
-        }
-    }
-
-    /// The glow pooled inside the bubble's bottom edge.
-    pub fn glow(mine: bool) -> Color {
-        if mine { rgb(160, 228, 255).alpha(0.95) } else { Color::WHITE.alpha(0.95) }
-    }
-
-    /// The edge colour, one point wide.
-    pub fn edge(mine: bool) -> Color {
-        if mine { rgb(21, 80, 160) } else { rgb(141, 148, 159) }
-    }
-
-    pub const EDGE_W: f32 = 1.0;
-
-    /// The drop shadow, `0 4px 8px -2px rgb(0 30 80 / .32)` at half size.
-    pub fn drop() -> rune::Shadow {
-        rune::Shadow { x: 0.0, y: 2.0, blur: 4.0, spread: -1.0, color: rgb(0, 30, 80).alpha(0.32), inset: false }
-    }
-
-    /// `inset 0 -14px 18px -8px glow` and `inset 0 2px 2px white/.5`, at half size.
-    pub fn insets(mine: bool) -> [rune::Shadow; 2] {
-        [
-            rune::Shadow { x: 0.0, y: -7.0, blur: 9.0, spread: -4.0, color: glow(mine), inset: true },
-            rune::Shadow { x: 0.0, y: 1.0, blur: 1.0, spread: 0.0, color: Color::WHITE.alpha(0.5), inset: true },
-        ]
-    }
-
-    /// The gloss over the top half: inset from the top and sides, white fading out downward.
-    pub const GLOSS_TOP: f32 = 1.5;
-    pub const GLOSS_SIDE: f32 = 8.0;
-    /// `min(46 %, 36px)` at half size, taken at a one-line bubble, where 46 % and the cap nearly meet.
-    pub const GLOSS_H: f32 = 17.0;
-    /// Top-left, top-right, bottom-right, bottom-left.
-    pub const GLOSS_CORNERS: [f32; 4] = [15.0, 15.0, 9.0, 9.0];
-    pub fn gloss() -> [(f32, Color); 2] {
-        [(0.0, Color::WHITE.alpha(0.92)), (1.0, Color::WHITE.alpha(0.12))]
-    }
 
     /// The page's horizontal pinstripes: two greys, each this many points tall.
     pub const STRIPE: f32 = 3.0;
@@ -430,6 +472,102 @@ pub mod aqua {
     /// A bubble's corners: a capsule for one line, closing where two of a run meet on the sender's side.
     pub const RADIUS: f32 = 19.0;
     pub const JOIN: f32 = 5.0;
+
+    /// A bubble's edge colour, one point wide.
+    pub fn bubble_edge(mine: bool) -> Color {
+        if mine { rgb(21, 80, 160) } else { rgb(141, 148, 159) }
+    }
+
+    fn inset(y: f32, blur: f32, spread: f32, color: Color) -> Shadow {
+        Shadow { x: 0.0, y, blur, spread, color, inset: true }
+    }
+
+    /// A white gloss fading from `top` to `bottom` opacity.
+    fn white_fade(top: f32, bottom: f32) -> [(f32, Color); 2] {
+        [(0.0, Color::WHITE.alpha(top)), (1.0, Color::WHITE.alpha(bottom))]
+    }
+
+    /// A bubble: light top, a hard horizon at 48–54 %, a lit bottom; a glow pooled inside its bottom edge, a white
+    /// line under its top, a drop shadow (`0 4px 8px -2px rgb(0 30 80 / .32)` at half size), and a gloss over the
+    /// top half (`min(46 %, 36px)` at half size, taken at a one-line bubble, where the two nearly meet).
+    fn bubble(mine: bool) -> Face {
+        let (fill, stops, glow) = if mine {
+            (
+                rgb(58, 146, 242),
+                vec![(0.0, rgb(116, 188, 255)), (0.48, rgb(58, 146, 242)), (0.54, rgb(28, 111, 220)), (0.78, rgb(43, 132, 236)), (1.0, rgb(138, 210, 255))],
+                rgb(160, 228, 255).alpha(0.95),
+            )
+        } else {
+            (
+                rgb(236, 238, 241),
+                vec![(0.0, rgb(253, 253, 254)), (0.48, rgb(236, 238, 241)), (0.54, rgb(220, 223, 228)), (0.78, rgb(228, 231, 235)), (1.0, rgb(251, 252, 253))],
+                Color::WHITE.alpha(0.95),
+            )
+        };
+        Face {
+            fill,
+            stops,
+            edge: Some((1.0, bubble_edge(mine))),
+            shadows: vec![
+                Shadow { x: 0.0, y: 2.0, blur: 4.0, spread: -1.0, color: rgb(0, 30, 80).alpha(0.32), inset: false },
+                inset(-7.0, 9.0, -4.0, glow),
+                inset(1.0, 1.0, 0.0, Color::WHITE.alpha(0.5)),
+            ],
+            gloss: Some(Gloss {
+                top: 1.5,
+                side: Span::Points(8.0),
+                height: Span::Points(17.0),
+                corners: [15.0, 15.0, 9.0, 9.0],
+                stops: white_fade(0.92, 0.12),
+            }),
+            radius: None,
+            hover: Color::TRANSPARENT,
+            pressed: Color::TRANSPARENT,
+        }
+    }
+
+    /// A pill button's gel: the reference's `Button`, its gloss over the top 46 %, lit under the pointer and darkened
+    /// while held (its `brightness`).
+    fn gel(stops: Vec<(f32, Color)>, edge: Color, mut shadows: Vec<Shadow>, drop: f32, gloss: f32) -> Face {
+        shadows.insert(0, Shadow { x: 0.0, y: 1.0, blur: 2.0, spread: 0.0, color: rgb(20, 60, 130).alpha(drop), inset: false });
+        Face {
+            fill: stops[2].1,
+            stops,
+            edge: Some((1.0, edge)),
+            shadows,
+            gloss: Some(Gloss {
+                top: 1.5,
+                side: Span::Share(0.22),
+                height: Span::Share(0.46),
+                corners: [999.0; 4],
+                stops: white_fade(0.95 * gloss, 0.08 * gloss),
+            }),
+            radius: Some(999.0),
+            hover: Color::WHITE.alpha(0.18),
+            pressed: rgb(0, 30, 80).alpha(0.30),
+        }
+    }
+
+    pub fn faces() -> Faces {
+        Faces {
+            primary: gel(
+                vec![(0.0, rgb(185, 220, 255)), (0.42, rgb(108, 176, 247)), (0.50, rgb(47, 125, 224)), (0.78, rgb(77, 156, 242)), (1.0, rgb(159, 215, 255))],
+                rgb(28, 95, 184),
+                vec![inset(1.0, 1.0, 0.0, Color::WHITE.alpha(0.75)), inset(-2.0, 5.0, 0.0, Color::WHITE.alpha(0.6))],
+                0.35,
+                1.0,
+            ),
+            secondary: gel(
+                vec![(0.0, rgb(253, 253, 254)), (0.48, rgb(228, 231, 236)), (0.52, rgb(211, 215, 222)), (0.76, rgb(225, 228, 233)), (1.0, rgb(236, 238, 242))],
+                rgb(174, 179, 188),
+                vec![inset(1.0, 1.0, 0.0, Color::WHITE.alpha(0.9))],
+                0.2,
+                0.6,
+            ),
+            bubble_mine: bubble(true),
+            bubble_theirs: bubble(false),
+        }
+    }
 }
 
 /// What a chat bubble is made of. The material owns the bubble's motion: how the stream reflows, how a sent bubble
@@ -571,6 +709,11 @@ pub struct Theme {
     /// A bubble's corner radius, and the tighter one where two bubbles of a run meet on the sender's side.
     pub bubble_radius: f32,
     pub bubble_join: f32,
+    /// The faces this preset paints controls and bubbles with; `None` leaves them to rune-kit's flat paint.
+    pub faces: Option<Faces>,
+    /// The kit faced controls build with: their rune-kit surface cleared (no fill, shadow or sheen) and shaped as
+    /// the face says, so only the label, focus ring and hover/press overlays draw over the face.
+    face_kit: Option<Kit>,
 }
 
 struct ThemeTokens {
@@ -948,9 +1091,9 @@ impl Theme {
             // The face's middle, where the text sits; the gradient paints over it.
             user_bubble: rgb(58, 146, 242),
             user_bubble_ink: Color::WHITE,
-            user_bubble_border: aqua::edge(true),
+            user_bubble_border: aqua::bubble_edge(true),
             domo_bubble: rgb(236, 238, 241),
-            domo_bubble_border: aqua::edge(false),
+            domo_bubble_border: aqua::bubble_edge(false),
             card_bg,
             card_footer_bg: rgb(236, 238, 241),
             code_bg: rgb(244, 245, 247),
@@ -988,6 +1131,9 @@ impl Theme {
         t.kit.ty.body = t.kit.ty.body.family(aqua::FAMILY);
         t.bubble_radius = aqua::RADIUS;
         t.bubble_join = aqua::JOIN;
+        let faces = aqua::faces();
+        t.face_kit = Some(face_kit(&t.kit, &faces));
+        t.faces = Some(faces);
         t
     }
 
@@ -1175,6 +1321,8 @@ impl Theme {
             matrix_ink: t.text_accent,
             bubble_radius,
             bubble_join,
+            faces: None,
+            face_kit: None,
         }
     }
 
@@ -1244,25 +1392,99 @@ impl Theme {
     }
 }
 
-/// A chat bubble's surface, before its padding and content: the preset's fill and hairline edge, or, for Aqua, the
-/// jelly: a gradient face, a one-point edge, a drop shadow, a glow pooled at the bottom and a gloss over the top half
-/// (a pinned child keyed `gloss`, first so the words draw over it).
+/// A chat bubble's surface, before its padding and content: the preset's bubble face where it has faces (for Aqua
+/// the jelly, its gloss a pinned child keyed `gloss`, first so the words draw over it), otherwise its fill and
+/// hairline edge.
 pub fn bubble_surface(t: &Theme, mine: bool, corners: [f32; 4]) -> El {
     let shell = col().corners(corners).clip_corners(corners);
-    if t.material != BubbleMaterial::Aqua {
-        let (fill, border) = if mine { (t.user_bubble, t.user_bubble_border) } else { (t.domo_bubble, t.domo_bubble_border) };
-        return shell.fill(fill).border(0.5, border);
+    if let Some(faces) = &t.faces {
+        return faces.bubble(mine).paint(shell, 0.0);
     }
-    let [inner, highlight] = aqua::insets(mine);
-    let fill = if mine { t.user_bubble } else { t.domo_bubble };
-    shell.fill(fill).linear_gradient(std::f32::consts::PI, aqua::face(mine)).border(aqua::EDGE_W, aqua::edge(mine))
-        .box_shadow(aqua::drop()).box_shadow(inner).box_shadow(highlight)
-        .child(
-            el().key("gloss").a11y_hidden()
-                .pin(Some(aqua::GLOSS_SIDE), Some(aqua::GLOSS_TOP), Some(aqua::GLOSS_SIDE), None).h(aqua::GLOSS_H)
-                .corners(aqua::GLOSS_CORNERS)
-                .linear_gradient(std::f32::consts::PI, aqua::gloss()),
-        )
+    let (fill, border) = if mine { (t.user_bubble, t.user_bubble_border) } else { (t.domo_bubble, t.domo_bubble_border) };
+    shell.fill(fill).border(0.5, border)
+}
+
+/// The kit faced controls build their rune-kit control with: see [`Theme::face_kit`].
+fn face_kit(kit: &Kit, faces: &Faces) -> Kit {
+    let mut k = kit.clone();
+    let c = &mut k.c;
+    (c.bg_contrast, c.bg_button_neutral, c.bg_icon_button_contrast) = (Color::TRANSPARENT, Color::TRANSPARENT, Color::TRANSPARENT);
+    (c.contrast_hover, c.contrast_pressed) = (faces.primary.hover, faces.primary.pressed);
+    (c.hover, c.pressed) = (faces.secondary.hover, faces.secondary.pressed);
+    k.elevation.button_neutral.clear();
+    k.elevation.button_contrast.clear();
+    if let Some(r) = faces.primary.radius {
+        k.radius = Radius { xs: r, sm: r, md: r, lg: r, xl: r };
+    }
+    k
+}
+
+/// How far a disabled control's face fades, as the reference dims the whole control.
+const FACE_DISABLED: f32 = 0.5;
+
+/// A text push button. Under a preset without faces it is rune-kit's [`Button`] as is. Under one with faces the
+/// primary and secondary variants stand on that face, and the button, built without a surface of its own, draws its
+/// label, focus ring and hover/press overlays over it. The key goes on the button, so lookups and clicks reach it
+/// as before.
+pub struct PushButton {
+    button: Button,
+    variant: ButtonVariant,
+    size: Option<ControlSize>,
+    disabled: bool,
+    key: String,
+}
+
+impl PushButton {
+    pub fn new(key: impl Into<String>, button: Button, variant: ButtonVariant) -> Self {
+        PushButton { button, variant, size: None, disabled: false, key: key.into() }
+    }
+
+    pub fn control_size(mut self, size: ControlSize) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    /// Forces a visual state, for galleries and snapshots.
+    pub fn state(mut self, state: State) -> Self {
+        self.button = self.button.state(state);
+        self
+    }
+
+    pub fn build(self, t: &Theme) -> El {
+        let PushButton { mut button, variant, size, disabled, key } = self;
+        button = button.variant(variant).disabled(disabled);
+        if let Some(size) = size {
+            button = button.control_size(size);
+        }
+        let face = t.faces.as_ref().and_then(|f| match variant {
+            ButtonVariant::Contrast | ButtonVariant::Submit => Some(&f.primary),
+            ButtonVariant::Neutral | ButtonVariant::Danger | ButtonVariant::Warning => Some(&f.secondary),
+            _ => None,
+        });
+        let (Some(face), Some(kit)) = (face, t.face_kit.as_ref()) else {
+            return button.build(&t.kit).key(key);
+        };
+        // The heights rune-kit gives these sizes, which a face's gloss is measured against.
+        let h = match size {
+            Some(ControlSize::Mini) => 16.0,
+            Some(ControlSize::Small) => 20.0,
+            Some(ControlSize::Regular) => 24.0,
+            Some(ControlSize::ExtraLarge) => 36.0,
+            _ => 28.0,
+        };
+        let shape = el().key("face").a11y_hidden().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(face.radius.unwrap_or(kit.radius.md));
+        let mut surface = face.paint(shape, h);
+        if disabled {
+            surface = surface.layer_opacity(FACE_DISABLED);
+        }
+        // The face sits behind the button in a bare frame the button sizes; nothing clips, so the focus ring shows.
+        el().child(surface).child(button.build(kit).key(key))
+    }
 }
 
 /// Compact pill status indicator. Sets `role("status")` and `label(...)` for assistive tech and tests.
@@ -1548,12 +1770,31 @@ pub fn gallery(t: &Theme) -> El {
                 .w_full()
                 .gap(space::SM)
                 .flex_wrap()
-                .child(Button::new("Send").variant(ButtonVariant::Contrast).build(k).key("gallery-btn-contrast"))
-                .child(Button::new("Cancel").variant(ButtonVariant::Neutral).build(k).key("gallery-btn-neutral"))
-                .child(Button::new("Add teammate").variant(ButtonVariant::Outline).build(k).key("gallery-btn-outline"))
-                .child(Button::new("Discard").variant(ButtonVariant::GhostMuted).build(k).key("gallery-btn-ghost"))
-                .child(Button::new("Stop").variant(ButtonVariant::Danger).control_size(rune_kit::ControlSize::Small).build(k).key("gallery-btn-danger")),
+                .child(PushButton::new("gallery-btn-contrast", Button::new("Send"), ButtonVariant::Contrast).build(t))
+                .child(PushButton::new("gallery-btn-neutral", Button::new("Cancel"), ButtonVariant::Neutral).build(t))
+                .child(PushButton::new("gallery-btn-outline", Button::new("Add teammate"), ButtonVariant::Outline).build(t))
+                .child(PushButton::new("gallery-btn-ghost", Button::new("Discard"), ButtonVariant::GhostMuted).build(t))
+                .child(PushButton::new("gallery-btn-danger", Button::new("Stop"), ButtonVariant::Danger).control_size(ControlSize::Small).build(t)),
         );
+    // Aqua's gels in their forced states, so a snapshot shows the overlays the pointer would light.
+    let buttons = if t.is_aqua() {
+        let forced = |key: &str, label: &str, variant: ButtonVariant| PushButton::new(key, Button::new(label), variant);
+        buttons.child(
+            row()
+                .w_full()
+                .gap(space::SM)
+                .flex_wrap()
+                .child(forced("gallery-gel-hover", "Hover", ButtonVariant::Contrast).state(State::Hover).build(t))
+                .child(forced("gallery-gel-pressed", "Pressed", ButtonVariant::Contrast).state(State::Pressed).build(t))
+                .child(forced("gallery-gel-off", "Disabled", ButtonVariant::Contrast).disabled(true).build(t))
+                .child(forced("gallery-gel-grey-hover", "Hover", ButtonVariant::Neutral).state(State::Hover).build(t))
+                .child(forced("gallery-gel-grey-pressed", "Pressed", ButtonVariant::Neutral).state(State::Pressed).build(t))
+                .child(forced("gallery-gel-grey-off", "Disabled", ButtonVariant::Neutral).disabled(true).build(t))
+                .child(forced("gallery-gel-small", "Small", ButtonVariant::Contrast).control_size(ControlSize::Small).build(t)),
+        )
+    } else {
+        buttons
+    };
 
     let bubbles = surface_card(t)
         .key("gallery-bubbles")
@@ -1589,8 +1830,8 @@ pub fn gallery(t: &Theme) -> El {
             .w_full()
             .gap(space::SM)
             .justify_end()
-            .child(Button::new("Hold").variant(ButtonVariant::Neutral).build(k).key("gallery-deny"))
-            .child(Button::new("Ship").variant(ButtonVariant::Contrast).build(k).key("gallery-approve")),
+            .child(PushButton::new("gallery-deny", Button::new("Hold"), ButtonVariant::Neutral).build(t))
+            .child(PushButton::new("gallery-approve", Button::new("Ship"), ButtonVariant::Contrast).build(t)),
     )
     .key("gallery-approval");
 
@@ -1605,7 +1846,7 @@ pub fn gallery(t: &Theme) -> El {
             .w_full()
             .gap(space::SM)
             .justify_end()
-            .child(Button::new("Send").variant(ButtonVariant::Contrast).build(k).key("gallery-send")),
+            .child(PushButton::new("gallery-send", Button::new("Send"), ButtonVariant::Contrast).build(t)),
     )
     .key("gallery-question");
 
@@ -1837,10 +2078,11 @@ mod tests {
         let t = Theme::for_preset(true, ThemePreset::Aqua);
         assert!(!t.dark, "Aqua is light whatever the system says");
         // The face around the words is no lighter than the token the floor measures.
-        let mid = aqua::face(true)[1].1;
+        let faces = t.faces.as_ref().expect("Aqua has faces");
+        let mid = faces.bubble_mine.stops[1].1;
         assert!(contrast_ratio(mid, t.user_bubble_ink) >= 3.0);
         // domo's words on the lightest and darkest bands of its face.
-        for (_, band) in aqua::face(false) {
+        for &(_, band) in &faces.bubble_theirs.stops {
             assert!(contrast_ratio(band, t.kit.c.text_base) >= 12.0);
         }
         // The matrix reads on both pinstripes.

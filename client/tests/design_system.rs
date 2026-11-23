@@ -3,8 +3,8 @@
 
 mod common;
 
-use common::{click, render, runtime_themed, settle, texts};
-use domo::design::{layout, space};
+use common::{assert_button, click, render, runtime_themed, settle, texts};
+use domo::design::{ThemePreset, layout, space};
 use domo::protocol::DecisionCard;
 use domo::ui::Ui;
 use rune::Runtime;
@@ -52,6 +52,24 @@ fn design_system_gallery_renders_all_showcase_sections_in_dark_and_light() {
         assert_eq!(px.len(), (w * h * 4) as usize);
         let (pixels, _) = px.as_chunks::<4>();
         assert!(pixels.iter().any(|p| *p != pixels[0]), "dark={dark}: gallery frame is blank");
+    }
+}
+
+/// A themed button stands on its preset's face, yet the key still finds the button itself: its label, and whether
+/// it takes focus, read as they would on rune-kit's own.
+#[test]
+fn faced_buttons_keep_their_key_label_and_focus() {
+    for preset in [ThemePreset::Monochrome, ThemePreset::Aqua] {
+        let (mut rt, _) = runtime_themed(domo::design_system, false);
+        rt.update(move |s, _| s.theme = preset);
+        settle(&mut rt);
+        let faced = rt.find("face").is_some();
+        assert_eq!(faced, preset == ThemePreset::Aqua, "{preset:?}: a face only under presets that have faces");
+        assert_button(&rt, "gallery-btn-contrast", "Send", true);
+        assert_button(&rt, "gallery-btn-neutral", "Cancel", true);
+        if faced {
+            assert_button(&rt, "gallery-gel-off", "Disabled", false);
+        }
     }
 }
 
