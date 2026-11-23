@@ -113,7 +113,7 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 3. 辅助/添加操作（`Add teammate`、`Open in Finder`、`Open log`、`Open Vault`）：`ButtonVariant::Outline`。
 4. 低危/破坏性次操作（`Discard`、`Remove`）：`ButtonVariant::GhostMuted`；在途强制中断（Tasks 页 `Stop` / `Discard`）使用 `ButtonVariant::Danger`。
 
-**按钮经 `design::PushButton` 构建**：`PushButton::new(key, Button::new(label), variant).build(t)`。主题有表面（§5.3）时，`Contrast` / `Submit` 取 `primary`，`Neutral` / `Danger` / `Warning` 取 `secondary`，其余变体与无表面主题直接交给 rune-kit 原样绘制。键、标签与焦点留在内部的 rune-kit 按钮上，无头测试照常按键查找。
+**按钮经 `design::PushButton` 构建**：`PushButton::new(label).variant(v).key(key).build(t)`，与 rune-kit `Button` 同一套构建方法。主题有表面（§5.3）时，`Contrast` / `Submit` 取 `primary`，`Neutral` / `Danger` / `Warning` 取 `secondary`，其余变体与无表面主题直接交给 rune-kit 原样绘制。键、标签与焦点留在内部的 rune-kit 按钮上，无头测试照常按键查找。
 
 Chat、Inbox 和 Tasks 共享决策卡的提交状态。点击后立即禁用决策按钮，所选按钮显示 `Working…`。结算期间仍可切换页面和发送消息。失败时在当前 Chat、Inbox 或 Tasks 页显示错误，保留回复草稿供重试。
 
