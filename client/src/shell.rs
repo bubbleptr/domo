@@ -681,7 +681,7 @@ fn task_card_fx_slot(tv: &TaskView, t: &Theme) -> Option<El> {
         TaskStatus::AwaitingUser | TaskStatus::InReview => (0.72, 0.50),
         _ => return None,
     };
-    Some(crate::fx::slot(crate::fx::MARK_CARD, 1.0, energy, seed).radius(t.kit.radius.lg).continuous_corners())
+    Some(crate::fx::slot(crate::fx::MARK_CARD, 1.0, energy, seed).radius(t.kit.radius.lg))
 }
 
 fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
