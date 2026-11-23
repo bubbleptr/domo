@@ -5,6 +5,7 @@
 mod common;
 
 use common::{click, press, runtime_themed, texts};
+use domo::protocol::{ServerEvent, StateSnapshot, TaskPulse, TaskStatus};
 use domo::settings::{Category, FieldRef};
 use domo::ui::{Page, Ui};
 use rune::{Key, KeyEvent, Mods, Runtime};
@@ -121,6 +122,129 @@ fn the_workspaces_folder_round_trips_and_its_refusal_shows_on_the_field() {
     assert_eq!(api.opened.lock().unwrap().last().map(String::as_str), Some("/Users/me/elsewhere"));
     click(&mut rt, "open-log");
     assert!(api.opened.lock().unwrap().last().is_some_and(|p| p.ends_with("domod.log")));
+}
+
+/// A restart here can only report a failed launch. Each report counts one actual attempt.
+fn manage_domod(rt: &mut Runtime<Ui>) -> std::sync::mpsc::Receiver<String> {
+    let (report, attempts) = std::sync::mpsc::channel();
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().to_owned();
+    rt.update(move |s, _| {
+        s.daemon = Some(domo::ui::Daemon {
+            managed: Some(domo::domod::Managed { root: home.clone(), bun: home.join("missing-bun") }),
+            sock: home.join("domo.sock"),
+            home,
+            report: std::sync::Arc::new(move |message| {
+                assert!(domo::domod::log_path(directory.path()).is_file());
+                let _ = report.send(message);
+            }),
+        });
+    });
+    common::settle(rt);
+    attempts
+}
+
+#[test]
+fn the_managed_card_puts_restart_first_and_restarts_immediately_when_idle() {
+    let (mut rt, _) = opened_at(Category::Computer);
+    assert!(rt.find("restart-domod").is_none());
+    common::assert_button(&rt, "open-log", "Open log", true);
+
+    let attempts = manage_domod(&mut rt);
+    rt.update(|s, _| s.apply(ServerEvent::Tasks { tasks: vec![] }));
+    let (restart_x, restart_y) = rt.find("restart-domod").unwrap();
+    let (log_x, log_y) = rt.find("open-log").unwrap();
+    assert!(restart_x < log_x);
+    assert_eq!(restart_y, log_y);
+    click(&mut rt, "restart-domod");
+    assert!(texts(&rt).iter().any(|t| t == "Restarting domod…"));
+    assert!(attempts.recv_timeout(std::time::Duration::from_secs(5)).unwrap().contains("starting domod"));
+}
+
+#[test]
+fn a_scheduled_restart_waits_for_the_last_task_in_an_event_or_snapshot() {
+    for snapshot in [false, true] {
+        let (mut rt, _) = opened_at(Category::Computer);
+        let attempts = manage_domod(&mut rt);
+        assert!(rt.state.model.tasks_running());
+        click(&mut rt, "restart-domod");
+        common::assert_button(&rt, "restart-domod", "Restart", false);
+        assert!(texts(&rt).iter().any(|t| t.contains("will restart automatically when they finish")));
+        click(&mut rt, "restart-domod");
+        if snapshot {
+            click(&mut rt, "restart-scheduled/top/close");
+        }
+        press(&mut rt, Key::Escape);
+
+        let mut state: StateSnapshot = serde_json::from_str(domo::ui::FIXTURE).unwrap();
+        state.tasks.truncate(1);
+        state.tasks[0].status = TaskStatus::InReview;
+        // submit_for_review publishes the card before the worker finishes its run.
+        for pulse in [
+            Some(TaskPulse { queued_on: Some("coder-1".into()), ..Default::default() }),
+            Some(TaskPulse { run_started_at: Some(10.0), ..Default::default() }),
+            Some(TaskPulse { running_on: Some("coder-1".into()), ..Default::default() }),
+            None,
+        ] {
+            let busy = pulse.is_some();
+            state.tasks[0].pulse = Some(pulse.unwrap_or_default());
+            if snapshot {
+                let state = state.clone();
+                rt.update(move |s, _| s.load(state));
+            } else {
+                let tasks = state.tasks.clone();
+                rt.update(move |s, tx| s.receive(ServerEvent::Tasks { tasks }, tx));
+            }
+            if busy {
+                assert!(rt.state.settings.restart_scheduled);
+                assert!(attempts.try_recv().is_err());
+            }
+        }
+        assert!(!rt.state.settings.restart_scheduled);
+        common::settle(&mut rt);
+        assert!(texts(&rt).iter().any(|t| t == "Restarting domod…"));
+        assert!(rt.find("restart-scheduled").is_none());
+        rt.update(|s, _| s.apply(ServerEvent::Tasks { tasks: vec![] }));
+        drop(rt);
+        assert_eq!(attempts.iter().count(), 1);
+    }
+}
+
+#[test]
+fn the_scheduled_restart_toast_persists_and_can_cancel_without_a_settings_write() {
+    let (mut rt, _) = opened_at(Category::Computer);
+    let attempts = manage_domod(&mut rt);
+    click(&mut rt, "restart-domod");
+    press(&mut rt, Key::Escape);
+    rt.update(|s, tx| { s.poll_notice_at(now_ms() + 60_000.0, tx); });
+    common::settle(&mut rt);
+    let toast = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("restart-scheduled")).unwrap();
+    assert!(toast.path.contains("toast-region/"));
+    assert_eq!((toast.role, toast.label.as_deref()), ("status", Some("Restart scheduled")));
+    assert!(texts(&rt).iter().any(|t| t.contains("will restart automatically when they finish")));
+    click(&mut rt, "cancel-toast-restart");
+    assert!(!rt.state.settings.restart_scheduled);
+    assert!(rt.find("restart-scheduled").is_none());
+    click(&mut rt, "page-settings");
+    common::assert_button(&rt, "restart-domod", "Restart", true);
+    assert!(rt.find("cancel-card-restart").is_none());
+    rt.update(|s, _| s.apply(ServerEvent::Tasks { tasks: vec![] }));
+    drop(rt);
+    assert_eq!(attempts.iter().count(), 0);
+}
+
+#[test]
+fn restarting_from_the_down_toast_consumes_a_scheduled_restart_immediately() {
+    let (mut rt, _) = opened_at(Category::Computer);
+    let attempts = manage_domod(&mut rt);
+    click(&mut rt, "restart-domod");
+    press(&mut rt, Key::Escape);
+    rt.update(|s, _| s.conn = domo::ui::Conn::Down);
+    common::settle(&mut rt);
+    click(&mut rt, "restart-domod");
+    assert!(rt.state.model.tasks_running());
+    assert!(!rt.state.settings.restart_scheduled);
+    assert!(attempts.recv_timeout(std::time::Duration::from_secs(5)).is_ok());
 }
 
 #[test]
@@ -243,14 +367,35 @@ fn a_change_domod_applied_at_once_says_saved_and_asks_for_no_restart() {
 }
 
 #[test]
-fn a_restart_while_tasks_run_waits_for_the_user() {
+fn the_card_can_cancel_after_toast_dismissal_and_restore_the_settings_reminder() {
     let (mut rt, api) = opened_at(Category::Computer);
+    let attempts = manage_domod(&mut rt);
     assert!(rt.state.model.tasks_running(), "the fixture has work in flight");
     rt.update(|s, _| s.add_teammate());
     common::settle(&mut rt);
     click(&mut rt, "settings-save");
     api.answer(&mut rt, Ok((200, json!({ "ok": true, "restartRequired": true }))));
     assert!(texts(&rt).iter().any(|t| t == "Restart domod to apply; the running tasks stop with it."));
+    click(&mut rt, "restart-domod");
+    assert!(rt.find("restart-now").is_none());
+    click(&mut rt, "restart-scheduled/top/close");
+    assert!(rt.find("restart-scheduled").is_none());
+    assert!(rt.find("settings-notice").is_none());
+    assert!(texts(&rt).iter().any(|t| t.contains("will restart automatically when they finish")));
+    assert!(rt.state.settings.restart_scheduled);
+    click(&mut rt, "cancel-card-restart");
+    assert!(!rt.state.settings.restart_scheduled);
+    assert!(rt.state.settings.restart_pending);
+    assert!(rt.find("restart-now").is_some());
+    assert!(texts(&rt).iter().any(|t| t == "Restart domod to apply; the running tasks stop with it."));
+    common::assert_button(&rt, "restart-domod", "Restart", true);
+    assert!(rt.find("cancel-card-restart").is_none());
+    click(&mut rt, "restart-domod");
+    assert!(rt.find("restart-scheduled").is_some(), "a new request shows its toast again");
+    click(&mut rt, "cancel-card-restart");
+    rt.update(|s, _| s.apply(ServerEvent::Tasks { tasks: vec![] }));
+    drop(rt);
+    assert_eq!(attempts.iter().count(), 0);
 }
 
 #[test]
@@ -383,17 +528,7 @@ fn a_plain_saved_toast_leaves_by_itself_and_a_restart_reminder_stays() {
 fn restart_now_in_the_toast_restarts_and_the_toast_then_leaves_on_every_preset() {
     for preset in PRESETS {
         let (mut rt, api) = themed_at(Category::Computer, preset);
-        // A managed domod in an empty home: nothing to stop, and its start fails harmlessly.
-        let home = std::env::temp_dir().join(format!("domo-toast-{}-{preset:?}", std::process::id()));
-        std::fs::create_dir_all(&home).unwrap();
-        rt.update(move |s, _| {
-            s.daemon = Some(domo::ui::Daemon {
-                managed: Some(domo::domod::Managed { root: "/nowhere".into(), bun: "/nowhere/bun".into() }),
-                sock: home.join("domo.sock"),
-                home: home.clone(),
-                report: std::sync::Arc::new(|_| {}),
-            });
-        });
+        let _attempts = manage_domod(&mut rt);
         rt.update(|s, _| s.add_teammate());
         common::settle(&mut rt);
         click(&mut rt, "settings-save");
