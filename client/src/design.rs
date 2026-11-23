@@ -484,6 +484,11 @@ pub struct Faces {
     pub note: Face,
     pub caution: Face,
     pub stop: Face,
+    /// Cards rise off the page (a panel, a ticket, a task) and what holds them sinks into it (a board lane, a group
+    /// inside a panel): `card` and `well`. `bar` is the strip along a ticket's foot where its actions sit.
+    pub card: Face,
+    pub well: Face,
+    pub bar: Face,
 }
 
 impl Faces {
@@ -705,6 +710,23 @@ pub mod aqua {
         }
     }
 
+    /// A surface with no gloss, no press and no own ink: the cards and wells pages are built from.
+    fn surface(stops: Vec<(f32, Color)>, edge: Color, shadows: Vec<Shadow>) -> Face {
+        Face {
+            fill: stops.last().map_or(Color::WHITE, |s| s.1),
+            stops,
+            edge: Some((1.0, edge)),
+            shadows,
+            gloss: None,
+            radius: None,
+            hover: Color::TRANSPARENT,
+            pressed: Color::TRANSPARENT,
+            ink: None,
+            emboss: None,
+            accent: None,
+        }
+    }
+
     pub fn faces() -> Faces {
         Faces {
             primary: gel(
@@ -759,6 +781,29 @@ pub mod aqua {
             note: notice(rgb(244, 249, 254), rgb(226, 238, 251), rgb(147, 167, 194), rgb(44, 62, 85), rgb(28, 95, 184)),
             caution: notice(rgb(255, 251, 227), rgb(253, 243, 188), rgb(194, 176, 110), rgb(92, 77, 26), rgb(143, 116, 18)),
             stop: notice(rgb(253, 242, 241), rgb(250, 223, 220), rgb(217, 149, 141), rgb(122, 42, 34), rgb(168, 31, 31)),
+            // The reference's code block (white, a grey edge, a soft lift) under the dialog's lit top line, its
+            // white easing into the dialog's foot grey.
+            card: surface(
+                vec![(0.0, rgb(255, 255, 255)), (1.0, rgb(246, 247, 249))],
+                rgb(174, 179, 188),
+                vec![
+                    Shadow { x: 0.0, y: 2.0, blur: 10.0, spread: 0.0, color: rgb(20, 30, 50).alpha(0.08), inset: false },
+                    Shadow { x: 0.0, y: 1.0, blur: 2.0, spread: 0.0, color: rgb(20, 30, 50).alpha(0.06), inset: false },
+                    inset(1.0, 0.0, 0.0, Color::WHITE.alpha(0.9)),
+                ],
+            ),
+            // The reference's tab panel: a cool grey well, a darker edge, shade pooled under its top.
+            well: surface(
+                vec![(0.0, rgb(225, 229, 236)), (1.0, rgb(234, 237, 242))],
+                rgb(169, 173, 181),
+                vec![inset(1.0, 4.0, 0.0, rgb(20, 30, 50).alpha(0.14))],
+            ),
+            // The tab segments' metal, kept to its light half: a bar under a hairline, lit along its top.
+            bar: surface(
+                vec![(0.0, rgb(244, 245, 248)), (1.0, rgb(228, 231, 236))],
+                rgb(196, 200, 207),
+                vec![inset(1.0, 0.0, 0.0, Color::WHITE.alpha(0.9))],
+            ),
             menu: Face {
                 fill: Color::WHITE,
                 stops: Vec::new(),
@@ -2391,7 +2436,28 @@ pub fn status_pill(label: impl Into<String>, tone: Tone, dot: bool, t: &Theme) -
 /// Standard raised surface card used in Agents, Settings, Tasks, and the Design System gallery.
 pub fn surface_card(t: &Theme) -> El {
     let c = &t.kit.c;
-    col().w_full().gap(space::MD).px(space::LG).py(14.0).radius(t.kit.radius.lg).fill(c.layer_01).border(0.5, c.border_base)
+    let card = col().w_full().gap(space::MD).px(space::LG).py(14.0).radius(t.kit.radius.lg);
+    match &t.faces {
+        Some(f) => f.card.paint(card, 0.0),
+        None => card.fill(c.layer_01).border(0.5, c.border_base),
+    }
+}
+
+/// A task's [`surface_card`], clipped to its corners for the Pixel Glow light inside it; a card with a face keeps its
+/// drop shadow, which a clip would cut.
+pub fn lifted_card(t: &Theme) -> El {
+    let card = surface_card(t);
+    if t.faces.is_some() { card } else { card.clip_rounded(t.kit.radius.lg) }
+}
+
+/// A group set into a card (a teammate inside Teammates): under a preset with faces, a well sunk into it.
+pub fn inset_group(t: &Theme) -> El {
+    let c = &t.kit.c;
+    let group = col().w_full().gap(space::SM).px(space::MD).py(space::MD).radius(t.kit.radius.md);
+    match &t.faces {
+        Some(f) => f.well.paint(group, 0.0),
+        None => group.fill(c.bg_base).border(0.5, c.border_base),
+    }
 }
 
 /// A Tasks board column: a sunken lane under its name and count, its cards stacked in it. Keyed `column:<key>`.
@@ -2414,7 +2480,7 @@ pub fn board_column(key: &str, title: &str, count: usize, t: &Theme, cards: Vec<
                 .fill(c.layer_01)
                 .child(text(count.to_string()).font(t.mono_small()).color(c.text_muted)),
         );
-    col()
+    let lane = col()
         .key(format!("column:{key}"))
         .role("group")
         .label(title.to_owned())
@@ -2425,11 +2491,12 @@ pub fn board_column(key: &str, title: &str, count: usize, t: &Theme, cards: Vec<
         .gap(space::SM)
         .padding(space::SM)
         // Cards inside are `surface_card`s (`radius.lg`), inset by the padding.
-        .radius(k.radius.lg + space::SM)
-        .fill(c.bg_deep)
-        .border(0.5, c.border_muted)
-        .child(head)
-        .children(cards)
+        .radius(k.radius.lg + space::SM);
+    let lane = match &t.faces {
+        Some(f) => f.well.paint(lane, 0.0),
+        None => lane.fill(c.bg_deep).border(0.5, c.border_muted),
+    };
+    lane.child(head).children(cards)
 }
 
 /// Places a card or settled footprint in Domo's left conversational lane.
@@ -2461,7 +2528,8 @@ fn build_ticket_card(head: TicketHeader<'_>, t: &Theme, body: impl IntoIterator<
     let TicketHeader { tone, tag, title, mono_sub } = head;
     let c = &t.kit.c;
     let r = t.kit.radius.lg;
-    let inner_r = (r - 0.5).max(0.0);
+    let edge = t.faces.as_ref().and_then(|f| f.card.edge).map_or(0.5, |e| e.0);
+    let inner_r = (r - edge).max(0.0);
 
     let pill = status_pill(tag, tone, tone != Tone::Danger, t);
     let mut title_row = row().w_full().gap(space::SM).center_y();
@@ -2496,15 +2564,17 @@ fn build_ticket_card(head: TicketHeader<'_>, t: &Theme, body: impl IntoIterator<
 
     let body = col().w_full().px(14.0).pb(space::MD).gap(space::SM).children(body);
 
-    let footer = col()
-        .w_full()
-        .px(14.0)
-        .py(space::SM)
-        .fill(t.card_footer_bg)
-        .border_sides([0.5, 0.0, 0.0, 0.0], c.border_base)
-        .border_layout()
-        .corners([0.0, 0.0, inner_r, inner_r])
-        .child(footer);
+    let foot = col().w_full().px(14.0).py(space::SM);
+    let foot = match t.faces.as_ref().map(|f| &f.bar) {
+        // The bar's own edge only along its top, where it meets the body.
+        Some(bar) => bar
+            .shadows
+            .iter()
+            .fold(foot.fill(bar.fill).linear_gradient(std::f32::consts::PI, &bar.stops), |e, s| e.box_shadow(*s))
+            .border_sides([1.0, 0.0, 0.0, 0.0], bar.edge.map_or(c.border_base, |e| e.1)),
+        None => foot.fill(t.card_footer_bg).border_sides([0.5, 0.0, 0.0, 0.0], c.border_base),
+    };
+    let footer = foot.border_layout().corners([0.0, 0.0, inner_r, inner_r]).child(footer);
 
     let card = col()
         .role("group")
@@ -2514,12 +2584,13 @@ fn build_ticket_card(head: TicketHeader<'_>, t: &Theme, body: impl IntoIterator<
     } else {
         card.shrink().min_w(layout::CARD_MIN_W).max_w(layout::CARD_MAX_W)
     };
+    let sized = sized.radius(r);
+    let sized = match &t.faces {
+        Some(f) => f.card.paint(sized, 0.0),
+        None => sized.fill(t.card_bg).border(0.5, c.border_base).box_shadow(Shadow { y: 1.0, blur: 3.0, color: t.shadow_color, ..Shadow::default() }),
+    };
     sized
-        .radius(r)
-        .fill(t.card_bg)
-        .border(0.5, c.border_base)
         .border_layout()
-        .box_shadow(Shadow { y: 1.0, blur: 3.0, color: t.shadow_color, ..Shadow::default() })
         .child(header)
         .child(body)
         .child(footer)
@@ -2985,6 +3056,22 @@ mod tests {
         // The matrix reads on both pinstripes.
         for stripe in aqua::stripes() {
             assert!(contrast_ratio(stripe, t.matrix_ink) >= 3.0);
+        }
+    }
+
+    /// Cards, wells and footer bars carry body text, muted lines and failure lines: each keeps the floors on every
+    /// band of its gradient.
+    #[test]
+    fn aqua_cards_wells_and_bars_keep_the_text_floors() {
+        let t = Theme::for_preset(false, ThemePreset::Aqua);
+        let faces = t.faces.as_ref().expect("Aqua has faces");
+        let c = &t.kit.c;
+        for (name, face) in [("card", &faces.card), ("well", &faces.well), ("bar", &faces.bar)] {
+            for &(_, band) in &face.stops {
+                assert!(contrast_ratio(band, c.text_base) >= 7.0, "{name}: text");
+                assert!(contrast_ratio(band, c.text_muted) >= 4.5, "{name}: muted text");
+                assert!(contrast_ratio(band, t.tone(Tone::Danger).fg) >= 4.5, "{name}: failure line");
+            }
         }
     }
 

@@ -691,8 +691,7 @@ fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
         sub.push(ago(now, tv.updated_at));
     }
     let decision = is_open(tv.status).then(|| open_decision(s, &tv.id)).flatten();
-    let mut card = design::surface_card(t)
-        .clip_rounded(k.radius.lg)
+    let mut card = design::lifted_card(t)
         .gap(space::SM)
         .py(space::MD)
         .children(task_card_fx_slot(tv, t))
@@ -939,8 +938,7 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
         .center_y()
         .child(text(tv.title.clone()).font(k.ty.ui_medium).color(c.text_base).truncate().grow(1.0).shrink());
     let head = ui::folding(s, head, key, tv.title.clone(), t);
-    let mut card = design::surface_card(t)
-        .clip_rounded(k.radius.lg)
+    let mut card = design::lifted_card(t)
         .px(space::MD)
         .py(space::MD)
         .gap(space::SM)
@@ -1741,15 +1739,7 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
     let st = &s.settings;
     let id = tm.id;
 
-    let mut card = col()
-        .key(format!("teammate:{id}"))
-        .w_full()
-        .gap(space::SM)
-        .px(space::MD)
-        .py(space::MD)
-        .radius(k.radius.md)
-        .fill(c.bg_base)
-        .border(0.5, c.border_base);
+    let mut card = design::inset_group(t).key(format!("teammate:{id}"));
 
     let desc_input = input(
         s,
