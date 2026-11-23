@@ -419,8 +419,9 @@ fn the_settings_window_keeps_its_parts_on_every_preset() {
         common::settle(&mut rt);
         let dialog = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("settings-dialog")).expect("the window");
         assert_eq!((dialog.role, dialog.label.as_deref()), ("dialog", Some("Settings")), "{preset:?}");
-        let titles = rt.elements().into_iter().filter(|e| e.path.contains("settings-header") && e.text.as_deref() == Some("Settings")).count();
-        assert_eq!(titles, 1, "{preset:?}: one title");
+        let titles: Vec<_> = rt.elements().into_iter().filter(|e| e.path.contains("settings-header/") && e.key.as_deref() == Some("title")).collect();
+        assert_eq!(titles.len(), 1, "{preset:?}: one title");
+        assert_eq!(titles[0].text.as_deref(), Some("Settings"), "{preset:?}");
         for key in ["settings-save", "settings-close"] {
             assert!(rt.elements().iter().any(|e| e.path.contains("settings-header/") && e.key.as_deref() == Some(key)), "{preset:?}: {key}");
         }

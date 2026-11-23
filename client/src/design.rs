@@ -2495,12 +2495,13 @@ pub fn lift(card: El, t: &Theme) -> El {
 
 /// A window's header row with its title. Without faces, the title leads the row; with them, the row is the
 /// reference's metal title bar (rounded to `radius` along its top, a hairline under it) and the title sits embossed
-/// in its middle. The caller adds the controls at its end.
+/// in its middle (its emboss a copy under it). Either way the title is keyed `title`. The caller adds the controls
+/// at its end.
 pub fn title_bar(t: &Theme, title: &str, radius: f32) -> El {
     let k = &t.kit;
     let bar = row().w_full().gap(space::SM).pl(space::XL).pr(space::MD).py(space::MD).center_y();
     let Some(f) = &t.faces else {
-        return bar.child(text(title.to_owned()).font(k.ty.ui_medium).color(k.c.text_base).grow(1.0));
+        return bar.child(text(title.to_owned()).key("title").font(k.ty.ui_medium).color(k.c.text_base).grow(1.0));
     };
     let face = &f.titlebar;
     let ink = face.ink.unwrap_or(k.c.text_base);
@@ -2509,7 +2510,7 @@ pub fn title_bar(t: &Theme, title: &str, radius: f32) -> El {
     if let Some((dy, shade)) = face.emboss {
         words = words.child(text(title.to_owned()).font(font).color(shade).absolute(0.0, dy).a11y_hidden());
     }
-    let name = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().child(words.child(text(title.to_owned()).font(font).color(ink)));
+    let name = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().child(words.child(text(title.to_owned()).key("title").font(font).color(ink)));
     let bar = face.shadows.iter().fold(bar.fill(face.fill).linear_gradient(std::f32::consts::PI, &face.stops), |e, s| e.box_shadow(*s));
     bar.border_sides([0.0, 0.0, 1.0, 0.0], face.edge.map_or(k.c.border_base, |e| e.1))
         .corners([radius, radius, 0.0, 0.0])
