@@ -238,3 +238,26 @@ fn switches_keep_role_and_label_and_slide_their_thumb_on_every_preset() {
         assert_eq!(after < before, on, "{preset:?}: the thumb slides towards the new state");
     }
 }
+
+#[test]
+fn segmented_controls_keep_their_radios_and_pick_on_every_preset() {
+    for preset in [ThemePreset::Monochrome, ThemePreset::Aqua] {
+        let (mut rt, _) = runtime_with(Ui::load_fixture);
+        rt.update(move |s, _| s.theme = preset);
+        click(&mut rt, "page-settings");
+        let els = rt.elements();
+        let group = els.iter().find(|e| e.key.as_deref() == Some("send-key")).expect("send-key");
+        assert_eq!(group.role, "radiogroup", "{preset:?}");
+        assert_eq!(group.label.as_deref(), Some("Send messages with"), "{preset:?}");
+        // Aqua joins the reference's 24-point gel segments; other presets keep rune-kit's 28-point control.
+        assert_eq!(group.target[3], if preset == ThemePreset::Aqua { 24.0 } else { 28.0 }, "{preset:?}");
+        for (i, label) in ["Return", "⌘ Return"].iter().enumerate() {
+            let seg = els.iter().find(|e| e.path.ends_with(&format!("send-key/segment{i}"))).unwrap_or_else(|| panic!("{preset:?}: segment{i}"));
+            assert_eq!((seg.role, seg.label.as_deref(), seg.focusable), ("radio", Some(*label), true), "{preset:?}");
+        }
+        let before = rt.state.send_key;
+        let other = if before == domo::prefs::SendKey::Enter { 1 } else { 0 };
+        click(&mut rt, &format!("send-key/segment{other}"));
+        assert_ne!(rt.state.send_key, before, "{preset:?}: picking a segment reaches the handler");
+    }
+}

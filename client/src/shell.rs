@@ -4,11 +4,11 @@ use rune::{Cx, El, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::Loader;
 use rune_kit::shell::{Sidebar, SidebarRow, SplitView, TOOLBAR_HEIGHT, Toolbar};
 use rune_kit::{
-    ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, IconButton, IconButtonVariant, Kit, SegmentedControl, Select,
+    ButtonVariant, Combobox, ComboboxOption, ControlSize, Field, IconButton, IconButtonVariant, Kit, Select,
     SelectAppearance, ShortcutRecorder, TextInput, Toast,
 };
 
-use crate::design::{self, PushButton, Theme, ToggleSwitch, ThemePreset, Tone, icons, layout, space};
+use crate::design::{self, PushButton, Segmented, Theme, ToggleSwitch, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
 use crate::protocol::{
     CODEX_EFFORTS, CoderRuntime, CodexAuth, CodexState, DecisionCard, DecisionEvidence, DecisionOutcome, FeedItem, KeyStatus,
@@ -46,7 +46,7 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
                 let page = col().w_full().h_full()
                     .child(tasks(s, &t, board, scale).shrink().min_h(0.0))
                     .children(ui::error_line(s, &t));
-                (Some("Tasks"), page, fits.then(|| tasks_view_picker(s, k)))
+                (Some("Tasks"), page, fits.then(|| tasks_view_picker(s, &t)))
             }
             Page::Schedules => {
                 let page = col().w_full().h_full()
@@ -750,16 +750,16 @@ fn board_min_w() -> f32 {
     4.0 * layout::COLUMN_MIN_W + 3.0 * space::MD + 2.0 * space::XL
 }
 
-fn tasks_view_picker(s: &Ui, k: &Kit) -> El {
-    SegmentedControl::new(&["Board", "List"], Some(usize::from(s.tasks_view == TasksView::List)))
+fn tasks_view_picker(s: &Ui, t: &Theme) -> El {
+    Segmented::new(&["Board", "List"], Some(usize::from(s.tasks_view == TasksView::List)))
         .label("View")
-        .fit()
         .on_pick(|s: &mut Ui, i: usize, tx: &mut Tx| {
             tx.unclipped_flights();
             s.set_tasks_view(if i == 1 { TasksView::List } else { TasksView::Board });
         })
-        .build(k)
+        
         .key("tasks-view")
+        .build(t)
 }
 
 fn tasks_board(s: &Ui, t: &Theme, scale: f32, now: f64) -> El {
@@ -1491,16 +1491,16 @@ fn codex_shared(s: &Ui, t: &Theme) -> El {
     let Some(d) = st.draft.as_ref() else {
         return col().key("codex-shared");
     };
-    let auth = SegmentedControl::new(&["ChatGPT login", "API key"], Some(usize::from(d.codex.auth == CodexAuth::ApiKey)))
+    let auth = Segmented::new(&["ChatGPT login", "API key"], Some(usize::from(d.codex.auth == CodexAuth::ApiKey)))
         .label("Sign in with")
-        .fit()
         .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| {
             if let Some(d) = s.settings.draft.as_mut() {
                 d.codex.auth = if i == 1 { CodexAuth::ApiKey } else { CodexAuth::ChatGpt };
             }
         })
-        .build(k)
-        .key("codex-auth");
+        
+        .key("codex-auth")
+        .build(t);
     let mut block = col()
         .key("codex-shared")
         .w_full()
@@ -1813,14 +1813,14 @@ fn teammate_card(s: &Ui, t: &Theme, layer: &mut Vec<El>, tm: &TeammateDraft, can
         card = card.child(top);
     }
 
-    let runtime_picker = SegmentedControl::new(&["Pi", "Codex"], Some(usize::from(tm.runtime == CoderRuntime::Codex)))
+    let runtime_picker = Segmented::new(&["Pi", "Codex"], Some(usize::from(tm.runtime == CoderRuntime::Codex)))
         .label("Runtime")
-        .fit()
         .on_pick(move |s: &mut Ui, i: usize, _: &mut Tx| {
             s.set_teammate_runtime(id, if i == 1 { CoderRuntime::Codex } else { CoderRuntime::Pi });
         })
-        .build(k)
-        .key(format!("teammate-runtime:{id}"));
+        
+        .key(format!("teammate-runtime:{id}"))
+        .build(t);
     let mut fields = row()
         .w_full()
         .gap(space::MD)
@@ -2111,17 +2111,16 @@ fn category(s: &Ui, t: &Theme, at: Category) -> Vec<El> {
 }
 
 fn send_key(s: &Ui, t: &Theme) -> El {
-    let k = &t.kit;
     let picked = match s.send_key {
         SendKey::Enter => 0,
         SendKey::CommandEnter => 1,
     };
-    let picker = SegmentedControl::new(&["Return", "⌘ Return"], Some(picked))
+    let picker = Segmented::new(&["Return", "⌘ Return"], Some(picked))
         .label("Send messages with")
-        .fit()
         .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| s.set_send_key(if i == 0 { SendKey::Enter } else { SendKey::CommandEnter }))
-        .build(k)
-        .key("send-key");
+        
+        .key("send-key")
+        .build(t);
     let desc = match s.send_key {
         SendKey::Enter => "Return sends a message; Shift+Return starts a new line.",
         SendKey::CommandEnter => "⌘Return sends a message; Return starts a new line.",
@@ -2132,16 +2131,14 @@ fn send_key(s: &Ui, t: &Theme) -> El {
 }
 
 fn theme_card(s: &Ui, t: &Theme) -> El {
-    let k = &t.kit;
     let picked = match s.theme {
         ThemePreset::Monochrome => 0,
         ThemePreset::WarmPaper => 1,
         ThemePreset::PixelGlow => 2,
         ThemePreset::Aqua => 3,
     };
-    let picker = SegmentedControl::new(&["Monochrome", "Warm Paper", "Pixel Glow", "Aqua"], Some(picked))
+    let picker = Segmented::new(&["Monochrome", "Warm Paper", "Pixel Glow", "Aqua"], Some(picked))
         .label("Theme")
-        .fit()
         .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| {
             let preset = match i {
                 1 => ThemePreset::WarmPaper,
@@ -2151,8 +2148,9 @@ fn theme_card(s: &Ui, t: &Theme) -> El {
             };
             s.set_theme(preset);
         })
-        .build(k)
-        .key("theme-picker");
+        
+        .key("theme-picker")
+        .build(t);
     let desc = match s.theme {
         ThemePreset::Monochrome => "Monochrome ink surfaces; colour reserved for status signals.",
         ThemePreset::WarmPaper => "Light warm cotton paper, muted terracotta accents, and humanist SVG illustrations.",

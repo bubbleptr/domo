@@ -454,6 +454,9 @@ pub struct Faces {
     pub switch_on: Face,
     pub switch_off: Face,
     pub knob: Face,
+    /// A segmented control's segments, picked and not.
+    pub segment: Face,
+    pub segment_on: Face,
 }
 
 impl Faces {
@@ -463,6 +466,10 @@ impl Faces {
 
     pub fn switch(&self, on: bool) -> &Face {
         if on { &self.switch_on } else { &self.switch_off }
+    }
+
+    pub fn segment(&self, on: bool) -> &Face {
+        if on { &self.segment_on } else { &self.segment }
     }
 }
 
@@ -594,6 +601,35 @@ pub mod aqua {
         }
     }
 
+    /// The reference's `Tabs` trigger: silver with a white line under its top edge, or, picked, blue gel pressed in.
+    fn segment(on: bool) -> Face {
+        let (stops, edge, shadows, hover) = if on {
+            (
+                vec![(0.0, rgb(168, 208, 247)), (0.5, rgb(74, 144, 236)), (0.51, rgb(42, 111, 208)), (1.0, rgb(106, 171, 243))],
+                rgb(28, 95, 184),
+                vec![inset(2.0, 4.0, 0.0, rgb(10, 40, 90).alpha(0.35)), inset(1.0, 0.0, 0.0, Color::WHITE.alpha(0.4))],
+                Color::TRANSPARENT,
+            )
+        } else {
+            (
+                vec![(0.0, rgb(253, 253, 254)), (0.48, rgb(228, 231, 236)), (0.52, rgb(211, 215, 222)), (1.0, rgb(236, 238, 242))],
+                rgb(139, 144, 154),
+                vec![inset(1.0, 0.0, 0.0, Color::WHITE.alpha(0.9))],
+                Color::WHITE.alpha(0.15),
+            )
+        };
+        Face {
+            fill: stops[1].1,
+            stops,
+            edge: Some((1.0, edge)),
+            shadows,
+            gloss: None,
+            radius: Some(999.0),
+            hover,
+            pressed: rgb(0, 30, 80).alpha(0.12),
+        }
+    }
+
     pub fn faces() -> Faces {
         Faces {
             primary: gel(
@@ -615,6 +651,8 @@ pub mod aqua {
             switch_on: well(vec![(0.0, rgb(42, 111, 208)), (0.55, rgb(74, 144, 236)), (1.0, rgb(168, 208, 247))], rgb(28, 95, 184), rgb(10, 40, 90).alpha(0.35)),
             switch_off: well(vec![(0.0, rgb(201, 204, 209)), (0.6, rgb(223, 226, 230)), (1.0, rgb(236, 238, 242))], rgb(139, 144, 154), rgb(20, 30, 50).alpha(0.25)),
             knob: knob(),
+            segment: segment(false),
+            segment_on: segment(true),
         }
     }
 }
@@ -1671,6 +1709,120 @@ fn faced_switch(t: &Theme, faces: &Faces, checked: bool, label: Option<String>, 
     root.child(well.key("control").focus_ring(2.0, 1.0, c.border_focus).a11y_hidden()).focusable(!disabled).disabled(disabled)
 }
 
+/// A faced segmented control's height, and the drop shadow under its capsule.
+const SEGMENT_H: f32 = 24.0;
+
+/// What a segmented control calls with the picked segment's index.
+type Pick<S> = std::rc::Rc<dyn Fn(&mut S, usize, &mut rune::Tx)>;
+
+/// A segmented control whose segments are each as wide as the widest label needs (rune-kit's `fit`). Under a preset
+/// without faces it is rune-kit's [`SegmentedControl`](rune_kit::SegmentedControl) as is. Under one with faces it
+/// joins the faces' segments into a capsule, picked one in `segment_on`, with the same roles, labels and keys
+/// (`segment{i}`) as rune-kit's.
+pub struct Segmented<S: 'static> {
+    labels: Vec<String>,
+    selected: Option<usize>,
+    label: Option<String>,
+    pick: Option<Pick<S>>,
+    key: Option<String>,
+}
+
+impl<S: 'static> Segmented<S> {
+    pub fn new<L: AsRef<str>>(labels: &[L], selected: Option<usize>) -> Self {
+        let labels = labels.iter().map(|l| l.as_ref().to_owned()).collect();
+        Segmented { labels, selected, label: None, pick: None, key: None }
+    }
+
+    /// The accessible name of the choice the segments make ("View").
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn on_pick(mut self, f: impl Fn(&mut S, usize, &mut rune::Tx) + 'static) -> Self {
+        self.pick = Some(std::rc::Rc::new(f));
+        self
+    }
+
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
+        self
+    }
+
+    pub fn build(self, t: &Theme) -> El {
+        let Segmented { labels, selected, label, pick, key } = self;
+        let root = match &t.faces {
+            None => {
+                let mut sc = rune_kit::SegmentedControl::new(&labels, selected).fit();
+                if let Some(l) = label {
+                    sc = sc.label(l);
+                }
+                if let Some(f) = pick {
+                    sc = sc.on_pick(move |s: &mut S, i, tx: &mut rune::Tx| f(s, i, tx));
+                }
+                sc.build(&t.kit)
+            }
+            Some(faces) => faced_segments(t, faces, labels, selected, label, pick),
+        };
+        match key {
+            Some(k) => root.key(k),
+            None => root,
+        }
+    }
+}
+
+/// The faces' segments joined into a capsule. Neighbours share one divider: each segment draws its left edge and
+/// the last its right, except that the picked one draws all four in its own colour and its right neighbour skips
+/// its left.
+fn faced_segments<S: 'static>(
+    t: &Theme,
+    faces: &Faces,
+    labels: Vec<String>,
+    selected: Option<usize>,
+    label: Option<String>,
+    pick: Option<Pick<S>>,
+) -> El {
+    let (k, c) = (&t.kit, &t.kit.c);
+    let n = labels.len().max(1);
+    let r = SEGMENT_H / 2.0;
+    let drop = rune::Shadow { x: 0.0, y: 1.0, blur: 3.0, spread: 0.0, color: rgb(20, 30, 50).alpha(0.25), inset: false };
+    let mut root = row().role("radiogroup").focus_group().h(SEGMENT_H).equal_columns(n).radius(r).box_shadow(drop);
+    if let Some(l) = label {
+        root = root.label(l);
+    }
+    let font = TextStyle { line_height: 13.0, ..k.ty.ui };
+    for (i, l) in labels.into_iter().enumerate() {
+        let on = selected == Some(i);
+        let face = faces.segment(on);
+        let corners = [if i == 0 { r } else { 0.0 }, if i + 1 == n { r } else { 0.0 }, if i + 1 == n { r } else { 0.0 }, if i == 0 { r } else { 0.0 }];
+        let left = !(i > 0 && selected == Some(i - 1)) || on;
+        let right = i + 1 == n || on;
+        let (_, edge) = face.edge.unwrap_or((1.0, c.border_base));
+        let sides = [1.0, if right { 1.0 } else { 0.0 }, 1.0, if left { 1.0 } else { 0.0 }];
+        let unbordered = Face { edge: None, ..face.clone() };
+        let ink = if on { c.text_contrast } else { c.text_base };
+        let mut seg = unbordered
+            .paint(row().key(format!("segment{i}")).grid_cell(i).h(SEGMENT_H).px(space::LG).center().corners(corners), SEGMENT_H)
+            .border_sides(sides, edge)
+            .role("radio")
+            .focusable(true)
+            .focus_selected(on)
+            .focus_ring(2.0, 1.0, c.border_focus)
+            .label(l.clone())
+            .position_in_set(i + 1, n)
+            .child(text(l).key("label").font(font).color(ink).truncate().a11y_hidden());
+        if !on && pick.is_some() {
+            seg = seg.hover(face.hover).press(face.pressed);
+        }
+        if let Some(f) = &pick {
+            let f = f.clone();
+            seg = seg.on_press_tx(move |s: &mut S, tx: &mut rune::Tx| f(s, i, tx));
+        }
+        root = root.child(seg);
+    }
+    root
+}
+
 /// Compact pill status indicator. Sets `role("status")` and `label(...)` for assistive tech and tests.
 pub fn status_pill(label: impl Into<String>, tone: Tone, dot: bool, t: &Theme) -> El {
     let label = label.into();
@@ -1984,6 +2136,7 @@ pub fn gallery(t: &Theme) -> El {
                 .child(ToggleSwitch::new(false).label("Off").key("gallery-switch-off").build(t))
                 .child(ToggleSwitch::new(true).label("Disabled").disabled(true).key("gallery-switch-disabled").build(t)),
         )
+        .child(row().child(Segmented::<()>::new(&["Board", "List", "Calendar"], Some(1)).label("View").key("gallery-segments").build(t)))
     } else {
         buttons
     };
