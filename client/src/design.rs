@@ -6,7 +6,7 @@
 //! [`ThemePreset::WarmPaper`] (an editorial cotton-paper, terracotta, serif, and humanist-SVG
 //! exploration inspired by classic Anthropic craft).
 
-use rune::{Color, El, Family, MotionIntent, ScrollSpec, Shadow, Spring, SpringPair, TextStyle, Transition, Vec2, col, el, icon, oklch, row, text};
+use rune::{Color, Cx, El, Family, MotionIntent, ScrollSpec, Shadow, Spring, SpringPair, TextStyle, Transition, Vec2, col, el, icon, oklch, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, MarkdownStyle, Radius, State, StateColors};
 use serde::{Deserialize, Serialize};
 
@@ -1646,6 +1646,11 @@ impl Theme {
         TextStyle::new(11.0, 400.0).mono().lh(16.0)
     }
 
+    /// Monospace at the chat's code step (13 pt): tool-call commands, matching Markdown code blocks and inline code.
+    pub fn mono_code(&self) -> TextStyle {
+        TextStyle { size: 13.0, ..self.kit.ty.mono }
+    }
+
     /// Markdown style inside chat bubbles, question cards, and receipt summaries.
     ///
     /// Code blocks stay plain monospace without syntax colours (spec §1.2).
@@ -1662,6 +1667,11 @@ impl Theme {
             .diff_text(text_color, text_color)
             .diff_hunk(text_color)
             .body_font(self.kit.ty.body)
+            // Chat's type scale is 11 / 13 / 14 / 17: H1 keeps 17, the lower levels sit at body size and stand out by
+            // weight, and inline code joins code blocks at 13.
+            .heading_font(2, TextStyle { weight: 600.0, line_height: 24.0, ..self.kit.ty.body })
+            .heading_font(3, TextStyle { weight: 600.0, line_height: 20.0, ..self.kit.ty.body })
+            .inline_code_font(13.0 / 14.0, 400.0)
             // A ```mermaid fence draws on the code block's card, sized to the bubble's text column.
             .diagram_surface(self.code_bg, self.code_border, text_color.alpha(0.04))
             .diagram_max_width(layout::BUBBLE_MAX_W - 2.0 * space::MD);
@@ -2459,6 +2469,48 @@ impl<S: 'static> AlertToast<S> {
         }
         root.transition(Transition::move_edge(rune::Edge::Bottom)).motion(Spring::new(0.28, 0.0))
     }
+}
+
+/// How wide the light band of [`shimmer_text`] is, and how fast it travels, in points and points per second.
+const SHIMMER_BAND: f32 = 36.0;
+const SHIMMER_SPEED: f32 = 80.0;
+/// The glow the band lights around the words: blurred copies of them in the glow colour, as (sigma, opacity). Two
+/// tight copies trace the strokes (a wider blur than a 13-point stroke fills the counters and smears into a patch);
+/// a faint wider one lets it read as light.
+const SHIMMER_GLOW: &[(f32, f32)] = &[(0.6, 1.0), (0.6, 1.0), (1.8, 0.5)];
+
+/// A one-line label in `ink` with a band of light sweeping across it: under the band the words turn `lit` and gain a
+/// soft `glow` edge, so the glow shows only where the light is. The band rests off the words for half of each
+/// period, and reduced motion parks it there. A label wider than its row truncates, and so do the lit words and their
+/// glow: every layer takes the width the row gave the label, `key`, at its last layout.
+pub fn shimmer_text<S>(key: &str, label: impl Into<String>, font: TextStyle, ink: Color, lit: Color, glow: Color, cx: &Cx<S>) -> El {
+    let label = label.into();
+    let (w, _) = rune::text::measure(&label, &[], font, None);
+    let h = font.line_height;
+    // Room around the words for the glow's blur, which the label's clip would otherwise cut; negative margins give it
+    // back so the label lays out at the words' own size.
+    let pad = (3.0 * SHIMMER_GLOW.iter().fold(0.0_f32, |m, g| m.max(g.0))).ceil();
+    let band = SHIMMER_BAND;
+    // The words' room inside the padding: their own width until the label has been laid out, then what the row gave.
+    let shown = cx.layout_with(key, move |r| r[2] - 2.0 * pad).unwrap_or(w).clamp(0.0, w);
+    // From just left of the words to as far past their end as they are long: the midpoint, where reduced motion holds
+    // the band, is clear of them.
+    let (x0, x1) = (pad - band, pad + 2.0 * w + band);
+    let period = f64::from((x1 - x0) / SHIMMER_SPEED);
+    let slide = |a: f32, b: f32| rune::LoopSpec::slide(period, [a, 0.0], [b, 0.0]).easing(rune::Easing::LINEAR);
+    let words = |k: String, c: Color| text(label.clone()).key(k).font(font).color(c).truncate().w(shown).absolute(pad, pad);
+    // The band slides right while the copies inside it slide back left by as much, so they stay over the words.
+    let light = el().key("shimmer-light").absolute(0.0, 0.0).w(band).h(h + 2.0 * pad).looping(slide(-x0 / band, -x1 / band))
+        .children(SHIMMER_GLOW.iter().enumerate().map(|(i, &(sigma, a))| words(format!("shimmer-glow-{i}"), glow.alpha(a)).blur(sigma)))
+        .child(words("shimmer-lit".into(), lit));
+    let sheen = el().key("shimmer-band").absolute(0.0, 0.0).w(band).h(h + 2.0 * pad)
+        .clip_fade(band / 2.0, 0.0, band / 2.0, 0.0)
+        .looping(slide(x0 / band, x1 / band))
+        .a11y_hidden()
+        .child(light);
+    el().key(key).w(w + 2.0 * pad).h(h + 2.0 * pad).mx(-pad).my(-pad).shrink().min_w(0.0).clip_fade(0.0, 0.0, 0.0, 0.0)
+        .child(words("shimmer-base".into(), ink))
+        .child(sheen)
 }
 
 /// Compact pill status indicator. Sets `role("status")` and `label(...)` for assistive tech and tests.

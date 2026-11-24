@@ -41,6 +41,10 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             ("fixture", |s| s.load_fixture()),
             ("chat", markdown_chat),
             ("busy", busy),
+            ("thinking", |s| {
+                s.load_fixture();
+                s.model.activity = Some("Thinking".into());
+            }),
             ("task-artifacts", task_artifacts),
             ("markdown", markdown_chat),
             ("attachments", attachments_chat),

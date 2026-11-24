@@ -912,7 +912,7 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         stream = stream.child(
             row().key("activity").w_full().gap(space::SM).center_y()
                 .child(crate::fx::matrix(t.material, t.matrix_ink, layout::MATRIX))
-                .child(text(format!("{label}…")).font(k.ty.small).color(c.text_muted).truncate().shrink()),
+                .child(design::shimmer_text("activity-label", format!("{label}…"), k.ty.ui, c.text_muted, c.text_base, t.matrix_ink, cx)),
         );
     }
 
@@ -1370,7 +1370,7 @@ fn resolved_line(verb: &str, body: &str, t: &Theme) -> El {
 
 pub(crate) fn call_evidence(tool: &str, args: &Value, t: &Theme) -> El {
     let k = &t.kit;
-    let mono = |s: String| text(s).font(k.ty.mono).color(k.c.text_base).wrap().wrap_anywhere();
+    let mono = |s: String| text(s).font(t.mono_code()).color(k.c.text_base).wrap().wrap_anywhere();
     let muted = |s: String| text(s).font(t.mono_small()).color(k.c.text_muted).wrap().wrap_anywhere();
     let mut call = design::code_well(t).child(text(tool.to_owned()).font(k.ty.small_medium).color(k.c.text_muted).wrap_anywhere());
     let command = args.get("command").and_then(Value::as_str);
