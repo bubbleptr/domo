@@ -200,15 +200,23 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
     {
       name: "complete_task",
       description:
-        "Mark an in_review task as completed only after the user explicitly confirms the work succeeded.",
+        "Mark an in_review task as completed: when the user confirms it, or when its task_report in this turn delivers what was asked and nothing needs the user's judgment.",
       schema: obj({ taskId: str("task:xxxxxxxx") }, ["taskId"]),
       risk: "low",
       async execute(raw, c) {
         const b = batch(c.sessionId);
-        if (!b.some((e) => e.source === "user_message" && e.trusted) || !batchTrusted(b)) {
-          throw new Error("Only the user can complete a task: wait for them to confirm, or let them click Complete.");
-        }
         const a = raw as { taskId: string };
+        const userSaid = b.some((e) => e.source === "user_message" && e.trusted);
+        // A report vouches only for its own task, and never on a timer run.
+        const reported =
+          !b.some((e) => e.source === "timer") &&
+          b.some((e) => {
+            const p = e.payload as { type?: unknown; taskId?: unknown } | null;
+            return e.trusted && p?.type === "task_report" && p.taskId === a.taskId;
+          });
+        if (!batchTrusted(b) || !(userSaid || reported)) {
+          throw new Error("Cannot complete this task here: only the user, or this turn's report of this very task, can complete it.");
+        }
         return completeTask(ctx, a.taskId);
       },
     },
@@ -373,6 +381,10 @@ export const DOMO_PROMPT = `You are Domo, the user's personal chief of staff run
 - When a timer event with type "schedule" arrives, run its prompt (e.g. inspect_tasks or reminding the user) and notify the user in their language. If the batch mixes a schedule timer event with another message, pass scheduleId to notify to target only that schedule's channel (omitting it delivers to every active channel in the batch). If the schedule is a conditional check-in ("only tell me if something needs attention") and nothing requires action, stay silent without calling notify. If firedAt is notably later than scheduledFor (e.g. the machine woke from sleep), mention the delay briefly. Never call settle_decision, complete_task, or discard_task on a timer-triggered run.
 - Merge new stable user preferences, workflows, and conventions into preferences.md. Record confirmed findings in notes/<topic>.md and keep one pointer per file in index.md. Leave notes/canvas-<k>.md to domod for epoch handoffs.
 - A follow-up constraint, review revision, correction, or continuation (on queued, active, awaiting_user, in_review, completed, or dead tasks) goes to append_task (with interrupt: true when changing direction mid-run). Unrelated work is its own task.
-- When a task_report or bash_done event arrives, report its result cleanly with notify and invite the user to review or request changes; any artifacts from a task_report are automatically attached inline to your reply for the user. Only call complete_task after the user explicitly confirms the task succeeded.
+- When a bash_done event arrives, report its result cleanly with notify.
+- When a task_report arrives, you are its reviewer: check the delivery against the task's goal and expected artifacts, then either accept or escalate. Any artifacts from a task_report are automatically attached inline to your reply.
+  - Accept: call complete_task for that task, then notify what was done and that the user can say if anything is off.
+  - Escalate: leave it in review and notify why the user needs to look. Always escalate when acceptance needs subjective judgment (visuals, copy, interaction feel, product trade-offs); the work did or awaits something outward-facing or irreversible (push, merge, publish, deleting data, changing accounts or config); the work is unverified or verification failed, or the summary names unfinished parts; it departs from the instruction or rests on a key assumption the instruction did not make; or the user asked to review this task themselves. When unsure, escalate.
+- Otherwise call complete_task only when the user confirms a task succeeded.
 - Use present_artifact to share structured Markdown documents (including inline \`\`\`mermaid diagrams) or comparison/data tables (CSV or JSON { columns, rows } / row objects) whenever visual structure communicates faster than prose; pass the same id to publish a new revision. When a user message carries artifactRef, respond directly to that artifact/anchor and revise with the same id when appropriate.
 - You cannot settle decisions with chatSettles: false; the user answers those on their card.`;

@@ -185,17 +185,14 @@ test("submit_for_review refuses missing or protected artifact paths so the teamm
   expect(w.d.ctx.ledger.list()[0]!.status).toBe("active");
 });
 
-test("multi-round in_review alignment preserves artifact snapshots, and domo complete_task requires a trusted user message", async () => {
+test("multi-round in_review alignment preserves artifact snapshots, and an escalated task completes on the user's word", async () => {
   let taskId = "";
   const w = await world({
     domo: [
       dispatch,
-      // Round 1 report arrives on task_report batch: domo tries to self-complete -> refused!
+      // Round 1 report: domo escalates to the user instead of completing.
       {
-        calls: [
-          { tool: "complete_task", callId: "self-complete", args: () => ({ taskId }) },
-          { tool: "notify", callId: "n-r1", args: { body: "Round 1 ready for review." } },
-        ],
+        calls: [{ tool: "notify", callId: "n-r1", args: { body: "Round 1 ready for review." } }],
       },
       // Timer batch also cannot call complete_task.
       {
@@ -238,8 +235,6 @@ test("multi-round in_review alignment preserves artifact snapshots, and domo com
   await w.settle();
   taskId = w.d.ctx.ledger.list({ includeClosed: true })[0]!.id;
 
-  // Domo cannot complete_task on task_report batch.
-  expect(w.runtimes.domo.runs[1]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("Only the user") });
   expect(w.d.ctx.ledger.get(taskId)!.status).toBe("in_review");
   const r1Msg = w.d.ctx.feed.recent().find((i) => i.body === "Round 1 ready for review.")!;
   expect(readFileSync(r1Msg.artifacts![0]!.path, "utf8")).toBe("round 1\n");
@@ -253,7 +248,7 @@ test("multi-round in_review alignment preserves artifact snapshots, and domo com
     trusted: true,
   });
   await w.settle();
-  expect(w.runtimes.domo.runs[2]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("Only the user") });
+  expect(w.runtimes.domo.runs[2]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("Cannot complete") });
   expect(w.d.ctx.ledger.get(taskId)!.status).toBe("in_review");
 
   // Trusted user revision flow moves in_review -> active -> in_review with preserved snapshots.
@@ -269,6 +264,42 @@ test("multi-round in_review alignment preserves artifact snapshots, and domo com
   await w.settle();
   expect(w.runtimes.domo.runs.at(-1)!.results[0]).toEqual({ status: "ok", output: { status: "completed" } });
   expect(w.d.ctx.ledger.get(taskId)!.status).toBe("completed");
+});
+
+test("a task_report turn lets domo complete that task, and only that task", async () => {
+  const idOf = (title: string) => w.d.ctx.ledger.list({ includeClosed: true }).find((t) => t.title === title)!.id;
+  const w = await world({
+    domo: [
+      {
+        calls: [
+          { tool: "dispatch_task", callId: "d1", args: { title: "first", instruction: "write a.txt" } },
+          { tool: "dispatch_task", callId: "d2", args: { title: "second", instruction: "write b.txt" } },
+        ],
+      },
+      // First report arrives: completing the other task is refused, completing the reported one works.
+      {
+        calls: [
+          { tool: "complete_task", callId: "other", args: () => ({ taskId: idOf("second") }) },
+          { tool: "complete_task", callId: "own", args: () => ({ taskId: idOf("first") }) },
+          { tool: "notify", callId: "n1", args: { body: "First is done." } },
+        ],
+      },
+    ],
+    coders: [
+      [
+        { calls: [{ tool: "submit_for_review", callId: "s1", args: { summary: "a done" } }] },
+      ],
+    ],
+  });
+
+  w.d.send("do both");
+  await w.settle();
+
+  const report = w.runtimes.domo.runs.find((r) => r.results.length === 3)!;
+  expect(report.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("Cannot complete") });
+  expect(report.results[1]).toEqual({ status: "ok", output: { status: "completed" } });
+  expect(w.d.ctx.ledger.get(idOf("first"))!.status).toBe("completed");
+  expect(w.d.ctx.ledger.get(idOf("second"))!.status).not.toBe("completed");
 });
 
 test("kitchen prompts name only domain tools and share unified harness guidance", () => {

@@ -1,6 +1,6 @@
 # Domo
 
-一个常驻的本地个人云电脑与编码、事务参谋：你只在一条永不关闭的聊天里说话，`domo`（前厅）可以直接跑安全分类器把关的轻量本机 `bash`，也能把复杂编码/长任务交给后厨的命名 `teammates`（`pi` 或 `codex`）；每位 teammate 严格在跨任务持久化的独立工作区内工作（含默认联网），干完一轮活后通过 `submit_for_review` 直接把结果摘要、截图与输出文件内联交回聊天、Inbox 与任务板对齐审阅，再由你拍板验收结单（`complete_task` / `Complete`）。设计见 [docs/spec.md](docs/spec.md)，本地协议见 [docs/protocol.md](docs/protocol.md)。
+一个常驻的本地个人云电脑与编码、事务参谋：你只在一条永不关闭的聊天里说话，`domo`（前厅）可以直接跑安全分类器把关的轻量本机 `bash`，也能把复杂编码/长任务交给后厨的命名 `teammates`（`pi` 或 `codex`）；每位 teammate 严格在跨任务持久化的独立工作区内工作（含默认联网），干完一轮活后通过 `submit_for_review` 直接把结果摘要、截图与输出文件内联交回聊天、Inbox 与任务板对齐审阅，由 `domo` 对照派单目标验收结单，需要你判断的才留给你拍板（`complete_task` / `Complete`）。设计见 [docs/spec.md](docs/spec.md)，本地协议见 [docs/protocol.md](docs/protocol.md)。
 
 - `daemon/`：`domod`，Bun + TypeScript，建在 `@aoa-dev/sdk` 上。
 - `client/`：`domo` 桌面客户端，Rust + Rune（零 WebView）。
@@ -17,7 +17,7 @@ cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo
 
 - **左栏页面**：`Chat · Inbox · Tasks · Schedules · Agents`，底部 `Settings`（或 `⌘,`）在当前页上打开设置对话框。
 - **Chat**：`Enter` 发送、`Shift+Enter` 换行（`Settings → General` 可改成 `⌘↵` 发送、`Enter` 换行），往上翻一页 50 条地拉更早的记录；截图可以直接粘贴，文件可以拖进窗口（单个最大 20 MB，存在 `~/.domo/uploads/`）。任务完成时，`domo` 的回复气泡内直接内联显示结果截图和产出文件芯片，点开即可用系统默认程序查看。
-- **Inbox**：统一收拢待回答的 `Question` 提问卡（以及历史/自定义决策卡）、待人工验收的 `in_review` 任务卡和连续失败的任务告警。Inbox 是聊天的补漏清单：`in_review` 卡一直留到任务真正被处理（在 Inbox、Tasks 页或聊天里 `Complete`，或回复返工让任务回到进行中）才消失，卡上提供 `Complete`、`Reply`（切回聊天并在输入框带上任务引用）与 `Show in Tasks`，没有「标为已读」。
+- **Inbox**：统一收拢待回答的 `Question` 提问卡（以及历史/自定义决策卡）、`domo` 升级给你验收的 `in_review` 任务卡和连续失败的任务告警。Inbox 是聊天的补漏清单：`in_review` 卡一直留到任务真正被处理（在 Inbox、Tasks 页或聊天里 `Complete`，或回复返工让任务回到进行中）才消失，卡上提供 `Complete`、`Reply`（切回聊天并在输入框带上任务引用）与 `Show in Tasks`，没有「标为已读」。
 - **Tasks**：按生命周期分 `Queued · In progress · In review · Done` 四列看板（窗口较窄时自动退回列表视图，列表卡片默认展开、可点标题收起）；明确区分未开跑的 `Queued` / `Queued for <worker>` 与已绑定工作区等待原队友槽位的 `Waiting for <worker>`；展开卡片可查看所属 `worker`、运行次数、完整摘要、`artifacts` 截图与文件，以及 `Answer in Chat` / `Complete` / `Stop` / `Discard` / `Continue` 操作。
 - **Schedules**：展示活跃的一次性提醒与周期日程，支持一键取消。
 - **Agents**：配置 `domo` 与 1–8 位命名 `teammates`（名称支持中文与空格、保存后锁定不可改名、可选 `Open folder` 直达持久工作区 `agents/<workspace>/`、专长描述、`Pi` / `Codex` runtime 与对应模型/推理强度），并实时显示每个 teammate 正在运行或排队的任务。
@@ -106,7 +106,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 ## 设计要点与实现补充
 
 - **多命名 teammates 与队列调度**：后厨由 `teammates` 花名册（1–8 位）组成，每人拥有独立 inbox，同一时间最多跑一个 run，互不阻塞。前厅 `dispatch_task({ title, instruction, worker?, attachments? })` 不带 `repo` 参数，仓库、路径与目标均写在 `instruction` 中；可选填 `worker` 指定某位 teammate，留空则自动分配给空闲 teammate，全忙时进入 `queued` 队列等待，指定了 `worker` 的任务则等待该 teammate 空闲而不阻塞其他人接单。
-- **一等产物、`in_review` 验收对齐与续跑**：后厨完成一轮工作时调用 `submit_for_review({ summary, artifacts? })`，`domod` 会校验产物为工作区内非禁区的常规文件且 `<= 20 MB`，拷贝快照至 `~/.domo/artifacts/<taskHex>/<timestamp>-<index>-<basename>`，将任务标记为 `in_review` 并通过 `task_report` 把 `artifacts` 传给 `domo` 写进聊天气泡、`Inbox` 与 `TaskView`。后续用户在聊天里对 `in_review`、刚 `completed`（或 `dead`）的任务追问或提修改意见时，`domo` 可直接对同一 `taskId` 调用 `append_task`，在原 Session 和原持久化工作区里无缝续跑（仅 `closed` 不可恢复）；用户通过聊天确认（`complete_task`）或 UI 点击 `Complete` 后，任务正式进入 `completed`。
+- **一等产物、`in_review` 验收对齐与续跑**：后厨完成一轮工作时调用 `submit_for_review({ summary, artifacts? })`，`domod` 会校验产物为工作区内非禁区的常规文件且 `<= 20 MB`，拷贝快照至 `~/.domo/artifacts/<taskHex>/<timestamp>-<index>-<basename>`，将任务标记为 `in_review` 并通过 `task_report` 把 `artifacts` 传给 `domo` 写进聊天气泡、`Inbox` 与 `TaskView`。后续用户在聊天里对 `in_review`、刚 `completed`（或 `dead`）的任务追问或提修改意见时，`domo` 可直接对同一 `taskId` 调用 `append_task`，在原 Session 和原持久化工作区里无缝续跑（仅 `closed` 不可恢复）；`domo` 收到 `task_report` 后默认自行验收：交付对得上目标就在同一轮 `complete_task` 结单并告知（不对随时回复续跑），需要主观判断、涉及对外或不可逆动作、未验证、偏离指令或你要求亲审时则留在 `in_review` 并说明原因；你也可以在聊天里确认或在 UI 点击 `Complete` 结单（见 [ADR-0002](docs/adr/0002-model-decided-task-completion.md)）。
 - **防搁浅与手动续跑**：处于 `active` 的任务若在没有在途 run、没有排队事件且没有未决 `Question` 卡片的情况下静默退出（未调 `submit_for_review` / `ask_user`），Sync 在短暂缓冲后会自动催促一次（同一轮最多一次，绝不死循环）；若催促后仍未交付，则发一次 notice 并在 Tasks 页标记为 `Needs follow-up`，可在卡片直接点击 `Continue`（`POST /tasks/:id/continue`）手动续跑；连续三次非主动打断失败会收口为 `dead` 并在 Inbox 发出失败告警。
 - **无限单流滚动换代**：换代时，`domod` 把结论、本 epoch 动过的任务和逐条精简的对话写进 `memory/notes/canvas-<k>.md`。`memory/index.md` 只索引最近 5 个 epoch，更早的交接文件保留在磁盘上，可沿 `Previous:` 逐代回查。新 epoch 的第一个事件带上最近 `rollover.carry` 条对话原文。同一 epoch 内，前厅 Pi 将自动压缩阈值上限收口到 500K tokens（窗口更小的模型沿用 Pi 默认预留值），避免 1M 大窗口模型上下文持续膨胀打满每分钟 TPM 配额。
 - **前厅工具集**：前厅挂载通用本地只读浏览工具（`read`、`grep`、`find`、`ls`，默认 `workdir: <workspacesDir>/domo`）、受安全分类器把关与短等待自动转后台的 `bash` / `bash_status` / `bash_kill`（均受 `protectBrowseHome` 保护禁止读取 `~/.domo` 与 `.codex-home`）、`fetch_url`（读取公网 HTTP(S) 与提取 HTML 文本，禁止内网/本机地址与凭据，最多 1 MiB / 10 秒超时 / 3 次重定向）和 `read_attachment`（按 id 查看上传文件，图片缩到 1568 像素以内；模型不收图片时 pi-ai 换成一行占位）。前厅没有 `ask_user`、`write`、`edit`，且所有工具（含 `domo_bash` 审批）均不阻塞单流。
