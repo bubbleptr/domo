@@ -225,3 +225,26 @@ fn empty_inbox_renders_inbox_zero_in_both_themes() {
         assert!(texts(&paper).iter().any(|t| t == "Questions, reviews, and alerts will land here."), "paper dark={dark}");
     }
 }
+
+#[test]
+fn a_task_an_mcp_client_dispatched_says_so_in_inbox_and_tasks() {
+    let (mut rt, _) = runtime_with(domo::inbox_scene);
+    let mut tasks = rt.state.model.tasks.clone();
+    tasks.iter_mut().find(|t| t.id == "task:c57a3762").unwrap().via = Some("mcp".into());
+    rt.update(move |s, _| s.apply(ServerEvent::Tasks { tasks }));
+    settle(&mut rt);
+    let via = |texts: Vec<String>| texts.iter().any(|t| t.contains("via MCP"));
+    assert!(via(texts_in(&rt, "inbox-review:task:c57a3762")), "{:?}", texts_in(&rt, "inbox-review:task:c57a3762"));
+
+    rt.update(|s, _| {
+        s.show(Page::Tasks);
+        s.unfolded.insert("expand:task:c57a3762".into());
+    });
+    settle(&mut rt);
+    assert!(via(texts_in(&rt, "task:task:c57a3762")), "{:?}", texts_in(&rt, "task:task:c57a3762"));
+    let others: Vec<String> = rt.state.model.tasks.iter().filter(|t| t.via.is_none()).map(|t| t.id.clone()).collect();
+    assert!(!others.is_empty());
+    for id in others {
+        assert!(!via(texts_in(&rt, &format!("task:{id}"))), "{id} came from domo");
+    }
+}
