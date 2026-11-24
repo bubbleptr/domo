@@ -66,7 +66,7 @@ fn every_server_event_from_a_real_domod_decodes_and_requests_round_trip() {
             assert_eq!(status, 201);
             let shot: Attachment = serde_json::from_slice(&body).unwrap();
             assert_eq!((shot.name.as_str(), shot.size), ("shot 1.png", 4));
-            let send = Request::Send { text: String::new(), attachments: vec![shot.id.clone()] };
+            let send = Request::Send { text: String::new(), attachments: vec![shot.id.clone()], artifact_ref: None };
             let (status, _) = request(&sock, "POST", &send.path(), Some(send.body().to_string().as_bytes())).unwrap();
             assert_eq!(status, 202);
             let state: StateSnapshot = serde_json::from_slice(&request(&sock, "GET", "/state", None).unwrap().1).unwrap();

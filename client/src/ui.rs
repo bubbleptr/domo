@@ -8,20 +8,21 @@ use rune::{
     ClipboardContent, Color, Cursor, Cx, El, FileDialogOptions, MotionIntent, ScrollSpec, SurfaceFit, TextEdit, Transition, Tx, col,
     edit_access, el, icon, row, text, text_input,
 };
-use rune_kit::{ButtonVariant, ControlSize, Markdown, TextInput};
+use rune_kit::{ButtonVariant, ControlSize, Markdown, SortDir, TableState, TextInput};
 use serde_json::Value;
 
 use crate::api::{Api, Upload};
+use crate::artifacts::{self, ArtifactStage, DocComment, DocCommentDraft, DocSelection, LoadedArtifact};
 use crate::attachments::Staging;
-use crate::design::{self, PushButton, Themed, Theme, Tone, icons, layout, space};
+use crate::design::{self, PushButton, Themed, Theme, Tone, icons, layout, space, status_pill};
 use crate::images::{self, Images};
 use crate::link::Link;
 use crate::markdown::{LinkTarget, link_target, split_links};
 use crate::model::{Model, Older};
 pub use crate::prefs::TasksView;
 use crate::protocol::{
-    Artifact, Attachment, DecisionCard, DecisionEvidence, DecisionOutcome, DecisionTone, FeedItem, FeedKind, FeedPage, Request,
-    ServerEvent, StateSnapshot,
+    Artifact, ArtifactComment, ArtifactKind, ArtifactRef, Attachment, DecisionCard, DecisionEvidence, DecisionOutcome, DecisionTone,
+    FeedItem, FeedKind, FeedPage, Request, ServerEvent, StateSnapshot,
 };
 
 pub const FIXTURE: &str = include_str!("../fixtures/state.json");
@@ -64,6 +65,7 @@ pub struct PendingSend {
     pub id: u64,
     pub text: String,
     pub attachments: Vec<Attachment>,
+    pub artifact_ref: Option<ArtifactRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,6 +162,19 @@ pub struct Ui {
     replies_seen: u64,
     /// Open screenshot preview lightbox.
     pub lightbox: Option<Lightbox>,
+    /// Right-side Artifact Stage for Document and Table artifacts, plus parsed file cache and table/feedback state.
+    pub artifact_stage: Option<ArtifactStage>,
+    pub artifact_cache: HashMap<String, LoadedArtifact>,
+    pub artifact_table: TableState,
+    pub artifact_feedback: TextEdit,
+    /// Inline Document selection, right-column comment rail state, composer draft, and saved comments keyed by path.
+    pub doc_selection: Option<DocSelection>,
+    pub doc_composer: Option<DocCommentDraft>,
+    pub doc_comment_input: TextEdit,
+    pub doc_comments: HashMap<String, Vec<DocComment>>,
+    pub active_doc_comment: Option<u64>,
+    pub doc_comments_rail_open: Option<bool>,
+    next_doc_comment_id: u64,
     /// Optional fixed typing-cadence override (`0.0..=1.0`) for headless preview scenes.
     pub fx_cadence_preview: Option<f32>,
     /// When the wait for domo's reply to an acknowledged message stops showing as thinking (`now_ms`), if no word,
@@ -237,6 +252,17 @@ impl Ui {
             reply: None,
             replies_seen: 0,
             lightbox: None,
+            artifact_stage: None,
+            artifact_cache: HashMap::new(),
+            artifact_table: TableState::new().key("artifact-table").multi_select(true),
+            artifact_feedback: TextEdit::new(""),
+            doc_selection: None,
+            doc_composer: None,
+            doc_comment_input: TextEdit::new(""),
+            doc_comments: HashMap::new(),
+            active_doc_comment: None,
+            doc_comments_rail_open: None,
+            next_doc_comment_id: 1,
             fx_cadence_preview: None,
             thinking_until: None,
             demo: Default::default(),
@@ -288,6 +314,7 @@ impl Ui {
     fn pending_match(&self, item: &FeedItem) -> Option<usize> {
         self.pending_sends.iter().position(|p| {
             p.text == item.body
+                && p.artifact_ref == item.artifact_ref
                 && p.attachments.len() == item.attachments.len()
                 && p.attachments.iter().zip(&item.attachments).all(|(a, b)| a.id == b.id)
         })
@@ -461,7 +488,14 @@ impl Ui {
             self.thinking_until = None;
         }
         let tasks_updated = matches!(ev, ServerEvent::Tasks { .. });
+        let incoming_artifacts = match &ev {
+            ServerEvent::Feed { item } if !item.artifacts.is_empty() => Some(item.artifacts.clone()),
+            _ => None,
+        };
         self.model.apply(ev);
+        if let Some(arts) = incoming_artifacts {
+            self.refresh_open_artifact_revision(&arts);
+        }
         if tasks_updated {
             self.restart_if_idle();
         }
@@ -523,15 +557,29 @@ impl Ui {
             return;
         }
         let staged_metas: Vec<Attachment> = self.staging.files.iter().filter_map(|f| f.uploaded.clone()).collect();
+        self.send_message(text, attachments, staged_metas, None, tx);
+        self.composer.clear();
+        // Only the files: local ids keep counting, so a late answer for a removed file finds no chip to land on.
+        self.staging.files.clear();
+    }
+
+    fn send_message(
+        &mut self,
+        text: String,
+        attachments: Vec<String>,
+        staged_metas: Vec<Attachment>,
+        artifact_ref: Option<ArtifactRef>,
+        tx: &mut Tx,
+    ) {
         let id = self.next_pending_send_id;
         self.next_pending_send_id += 1;
         self.arrive(format!("pending-send:{id}"));
         let replies_then = self.replies_seen;
-        self.pending_sends.push(PendingSend { id, text: text.clone(), attachments: staged_metas });
+        self.pending_sends.push(PendingSend { id, text: text.clone(), attachments: staged_metas, artifact_ref: artifact_ref.clone() });
         tx.scroll_to_bottom("viewport");
         self.error = None;
         self.api.post_with(
-            Request::Send { text, attachments },
+            Request::Send { text, attachments, artifact_ref },
             Box::new(move |s: &mut Ui, answer, tx: &mut Tx| {
                 let err = match answer {
                     Ok((status, _)) if status < 300 => {
@@ -561,9 +609,295 @@ impl Ui {
             }),
         );
         self.chat_floor = None;
-        self.composer.clear();
-        // Only the files: local ids keep counting, so a late answer for a removed file finds no chip to land on.
-        self.staging.files.clear();
+    }
+
+    /// Opens a Document or Table artifact in the right-side Stage (or overlay on narrow windows).
+    pub fn open_artifact(&mut self, artifact: Artifact) {
+        let kind = artifacts::effective_kind(&artifact);
+        if !matches!(kind, ArtifactKind::Document | ArtifactKind::Table) {
+            self.api.open_path(&artifact.path);
+            return;
+        }
+        let same_family = self
+            .artifact_stage
+            .as_ref()
+            .is_some_and(|st| st.artifact.id.is_some() && st.artifact.id == artifact.id);
+        if !same_family {
+            self.artifact_feedback.clear();
+        }
+        let row_count = match artifacts::ensure_loaded(&mut self.artifact_cache, &artifact, kind) {
+            LoadedArtifact::Table(t) => t.rows.len(),
+            _ => 0,
+        };
+        self.artifact_table = TableState::new().key("artifact-table").multi_select(true);
+        self.doc_selection = None;
+        self.doc_composer = None;
+        self.active_doc_comment = None;
+        self.doc_comments_rail_open = None;
+        self.artifact_stage = Some(ArtifactStage::new(artifact, kind, row_count));
+    }
+
+    pub fn close_artifact_stage(&mut self) {
+        self.artifact_stage = None;
+        self.doc_selection = None;
+        self.doc_composer = None;
+        self.active_doc_comment = None;
+        self.doc_comments_rail_open = None;
+    }
+
+    pub fn select_artifact_revision(&mut self, rev: u32) {
+        let Some(current) = self.artifact_stage.as_ref().map(|st| st.artifact.clone()) else { return };
+        let Some(target) = artifacts::revisions_for(&self.model, &current).into_iter().find(|a| a.rev == Some(rev)) else {
+            return;
+        };
+        let kind = artifacts::effective_kind(&target);
+        let row_count = match artifacts::ensure_loaded(&mut self.artifact_cache, &target, kind) {
+            LoadedArtifact::Table(t) => t.rows.len(),
+            _ => 0,
+        };
+        self.artifact_table = TableState::new().key("artifact-table").multi_select(true);
+        self.doc_selection = None;
+        self.doc_composer = None;
+        self.active_doc_comment = None;
+        self.doc_comments_rail_open = None;
+        self.artifact_stage = Some(ArtifactStage::new(target, kind, row_count));
+    }
+
+    fn refresh_open_artifact_revision(&mut self, incoming: &[Artifact]) {
+        let Some(stage) = &self.artifact_stage else { return };
+        let Some(open_id) = stage.artifact.id.as_deref() else { return };
+        let current_rev = stage.artifact.rev.unwrap_or(0);
+        let Some(newer) = incoming
+            .iter()
+            .filter(|a| a.id.as_deref() == Some(open_id) && a.rev.unwrap_or(0) > current_rev)
+            .max_by_key(|a| a.rev.unwrap_or(0))
+            .cloned()
+        else {
+            return;
+        };
+        self.open_artifact(newer);
+    }
+
+    pub fn on_doc_selection_change(&mut self, change: &rune::SelectionChange, tx: &mut Tx) {
+        if change.dragging() {
+            let had = self.doc_selection.take().is_some();
+            if !had {
+                tx.live_only();
+            }
+            return;
+        }
+        let Some(sel) = change.selection() else {
+            self.doc_selection = None;
+            return;
+        };
+        let quote = sel.text().trim();
+        if quote.is_empty() {
+            self.doc_selection = None;
+            return;
+        }
+        let Some(stage) = &self.artifact_stage else {
+            self.doc_selection = None;
+            return;
+        };
+        let Some(LoadedArtifact::Document(doc)) = self.artifact_cache.get(&stage.artifact.path) else {
+            self.doc_selection = None;
+            return;
+        };
+        let ranges = artifacts::find_quote_ranges(&doc.raw, quote);
+        self.doc_selection = Some(DocSelection { quote: quote.to_owned(), ranges });
+    }
+
+    pub fn toggle_doc_comments_rail(&mut self) {
+        let shown = artifacts::stage_shows_comment_rail(self);
+        self.doc_comments_rail_open = Some(!shown);
+    }
+
+    pub fn begin_doc_comment(&mut self, tx: &mut Tx) {
+        let Some(sel) = self.doc_selection.take() else { return };
+        self.doc_comment_input.clear();
+        self.doc_comment_input.focused = true;
+        self.active_doc_comment = None;
+        self.doc_comments_rail_open = None;
+        self.doc_composer = Some(DocCommentDraft {
+            quote: sel.quote,
+            ranges: sel.ranges,
+            editing_id: None,
+        });
+        tx.clear_text_selection();
+        tx.scroll_into_view("doc-comment-composer");
+    }
+
+    pub fn cancel_doc_comment(&mut self) {
+        self.doc_composer = None;
+        self.doc_comment_input.clear();
+    }
+
+    pub fn save_doc_comment(&mut self) {
+        let body = self.doc_comment_input.text.trim().to_owned();
+        if body.is_empty() {
+            return;
+        }
+        let Some(stage) = &self.artifact_stage else { return };
+        let Some(draft) = self.doc_composer.take() else { return };
+        let path = stage.artifact.path.clone();
+        let entry = self.doc_comments.entry(path).or_default();
+        if let Some(edit_id) = draft.editing_id
+            && let Some(existing) = entry.iter_mut().find(|c| c.id == edit_id)
+        {
+            existing.body = body;
+            self.active_doc_comment = Some(edit_id);
+        } else {
+            let id = self.next_doc_comment_id;
+            self.next_doc_comment_id += 1;
+            entry.push(DocComment { id, quote: draft.quote, ranges: draft.ranges, body });
+            self.active_doc_comment = Some(id);
+        }
+        self.doc_comment_input.clear();
+    }
+
+    pub fn send_single_doc_comment(&mut self, tx: &mut Tx) {
+        let body = self.doc_comment_input.text.trim().to_owned();
+        if body.is_empty() {
+            return;
+        }
+        let Some(stage) = &self.artifact_stage else { return };
+        let Some(draft) = self.doc_composer.take() else { return };
+        let anchor = format!("\"{}\"", artifacts::truncate_quote(&draft.quote, 42));
+        let artifact_ref = ArtifactRef {
+            id: stage.artifact.id.clone(),
+            rev: stage.artifact.rev,
+            label: stage.artifact.label.clone(),
+            path: stage.artifact.path.clone(),
+            kind: Some(stage.kind),
+            anchor: Some(anchor),
+            excerpt: Some(artifacts::truncate_quote(&draft.quote, 180)),
+            comments: vec![ArtifactComment { quote: draft.quote, body: body.clone() }],
+        };
+        self.send_message(body, Vec::new(), Vec::new(), Some(artifact_ref), tx);
+        self.doc_comment_input.clear();
+    }
+
+    pub fn focus_doc_comment(&mut self, id: u64, tx: &mut Tx) {
+        let Some(stage) = &self.artifact_stage else { return };
+        let Some(comment) = self
+            .doc_comments
+            .get(&stage.artifact.path)
+            .and_then(|list| list.iter().find(|c| c.id == id))
+            .cloned()
+        else {
+            return;
+        };
+        self.active_doc_comment = Some(id);
+        self.doc_selection = None;
+        self.doc_comments_rail_open = None;
+        self.doc_comment_input = TextEdit::new(comment.body);
+        self.doc_comment_input.focused = true;
+        self.doc_composer = Some(DocCommentDraft {
+            quote: comment.quote,
+            ranges: comment.ranges,
+            editing_id: Some(id),
+        });
+        tx.scroll_into_view(format!("doc-comment-hl:{id}"));
+    }
+
+    pub fn delete_doc_comment(&mut self, id: u64) {
+        let Some(stage) = &self.artifact_stage else { return };
+        if let Some(list) = self.doc_comments.get_mut(&stage.artifact.path) {
+            list.retain(|c| c.id != id);
+            if list.is_empty() {
+                self.doc_comments.remove(&stage.artifact.path);
+            }
+        }
+        if self.active_doc_comment == Some(id) {
+            self.active_doc_comment = None;
+        }
+        if self.doc_composer.as_ref().is_some_and(|d| d.editing_id == Some(id)) {
+            self.cancel_doc_comment();
+        }
+    }
+
+    pub fn clear_doc_comments(&mut self) {
+        let Some(stage) = &self.artifact_stage else { return };
+        self.doc_comments.remove(&stage.artifact.path);
+        self.active_doc_comment = None;
+        if self.doc_composer.as_ref().is_some_and(|d| d.editing_id.is_some()) {
+            self.cancel_doc_comment();
+        }
+    }
+
+    pub fn send_doc_comments(&mut self, tx: &mut Tx) {
+        let Some(stage) = &self.artifact_stage else { return };
+        let Some(list) = self.doc_comments.remove(&stage.artifact.path) else { return };
+        if list.is_empty() {
+            return;
+        }
+        let (text, anchor, excerpt) = if list.len() == 1 {
+            let one = &list[0];
+            (
+                one.body.clone(),
+                format!("\"{}\"", artifacts::truncate_quote(&one.quote, 42)),
+                Some(artifacts::truncate_quote(&one.quote, 180)),
+            )
+        } else {
+            let lines = list
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("{}. Regarding \"{}\": {}", i + 1, artifacts::truncate_quote(&c.quote, 80), c.body))
+                .collect::<Vec<_>>()
+                .join("\n");
+            (lines, format!("{} inline comments", list.len()), None)
+        };
+        let comments = list
+            .into_iter()
+            .map(|c| ArtifactComment { quote: c.quote, body: c.body })
+            .collect();
+        let artifact_ref = ArtifactRef {
+            id: stage.artifact.id.clone(),
+            rev: stage.artifact.rev,
+            label: stage.artifact.label.clone(),
+            path: stage.artifact.path.clone(),
+            kind: Some(stage.kind),
+            anchor: Some(anchor),
+            excerpt,
+            comments,
+        };
+        self.active_doc_comment = None;
+        self.doc_composer = None;
+        self.send_message(text, Vec::new(), Vec::new(), Some(artifact_ref), tx);
+    }
+
+    pub fn clear_artifact_anchor(&mut self) {
+        self.artifact_table.clear_selection();
+    }
+
+    pub fn sort_artifact_table(&mut self, col_id: &str, dir: SortDir) {
+        let Some(stage) = &mut self.artifact_stage else { return };
+        let Some(LoadedArtifact::Table(table)) = self.artifact_cache.get(&stage.artifact.path) else { return };
+        let Some(col_idx) = table.columns.iter().position(|c| c == col_id) else { return };
+        stage.sorted_order = artifacts::sorted_row_order(table, col_idx, dir);
+    }
+
+    pub fn send_artifact_feedback(&mut self, tx: &mut Tx) {
+        let text = self.artifact_feedback.text.trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let Some(stage) = &self.artifact_stage else { return };
+        let loaded = self.artifact_cache.get(&stage.artifact.path);
+        let (anchor, excerpt) = artifacts::anchor_and_excerpt(stage, loaded, &self.artifact_table);
+        let artifact_ref = ArtifactRef {
+            id: stage.artifact.id.clone(),
+            rev: stage.artifact.rev,
+            label: stage.artifact.label.clone(),
+            path: stage.artifact.path.clone(),
+            kind: Some(stage.kind),
+            anchor,
+            excerpt,
+            comments: Vec::new(),
+        };
+        self.send_message(text, Vec::new(), Vec::new(), Some(artifact_ref), tx);
+        self.artifact_feedback.clear();
+        self.clear_artifact_anchor();
     }
 
     /// Uploads a pasted or dropped file at once; its chip shows until the message goes.
@@ -899,7 +1233,7 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         let i = shown.len() + offset;
         let scope = format!("pending:{}", pending.id);
         let key = format!("pending-send:{}", pending.id);
-        let bubble = user_bubble(s, &scope, &pending.text, &pending.attachments, run(i), t, scale);
+        let bubble = user_bubble(s, &scope, &pending.text, &pending.attachments, pending.artifact_ref.as_ref(), run(i), t, scale);
         stream = stream.child(arriving(s, bubble, key, motion.send, motion.intent));
     }
     if typing {
@@ -1171,8 +1505,58 @@ fn attachments_view_for(s: &Ui, scope: &str, attachments: &[Attachment], t: &The
     list
 }
 
-fn user_bubble(s: &Ui, scope: &str, body: &str, attachments: &[Attachment], run: Run, t: &Theme, scale: f32) -> El {
+fn user_bubble(
+    s: &Ui,
+    scope: &str,
+    body: &str,
+    attachments: &[Attachment],
+    artifact_ref: Option<&ArtifactRef>,
+    run: Run,
+    t: &Theme,
+    scale: f32,
+) -> El {
     let mut content = col().gap(space::SM);
+    if let Some(r) = artifact_ref {
+        let k = &t.kit;
+        let kind_label = artifacts::kind_badge_label(r.kind.unwrap_or_else(|| {
+            artifacts::effective_kind(&Artifact {
+                id: r.id.clone(),
+                rev: r.rev,
+                kind: r.kind,
+                label: r.label.clone(),
+                path: r.path.clone(),
+            })
+        }));
+        let mut label_parts = format!("{kind_label} · {}", r.label);
+        if let Some(rev) = r.rev {
+            label_parts.push_str(&format!(" v{rev}"));
+        }
+        if let Some(anchor) = r.anchor.as_deref().filter(|a| !a.is_empty()) {
+            label_parts.push_str(&format!(" · {anchor}"));
+        }
+        let target = Artifact {
+            id: r.id.clone(),
+            rev: r.rev,
+            kind: r.kind,
+            label: r.label.clone(),
+            path: r.path.clone(),
+        };
+        let chip = row()
+            .key(format!("artifact-ref:{scope}"))
+            .role("button")
+            .label(label_parts.clone())
+            .cursor(Cursor::Pointer)
+            .gap(space::XS)
+            .px(space::SM)
+            .py(space::XXS)
+            .center_y()
+            .radius(k.radius.sm)
+            .fill(t.user_bubble_ink.alpha(0.12))
+            .border(0.5, t.user_bubble_ink.alpha(0.24))
+            .on_press(move |s: &mut Ui| s.open_artifact(target.clone()))
+            .child(text(label_parts).font(k.ty.small_medium).color(t.user_bubble_ink).truncate().shrink());
+        content = content.child(chip);
+    }
     if !body.is_empty() {
         content = content.child(text(body.to_owned()).font(t.kit.ty.body).color(t.user_bubble_ink).wrap_anywhere()
             .selectable(true).selection_color(t.kit.selection()));
@@ -1214,7 +1598,13 @@ fn feed_item(s: &Ui, item: &FeedItem, run: Run, t: &Theme, scale: f32) -> El {
     let motion = t.material.motion();
     match item.kind {
         FeedKind::User => {
-            arriving(s, user_bubble(s, &item.seq.to_string(), &item.body, &item.attachments, run, t, scale), key, motion.send, motion.intent)
+            arriving(
+                s,
+                user_bubble(s, &item.seq.to_string(), &item.body, &item.attachments, item.artifact_ref.as_ref(), run, t, scale),
+                key,
+                motion.send,
+                motion.intent,
+            )
         }
         FeedKind::Domo => {
             // A reply that came in while Chat watched reveals its words; history shows them whole.
@@ -1480,13 +1870,53 @@ fn screenshot(s: &Ui, scope_id: &str, index: usize, a: &Artifact, t: &Theme, sca
     artifact_link(scope_id, index, a, line)
 }
 
-pub(crate) fn artifact_elements(s: &Ui, scope_id: &str, artifacts: &[Artifact], t: &Theme, scale: f32) -> Vec<El> {
+fn stageable_artifact_card(s: &Ui, scope_id: &str, index: usize, a: &Artifact, kind: ArtifactKind, t: &Theme) -> El {
+    let k = &t.kit;
+    let c = &k.c;
+    let active = s
+        .artifact_stage
+        .as_ref()
+        .is_some_and(|st| st.artifact.path == a.path || (a.id.is_some() && st.artifact.id == a.id && st.artifact.rev == a.rev));
+    let target = a.clone();
+    let mut card = row()
+        .key(format!("artifact:{scope_id}:{index}"))
+        .role("button")
+        .label(a.label.clone())
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .gap(space::SM)
+        .px(space::MD)
+        .py(space::SM)
+        .center_y()
+        .radius(k.radius.md)
+        .fill(if active { c.layer_02 } else { c.layer_01 })
+        .border(if active { 1.0 } else { 0.5 }, if active { c.text_accent } else { c.border_base })
+        .hover(c.hover)
+        .on_press(move |s: &mut Ui| s.open_artifact(target.clone()))
+        .child(status_pill(artifacts::kind_badge_label(kind), if active { Tone::Active } else { Tone::Muted }, false, t))
+        .child(text(a.label.clone()).font(k.ty.small_medium).color(c.text_base).truncate().grow(1.0).shrink().min_w(0.0));
+    if let Some(rev) = a.rev {
+        card = card.child(text(format!("v{rev}")).font(t.mono_small()).color(c.text_muted));
+    }
+    card.child(text("Open").font(k.ty.small_medium).color(c.text_accent))
+}
+
+pub(crate) fn artifact_elements(s: &Ui, scope_id: &str, artifacts_list: &[Artifact], t: &Theme, scale: f32) -> Vec<El> {
     let k = &t.kit;
     let mut out = Vec::new();
-    for (i, a) in artifacts.iter().enumerate().filter(|(_, a)| images::is_image(&a.path)) {
-        out.push(screenshot(s, scope_id, i, a, t, scale));
+    let mut stageables = Vec::new();
+    let mut files = Vec::new();
+    for (i, a) in artifacts_list.iter().enumerate() {
+        let kind = artifacts::effective_kind(a);
+        match kind {
+            ArtifactKind::Image => out.push(screenshot(s, scope_id, i, a, t, scale)),
+            ArtifactKind::Document | ArtifactKind::Table => stageables.push((i, a, kind)),
+            ArtifactKind::File | ArtifactKind::Other => files.push((i, a)),
+        }
     }
-    let files: Vec<(usize, &Artifact)> = artifacts.iter().enumerate().filter(|(_, a)| !images::is_image(&a.path)).collect();
+    for (i, a, kind) in stageables {
+        out.push(stageable_artifact_card(s, scope_id, i, a, kind, t));
+    }
     if !files.is_empty() {
         let mut list = row().gap(space::SM).flex_wrap().center_y().shrink().min_w(0.0)
             .child(text("Artifacts").font(k.ty.small).color(k.c.text_muted));

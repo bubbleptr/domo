@@ -24,10 +24,52 @@ pub struct Origin {
     pub reply_to: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArtifactKind {
+    Image,
+    Document,
+    Table,
+    File,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Artifact {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ArtifactKind>,
     pub label: String,
     pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactComment {
+    pub quote: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactRef {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u32>,
+    pub label: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ArtifactKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<ArtifactComment>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -50,6 +92,9 @@ pub struct FeedItem {
     /// Artifacts delivered in a `domo` response.
     #[serde(default)]
     pub artifacts: Vec<Artifact>,
+    /// Optional artifact reference on a user's feedback message.
+    #[serde(default, rename = "artifactRef")]
+    pub artifact_ref: Option<ArtifactRef>,
 }
 
 /// A file attached to a message, kept by domod; its bytes are at `GET /uploads/:id`.
@@ -373,7 +418,7 @@ pub enum ServerEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
     /// `attachments`: upload ids.
-    Send { text: String, attachments: Vec<String> },
+    Send { text: String, attachments: Vec<String>, artifact_ref: Option<ArtifactRef> },
     Decide { id: String, outcome: DecisionOutcome, text: Option<String> },
     CompleteTask { task_id: String },
     ReadReview { task_id: String },
@@ -397,8 +442,16 @@ impl Request {
 
     pub fn body(&self) -> Value {
         let mut body = match self {
-            Request::Send { text, attachments } if attachments.is_empty() => serde_json::json!({ "text": text }),
-            Request::Send { text, attachments } => serde_json::json!({ "text": text, "attachments": attachments }),
+            Request::Send { text, attachments, artifact_ref } => {
+                let mut b = serde_json::json!({ "text": text });
+                if !attachments.is_empty() {
+                    b["attachments"] = serde_json::json!(attachments);
+                }
+                if let Some(r) = artifact_ref {
+                    b["artifactRef"] = serde_json::to_value(r).unwrap_or(Value::Null);
+                }
+                b
+            }
             Request::Decide { outcome, text, .. } => {
                 let mut b = serde_json::json!({ "outcome": outcome });
                 if let Some(text) = text { b["text"] = text.as_str().into(); }
@@ -715,7 +768,7 @@ mod tests {
             "seq": 9, "at": 0, "kind": "domo", "body": "Here is the output.", "data": null, "origin": null, "resolved": false,
             "artifacts": [{ "label": "shot.png", "path": "/tmp/shot.png" }]
         })).unwrap();
-        assert_eq!(item.artifacts, [Artifact { label: "shot.png".into(), path: "/tmp/shot.png".into() }]);
+        assert_eq!(item.artifacts, [Artifact { id: None, rev: None, kind: None, label: "shot.png".into(), path: "/tmp/shot.png".into() }]);
 
         let task: TaskView = serde_json::from_value(serde_json::json!({
             "id": "task:1", "title": "Render", "status": "completed", "worker": "coder-1",
@@ -723,7 +776,7 @@ mod tests {
             "artifacts": [{ "label": "out.png", "path": "/tmp/out.png" }]
         })).unwrap();
         assert_eq!(task.summary.as_deref(), Some("Rendered frame."));
-        assert_eq!(task.artifacts, [Artifact { label: "out.png".into(), path: "/tmp/out.png".into() }]);
+        assert_eq!(task.artifacts, [Artifact { id: None, rev: None, kind: None, label: "out.png".into(), path: "/tmp/out.png".into() }]);
     }
 
     #[test]
@@ -969,5 +1022,68 @@ mod tests {
         assert_eq!(out["models"]["domo"]["thinking"], "high");
         assert!(out["models"]["classifier"].get("thinking").is_none());
         assert_eq!(out["models"]["classifier"]["modelId"], "gemini-2.5-flash-lite");
+    }
+
+    #[test]
+    fn extended_artifacts_and_artifact_ref_decode_leniently_and_serialize() {
+        let item: FeedItem = serde_json::from_value(serde_json::json!({
+            "seq": 11,
+            "at": 1,
+            "kind": "domo",
+            "body": "Draft plan attached.",
+            "data": null,
+            "origin": null,
+            "resolved": false,
+            "artifacts": [
+                { "id": "art:plan-1", "rev": 2, "kind": "document", "label": "Plan", "path": "/tmp/plan-v2.md" },
+                { "id": "art:tbl-1", "rev": 1, "kind": "future_widget", "label": "Future", "path": "/tmp/x.bin" }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(item.artifacts[0].id.as_deref(), Some("art:plan-1"));
+        assert_eq!(item.artifacts[0].rev, Some(2));
+        assert_eq!(item.artifacts[0].kind, Some(ArtifactKind::Document));
+        assert_eq!(item.artifacts[1].kind, Some(ArtifactKind::Other));
+
+        let user_item: FeedItem = serde_json::from_value(serde_json::json!({
+            "seq": 12,
+            "at": 2,
+            "kind": "user",
+            "body": "Make step 2 async.",
+            "data": null,
+            "origin": null,
+            "resolved": false,
+            "artifactRef": {
+                "id": "art:plan-1",
+                "rev": 2,
+                "label": "Plan",
+                "path": "/tmp/plan-v2.md",
+                "kind": "document",
+                "anchor": "Step 2",
+                "excerpt": "Step 2 handles auth",
+                "comments": [{ "quote": "handles auth", "body": "Make async" }]
+            }
+        }))
+        .unwrap();
+        let ref_ = user_item.artifact_ref.expect("artifactRef decodes");
+        assert_eq!(ref_.id.as_deref(), Some("art:plan-1"));
+        assert_eq!(ref_.rev, Some(2));
+        assert_eq!(ref_.kind, Some(ArtifactKind::Document));
+        assert_eq!(ref_.anchor.as_deref(), Some("Step 2"));
+        assert_eq!(ref_.comments, vec![ArtifactComment { quote: "handles auth".into(), body: "Make async".into() }]);
+
+        let req_plain = Request::Send { text: "hi".into(), attachments: vec![], artifact_ref: None };
+        assert_eq!(req_plain.body(), serde_json::json!({ "text": "hi" }));
+
+        let req_ref = Request::Send {
+            text: "revise".into(),
+            attachments: vec![],
+            artifact_ref: Some(ref_),
+        };
+        let body = req_ref.body();
+        assert_eq!(body["text"], "revise");
+        assert_eq!(body["artifactRef"]["anchor"], "Step 2");
+        assert_eq!(body["artifactRef"]["kind"], "document");
+        assert_eq!(body["artifactRef"]["comments"][0]["quote"], "handles auth");
     }
 }

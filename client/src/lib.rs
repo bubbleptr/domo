@@ -1,6 +1,7 @@
 //! `domo`, the native window of Domo (spec §5): a thin client of the daemon `domod` over its local socket.
 
 pub mod api;
+pub mod artifacts;
 pub mod attachments;
 pub mod design;
 pub mod domod;
@@ -42,6 +43,8 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             ("chat", markdown_chat),
             ("busy", busy),
             ("task-artifacts", task_artifacts),
+            ("artifact-document", artifact_document_scene),
+            ("artifact-table", artifact_table_scene),
             ("markdown", markdown_chat),
             ("attachments", attachments_chat),
             ("mermaid", mermaid_chat),
@@ -518,6 +521,116 @@ pub fn with_artifacts(s: &mut ui::Ui) {
 fn task_artifacts(s: &mut ui::Ui) {
     with_artifacts(s);
     s.images.wait();
+}
+
+pub fn artifact_document_scene(s: &mut ui::Ui) {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    let v1 = protocol::Artifact {
+        id: Some("art:auth-plan".into()),
+        rev: Some(1),
+        kind: Some(protocol::ArtifactKind::Document),
+        label: "Auth Callback Plan".into(),
+        path: fixtures.join("plan.md").display().to_string(),
+    };
+    let v2 = protocol::Artifact {
+        id: Some("art:auth-plan".into()),
+        rev: Some(2),
+        kind: Some(protocol::ArtifactKind::Document),
+        label: "Auth Callback Plan".into(),
+        path: fixtures.join("plan.md").display().to_string(),
+    };
+    let tbl = protocol::Artifact {
+        id: Some("art:options".into()),
+        rev: Some(1),
+        kind: Some(protocol::ArtifactKind::Table),
+        label: "Stage Options".into(),
+        path: fixtures.join("comparison.csv").display().to_string(),
+    };
+    let mut snapshot: protocol::StateSnapshot = serde_json::from_str(ui::FIXTURE).expect("fixture decodes");
+    let base_seq = snapshot.feed.last().map_or(1, |i| i.seq);
+    snapshot.feed.push(protocol::FeedItem {
+        seq: base_seq + 1,
+        at: 1794992400000.0,
+        kind: protocol::FeedKind::Domo,
+        body: "Drafted the plan and comparison matrix below.".into(),
+        data: serde_json::Value::Null,
+        origin: None,
+        resolved: false,
+        attachments: vec![],
+        artifacts: vec![v1, tbl],
+        artifact_ref: None,
+    });
+    snapshot.feed.push(protocol::FeedItem {
+        seq: base_seq + 2,
+        at: 1794992405000.0,
+        kind: protocol::FeedKind::User,
+        body: "Keep the topology concise.".into(),
+        data: serde_json::Value::Null,
+        origin: None,
+        resolved: false,
+        attachments: vec![],
+        artifacts: vec![],
+        artifact_ref: Some(protocol::ArtifactRef {
+            id: Some("art:auth-plan".into()),
+            rev: Some(1),
+            label: "Auth Callback Plan".into(),
+            path: fixtures.join("plan.md").display().to_string(),
+            kind: Some(protocol::ArtifactKind::Document),
+            anchor: Some("Topology".into()),
+            excerpt: None,
+            comments: Vec::new(),
+        }),
+    });
+    snapshot.feed.push(protocol::FeedItem {
+        seq: base_seq + 3,
+        at: 1794992410000.0,
+        kind: protocol::FeedKind::Domo,
+        body: "Updated the Auth Callback Plan to v2.".into(),
+        data: serde_json::Value::Null,
+        origin: None,
+        resolved: false,
+        attachments: vec![],
+        artifacts: vec![v2.clone()],
+        artifact_ref: None,
+    });
+    s.load(snapshot);
+    s.conn = ui::Conn::Up;
+    let doc_path = v2.path.clone();
+    s.open_artifact(v2);
+    if let Some(artifacts::LoadedArtifact::Document(doc)) = s.artifact_cache.get(&doc_path) {
+        let raw = doc.raw.clone();
+        let saved_quote = "blocking request path".to_owned();
+        let saved_ranges = artifacts::find_quote_ranges(&raw, &saved_quote);
+        s.doc_comments.insert(
+            doc_path,
+            vec![artifacts::DocComment {
+                id: 1,
+                quote: saved_quote,
+                ranges: saved_ranges,
+                body: "Mention timeout fallback here".into(),
+            }],
+        );
+        let draft_quote = "Keep existing POST /send callers".to_owned();
+        let draft_ranges = artifacts::find_quote_ranges(&raw, &draft_quote);
+        s.doc_composer = Some(artifacts::DocCommentDraft {
+            quote: draft_quote,
+            ranges: draft_ranges,
+            editing_id: None,
+        });
+        s.doc_comment_input = rune::TextEdit::new("Double-check legacy mobile clients");
+    }
+}
+
+pub fn artifact_table_scene(s: &mut ui::Ui) {
+    artifact_document_scene(s);
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
+    s.open_artifact(protocol::Artifact {
+        id: Some("art:options".into()),
+        rev: Some(1),
+        kind: Some(protocol::ArtifactKind::Table),
+        label: "Stage Options".into(),
+        path: fixtures.join("comparison.csv").display().to_string(),
+    });
 }
 
 pub const SETTINGS_FIXTURE: &str = include_str!("../fixtures/settings.json");
