@@ -8,10 +8,15 @@ export type TaskStatus = "queued" | "active" | "awaiting_user" | "in_review" | "
 
 export type TaskId = `task:${string}`;
 
+/** Which entry dispatched the task: domo's canvas, or an MCP client such as Claude Code. */
+export type TaskVia = "domo" | "mcp";
+
 export type TaskRecord = {
   id: TaskId;
   title: string;
   origin: Origin;
+  /** An `mcp` task reports to the feed and desktop instead of waking domo. */
+  via: TaskVia;
   /** Which teammate serves the task; null while queued. */
   worker: string | null;
   sessionId: string | null;

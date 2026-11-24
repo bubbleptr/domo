@@ -13,7 +13,7 @@ import type {
   DecisionTone,
   EvidenceRow,
 } from "./domain/decision.ts";
-import type { Artifact, Origin, TaskRecord } from "./domain/task.ts";
+import type { Artifact, Origin, TaskRecord, TaskStatus } from "./domain/task.ts";
 
 export type {
   Artifact,
@@ -74,6 +74,8 @@ export type TaskView = Pick<TaskRecord, "id" | "title" | "status" | "worker" | "
   pulse?: TaskPulse;
   /** Only on `in_review` tasks whose latest submission the user marked read in the Inbox. */
   reviewRead?: true;
+  /** Only on tasks an MCP client (such as Claude Code) dispatched through `POST /tasks`. */
+  via?: "mcp";
 };
 
 export type ScheduleKind = "once" | "interval" | "cron";
@@ -127,6 +129,39 @@ export type SendBody = { text: string; attachments?: string[] };
 export type DecideBody = DecisionAnswer;
 export type ContinueBody = { instruction?: string };
 
+/** `POST /tasks`: a task from an MCP client. `attachments` are ids from `POST /uploads`. */
+export type DispatchBody = { title: string; instruction: string; worker?: string; attachments?: string[] };
+export type DispatchResult = { taskId: string; worker: string | null };
+/** `POST /tasks/:id/append`: a follow-up instruction from an MCP client. */
+export type AppendBody = { instruction: string; interrupt?: boolean; attachments?: string[] };
+export type AppendResult = { queued: true; interrupted: boolean };
+/** `POST /decisions/:id/answer`: an MCP client's reply to a `chatSettles: true` card. */
+export type AnswerBody = { text: string };
+
+/** A teammate an MCP client may name as `worker`. */
+export type TeammateInfo = { name: string; runtime: "pi" | "codex"; description: string | null };
+
+/** One task as `GET /tasks` reports it: the ledger row plus what it is doing and waiting on. */
+export type TaskInspection = {
+  taskId: string;
+  title: string;
+  status: TaskStatus;
+  worker: string | null;
+  summary: string | null;
+  /** Snapshots under `~/.domo/artifacts/<taskHex>/`, absolute paths. */
+  artifacts: Artifact[];
+  runs: number;
+  running: boolean;
+  waitingOn: { kind: string; tool: string } | null;
+  openDecisions: { id: string; tag: string; subject: string; question?: string; offers: string[]; chatSettles: boolean }[];
+  stalled: boolean;
+  /** `end.kind` is `sent`, `silent` or `deferred` (waiting on a question). */
+  lastRun: { startedAt: number; end: { kind: string } | null; error: string | null } | null;
+};
+
+/** `GET /tasks?includeClosed=1`: the teammates and tasks an MCP client works with. */
+export type TasksInspection = { teammates: TeammateInfo[]; tasks: TaskInspection[] };
+
 export const taskView = (t: TaskRecord): TaskView => ({
   id: t.id,
   title: t.title,
@@ -136,4 +171,5 @@ export const taskView = (t: TaskRecord): TaskView => ({
   artifacts: t.artifacts,
   createdAt: t.createdAt,
   updatedAt: t.updatedAt,
+  ...(t.via === "mcp" ? { via: "mcp" as const } : {}),
 });

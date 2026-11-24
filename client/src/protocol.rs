@@ -261,6 +261,9 @@ pub struct TaskView {
     /// The user marked this round's `in_review` card read in the Inbox; the task is still in review.
     #[serde(default)]
     pub review_read: bool,
+    /// `Some("mcp")` when an MCP client such as Claude Code dispatched the task; absent for domo's own.
+    #[serde(default)]
+    pub via: Option<String>,
 }
 
 /// What an open task is doing now. Elapsed time is counted here, from `run_started_at`.

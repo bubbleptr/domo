@@ -11,6 +11,10 @@
 | `GET /uploads/:id` | | 文件原始字节，`content-type` 是它的 `mime`，带 `x-content-type-options: nosniff`；不是图片的加 `content-disposition: attachment`。`id` 不是 16 位十六进制或不存在是 `404` |
 | `POST /send` | `{ text, attachments? }` | `202 { ok: true }`；`attachments` 是 `/uploads` 返回的 `id`，不认识的 id 是 `400`；带了附件时 `text` 可以为空 |
 | `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }` | `200` 和结果；`id` 是 `DecisionCard.id`（需做 URL 编码，或直接拼 path）。当前主要用于结算后厨 `ask_user` 提问卡（`reply`）、前厅 `domo_bash` 非阻塞命令审批卡（`approve` / `deny`）及自定义/历史决策卡，直接调用等待中 `agent.answer(...)` 或触发异步命令执行。对正在结算或已解决的卡片、未被 `offers` 提供的 outcome、缺少必填 `text` 的 `reply` 返回 `409 { error }`；结构非法返回 `400` |
+| `GET /tasks?includeClosed=1` | | `TasksInspection`：可派单的 teammates（`name` / `runtime` / `description`）和任务明细（状态、summary、artifacts 绝对路径、运行情况、开放决策卡，`Question` 卡带 `question` 原文）；不带 `includeClosed=1` 只列开放任务。供 MCP 客户端查询 |
+| `POST /tasks` | `{ title, instruction, worker?, attachments? }` | `201 { taskId, worker }`；MCP 客户端（如 Claude Code）派单，语义同前厅 `dispatch_task`，任务记 `via: "mcp"`：交付时**不**唤醒前厅 `domo`，改为写一条 `In review · <title> · <worker>` notice 并在无聚焦窗口时发系统通知。`title` / `instruction` 为空或 `attachments` 有不认识的 id 是 `400`；不认识的 `worker` 是 `409` |
+| `POST /tasks/:id/append` | `{ instruction, interrupt?, attachments? }` | `200 { queued: true, interrupted }`；MCP 客户端追加指令，语义同前厅 `append_task`（可续跑 `in_review` / `completed` / `dead`）；`closed` 或任务正等待审批卡是 `409` |
+| `POST /decisions/:id/answer` | `{ text }` | `200` 和结果；MCP 客户端回答 `chatSettles: true` 的卡（后厨 `ask_user` 的 `Question` 卡），与前厅 `settle_decision` 同一道闸门：`chatSettles: false` 的卡（含 `domo_bash` 与后厨审批卡）一律 `409`，只能由用户在卡片上处理；`text` 为空是 `400` |
 | `POST /tasks/:id/complete` | `{}` | `200 { status: "completed" }`；在 Tasks 页将处于 `in_review` 的任务验收标记为 `completed`（保留会话与持久化工作区）；不存在或非 `in_review` 态返回 `409 { error }` |
 | `POST /tasks/:id/read` | `{}` | `200 { read: true }`；在 Inbox 页把 `in_review` 任务本轮交付标为已读，任务仍停在 `in_review`、不改 `updatedAt`；重复调用幂等。下一次 `submit_for_review` 重新变为未读；不存在或非 `in_review` 态返回 `409 { error }` |
 | `POST /tasks/:id/discard` | `{}` | `200 { status: "closed", busy }`；在 Tasks 页直接停止并丢弃任一未完成任务：中断在途 run、清理排队事件、resolve 该任务开放的 `call` 决策、标记为 `closed` 并安排关闭 Session，**保留** teammate 的持久化工作区；任务已结束返回 `409 { error }` |
@@ -183,6 +187,25 @@ type TaskView = {
   updatedAt: number;
   pulse?: TaskPulse;            // 只在开放任务上出现（queued | active | awaiting_user | in_review）
   reviewRead?: true;            // 只在 in_review 且用户已在 Inbox 标为已读本轮交付时出现
+  via?: "mcp";                  // 只在 MCP 客户端经 POST /tasks 派出的任务上出现
+};
+
+// GET /tasks：给 MCP 客户端的任务明细，与前厅 inspect_tasks 同源
+type TasksInspection = { teammates: TeammateInfo[]; tasks: TaskInspection[] };
+type TeammateInfo = { name: string; runtime: "pi" | "codex"; description: string | null };
+type TaskInspection = {
+  taskId: string;
+  title: string;
+  status: TaskStatus;
+  worker: string | null;
+  summary: string | null;
+  artifacts: Artifact[];        // ~/.domo/artifacts/<taskHex>/ 下的快照绝对路径
+  runs: number;
+  running: boolean;
+  waitingOn: { kind: string; tool: string } | null;
+  openDecisions: { id: string; tag: string; subject: string; question?: string; offers: string[]; chatSettles: boolean }[];
+  stalled: boolean;
+  lastRun: { startedAt: number; end: { kind: string } | null; error: string | null } | null;
 };
 
 type ScheduleView = {

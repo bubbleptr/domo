@@ -3,11 +3,11 @@ import type { Domod } from "../app/domod.ts";
 import { errorText } from "../app/context.ts";
 import { ScheduleNotFound } from "../app/schedules.ts";
 import { MAX_UPLOAD_BYTES, onWire, type Stored } from "../infra/uploads.ts";
-import type { Attachment, DecideBody, SendBody, ServerEvent } from "../protocol.ts";
+import type { AppendBody, Attachment, DecideBody, DispatchBody, SendBody, ServerEvent } from "../protocol.ts";
 import type { EditableConfig } from "../app/settings.ts";
 
 /** What the endpoints use of a domod; a first-run domod in setup mode (`setupDomod`) offers the same. */
-export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "completeTask" | "readReview" | "discardTask" | "continueTask" | "cancelSchedule" | "settings" | "pi" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
+export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "answer" | "inspectTasks" | "dispatchTask" | "appendTask" | "completeTask" | "readReview" | "discardTask" | "continueTask" | "cancelSchedule" | "settings" | "pi" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
 
 export type ServeOptions = { unix: string } | { port: number; hostname?: string; token: string };
 
@@ -51,6 +51,10 @@ function count(params: URLSearchParams, name: string): number | null {
   if (!Number.isSafeInteger(n) || n < 1) throw new HttpError(400, `${name} must be a whole number of at least 1`);
   return n;
 }
+
+/** The problem with an optional `attachments` field, if any. */
+const uploadIds = (a: unknown): string | null =>
+  a === undefined || (Array.isArray(a) && a.every((x) => typeof x === "string")) ? null : "attachments is a list of upload ids";
 
 /** Lets a client notice a dead daemon: it fails a read that sees nothing for three of these. */
 const KEEPALIVE_MS = 8_000;
@@ -105,6 +109,37 @@ export function serve(d: Served, o: ServeOptions) {
         }
         d.send(b.text, { channel: "desktop" }, true, attachments);
         return json({ ok: true }, 202);
+      }
+      const answer = /^\/decisions\/([^/]+)\/answer$/.exec(url.pathname);
+      if (req.method === "POST" && answer) {
+        const b = await body<{ text: string }>(req, (b) => (typeof b.text === "string" && b.text.trim() !== "" ? null : "text is required"));
+        return json(await d.answer(decodeURIComponent(answer[1]!), b.text));
+      }
+      if (req.method === "GET" && url.pathname === "/tasks") return json(d.inspectTasks(url.searchParams.get("includeClosed") === "1"));
+      if (req.method === "POST" && url.pathname === "/tasks") {
+        const b = await body<DispatchBody>(req, (b) =>
+          typeof b.title !== "string" || b.title.trim() === ""
+            ? "title is required"
+            : typeof b.instruction !== "string" || b.instruction.trim() === ""
+              ? "instruction is required"
+              : b.worker !== undefined && typeof b.worker !== "string"
+                ? "worker must be a string"
+                : uploadIds(b.attachments),
+        );
+        for (const id of b.attachments ?? []) if (!d.attachment(id)) return bad(`no upload ${id}`);
+        return json(await d.dispatchTask(b), 201);
+      }
+      const append = /^\/tasks\/(task:[0-9a-f]{8})\/append$/.exec(url.pathname);
+      if (req.method === "POST" && append) {
+        const b = await body<AppendBody>(req, (b) =>
+          typeof b.instruction !== "string" || b.instruction.trim() === ""
+            ? "instruction is required"
+            : b.interrupt !== undefined && typeof b.interrupt !== "boolean"
+              ? "interrupt must be a boolean"
+              : uploadIds(b.attachments),
+        );
+        for (const id of b.attachments ?? []) if (!d.attachment(id)) return bad(`no upload ${id}`);
+        return json(await d.appendTask(append[1]!, b));
       }
       if (req.method === "POST" && url.pathname.startsWith("/decisions/")) {
         const id = decodeURIComponent(url.pathname.slice("/decisions/".length));
