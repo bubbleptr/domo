@@ -44,6 +44,11 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             ("task-artifacts", task_artifacts),
             ("markdown", markdown_chat),
             ("attachments", attachments_chat),
+            ("mermaid", mermaid_chat),
+            ("aqua-mermaid", |s| {
+                mermaid_chat(s);
+                s.theme = design::ThemePreset::Aqua;
+            }),
             ("tasks", |s| {
                 s.load_fixture();
                 s.page = ui::Page::Tasks;
@@ -324,6 +329,19 @@ pub fn busy(s: &mut ui::Ui) {
 /// A traceback pasted by the user and domo's Markdown answer: a code block, a nested list, a web and a file link.
 pub fn markdown_chat(s: &mut ui::Ui) {
     chat_with(s, serde_json::json!([]));
+}
+
+/// domo answering with a ```` ```mermaid ```` flowchart of a task's lifecycle, drawn in the bubble rather than as code.
+pub fn mermaid_chat(s: &mut ui::Ui) {
+    s.load_fixture();
+    let reply = "A task moves like this:\n\n```mermaid\nflowchart LR\n  Q[Queued] --> A[In progress]\n  A --> R{In review}\n  R -->|accept| D[Done]\n  R -->|rework| A\n```\n\nOnly you can move it to Done.";
+    let items = serde_json::json!([
+        { "seq": 6, "at": 0, "kind": "user", "body": "How does a task move through the board?", "data": null, "origin": null, "resolved": false },
+        { "seq": 7, "at": 0, "kind": "domo", "body": reply, "data": null, "origin": null, "resolved": false },
+    ]);
+    for item in items.as_array().expect("items") {
+        s.apply(protocol::ServerEvent::Feed { item: serde_json::from_value(item.clone()).expect("chat item") });
+    }
 }
 
 /// [`markdown_chat`] with a screenshot and a log attached to the traceback: issue #11's "done looks like".

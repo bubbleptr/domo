@@ -2722,6 +2722,7 @@ dependencies = [
  "pulldown-cmark",
  "rune",
  "rune-highlights",
+ "rune-mermaid",
  "rune-motion",
  "unicode-segmentation",
 ]
@@ -2733,6 +2734,14 @@ source = "git+https://github.com/anomalyco/rune?rev=307b2cd72bbd38ea778b7e8596e2
 dependencies = [
  "objc2 0.5.3",
  "rune-notify",
+]
+
+[[package]]
+name = "rune-mermaid"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=307b2cd72bbd38ea778b7e8596e21dc90b064d84#307b2cd72bbd38ea778b7e8596e21dc90b064d84"
+dependencies = [
+ "rune",
 ]
 
 [[package]]

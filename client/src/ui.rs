@@ -1262,8 +1262,9 @@ fn notice_line(body: &str, t: &Theme) -> El {
         .selectable(true).selection_color(t.kit.selection()))
 }
 
-/// Model-written Markdown: paragraphs, lists, links, and code blocks with a copy button keyed `copy:<at>:<n>`. Code
-/// is plain monospace whatever its language, a diff fence included: this is a chat, not a code viewer (spec §1.2).
+/// Model-written Markdown: paragraphs, lists, links, Mermaid diagrams, and code blocks, the last two with a copy button
+/// keyed `copy:<at>:<n>`. Code is plain monospace whatever its language, a diff fence included: this is a chat, not
+/// a code viewer (spec §1.2).
 fn markdown_text(src: &str, at: &str, color: Color, t: &Theme) -> El {
     prose(src, at, color, t, None, false, false)
 }
@@ -1300,19 +1301,29 @@ fn prose(src: &str, at: &str, color: Color, t: &Theme, reveal: Option<f32>, stre
     if let Some(fade) = reveal {
         md = md.reveal(fade);
     }
+    // Code blocks and drawn diagrams both carry a Copy button for their source, keyed by their place among the fences.
+    // It sits in a code block's top-right corner, where lines rarely reach; a diagram fills its card, so its button
+    // sits on a row above it instead of over a node.
+    let copy_button = move |index: usize, source: String| {
+        row().key(format!("copy:{at}:{index}")).role("button").label("Copy").focusable(true).cursor(Cursor::Pointer)
+            .h(22.0).px(space::SM).gap(space::XS).center()
+            .radius(sm).fill(layer_01).border(0.5, border_base).hover(hover)
+            .on_press_tx(move |_: &mut Ui, tx| tx.copy(source.clone()))
+            .child(icon(copy_glyph, 12.0).color(icon_muted).a11y_hidden())
+            .child(text("Copy").font(copy_font).color(text_muted).a11y_hidden())
+    };
+    let copy_diagram = copy_button.clone();
     md
         .selectable(true)
         .scroll_wide(true)
         .on_link_tx(|s: &mut Ui, url, tx| s.follow_link(url, tx))
         .code_frame(move |card, c| {
-            let source = c.source.to_owned();
-            let copy = row().key(format!("copy:{at}:{}", c.index)).role("button").label("Copy").focusable(true).cursor(Cursor::Pointer)
-                .pin(None, Some(4.0), Some(4.0), None).h(22.0).px(space::SM).gap(space::XS).center()
-                .radius(sm).fill(layer_01).border(0.5, border_base).hover(hover)
-                .on_press_tx(move |_: &mut Ui, tx| tx.copy(source.clone()))
-                .child(icon(copy_glyph, 12.0).color(icon_muted).a11y_hidden())
-                .child(text("Copy").font(copy_font).color(text_muted).a11y_hidden());
-            col().w_full().child(card).child(copy)
+            col().w_full().child(card).child(copy_button(c.index, c.source.to_owned()).pin(None, Some(4.0), Some(4.0), None))
+        })
+        .diagram_frame(move |card, d| {
+            col().w_full().gap(space::XS)
+                .child(row().w_full().justify_end().child(copy_diagram(d.index, d.source.to_owned())))
+                .child(card)
         })
         .render(&style)
 }
