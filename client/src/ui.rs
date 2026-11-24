@@ -22,7 +22,7 @@ use crate::model::{Model, Older};
 pub use crate::prefs::TasksView;
 use crate::protocol::{
     Artifact, ArtifactComment, ArtifactKind, ArtifactRef, Attachment, DecisionCard, DecisionEvidence, DecisionOutcome, DecisionTone,
-    FeedItem, FeedKind, FeedPage, Request, ServerEvent, StateSnapshot,
+    FeedItem, FeedKind, FeedPage, ReportedTask, Request, ServerEvent, StateSnapshot, TaskStatus,
 };
 
 pub const FIXTURE: &str = include_str!("../fixtures/state.json");
@@ -1695,14 +1695,17 @@ fn feed_item(s: &Ui, item: &FeedItem, run: Run, t: &Theme, scale: f32) -> El {
             // A reply that came in while Chat watched reveals its words; history shows them whole.
             let reveal = s.fresh.contains(&key).then_some(motion.word_fade);
             let words = || prose(&item.body, &item.seq.to_string(), t.kit.c.text_base, t, reveal, false, s.live.contains(&key));
-            let content = if item.artifacts.is_empty() {
+            let completions = delivery_completions(s, item, t);
+            let content = if item.artifacts.is_empty() && completions.is_none() {
                 words()
             } else {
                 let mut col_el = col().gap(space::SM);
                 if !item.body.is_empty() {
                     col_el = col_el.child(words());
                 }
-                col_el.children(artifact_elements(s, &format!("msg:{}", item.seq), &item.artifacts, t, scale))
+                col_el
+                    .children(artifact_elements(s, &format!("msg:{}", item.seq), &item.artifacts, t, scale))
+                    .children(completions)
             };
             arriving(s, bubble_row(false, run, content, t), key, motion.open, motion.intent)
         }
@@ -1710,6 +1713,30 @@ fn feed_item(s: &Ui, item: &FeedItem, run: Run, t: &Theme, scale: f32) -> El {
         // Unknown kinds and cards whose data didn't decode.
         _ => muted_line(&item.body, t).key(key),
     }
+}
+
+/// `Complete` for each task a domo reply reports that is still in review; gone once the task leaves review anywhere.
+fn delivery_completions(s: &Ui, item: &FeedItem, t: &Theme) -> Option<El> {
+    let open: Vec<&ReportedTask> = item
+        .tasks
+        .iter()
+        .filter(|r| s.model.tasks.iter().any(|tv| tv.id == r.id && tv.status == TaskStatus::InReview))
+        .collect();
+    if open.is_empty() {
+        return None;
+    }
+    let several = item.tasks.len() > 1;
+    let buttons = open.into_iter().map(|r| {
+        let id = r.id.clone();
+        let label = if several { format!("Complete {}", r.title) } else { "Complete".to_owned() };
+        PushButton::new(label)
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Small)
+            .on_press(move |s: &mut Ui| s.complete_task(&id))
+            .key(format!("chat-complete:{}:{}", item.seq, r.id))
+            .build(t)
+    });
+    Some(row().gap(space::SM).wrap().children(buttons))
 }
 
 /// A bubble keyed `key`. One that arrived while Chat watched ([`Ui::fresh`]) enters by its material; the entrance

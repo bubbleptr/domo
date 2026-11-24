@@ -1216,3 +1216,21 @@ fn a_one_character_bubble_is_never_narrower_than_it_is_tall() {
     let [_, _, w, h] = bubble.rect;
     assert!(w >= h - 0.5, "a {w}x{h} bubble squeezes its corners");
 }
+
+#[test]
+fn a_delivery_bubble_completes_its_task_while_the_task_is_in_review() {
+    let (mut rt, api) = runtime_with(Ui::load_fixture);
+    let key = "chat-complete:6:task:c57a3762";
+    common::scroll_to(&mut rt, key);
+    click(&mut rt, key);
+    assert_eq!(api.wire(), [("/tasks/task:c57a3762/complete".to_owned(), serde_json::json!({}))]);
+
+    // Once the task leaves review, by this button or anywhere else, the bubble keeps its words and drops the button.
+    let mut tasks = rt.state.model.tasks.clone();
+    tasks.iter_mut().find(|t| t.id == "task:c57a3762").unwrap().status = domo::protocol::TaskStatus::Completed;
+    rt.update(move |s, _| s.apply(domo::protocol::ServerEvent::Tasks { tasks }));
+    settle(&mut rt);
+    assert!(rt.find(key).is_none());
+    // A bubble that reports nothing has no button.
+    assert!(!rt.elements().into_iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("chat-complete:4:"))));
+}

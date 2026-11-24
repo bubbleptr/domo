@@ -168,6 +168,7 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
       kind: "domo",
       body: "**Clean build** is done.",
       artifacts: [expect.objectContaining({ label: "Clean Log" })],
+      tasks: [{ id: cleanTask.id, title: "Clean build" }],
     } satisfies Partial<FeedItem>);
 
     expect((await s.json("POST", "/tasks/bad-id/complete", {})).status).toBe(404);
