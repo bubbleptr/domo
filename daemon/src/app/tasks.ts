@@ -1,7 +1,7 @@
 import { AwaitingApproval } from "@aoa-dev/sdk";
 import { isOpen, type Origin, type TaskId, type TaskRecord, type TaskVia } from "../domain/task.ts";
 import type { Forwarded } from "./attachments.ts";
-import { closePendingKey, coderBusy, queuedEventsKey, resumedAtKey, reviewReadKey, stallKey, workerOf, type Ctx } from "./context.ts";
+import { closePendingKey, coderBusy, queuedEventsKey, resumedAtKey, stallKey, workerOf, type Ctx } from "./context.ts";
 import { ackDeadEvents, buildContinuePrompt, taskIdleState } from "./stall.ts";
 import { elapsedTime, noticeTitle } from "./task-notice.ts";
 
@@ -282,25 +282,12 @@ export function completeTask(ctx: Ctx, taskId: string): { status: "completed" } 
     const done = ctx.ledger.update(task.id, { status: "completed" });
     ctx.kv.delete(resumedAtKey(task.id));
     ctx.kv.delete(stallKey(task.id));
-    ctx.kv.delete(reviewReadKey(task.id));
     ctx.decisions.resolveWhere((c) => c.taskId === task.id);
     ctx.feed.add(`done:${task.id}:${crypto.randomUUID()}`, "notice", `Done · ${noticeTitle(task.title)} · ${elapsedTime(done.updatedAt - startedAt)}`);
     return task.worker;
   })();
   ctx.workspaceGc.request(worker);
   return { status: "completed" };
-}
-
-/**
- * Marks this round's `in_review` card as read in the Inbox. The task stays in review; only `completeTask`
- * accepts it. Idempotent, and leaves `updatedAt` alone so cards keep their order.
- */
-export function readReview(ctx: Ctx, taskId: string): { read: true } {
-  const task = ctx.ledger.get(taskId);
-  if (!task) throw new Error(`No task ${taskId}.`);
-  if (task.status !== "in_review") throw new Error(`Task ${taskId} is ${task.status}; only tasks in review can be marked read.`);
-  ctx.kv.set(reviewReadKey(task.id), true);
-  return { read: true };
 }
 
 /**
@@ -315,7 +302,6 @@ export async function discardTask(ctx: Ctx, taskId: string): Promise<{ status: "
   ctx.kv.delete(queuedEventsKey(task.id));
   ctx.kv.delete(resumedAtKey(task.id));
   ctx.kv.delete(stallKey(task.id));
-  ctx.kv.delete(reviewReadKey(task.id));
   ctx.decisions.resolveWhere((c) => c.taskId === task.id);
 
   const coder = task.worker === null ? undefined : ctx.coders.find((c) => c.name === task.worker);

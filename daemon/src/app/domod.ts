@@ -22,7 +22,7 @@ import { coderSpecs, legacyDrainWorkers } from "./kitchen.ts";
 import { protectBrowseHome } from "./protect.ts";
 import { WorkspaceGc, type WorkspaceGcOptions } from "./workspace-gc.ts";
 import { Sync } from "./sync.ts";
-import { appendTo, completeTask, continueTask, discardTask, dispatch, inspect, readReview } from "./tasks.ts";
+import { appendTo, completeTask, continueTask, discardTask, dispatch, inspect } from "./tasks.ts";
 import { forwarded } from "./attachments.ts";
 import { ensureWorkspaces } from "./workspaces.ts";
 import { liveModels, liveSettings, type Models, type Runtimes } from "./live-config.ts";
@@ -321,13 +321,6 @@ export function createDomod(o: DomodOptions) {
     /** Completes an `in_review` task (`POST /tasks/:id/complete`). */
     async completeTask(taskId: string): Promise<unknown> {
       const r = completeTask(ctx, taskId);
-      await sync.pass();
-      return r;
-    },
-
-    /** Marks an `in_review` task's Inbox card read without accepting it (`POST /tasks/:id/read`). */
-    async readReview(taskId: string): Promise<unknown> {
-      const r = readReview(ctx, taskId);
       await sync.pass();
       return r;
     },

@@ -309,7 +309,7 @@ fn toasts(s: &Ui, t: &Theme) -> Option<El> {
 }
 
 fn review_tasks(s: &Ui) -> Vec<&TaskView> {
-    s.model.tasks.iter().filter(|t| t.status == TaskStatus::InReview && !t.review_read).collect()
+    s.model.tasks.iter().filter(|t| t.status == TaskStatus::InReview).collect()
 }
 
 fn dead_alerts(s: &Ui) -> Vec<&TaskView> {
@@ -472,7 +472,8 @@ fn review_inbox_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> 
         body.extend(ui::artifact_elements(s, &tv.id, &tv.artifacts, t, scale));
     }
     let id_show = tv.id.clone();
-    let id_read = tv.id.clone();
+    let id_reply = tv.id.clone();
+    let id_complete = tv.id.clone();
     let footer = row()
         .w_full()
         .gap(space::SM)
@@ -491,10 +492,17 @@ fn review_inbox_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> 
         )
         .child(el().grow(1.0))
         .child(
-            PushButton::new("Mark read")
+            PushButton::new("Reply")
                 .variant(ButtonVariant::Neutral)
-                .on_press(move |s: &mut Ui| s.read_review(&id_read))
-                .key(format!("inbox-read:{}", tv.id))
+                .on_press_tx(move |s: &mut Ui, tx| s.reply_to_task(&id_reply, tx))
+                .key(format!("inbox-reply:{}", tv.id))
+                .build(t),
+        )
+        .child(
+            PushButton::new("Complete")
+                .variant(ButtonVariant::Contrast)
+                .on_press(move |s: &mut Ui| s.complete_task(&id_complete))
+                .key(format!("inbox-complete:{}", tv.id))
                 .build(t),
         );
     design::wide_ticket_card(Tone::Attention, "In review", &tv.title, &sub_parts.join(" · "), t, body, footer).key(format!("inbox-review:{}", tv.id))

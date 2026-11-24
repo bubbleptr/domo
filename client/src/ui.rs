@@ -1143,8 +1143,13 @@ impl Ui {
         self.post(Request::CompleteTask { task_id: task_id.to_owned() });
     }
 
-    pub(crate) fn read_review(&mut self, task_id: &str) {
-        self.post(Request::ReadReview { task_id: task_id.to_owned() });
+    /// Opens Chat with the task named at the front of the composer, so domo knows which delivery the reply is about.
+    pub(crate) fn reply_to_task(&mut self, task_id: &str, tx: &mut Tx) {
+        let Some(title) = self.model.tasks.iter().find(|t| t.id == task_id).map(|t| t.title.clone()) else { return };
+        let draft = self.composer.text.clone();
+        self.composer = TextEdit::new(format!("Re \"{title}\" ({task_id}): {draft}"));
+        self.show(Page::Chat);
+        tx.focus("composer", false);
     }
 
     pub(crate) fn discard_task(&mut self, task_id: &str) {
