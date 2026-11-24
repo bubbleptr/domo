@@ -163,11 +163,13 @@ export function migrate(db: Database): void {
     origin TEXT,
     resolved INTEGER NOT NULL DEFAULT 0,
     attachments TEXT,
-    artifacts TEXT
+    artifacts TEXT,
+    artifact_ref TEXT
   )`);
   const feedColumns = db.query<{ name: string }, []>("PRAGMA table_info(domo_feed)").all().map((c) => c.name);
   if (!feedColumns.includes("attachments")) db.run("ALTER TABLE domo_feed ADD COLUMN attachments TEXT");
   if (!feedColumns.includes("artifacts")) db.run("ALTER TABLE domo_feed ADD COLUMN artifacts TEXT");
+  if (!feedColumns.includes("artifact_ref")) db.run("ALTER TABLE domo_feed ADD COLUMN artifact_ref TEXT");
   db.run(`CREATE TABLE IF NOT EXISTS domo_schedules (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,

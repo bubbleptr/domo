@@ -3,7 +3,7 @@ import type { Domod } from "../app/domod.ts";
 import { errorText } from "../app/context.ts";
 import { ScheduleNotFound } from "../app/schedules.ts";
 import { MAX_UPLOAD_BYTES, onWire, type Stored } from "../infra/uploads.ts";
-import type { AppendBody, Attachment, DecideBody, DispatchBody, SendBody, ServerEvent } from "../protocol.ts";
+import type { AppendBody, ArtifactComment, ArtifactKind, ArtifactRef, Attachment, DecideBody, DispatchBody, SendBody, ServerEvent } from "../protocol.ts";
 import type { EditableConfig } from "../app/settings.ts";
 
 /** What the endpoints use of a domod; a first-run domod in setup mode (`setupDomod`) offers the same. */
@@ -25,6 +25,45 @@ async function body<T>(req: Request, check: (b: Record<string, unknown>) => stri
   const problem = check(b as Record<string, unknown>);
   if (problem) throw new HttpError(400, problem);
   return b as T;
+}
+
+const ARTIFACT_KINDS = new Set<ArtifactKind>(["image", "document", "table", "file"]);
+
+function validateArtifactRef(raw: unknown): string | null {
+  if (raw === undefined) return null;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return "artifactRef must be an object";
+  }
+  const r = raw as Record<string, unknown>;
+  if (typeof r.label !== "string" || r.label.trim() === "") return "artifactRef.label must be a non-empty string";
+  if (typeof r.path !== "string" || r.path.trim() === "") return "artifactRef.path must be a non-empty string";
+  if (r.id !== undefined && (typeof r.id !== "string" || r.id.trim() === "")) return "artifactRef.id must be a non-empty string";
+  if (r.rev !== undefined && (typeof r.rev !== "number" || !Number.isInteger(r.rev) || r.rev < 1)) {
+    return "artifactRef.rev must be a positive integer";
+  }
+  if (r.kind !== undefined && (typeof r.kind !== "string" || !ARTIFACT_KINDS.has(r.kind as ArtifactKind))) {
+    return "artifactRef.kind must be image, document, table, or file";
+  }
+  if (r.anchor !== undefined && typeof r.anchor !== "string") return "artifactRef.anchor must be a string";
+  if (r.excerpt !== undefined && typeof r.excerpt !== "string") return "artifactRef.excerpt must be a string";
+  if (r.comments !== undefined) {
+    if (!Array.isArray(r.comments) || r.comments.length > 50) {
+      return "artifactRef.comments must be an array of at most 50 items";
+    }
+    for (const c of r.comments) {
+      if (typeof c !== "object" || c === null || Array.isArray(c)) {
+        return "artifactRef.comments items must be objects";
+      }
+      const item = c as Record<string, unknown>;
+      if (typeof item.quote !== "string" || item.quote.trim() === "") {
+        return "artifactRef.comments[].quote must be a non-empty string";
+      }
+      if (typeof item.body !== "string" || item.body.trim() === "") {
+        return "artifactRef.comments[].body must be a non-empty string";
+      }
+    }
+  }
+  return null;
 }
 
 class HttpError extends Error {
@@ -99,7 +138,7 @@ export function serve(d: Served, o: ServeOptions) {
               ? "attachments is a list of upload ids"
               : b.text.trim() === "" && !b.attachments?.length
                 ? "text is required"
-                : null,
+                : validateArtifactRef(b.artifactRef),
         );
         const attachments: Attachment[] = [];
         for (const id of b.attachments ?? []) {
@@ -107,7 +146,25 @@ export function serve(d: Served, o: ServeOptions) {
           if (!a) return bad(`no upload ${id}`);
           attachments.push(onWire(a));
         }
-        d.send(b.text, { channel: "desktop" }, true, attachments);
+        const artifactRef: ArtifactRef | undefined = b.artifactRef
+          ? {
+              ...(b.artifactRef.id !== undefined ? { id: b.artifactRef.id.trim() } : {}),
+              ...(b.artifactRef.rev !== undefined ? { rev: b.artifactRef.rev } : {}),
+              ...(b.artifactRef.kind !== undefined ? { kind: b.artifactRef.kind } : {}),
+              label: b.artifactRef.label.trim(),
+              path: b.artifactRef.path.trim(),
+              ...(b.artifactRef.anchor !== undefined ? { anchor: b.artifactRef.anchor } : {}),
+              ...(b.artifactRef.excerpt !== undefined ? { excerpt: b.artifactRef.excerpt } : {}),
+              ...(Array.isArray(b.artifactRef.comments) && b.artifactRef.comments.length > 0
+                ? {
+                    comments: b.artifactRef.comments.map(
+                      (c): ArtifactComment => ({ quote: c.quote.trim(), body: c.body.trim() }),
+                    ),
+                  }
+                : {}),
+            }
+          : undefined;
+        d.send(b.text, { channel: "desktop" }, true, attachments, artifactRef);
         return json({ ok: true }, 202);
       }
       const answer = /^\/decisions\/([^/]+)\/answer$/.exec(url.pathname);

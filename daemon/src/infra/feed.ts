@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { Artifact, Origin } from "../domain/task.ts";
+import type { Artifact, ArtifactRef, Origin } from "../domain/task.ts";
 import type { Attachment, FeedItem, FeedKind, FeedPage, ServerEvent } from "../protocol.ts";
 
 type Row = {
@@ -13,6 +13,7 @@ type Row = {
   resolved: number;
   attachments: string | null;
   artifacts: string | null;
+  artifact_ref: string | null;
 };
 
 const toItem = (r: Row): FeedItem => ({
@@ -25,6 +26,7 @@ const toItem = (r: Row): FeedItem => ({
   resolved: r.resolved === 1,
   ...(r.attachments === null ? {} : { attachments: JSON.parse(r.attachments) as Attachment[] }),
   ...(r.artifacts === null ? {} : { artifacts: JSON.parse(r.artifacts) as Artifact[] }),
+  ...(r.artifact_ref === null ? {} : { artifactRef: JSON.parse(r.artifact_ref) as ArtifactRef }),
 });
 
 /** The one stream the user sees (`domo_feed`): their messages, domo's, and the cards. Each item has a unique key. */
@@ -41,11 +43,11 @@ export class Feed {
     key: string,
     kind: FeedKind,
     body: string,
-    o: { data?: unknown; origin?: Origin | null; attachments?: Attachment[]; artifacts?: Artifact[] } = {},
+    o: { data?: unknown; origin?: Origin | null; attachments?: Attachment[]; artifacts?: Artifact[]; artifactRef?: ArtifactRef } = {},
   ): FeedItem | null {
     const r = this.db
-      .query<Row, [string, number, string, string, string | null, string | null, string | null, string | null]>(
-        "INSERT OR IGNORE INTO domo_feed (key, at, kind, body, data, origin, attachments, artifacts) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+      .query<Row, [string, number, string, string, string | null, string | null, string | null, string | null, string | null]>(
+        "INSERT OR IGNORE INTO domo_feed (key, at, kind, body, data, origin, attachments, artifacts, artifact_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
       .get(
         key,
@@ -56,6 +58,7 @@ export class Feed {
         o.origin ? JSON.stringify(o.origin) : null,
         o.attachments?.length ? JSON.stringify(o.attachments) : null,
         o.artifacts?.length ? JSON.stringify(o.artifacts) : null,
+        o.artifactRef ? JSON.stringify(o.artifactRef) : null,
       );
     if (!r) return null;
     const item = toItem(r);

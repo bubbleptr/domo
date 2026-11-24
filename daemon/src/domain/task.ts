@@ -1,8 +1,35 @@
 /** Where a message came from, so the answer goes back there. */
 export type Origin = { channel: string; replyTo?: string };
 
-/** A file snapshot delivered by a teammate on task submission (`<home>/artifacts/...`). */
-export type Artifact = { label: string; path: string };
+/** Artifact category used by clients to select inline / stage renderers. */
+export type ArtifactKind = "image" | "document" | "table" | "file";
+
+/** A file snapshot delivered by a teammate or presented by domo (`<home>/artifacts/...`). */
+export type Artifact = {
+  id?: string;
+  rev?: number;
+  kind?: ArtifactKind;
+  label: string;
+  path: string;
+};
+
+/** One inline highlight comment attached to an artifact reference. */
+export type ArtifactComment = {
+  quote: string;
+  body: string;
+};
+
+/** Optional reference attached to a user message commenting on a specific artifact or section/rows. */
+export type ArtifactRef = {
+  id?: string;
+  rev?: number;
+  label: string;
+  path: string;
+  kind?: ArtifactKind;
+  anchor?: string;
+  excerpt?: string;
+  comments?: ArtifactComment[];
+};
 
 export type TaskStatus = "queued" | "active" | "awaiting_user" | "in_review" | "completed" | "closed" | "dead";
 
