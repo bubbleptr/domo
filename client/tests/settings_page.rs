@@ -102,6 +102,21 @@ fn save_sends_the_whole_draft_and_shows_refusals_under_their_fields() {
 }
 
 #[test]
+fn the_experimental_mcp_switch_is_off_by_default_and_saves_with_the_draft() {
+    let (mut rt, api) = opened_at(Category::Computer);
+    assert!(rt.find("mcp-switch").is_some(), "the switch sits on Computer");
+    assert!(rt.find("settings-save").is_none(), "off is what domod sent");
+
+    click(&mut rt, "mcp-switch");
+    click(&mut rt, "settings-save");
+    let (method, path, body) = api.calls.lock().unwrap().last().cloned().unwrap();
+    assert_eq!((method.as_str(), path.as_str()), ("PUT", "/settings"));
+    let mut expected = settings_fixture()["config"].clone();
+    expected["experimental"] = json!({ "mcp": true });
+    assert_eq!(body, Some(expected), "everything domod sent, with the switch on");
+}
+
+#[test]
 fn the_workspaces_folder_round_trips_and_its_refusal_shows_on_the_field() {
     let (mut rt, api) = opened_at(Category::Computer);
     assert!(texts(&rt).iter().any(|t| t.contains("domo/") && t.contains("agents/<slug>-<hash>/")));

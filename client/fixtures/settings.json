@@ -33,6 +33,9 @@
       "auth": "chatgpt",
       "apiKeyEnv": "OPENAI_API_KEY",
       "effort": "high"
+    },
+    "experimental": {
+      "mcp": false
     }
   },
   "keys": {

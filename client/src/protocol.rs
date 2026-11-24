@@ -549,6 +549,17 @@ pub struct EditableConfig {
     pub pi: PiConfig,
     #[serde(default)]
     pub codex: CodexConfig,
+    /// Opt-in features; an older domod sends none and ignores it on a save.
+    #[serde(default)]
+    pub experimental: ExperimentalConfig,
+}
+
+/// Switches for features still settling, all off by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExperimentalConfig {
+    /// MCP clients such as Claude Code may dispatch, follow and answer tasks (`GET/POST /tasks`, …).
+    #[serde(default)]
+    pub mcp: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

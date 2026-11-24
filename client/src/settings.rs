@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::api::Answer;
 use crate::protocol::{
-    CodexAuth, CodexConfig, CodexStatus, CoderRuntime, EditableConfig, KeyStatus, ModelConfig, Models, PiConfig, PiStatus,
+    CodexAuth, CodexConfig, CodexStatus, CoderRuntime, EditableConfig, ExperimentalConfig, KeyStatus, ModelConfig, Models, PiConfig, PiStatus,
     Provider, SettingsError, SettingsView, TeammateCodexConfig, TeammateConfig, TeammatePiConfig,
 };
 use crate::ui::Ui;
@@ -54,6 +54,7 @@ pub struct Draft {
     pub pi: PiConfig,
     /// Shared Codex connection settings (`auth`, `apiKeyEnv`, `bin`) and fallback effort.
     pub codex: CodexConfig,
+    pub experimental: ExperimentalConfig,
     next_id: u64,
 }
 
@@ -104,6 +105,7 @@ impl Draft {
                 bin: c.codex.bin.clone().filter(|b| !b.is_empty()),
                 ..c.codex.clone()
             },
+            experimental: c.experimental,
             next_id: 0,
         };
         d.roles = ROLES
@@ -283,6 +285,7 @@ impl Draft {
             coder_runtime: first_runtime,
             pi,
             codex,
+            experimental: self.experimental,
         }
     }
 
@@ -727,6 +730,13 @@ impl Settings {
             r.model_id = p.models.first().cloned().unwrap_or_default();
         }
         r.key_env = TextEdit::new(&p.key_env);
+    }
+
+    /// Flips the experimental MCP access switch in the draft; Save sends it like any other field.
+    pub fn toggle_mcp(&mut self) {
+        if let Some(d) = self.draft.as_mut() {
+            d.experimental.mcp = !d.experimental.mcp;
+        }
     }
 
     /// Toggles the optional bash safety classifier model; pre-fills from Domo or the first provider when enabled.

@@ -11,7 +11,7 @@
 | `GET /uploads/:id` | | 文件原始字节，`content-type` 是它的 `mime`，带 `x-content-type-options: nosniff`；不是图片的加 `content-disposition: attachment`。`id` 不是 16 位十六进制或不存在是 `404` |
 | `POST /send` | `{ text, attachments? }` | `202 { ok: true }`；`attachments` 是 `/uploads` 返回的 `id`，不认识的 id 是 `400`；带了附件时 `text` 可以为空 |
 | `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }` | `200` 和结果；`id` 是 `DecisionCard.id`（需做 URL 编码，或直接拼 path）。当前主要用于结算后厨 `ask_user` 提问卡（`reply`）、前厅 `domo_bash` 非阻塞命令审批卡（`approve` / `deny`）及自定义/历史决策卡，直接调用等待中 `agent.answer(...)` 或触发异步命令执行。对正在结算或已解决的卡片、未被 `offers` 提供的 outcome、缺少必填 `text` 的 `reply` 返回 `409 { error }`；结构非法返回 `400` |
-| `GET /tasks?includeClosed=1` | | `TasksInspection`：可派单的 teammates（`name` / `runtime` / `description`）和任务明细（状态、summary、artifacts 绝对路径、运行情况、开放决策卡，`Question` 卡带 `question` 原文）；不带 `includeClosed=1` 只列开放任务。供 MCP 客户端查询 |
+| `GET /tasks?includeClosed=1` | | 仅在 `experimental.mcp` 开启时可用（以下三个 MCP 端点同样，关闭时 `409`）。`TasksInspection`：可派单的 teammates（`name` / `runtime` / `description`）和任务明细（状态、summary、artifacts 绝对路径、运行情况、开放决策卡，`Question` 卡带 `question` 原文）；不带 `includeClosed=1` 只列开放任务。供 MCP 客户端查询 |
 | `POST /tasks` | `{ title, instruction, worker?, attachments? }` | `201 { taskId, worker }`；MCP 客户端（如 Claude Code）派单，语义同前厅 `dispatch_task`，任务记 `via: "mcp"`：交付时**不**唤醒前厅 `domo`，改为写一条 `In review · <title> · <worker>` notice 并在无聚焦窗口时发系统通知。`title` / `instruction` 为空或 `attachments` 有不认识的 id 是 `400`；不认识的 `worker` 是 `409` |
 | `POST /tasks/:id/append` | `{ instruction, interrupt?, attachments? }` | `200 { queued: true, interrupted }`；MCP 客户端追加指令，语义同前厅 `append_task`（可续跑 `in_review` / `completed` / `dead`）；`closed` 或任务正等待审批卡是 `409` |
 | `POST /decisions/:id/answer` | `{ text }` | `200` 和结果；MCP 客户端回答 `chatSettles: true` 的卡（后厨 `ask_user` 的 `Question` 卡），与前厅 `settle_decision` 同一道闸门：`chatSettles: false` 的卡（含 `domo_bash` 与后厨审批卡）一律 `409`，只能由用户在卡片上处理；`text` 为空是 `400` |
@@ -30,9 +30,9 @@
 
 ## 设置
 
-Agents 页和设置对话框（`General · Computer · Vault`，其中 `General` 存在客户端本机 `prefs.json`）只编辑 `~/.domo/config.json` 里的 `teammates`（及兼容镜像 `coders` / `coderRuntime`）、`models`、`workspacesDir`、`pi`、`codex`；其他手改字段（如 `rollover`、`debounceMs`）原样保留。Agents 页 `Domo` 卡片可配置前厅 `models.domo`（含可选思考强度 `thinking`）及可选的 `models.classifier`（前厅 `bash` 安全分类器模型，缺省时默认沿用 `models.domo`；客户端开启时填写，关闭时传 `null` 清除，旧版或未修改时省略则保留原配置）；旧版配置里遗留的未知字段（如 `repos`、`telegram`、`verifier`、顶层 `classifier`）安全忽略、不阻断读取与保存。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 `domod` 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
+Agents 页和设置对话框（`General · Computer · Vault`，其中 `General` 存在客户端本机 `prefs.json`）只编辑 `~/.domo/config.json` 里的 `teammates`（及兼容镜像 `coders` / `coderRuntime`）、`models`、`workspacesDir`、`pi`、`codex`、`experimental`；其他手改字段（如 `rollover`、`debounceMs`）原样保留。Agents 页 `Domo` 卡片可配置前厅 `models.domo`（含可选思考强度 `thinking`）及可选的 `models.classifier`（前厅 `bash` 安全分类器模型，缺省时默认沿用 `models.domo`；客户端开启时填写，关闭时传 `null` 清除，旧版或未修改时省略则保留原配置）；旧版配置里遗留的未知字段（如 `repos`、`telegram`、`verifier`、顶层 `classifier`）安全忽略、不阻断读取与保存。key 写进 `~/.domo/env`（`0600`），**值不会再从任何端点返回**，只返回来源。运行中的 `domod` 写完文件就应用改动，正在跑的 run 用原来的模型跑完，下一次 run 起用新的：
 
-- 立即生效（`restartRequired: false`）：前厅或 `models.classifier` 的模型、`thinking` 及其显式 `apiKeyEnv` key、teammate 的 `description`（立即更新前厅 `dispatch_task` schema），共享 `pi.*`（`bin`、`model`、`thinking`）及各 Pi teammate 的 `pi.model` / `pi.thinking`（或兼容字段 `model`），以及共享 `codex.*`（`auth`、`apiKeyEnv`、`bin`、`model`、`effort`）、各 Codex teammate 的 `codex.model`/`codex.effort`、`codex.auth` 为 `apiKey` 时 `codex.apiKeyEnv` 指的 key。Pi 与 Codex 的设置在各自 teammate 下一次 run 开始时重读。
+- 立即生效（`restartRequired: false`）：前厅或 `models.classifier` 的模型、`thinking` 及其显式 `apiKeyEnv` key、teammate 的 `description`（立即更新前厅 `dispatch_task` schema），共享 `pi.*`（`bin`、`model`、`thinking`）及各 Pi teammate 的 `pi.model` / `pi.thinking`（或兼容字段 `model`），以及共享 `codex.*`（`auth`、`apiKeyEnv`、`bin`、`model`、`effort`）、各 Codex teammate 的 `codex.model`/`codex.effort`、`codex.auth` 为 `apiKey` 时 `codex.apiKeyEnv` 指的 key，以及 `experimental.*`（如 MCP 开关）。Pi 与 Codex 的设置在各自 teammate 下一次 run 开始时重读。
 - 要重启（`restartRequired: true`，内存里一项都不改，文件已写好）：增删或改名 teammate、切换某个 teammate 的 `runtime`（即 `teammates` 拓扑变更），改 `workspacesDir`、手改过的 `rollover` / `debounceMs`，以及前厅/分类器未写 `apiKeyEnv` 时改模型或改 key（它读 provider 默认的变量，只有重启才会重新载入）。客户端在没有任务运行时自己重启 `domod`，有任务时提示用户。
 - 拒绝（`400`）：在仍有开放任务（`queued` / `active` / `awaiting_user` / `in_review`）或 `closePending` 任务时移动 `workspacesDir`，或者移除、改名、切换 `runtime` 给正在承担这类任务的 teammate（`teammates` 或 `teammates.<i>.runtime`）。
 
@@ -74,6 +74,9 @@ type EditableConfig = {
     auth?: "chatgpt" | "apiKey";       // 默认 chatgpt：借用本机 `codex login` 的登录
     apiKeyEnv?: string;                // 默认 OPENAI_API_KEY；auth 是 apiKey 时它出现在视图的 keys 里
     bin?: string;                      // codex 可执行文件的绝对路径；不设就在 domod 的 PATH 上找
+  };
+  experimental?: {                     // 实验性开关，视图里全部补齐（默认 false）；保存时缺省则不动
+    mcp?: boolean;                     // 开启后 GET /tasks、POST /tasks、POST /tasks/:id/append、POST /decisions/:id/answer 才可用；关闭时它们返回 409
   };
 };
 type ModelConfig = { provider: string; modelId: string; apiKeyEnv?: string; thinking?: PiThinkingLevel };

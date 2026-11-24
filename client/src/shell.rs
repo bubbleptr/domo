@@ -2118,7 +2118,7 @@ fn category(s: &Ui, t: &Theme, at: Category) -> Vec<El> {
     }
     match at {
         Category::General => unreachable!("returned above"),
-        Category::Computer => vec![workspaces(s, t), domod_status(s, t)],
+        Category::Computer => vec![workspaces(s, t), domod_status(s, t), experimental(s, t)],
         Category::Vault => {
             let mut out = vec![text("API keys live in domod's env file, readable only by you. A value is never shown again once saved.").font(k.ty.small).color(k.c.text_muted).wrap()];
             let keys = s.settings.vault();
@@ -2208,6 +2208,37 @@ fn workspaces(s: &Ui, t: &Theme) -> El {
         .key("workspaces")
         .child(design::section_head("Workspaces", "Where the agents work, outside ~/.domo: domo/ for front-desk browsing, and agents/<slug>-<hash>/ as each teammate's persistent workspace. Changing it restarts domod, once no task is open.", t))
         .child(row().w_full().gap(space::SM).items_start().child(field).child(open))
+}
+
+fn experimental(s: &Ui, t: &Theme) -> El {
+    let k = &t.kit;
+    let on = s.settings.draft.as_ref().is_some_and(|d| d.experimental.mcp);
+    let switch = ToggleSwitch::new(on)
+        .label("MCP access")
+        .hide_label()
+        .on_toggle(|s: &mut Ui| s.settings.toggle_mcp())
+        .key("mcp-switch")
+        .build(t);
+    design::surface_card(t).key("experimental").child(design::section_head("Experimental", "Features still settling; each is off until you turn it on.", t)).child(
+        row()
+            .w_full()
+            .gap(space::MD)
+            .center_y()
+            .child(
+                col()
+                    .grow(1.0)
+                    .shrink()
+                    .gap(space::XS)
+                    .child(text("MCP access").font(k.ty.small_medium).color(k.c.text_base))
+                    .child(
+                        text("Lets MCP clients such as Claude Code dispatch tasks, wait for them, and answer teammates' questions. Completing, discarding and approvals stay here.")
+                            .font(k.ty.small)
+                            .color(k.c.text_faint)
+                            .wrap(),
+                    ),
+            )
+            .child(switch),
+    )
 }
 
 const RESTART_AFTER_TASKS: &str = "Tasks are running. domod will restart automatically when they finish.";

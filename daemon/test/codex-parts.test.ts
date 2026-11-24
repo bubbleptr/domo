@@ -25,6 +25,7 @@ function config(codex: Partial<DomoConfig["codex"]>): DomoConfig {
     coders: 2,
     debounceMs: { ...DEFAULTS.debounceMs },
     rollover: { ...DEFAULTS.rollover },
+    experimental: { ...DEFAULTS.experimental },
     models: { domo: m, coder: m },
     coderRuntime: "codex",
     pi: {},
