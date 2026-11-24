@@ -912,7 +912,7 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         stream = stream.child(
             row().key("activity").w_full().gap(space::SM).center_y()
                 .child(crate::fx::matrix(t.material, t.matrix_ink, layout::MATRIX))
-                .child(design::shimmer_text(format!("{label}…"), k.ty.ui, c.text_muted, c.text_base, t.matrix_ink)),
+                .child(design::shimmer_text("activity-label", format!("{label}…"), k.ty.ui, c.text_muted, c.text_base, t.matrix_ink, cx)),
         );
     }
 

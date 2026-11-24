@@ -6,7 +6,7 @@
 //! [`ThemePreset::WarmPaper`] (an editorial cotton-paper, terracotta, serif, and humanist-SVG
 //! exploration inspired by classic Anthropic craft).
 
-use rune::{Color, El, Family, MotionIntent, ScrollSpec, Shadow, Spring, SpringPair, TextStyle, Transition, Vec2, col, el, icon, oklch, row, text};
+use rune::{Color, Cx, El, Family, MotionIntent, ScrollSpec, Shadow, Spring, SpringPair, TextStyle, Transition, Vec2, col, el, icon, oklch, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, MarkdownStyle, Radius, State, StateColors};
 use serde::{Deserialize, Serialize};
 
@@ -2481,8 +2481,9 @@ const SHIMMER_GLOW: &[(f32, f32)] = &[(0.6, 1.0), (0.6, 1.0), (1.8, 0.5)];
 
 /// A one-line label in `ink` with a band of light sweeping across it: under the band the words turn `lit` and gain a
 /// soft `glow` edge, so the glow shows only where the light is. The band rests off the words for half of each
-/// period, and reduced motion parks it there. A label wider than its row truncates; the light stays inside it.
-pub fn shimmer_text(label: impl Into<String>, font: TextStyle, ink: Color, lit: Color, glow: Color) -> El {
+/// period, and reduced motion parks it there. A label wider than its row truncates, and so do the lit words and their
+/// glow: every layer takes the width the row gave the label, `key`, at its last layout.
+pub fn shimmer_text<S>(key: &str, label: impl Into<String>, font: TextStyle, ink: Color, lit: Color, glow: Color, cx: &Cx<S>) -> El {
     let label = label.into();
     let (w, _) = rune::text::measure(&label, &[], font, None);
     let h = font.line_height;
@@ -2490,23 +2491,25 @@ pub fn shimmer_text(label: impl Into<String>, font: TextStyle, ink: Color, lit: 
     // back so the label lays out at the words' own size.
     let pad = (3.0 * SHIMMER_GLOW.iter().fold(0.0_f32, |m, g| m.max(g.0))).ceil();
     let band = SHIMMER_BAND;
+    // The words' room inside the padding: their own width until the label has been laid out, then what the row gave.
+    let shown = cx.layout_with(key, move |r| r[2] - 2.0 * pad).unwrap_or(w).clamp(0.0, w);
     // From just left of the words to as far past their end as they are long: the midpoint, where reduced motion holds
     // the band, is clear of them.
     let (x0, x1) = (pad - band, pad + 2.0 * w + band);
     let period = f64::from((x1 - x0) / SHIMMER_SPEED);
     let slide = |a: f32, b: f32| rune::LoopSpec::slide(period, [a, 0.0], [b, 0.0]).easing(rune::Easing::LINEAR);
-    let copy = |c: Color| text(label.clone()).font(font).color(c).absolute(pad, pad);
+    let words = |k: String, c: Color| text(label.clone()).key(k).font(font).color(c).truncate().w(shown).absolute(pad, pad);
     // The band slides right while the copies inside it slide back left by as much, so they stay over the words.
     let light = el().key("shimmer-light").absolute(0.0, 0.0).w(band).h(h + 2.0 * pad).looping(slide(-x0 / band, -x1 / band))
-        .children(SHIMMER_GLOW.iter().map(|&(sigma, a)| copy(glow.alpha(a)).blur(sigma)))
-        .child(copy(lit));
+        .children(SHIMMER_GLOW.iter().enumerate().map(|(i, &(sigma, a))| words(format!("shimmer-glow-{i}"), glow.alpha(a)).blur(sigma)))
+        .child(words("shimmer-lit".into(), lit));
     let sheen = el().key("shimmer-band").absolute(0.0, 0.0).w(band).h(h + 2.0 * pad)
         .clip_fade(band / 2.0, 0.0, band / 2.0, 0.0)
         .looping(slide(x0 / band, x1 / band))
         .a11y_hidden()
         .child(light);
-    el().w(w + 2.0 * pad).h(h + 2.0 * pad).mx(-pad).my(-pad).shrink().min_w(0.0).clip_fade(0.0, 0.0, 0.0, 0.0)
-        .child(text(label).font(font).color(ink).truncate().w_full().absolute(pad, pad))
+    el().key(key).w(w + 2.0 * pad).h(h + 2.0 * pad).mx(-pad).my(-pad).shrink().min_w(0.0).clip_fade(0.0, 0.0, 0.0, 0.0)
+        .child(words("shimmer-base".into(), ink))
         .child(sheen)
 }
 
