@@ -152,7 +152,11 @@ export type DomoConfig = {
   coderRuntime: CoderRuntime;
   pi: PiConfig;
   codex: CodexConfig;
+  /** Opt-in features still settling. `mcp`: the MCP task endpoints (`GET/POST /tasks`, …) answer only when on. */
+  experimental: ExperimentalConfig;
 };
+
+export type ExperimentalConfig = { mcp: boolean };
 
 export const DEFAULTS = {
   coders: 2,
@@ -161,6 +165,7 @@ export const DEFAULTS = {
   codex: { auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY", effort: "high" },
   debounceMs: { domo: 200, coder: 800 },
   rollover: { maxMessages: 400, idleMs: 12 * 3_600_000, carry: 10 },
+  experimental: { mcp: false },
 } as const;
 
 export const defaultHome = () => process.env.DOMO_HOME ?? join(homedir(), ".domo");
@@ -363,6 +368,7 @@ export function loadConfig(home = defaultHome()): DomoConfig {
     coderRuntime: teammates[0]?.runtime ?? raw.coderRuntime ?? DEFAULTS.coderRuntime,
     pi,
     codex: { ...DEFAULTS.codex, ...raw.codex },
+    experimental: { mcp: raw.experimental?.mcp === true },
   };
 }
 

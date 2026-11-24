@@ -27,7 +27,7 @@ async function connected(domod: DomodClient) {
 async function withDomod(coder: Script[], o: { stallNudgeMs?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "domo-mcp-"));
   const sock = join(dir, "d.sock");
-  const w = await world({ config: { coders: 1 }, coders: [coder], ...o });
+  const w = await world({ config: { coders: 1, experimental: { mcp: true } }, coders: [coder], ...o });
   const srv = serve(w.d, { unix: sock });
   const mcp = await connected(new DomodClient({ unix: sock }));
   return {
@@ -117,7 +117,7 @@ test("wait_task keeps waiting through a stall that domod's nudge recovers", asyn
 });
 
 test("the client reaches domod on DOMO_PORT with the bearer token", async () => {
-  const w = await world({ config: { coders: 1 } });
+  const w = await world({ config: { coders: 1, experimental: { mcp: true } } });
   const home = mkdtempSync(join(tmpdir(), "domo-mcp-port-"));
   writeFileSync(join(home, "token"), "t0k3n\n");
   const srv = serve(w.d, { port: 0, token: "t0k3n" });
@@ -186,7 +186,7 @@ test("domod errors come back as tool errors", async () => {
 });
 
 test("`main.ts mcp` finds the running domod under DOMO_HOME and leaves its socket alone", async () => {
-  const w = await world({ config: { coders: 1 } });
+  const w = await world({ config: { coders: 1, experimental: { mcp: true } } });
   const home = mkdtempSync(join(tmpdir(), "domo-mcp-live-"));
   const sock = join(home, "domo.sock");
   const srv = serve(w.d, { unix: sock });

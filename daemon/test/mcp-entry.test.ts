@@ -11,7 +11,7 @@ afterEach(cleanup);
 async function served(coder: Script[]) {
   const dir = mkdtempSync(join(tmpdir(), "domo-mcp-"));
   const sock = join(dir, "d.sock");
-  const w = await world({ config: { coders: 1 }, coders: [coder] });
+  const w = await world({ config: { coders: 1, experimental: { mcp: true } }, coders: [coder] });
   const srv = serve(w.d, { unix: sock });
   const json = async <T>(method: string, path: string, b?: unknown): Promise<{ status: number; body: T }> => {
     const r = await fetch(`http://d${path}`, {
@@ -73,6 +73,45 @@ test("an MCP task runs, takes an answer to its question, and reports to the desk
     expect(s.w.d.ctx.ledger.get(made.body.taskId)!.status).toBe("active");
   } finally {
     s.close();
+  }
+});
+
+test("the MCP endpoints stay off until Settings turns the experimental switch on, without a restart", async () => {
+  const ds = { provider: "deepseek", modelId: "deepseek-flash", apiKeyEnv: "DEEPSEEK_API_KEY" };
+  const w = await world({ config: { teammates: [{ name: "coder-1", runtime: "pi" }], models: { domo: ds, coder: ds } } });
+  const dir = mkdtempSync(join(tmpdir(), "domo-mcp-off-"));
+  const sock = join(dir, "d.sock");
+  const srv = serve(w.d, { unix: sock });
+  const call = async (method: string, path: string, b?: unknown) => {
+    const r = await fetch(`http://d${path}`, { method, unix: sock, ...(b === undefined ? {} : { body: JSON.stringify(b) }) });
+    return { status: r.status, body: (await r.json()) as { error?: string } };
+  };
+  try {
+    expect(w.d.settings.view().config.experimental).toEqual({ mcp: false });
+    for (const [method, path, b] of [
+      ["GET", "/tasks"],
+      ["POST", "/tasks", { title: "x", instruction: "y" }],
+      ["POST", "/tasks/task:00000000/append", { instruction: "y" }],
+      ["POST", "/decisions/card:x/answer", { text: "y" }],
+    ] as const) {
+      const r = await call(method, path, b);
+      expect(r.status).toBe(409);
+      expect(r.body.error).toContain("Settings → Computer");
+    }
+    expect(w.d.ctx.ledger.list()).toEqual([]);
+
+    const view = w.d.settings.view().config;
+    expect(w.d.settings.save({ ...view, experimental: { mcp: true } })).toEqual({ errors: [], restartRequired: false });
+    expect((await call("GET", "/tasks")).status).toBe(200);
+    // A save that leaves the field out keeps it.
+    const { experimental: _, ...rest } = w.d.settings.view().config;
+    expect(w.d.settings.save(rest).restartRequired).toBe(false);
+    expect((await call("GET", "/tasks")).status).toBe(200);
+    expect(w.d.settings.save({ ...rest, experimental: { mcp: false } }).restartRequired).toBe(false);
+    expect((await call("GET", "/tasks")).status).toBe(409);
+  } finally {
+    srv.stop(true);
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

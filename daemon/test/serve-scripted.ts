@@ -24,6 +24,7 @@ const config: DomoConfig = {
   coders: 2,
   debounceMs: { domo: 0, coder: 0 },
   rollover: { ...DEFAULTS.rollover, maxMessages: 50 },
+  experimental: { ...DEFAULTS.experimental },
   models: { domo: model, coder: model },
   coderRuntime: "pi",
   pi: {},

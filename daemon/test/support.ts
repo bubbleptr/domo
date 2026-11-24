@@ -195,6 +195,7 @@ export async function world(o: {
     coderRuntime: teammates[0]?.runtime ?? "pi",
     pi: { ...DEFAULTS.pi, ...o.config?.pi },
     codex: baseCodex,
+    experimental: { ...DEFAULTS.experimental, ...o.config?.experimental },
   };
   mkdirSync(config.home, { recursive: true });
   const { home: _, ...file } = config;

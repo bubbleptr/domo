@@ -61,6 +61,7 @@ const hot = (c: DomoConfig) => ({
   coderRuntime: null,
   pi: null,
   codex: null,
+  experimental: null,
   models: { domo: null, coder: null, classifier: null },
 });
 
@@ -151,6 +152,7 @@ export function liveSettings(
       ctx.config.models = next.models;
       ctx.config.pi = next.pi;
       ctx.config.codex = next.codex;
+      ctx.config.experimental = next.experimental;
       onHarnesses?.();
       return { errors, restartRequired: false };
     },

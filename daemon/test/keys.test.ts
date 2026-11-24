@@ -21,6 +21,7 @@ test("configKeyNames includes only canonical pi-ai API key env vars when apiKeyE
     coders: 1,
     debounceMs: DEFAULTS.debounceMs,
     rollover: DEFAULTS.rollover,
+    experimental: { ...DEFAULTS.experimental },
     coderRuntime: "pi" as const,
     pi: {},
     codex: { ...DEFAULTS.codex },

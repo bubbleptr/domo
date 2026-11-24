@@ -260,8 +260,16 @@ export function createDomod(o: DomodOptions) {
       return r;
     },
 
+    /** The experimental MCP endpoints refuse with a pointer to the switch until Settings turns it on. */
+    requireMcp(): void {
+      if (!ctx.config.experimental.mcp) {
+        throw new Error("Domo's MCP access is off. Turn on Settings → Computer → Experimental → MCP access in the Domo app.");
+      }
+    },
+
     /** `POST /decisions/:id/answer`: an MCP client replies to a card the chat may settle; card-only ones are refused. */
     async answer(id: string, text: string): Promise<unknown> {
+      this.requireMcp();
       const r = await decisions.settle(id, { outcome: "reply", text }, { via: "mcp", fromChat: true });
       await sync.pass();
       return r;
@@ -269,6 +277,7 @@ export function createDomod(o: DomodOptions) {
 
     /** `GET /tasks`: the teammates and tasks, as domo's `inspect_tasks` sees them. */
     inspectTasks(includeClosed: boolean): TasksInspection {
+      this.requireMcp();
       return {
         teammates: ctx.config.teammates.map((t) => ({ name: t.name, runtime: t.runtime, description: t.description?.trim() || null })),
         tasks: inspect(ctx, { includeClosed }),
@@ -277,6 +286,7 @@ export function createDomod(o: DomodOptions) {
 
     /** `POST /tasks`: a task from an MCP client; it reports to the feed and desktop, not to domo. */
     async dispatchTask(b: DispatchBody): Promise<DispatchResult> {
+      this.requireMcp();
       const attachments = forwarded(ctx, b.attachments);
       const r = dispatch(ctx, {
         id: newTaskId(),
@@ -293,6 +303,7 @@ export function createDomod(o: DomodOptions) {
 
     /** `POST /tasks/:id/append`: a follow-up from an MCP client, with the same rules as domo's `append_task`. */
     async appendTask(taskId: string, b: AppendBody): Promise<AppendResult> {
+      this.requireMcp();
       const r = appendTo(ctx, {
         taskId,
         instruction: b.instruction,

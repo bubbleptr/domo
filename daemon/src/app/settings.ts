@@ -16,6 +16,7 @@ import {
   workspacesDirOf,
   workspacesProblem,
   type CodexConfig,
+  type ExperimentalConfig,
   type CoderRuntime,
   type ModelConfig,
   type PiConfig,
@@ -39,6 +40,8 @@ export type EditableConfig = {
   pi?: Partial<PiConfig>;
   /** Shared Codex CLI settings (`auth`, `apiKeyEnv`, `bin`) and fallback model/effort. */
   codex?: Partial<CodexConfig>;
+  /** Opt-in features; the view fills in every switch (off by default). Absent on a save keeps the file's. */
+  experimental?: Partial<ExperimentalConfig>;
 };
 
 /** Where a key comes from: the env file, the environment domod started with, or nowhere. Never its value. */
@@ -284,6 +287,7 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
         coderRuntime: teammates[0]?.runtime ?? r.coderRuntime ?? DEFAULTS.coderRuntime,
         pi,
         codex,
+        experimental: { mcp: (r.experimental as Partial<ExperimentalConfig> | undefined)?.mcp === true },
       };
       const saved = readEnvFile(envFile);
       const hasCodex = teammates.some((tm) => tm.runtime === "codex");
@@ -325,6 +329,9 @@ export function settings(home: string, keysAtStart: ReadonlySet<string> = new Se
         ...(c.workspacesDir === undefined ? {} : { workspacesDir: c.workspacesDir }),
         ...(c.pi === undefined ? {} : { pi: c.pi }),
         ...(c.codex === undefined ? {} : { codex: c.codex }),
+        ...(c.experimental === undefined
+          ? {}
+          : { experimental: { ...(prev.experimental as Partial<ExperimentalConfig> | undefined), ...c.experimental } }),
       };
       if (c.teammates !== undefined) {
         const baseCodex = { ...DEFAULTS.codex, ...(prev.codex as Partial<CodexConfig> | undefined), ...c.codex };
