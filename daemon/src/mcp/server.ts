@@ -30,16 +30,19 @@ export function needsCaller(t: TaskInspection): boolean {
   return t.status !== "queued" && t.status !== "active";
 }
 
-/** Resolves when `taskId` needs the caller or `timeoutSec` passes, whichever comes first. */
+/**
+ * Resolves when `taskId` needs the caller or `timeoutSec` passes, whichever comes first. The deadline and the caller's
+ * cancellation reach every request, so a domod that holds its socket but never answers cannot outlast either.
+ */
 export async function waitTask(
   domod: DomodClient,
   taskId: string,
   timeoutSec: number,
   signal?: AbortSignal,
 ): Promise<{ outcome: "settled" | "timeout"; task: TaskInspection }> {
+  const deadline = AbortSignal.timeout(timeoutSec * 1000);
   const stop = new AbortController();
-  const onAbort = () => stop.abort();
-  signal?.addEventListener("abort", onAbort);
+  const all = AbortSignal.any([stop.signal, deadline, ...(signal ? [signal] : [])]);
   // An event that lands while a read is in flight must not be lost: it marks the state dirty for the next loop.
   let dirty = false;
   let wake = () => {};
@@ -47,34 +50,37 @@ export async function waitTask(
     dirty = true;
     wake();
   };
-  stop.signal.addEventListener("abort", poke);
+  all.addEventListener("abort", poke);
+  let last: TaskInspection | null = null;
   try {
     // Subscribe before the first read, so a change between the two still wakes us.
-    await domod.events(stop.signal, (e) => {
+    await domod.events(all, (e) => {
       if (e.type === "tasks" || e.type === "feed") poke();
     });
-    const deadline = Date.now() + timeoutSec * 1000;
     for (;;) {
       dirty = false;
-      const task = await domod.task(taskId);
-      if (needsCaller(task)) return { outcome: "settled", task };
-      if (signal?.aborted) throw new Error("Cancelled.");
-      const left = deadline - Date.now();
-      if (left <= 0) return { outcome: "timeout", task };
+      last = await domod.task(taskId, all);
+      if (needsCaller(last)) return { outcome: "settled", task: last };
+      if (all.aborted) break;
       if (dirty) continue;
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, Math.min(left, RECHECK_MS));
+        const timer = setTimeout(resolve, RECHECK_MS);
         wake = () => {
           clearTimeout(timer);
           wake = () => {};
           resolve();
         };
       });
+      if (all.aborted) break;
     }
+  } catch (err) {
+    if (!all.aborted) throw err;
   } finally {
-    signal?.removeEventListener("abort", onAbort);
     stop.abort();
   }
+  if (signal?.aborted) throw new Error("Cancelled.");
+  if (last === null) throw new Error(`domod didn't answer within ${timeoutSec}s.`);
+  return { outcome: "timeout", task: last };
 }
 
 const taskId = z.string().regex(/^task:[0-9a-f]{8}$/).describe("The task id, like task:3f9a01c2.");

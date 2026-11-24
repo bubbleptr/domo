@@ -147,6 +147,25 @@ test("wait_task times out on a task still running and refuses an unknown task", 
   }
 });
 
+test("wait_task keeps its deadline when domod holds the socket but never answers", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "domo-mcp-hung-"));
+  const sock = join(dir, "d.sock");
+  // Accepts connections and reads requests, like a paused domod, but never writes a byte back.
+  const hung = Bun.listen({ unix: sock, socket: { data() {} } });
+  const mcp = await connected(new DomodClient({ unix: sock }));
+  try {
+    const started = Date.now();
+    const r = await mcp.call("wait_task", { taskId: "task:00000000", timeoutSec: 1 });
+    expect(Date.now() - started).toBeLessThan(3_000);
+    expect(r.isError).toBe(true);
+    expect(r.content[0]!.text).toContain("didn't answer within 1s");
+  } finally {
+    await mcp.close();
+    hung.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("domod errors come back as tool errors", async () => {
   const s = await withDomod([]);
   try {

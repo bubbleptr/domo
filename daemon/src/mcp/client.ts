@@ -54,20 +54,23 @@ export class DomodClient {
     }
   }
 
-  private async json<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const r = await this.fetch(method, path, { body });
-    const out = (await r.json().catch(() => null)) as (T & { error?: string }) | null;
+  private async json<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+    const r = await this.fetch(method, path, { body, ...(signal ? { signal } : {}) });
+    const out = (await r.json().catch((err: unknown) => {
+      if (signal?.aborted) throw err;
+      return null;
+    })) as (T & { error?: string }) | null;
     if (!r.ok) throw new DomodError(r.status, out?.error ?? `domod answered ${r.status}`);
     return out as T;
   }
 
-  tasks(includeClosed = false): Promise<TasksInspection> {
-    return this.json("GET", `/tasks${includeClosed ? "?includeClosed=1" : ""}`);
+  tasks(includeClosed = false, signal?: AbortSignal): Promise<TasksInspection> {
+    return this.json("GET", `/tasks${includeClosed ? "?includeClosed=1" : ""}`, undefined, signal);
   }
 
   /** One task in any status; an unknown id is an error. */
-  async task(taskId: string): Promise<TaskInspection> {
-    const t = (await this.tasks(true)).tasks.find((x) => x.taskId === taskId);
+  async task(taskId: string, signal?: AbortSignal): Promise<TaskInspection> {
+    const t = (await this.tasks(true, signal)).tasks.find((x) => x.taskId === taskId);
     if (!t) throw new DomodError(404, `No task ${taskId}.`);
     return t;
   }
