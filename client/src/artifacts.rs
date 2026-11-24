@@ -27,6 +27,8 @@ use crate::ui::Ui;
 const MAX_STAGE_BYTES: u64 = 2 * 1024 * 1024;
 /// Minimum window width to dock the Stage beside Chat rather than presenting it as an overlay dialog.
 pub const SPLIT_MIN_WIDTH: f32 = 860.0;
+/// Maximum number of inline comments permitted in a single Document `POST /send` payload.
+pub const MAX_DOC_COMMENTS: usize = 50;
 const COMMENTS_RAIL_W_WIDE: f32 = 268.0;
 const COMMENTS_RAIL_W_COMPACT: f32 = 244.0;
 
@@ -163,6 +165,166 @@ pub fn find_quote_ranges(src: &str, quote: &str) -> Vec<Range<usize>> {
         }
     }
     src.find(trimmed).map(|start| vec![start..start + trimmed.len()]).unwrap_or_default()
+}
+
+fn is_md_structural_key(seg: &str) -> bool {
+    let Some(rest) = seg.strip_prefix(['b', 'i']) else {
+        return false;
+    };
+    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn collect_rendered_paths(
+    blocks: &[rune_kit::markdown::Block],
+    rendered_texts: &[&str],
+    prefix: &mut Vec<String>,
+    ri: &mut usize,
+    out: &mut Vec<(Vec<String>, usize)>,
+) {
+    use rune_kit::markdown::Block;
+    for (idx, b) in blocks.iter().enumerate() {
+        prefix.push(format!("b{idx}"));
+        match b {
+            Block::Para(inl) | Block::Heading(_, inl) => {
+                if !inl.text.is_empty() && *ri < rendered_texts.len() {
+                    out.push((prefix.clone(), *ri));
+                    *ri += 1;
+                }
+            }
+            Block::Image { alt, .. } => {
+                if !alt.is_empty() && *ri < rendered_texts.len() {
+                    out.push((prefix.clone(), *ri));
+                    *ri += 1;
+                }
+            }
+            Block::Code(code) | Block::Diff(code) => {
+                if !code.is_empty() && *ri < rendered_texts.len() {
+                    out.push((prefix.clone(), *ri));
+                    *ri += 1;
+                }
+            }
+            Block::Mermaid(code) => {
+                if !code.is_empty() && rendered_texts.get(*ri) == Some(&code.as_str()) {
+                    out.push((prefix.clone(), *ri));
+                    *ri += 1;
+                }
+            }
+            Block::Table(t) => {
+                for cell in &t.head {
+                    if !cell.text.is_empty() && *ri < rendered_texts.len() {
+                        out.push((prefix.clone(), *ri));
+                        *ri += 1;
+                    }
+                }
+                for row in &t.rows {
+                    for cell in row {
+                        if !cell.text.is_empty() && *ri < rendered_texts.len() {
+                            out.push((prefix.clone(), *ri));
+                            *ri += 1;
+                        }
+                    }
+                }
+            }
+            Block::List { items, .. } => {
+                for (item_idx, item) in items.iter().enumerate() {
+                    prefix.push(format!("i{item_idx}"));
+                    collect_rendered_paths(item, rendered_texts, prefix, ri, out);
+                    prefix.pop();
+                }
+            }
+            Block::Quote(inner) => {
+                collect_rendered_paths(inner, rendered_texts, prefix, ri, out);
+            }
+            Block::Rule => {}
+        }
+        prefix.pop();
+    }
+}
+
+fn best_visible_match(vis: &str, needle: &str, hint: usize) -> Option<Range<usize>> {
+    if needle.is_empty() {
+        return None;
+    }
+    if let Some((v0, _)) = vis.match_indices(needle).min_by_key(|&(v0, _)| v0.abs_diff(hint)) {
+        return Some(v0..v0 + needle.len());
+    }
+    let trimmed = needle.trim();
+    if !trimmed.is_empty() && trimmed != needle {
+        if let Some((v0, _)) = vis.match_indices(trimmed).min_by_key(|&(v0, _)| v0.abs_diff(hint)) {
+            return Some(v0..v0 + trimmed.len());
+        }
+    }
+    None
+}
+
+/// Maps an active [`rune::TextSelection`] inside the Markdown Document back to its exact source
+/// UTF-8 byte ranges using each selected block's structural path and byte offset so duplicate text
+/// in earlier paragraphs or sentences is not mis-attributed.
+pub fn selection_source_ranges(src: &str, sel: &rune::TextSelection) -> Vec<Range<usize>> {
+    if src.is_empty() {
+        return Vec::new();
+    }
+    let rendered = rune_kit::markdown::Rendered::new(src);
+    let rendered_texts: Vec<&str> = rendered.texts().collect();
+    let parsed = rune_kit::markdown::parse_cached(src);
+    let mut indexed_paths = Vec::with_capacity(rendered_texts.len());
+    let mut prefix = Vec::new();
+    let mut ri = 0usize;
+    collect_rendered_paths(&parsed, &rendered_texts, &mut prefix, &mut ri, &mut indexed_paths);
+
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for t in sel.texts().iter().filter(|t| t.is_selected()) {
+        let needle = t.text();
+        if needle.trim().is_empty() {
+            continue;
+        }
+        let segs: Vec<&str> = t.path().split('/').collect();
+        let after_root = segs
+            .iter()
+            .position(|&s| s == "artifact-doc-md")
+            .map_or(&segs[..], |pos| &segs[pos + 1..]);
+        let target_path: Vec<&str> = after_root.iter().copied().filter(|s| is_md_structural_key(s)).collect();
+
+        let chosen = if !target_path.is_empty() {
+            indexed_paths
+                .iter()
+                .filter(|(p, _)| p.len() == target_path.len() && p.iter().map(String::as_str).eq(target_path.iter().copied()))
+                .filter_map(|&(_, ridx)| {
+                    let vis = rendered_texts.get(ridx)?;
+                    let hint = t.range().start.saturating_mul(vis.len()) / t.len().max(1);
+                    let m = best_visible_match(vis, needle, hint)?;
+                    Some((ridx, m))
+                })
+                .next()
+        } else {
+            None
+        };
+
+        if let Some((ridx, vis_range)) = chosen {
+            out.extend(rendered.source_ranges(src, ridx, vis_range));
+        } else if let Some(first) = rune_kit::markdown::find(src, needle.trim(), Case::Sensitive).into_iter().next() {
+            out.extend(first);
+        }
+    }
+
+    if out.is_empty() {
+        return find_quote_ranges(src, sel.text());
+    }
+    out.sort_by_key(|r| (r.start, r.end));
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(out.len());
+    for r in out {
+        if r.is_empty() {
+            continue;
+        }
+        if let Some(last) = merged.last_mut()
+            && r.start <= last.end
+        {
+            last.end = last.end.max(r.end);
+        } else {
+            merged.push(r);
+        }
+    }
+    merged
 }
 
 pub fn truncate_quote(quote: &str, max_chars: usize) -> String {
@@ -363,15 +525,26 @@ fn parse_numeric(raw: &str) -> Option<f64> {
     cleaned.parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
-/// Computes a sorted index order into `data.rows`, preserving `orig_index` as tie-breaker.
+pub fn table_col_id(idx: usize) -> String {
+    format!("col:{idx}")
+}
+
+pub fn parse_table_col_id(col_id: &str) -> Option<usize> {
+    col_id.strip_prefix("col:")?.parse::<usize>().ok()
+}
+
+/// Computes a sorted index order into `data.rows`, using a strict weak order across numeric
+/// and non-numeric cells (numbers sort before strings) and preserving `orig_index` as tie-breaker.
 pub fn sorted_row_order(data: &TableData, col_idx: usize, dir: SortDir) -> Vec<usize> {
     let mut order: Vec<usize> = (0..data.rows.len()).collect();
     order.sort_by(|&ai, &bi| {
         let a = data.rows[ai].cells.get(col_idx).map(String::as_str).unwrap_or("");
         let b = data.rows[bi].cells.get(col_idx).map(String::as_str).unwrap_or("");
         let cmp = match (parse_numeric(a), parse_numeric(b)) {
-            (Some(na), Some(nb)) => na.partial_cmp(&nb).unwrap_or(std::cmp::Ordering::Equal),
-            _ => a.to_lowercase().cmp(&b.to_lowercase()),
+            (Some(na), Some(nb)) => na.total_cmp(&nb),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.to_lowercase().cmp(&b.to_lowercase()),
         };
         let ordered = dir.apply(cmp);
         if ordered == std::cmp::Ordering::Equal {
@@ -682,7 +855,8 @@ pub fn view_stage(s: &Ui, t: &Theme, cx: &Cx<Ui>, width: Option<f32>, overlay: b
                     .scroll_wide(true)
                     .highlights(highlights)
                     .on_link_tx(|s: &mut Ui, url, tx| s.follow_link(url, tx))
-                    .render(&md_style);
+                    .render(&md_style)
+                    .key("artifact-doc-md");
 
                 let content = col()
                     .key("artifact-doc-content")
@@ -734,7 +908,7 @@ pub fn view_stage(s: &Ui, t: &Theme, cx: &Cx<Ui>, width: Option<f32>, overlay: b
                 let Some(&raw_idx) = stage.sorted_order.get(pos) else {
                     return Cell::text("");
                 };
-                let Some(col_idx) = t_data.columns.iter().position(|c| c == col_id) else {
+                let Some(col_idx) = parse_table_col_id(col_id).filter(|&i| i < t_data.columns.len()) else {
                     return Cell::text("");
                 };
                 let val = t_data.rows.get(raw_idx).and_then(|r| r.cells.get(col_idx)).map(String::as_str).unwrap_or("");
@@ -745,7 +919,7 @@ pub fn view_stage(s: &Ui, t: &Theme, cx: &Cx<Ui>, width: Option<f32>, overlay: b
                 cell
             });
             for (idx, col_name) in table_data.columns.iter().enumerate() {
-                let mut col_def = TableColumn::new(col_name.clone(), col_name.clone()).sortable().min(72.0);
+                let mut col_def = TableColumn::new(table_col_id(idx), col_name.clone()).sortable().min(72.0);
                 if column_is_numeric(table_data, idx) {
                     col_def = col_def.align(Align::End);
                 }
@@ -1108,7 +1282,12 @@ fn doc_comments_rail(s: &Ui, t: &Theme, doc_comments: &[DocComment], rail_w: f32
         .child(scroll);
 
     if !doc_comments.is_empty() {
-        let count = doc_comments.len();
+        let pending_new = usize::from(
+            s.doc_composer.as_ref().is_some_and(|d| d.editing_id.is_none())
+                && !s.doc_comment_input.text.trim().is_empty()
+                && doc_comments.len() < MAX_DOC_COMMENTS,
+        );
+        let send_count = (doc_comments.len() + pending_new).min(MAX_DOC_COMMENTS);
         rail = rail.child(
             row()
                 .w_full()
@@ -1116,7 +1295,7 @@ fn doc_comments_rail(s: &Ui, t: &Theme, doc_comments: &[DocComment], rail_w: f32
                 .py(space::SM)
                 .border_sides([1.0, 0.0, 0.0, 0.0], c.border_base)
                 .child(
-                    PushButton::new(format!("Send {count} to domo"))
+                    PushButton::new(format!("Send {send_count} to domo"))
                         .variant(ButtonVariant::Contrast)
                         .control_size(ControlSize::Small)
                         .on_press_tx(|s: &mut Ui, tx| s.send_doc_comments(tx))
@@ -1241,5 +1420,26 @@ mod tests {
         assert_eq!(tbl.rows[asc[0]].orig_index, 1);
         let desc = sorted_row_order(&tbl, 1, SortDir::Descending);
         assert_eq!(desc, [0, 1, 2]);
+    }
+
+    #[test]
+    fn sorted_row_order_is_total_on_mixed_numeric_and_text_cells() {
+        let tbl = parse_table("Key,Val\nr0,10\nr1,1a\nr2,2\nr3,\nr4,20\n", "m.csv").unwrap();
+        let asc = sorted_row_order(&tbl, 1, SortDir::Ascending);
+        let vals_asc: Vec<&str> = asc.iter().map(|&i| tbl.rows[i].cells[1].as_str()).collect();
+        assert_eq!(vals_asc, ["2", "10", "20", "", "1a"]);
+
+        let desc = sorted_row_order(&tbl, 1, SortDir::Descending);
+        let vals_desc: Vec<&str> = desc.iter().map(|&i| tbl.rows[i].cells[1].as_str()).collect();
+        assert_eq!(vals_desc, ["1a", "", "20", "10", "2"]);
+    }
+
+    #[test]
+    fn table_col_id_round_trips() {
+        assert_eq!(table_col_id(0), "col:0");
+        assert_eq!(table_col_id(12), "col:12");
+        assert_eq!(parse_table_col_id("col:0"), Some(0));
+        assert_eq!(parse_table_col_id("col:12"), Some(12));
+        assert_eq!(parse_table_col_id("Cost"), None);
     }
 }

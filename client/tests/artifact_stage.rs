@@ -251,8 +251,8 @@ fn table_stage_sorts_selects_rows_sends_feedback_and_closes_on_escape_and_overla
     assert!(rt.find("row:0").is_some());
     assert!(rt.find("row:1").is_some());
 
-    // 2. Sort Cost ascending -> row:1 ($20) moves above row:0 ($100), keeping stable row ids.
-    rt.update(|s, _| s.sort_artifact_table("Cost", rune_kit::SortDir::Ascending));
+    // 2. Sort Cost (col:1) ascending -> row:1 ($20) moves above row:0 ($100), keeping stable row ids.
+    rt.update(|s, _| s.sort_artifact_table("col:1", rune_kit::SortDir::Ascending));
     settle(&mut rt);
     let y0 = rt.find("row:0").unwrap().1;
     let y1 = rt.find("row:1").unwrap().1;
@@ -296,4 +296,150 @@ fn table_stage_sorts_selects_rows_sends_feedback_and_closes_on_escape_and_overla
     rt.pointer_up(close_x, close_y);
     settle(&mut rt);
     assert!(rt.find("artifact-stage").is_none(), "close button dismisses overlay Stage");
+}
+
+#[test]
+fn duplicate_text_selection_highlights_the_selected_second_occurrence() {
+    let dir = TempDir::new().unwrap();
+    let doc_src = "# Repeat Check\n\nKeep token cache warm.\n\nKeep token cache warm.\n";
+    let doc_path = temp_file(&dir, "dup.md", doc_src);
+    let csv = temp_file(&dir, "matrix.csv", "A,B\n1,2\n");
+
+    let (mut rt, _api) = runtime_with(Ui::load_fixture);
+    rt.update({
+        let doc_path = doc_path.clone();
+        move |s, _| load_with_artifacts(s, doc_path, csv)
+    });
+    settle(&mut rt);
+    let msg_seq = rt.state.model.feed.last().unwrap().seq;
+    click(&mut rt, &format!("artifact:msg:{msg_seq}:0"));
+
+    // Find BOTH rendered paragraph elements with identical text and drag-select the SECOND one.
+    let mut matches: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.text.as_deref() == Some("Keep token cache warm."))
+        .collect();
+    matches.sort_by(|a, b| a.target[1].total_cmp(&b.target[1]));
+    assert_eq!(matches.len(), 2, "expected both duplicate paragraphs in layout");
+    let first_y = matches[0].target[1];
+    let [x, y, w, h] = matches[1].target;
+    assert!(y > first_y);
+
+    rt.pointer_down(x + 1.0, y + h / 2.0);
+    rt.pointer_move(x + (w - 1.0).max(8.0), y + h / 2.0);
+    rt.pointer_up(x + (w - 1.0).max(8.0), y + h / 2.0);
+    settle(&mut rt);
+
+    click(&mut rt, "doc-selection-comment");
+    click(&mut rt, "doc-comment-input");
+    press(&mut rt, Key::Text("Fix second paragraph".into()));
+    click(&mut rt, "doc-comment-save");
+
+    let comments = rt.state.doc_comments.get(&doc_path).expect("saved comment");
+    assert_eq!(comments.len(), 1);
+    let second_offset = doc_src.rfind("Keep token cache warm.").unwrap();
+    assert_eq!(
+        comments[0].ranges,
+        vec![second_offset..second_offset + "Keep token cache warm.".len()],
+        "highlight range must point to the second paragraph, not the first"
+    );
+    let (_, hl_y) = rt.find("doc-comment-hl:1").expect("saved highlight on screen");
+    assert!(hl_y > first_y + 10.0, "rendered highlight y={hl_y} should lie in second paragraph below y={first_y}");
+}
+
+#[test]
+fn duplicate_table_headers_display_distinct_cells_and_sort_by_column_index() {
+    let dir = TempDir::new().unwrap();
+    let doc_path = temp_file(&dir, "plan.md", "# Plan\n\nBody.\n");
+    let csv = temp_file(&dir, "dup-cols.csv", "Name,Value,Value\nAlpha,10,200\nBeta,30,5\n");
+
+    let (mut rt, _api) = runtime_with(Ui::load_fixture);
+    rt.update(move |s, _| load_with_artifacts(s, doc_path, csv));
+    settle(&mut rt);
+    let msg_seq = rt.state.model.feed.last().unwrap().seq;
+    click(&mut rt, &format!("artifact:msg:{msg_seq}:1"));
+
+    let visible = texts(&rt);
+    assert!(visible.iter().any(|t| t == "200"), "second duplicate Value column cell 200 must render");
+    assert!(visible.iter().any(|t| t == "5"), "second duplicate Value column cell 5 must render");
+
+    rt.update(|s, _| s.sort_artifact_table("col:2", rune_kit::SortDir::Ascending));
+    settle(&mut rt);
+    let y0 = rt.find("row:0").unwrap().1;
+    let y1 = rt.find("row:1").unwrap().1;
+    assert!(y1 < y0, "sorting second Value column (col:2) ascending puts 5 above 200");
+}
+
+#[test]
+fn batch_send_commits_active_edit_enforces_cap_and_restores_on_failure() {
+    let dir = TempDir::new().unwrap();
+    let doc_path = temp_file(&dir, "plan.md", "# Plan\n\nAlpha sentence.\n\nBeta sentence.\n");
+    let csv = temp_file(&dir, "matrix.csv", "A,B\n1,2\n");
+
+    let (mut rt, api) = runtime_with(Ui::load_fixture);
+    rt.update({
+        let doc_path = doc_path.clone();
+        move |s, _| load_with_artifacts(s, doc_path, csv)
+    });
+    settle(&mut rt);
+    let msg_seq = rt.state.model.feed.last().unwrap().seq;
+    click(&mut rt, &format!("artifact:msg:{msg_seq}:0"));
+
+    // 1. Add one comment, click to edit it, modify input WITHOUT clicking Save, then click Send all.
+    drag_select_text(&mut rt, "Alpha sentence.");
+    click(&mut rt, "doc-selection-comment");
+    click(&mut rt, "doc-comment-input");
+    press(&mut rt, Key::Text("Original note".into()));
+    click(&mut rt, "doc-comment-save");
+
+    click(&mut rt, "doc-comment-card:1");
+    assert!(rt.find("doc-comment-composer").is_some());
+    click(&mut rt, "doc-comment-input");
+    press(&mut rt, Key::Text(" + edited".into()));
+    click(&mut rt, "artifact-comments-send-all");
+
+    let posts = api.posts.lock().unwrap().clone();
+    assert_eq!(posts.len(), 1);
+    let Request::Send { artifact_ref, .. } = &posts[0] else { panic!("expected Request::Send") };
+    let sent_comments = &artifact_ref.as_ref().unwrap().comments;
+    assert_eq!(sent_comments.len(), 1);
+    assert_eq!(sent_comments[0].body, "Original note + edited");
+
+    // 2. Simulate HTTP 400 failure -> sent comment is restored into the right rail for retry.
+    api.answer_post(&mut rt, Ok((400, serde_json::json!({ "error": "rejected by server" }))));
+    assert_eq!(rt.state.doc_comments.get(&doc_path).map(Vec::len), Some(1));
+    assert!(rt.find("doc-comment-card:1").is_some(), "failed send restores comment card");
+
+    // 3. Fill up to MAX_DOC_COMMENTS (50) and verify the 51st comment is refused without dropping draft.
+    rt.update({
+        let doc_path = doc_path.clone();
+        move |s, _| {
+            let list = s.doc_comments.entry(doc_path).or_default();
+            while list.len() < domo::artifacts::MAX_DOC_COMMENTS {
+                let id = list.len() as u64 + 100;
+                list.push(domo::artifacts::DocComment {
+                    id,
+                    quote: "Alpha sentence.".into(),
+                    ranges: vec![8..23],
+                    body: format!("Note {id}"),
+                });
+            }
+        }
+    });
+    settle(&mut rt);
+
+    drag_select_text(&mut rt, "Beta sentence.");
+    click(&mut rt, "doc-selection-comment");
+    click(&mut rt, "doc-comment-input");
+    press(&mut rt, Key::Text("Overflow note 51".into()));
+    click(&mut rt, "doc-comment-save");
+
+    assert_eq!(
+        rt.state.doc_comments.get(&doc_path).map(Vec::len),
+        Some(domo::artifacts::MAX_DOC_COMMENTS),
+        "client enforces 50-comment cap"
+    );
+    assert!(rt.state.doc_composer.is_some(), "51st draft remains open on cap refusal");
+    assert!(rt.state.error.as_deref().is_some_and(|e| e.contains("50")));
 }

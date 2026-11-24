@@ -571,6 +571,18 @@ impl Ui {
         artifact_ref: Option<ArtifactRef>,
         tx: &mut Tx,
     ) {
+        self.send_message_with_recovery(text, attachments, staged_metas, artifact_ref, None, tx);
+    }
+
+    fn send_message_with_recovery(
+        &mut self,
+        text: String,
+        attachments: Vec<String>,
+        staged_metas: Vec<Attachment>,
+        artifact_ref: Option<ArtifactRef>,
+        on_error: Option<Box<dyn FnOnce(&mut Ui) + Send>>,
+        tx: &mut Tx,
+    ) {
         let id = self.next_pending_send_id;
         self.next_pending_send_id += 1;
         self.arrive(format!("pending-send:{id}"));
@@ -605,6 +617,9 @@ impl Ui {
                 if let Some(reason) = err {
                     s.pending_sends.retain(|p| p.id != id);
                     s.error = Some(reason);
+                    if let Some(recover) = on_error {
+                        recover(s);
+                    }
                 }
             }),
         );
@@ -703,7 +718,7 @@ impl Ui {
             self.doc_selection = None;
             return;
         };
-        let ranges = artifacts::find_quote_ranges(&doc.raw, quote);
+        let ranges = artifacts::selection_source_ranges(&doc.raw, sel);
         self.doc_selection = Some(DocSelection { quote: quote.to_owned(), ranges });
     }
 
@@ -733,13 +748,27 @@ impl Ui {
     }
 
     pub fn save_doc_comment(&mut self) {
+        let _ = self.try_save_doc_comment();
+    }
+
+    pub(crate) fn try_save_doc_comment(&mut self) -> bool {
         let body = self.doc_comment_input.text.trim().to_owned();
         if body.is_empty() {
-            return;
+            return false;
         }
-        let Some(stage) = &self.artifact_stage else { return };
-        let Some(draft) = self.doc_composer.take() else { return };
+        let Some(stage) = &self.artifact_stage else { return false };
+        let Some(editing_id) = self.doc_composer.as_ref().map(|d| d.editing_id) else { return false };
         let path = stage.artifact.path.clone();
+        if editing_id.is_none()
+            && self.doc_comments.get(&path).is_some_and(|list| list.len() >= artifacts::MAX_DOC_COMMENTS)
+        {
+            self.error = Some(format!(
+                "Up to {} inline comments per document. Send or clear some first.",
+                artifacts::MAX_DOC_COMMENTS
+            ));
+            return false;
+        }
+        let draft = self.doc_composer.take().expect("checked above");
         let entry = self.doc_comments.entry(path).or_default();
         if let Some(edit_id) = draft.editing_id
             && let Some(existing) = entry.iter_mut().find(|c| c.id == edit_id)
@@ -753,6 +782,8 @@ impl Ui {
             self.active_doc_comment = Some(id);
         }
         self.doc_comment_input.clear();
+        self.error = None;
+        true
     }
 
     pub fn send_single_doc_comment(&mut self, tx: &mut Tx) {
@@ -771,9 +802,24 @@ impl Ui {
             kind: Some(stage.kind),
             anchor: Some(anchor),
             excerpt: Some(artifacts::truncate_quote(&draft.quote, 180)),
-            comments: vec![ArtifactComment { quote: draft.quote, body: body.clone() }],
+            comments: vec![ArtifactComment { quote: draft.quote.clone(), body: body.clone() }],
         };
-        self.send_message(body, Vec::new(), Vec::new(), Some(artifact_ref), tx);
+        let restore_raw_body = self.doc_comment_input.text.clone();
+        self.send_message_with_recovery(
+            body,
+            Vec::new(),
+            Vec::new(),
+            Some(artifact_ref),
+            Some(Box::new(move |s: &mut Ui| {
+                if s.doc_composer.is_none() {
+                    s.doc_composer = Some(draft);
+                    s.doc_comment_input = TextEdit::new(restore_raw_body);
+                    s.doc_comment_input.focused = true;
+                    s.doc_comments_rail_open = None;
+                }
+            })),
+            tx,
+        );
         self.doc_comment_input.clear();
     }
 
@@ -826,11 +872,29 @@ impl Ui {
     }
 
     pub fn send_doc_comments(&mut self, tx: &mut Tx) {
-        let Some(stage) = &self.artifact_stage else { return };
-        let Some(list) = self.doc_comments.remove(&stage.artifact.path) else { return };
+        let Some(path) = self.artifact_stage.as_ref().map(|st| st.artifact.path.clone()) else { return };
+        if let Some(draft) = &self.doc_composer {
+            if self.doc_comment_input.text.trim().is_empty() {
+                self.cancel_doc_comment();
+            } else if draft.editing_id.is_some()
+                || self.doc_comments.get(&path).map_or(0, Vec::len) < artifacts::MAX_DOC_COMMENTS
+            {
+                let _ = self.try_save_doc_comment();
+            }
+        }
+        let list: Vec<DocComment> = {
+            let Some(entry) = self.doc_comments.get_mut(&path) else { return };
+            let count = entry.len().min(artifacts::MAX_DOC_COMMENTS);
+            let taken: Vec<DocComment> = entry.drain(..count).collect();
+            if entry.is_empty() {
+                self.doc_comments.remove(&path);
+            }
+            taken
+        };
         if list.is_empty() {
             return;
         }
+        let Some(stage) = &self.artifact_stage else { return };
         let (text, anchor, excerpt) = if list.len() == 1 {
             let one = &list[0];
             (
@@ -847,6 +911,8 @@ impl Ui {
                 .join("\n");
             (lines, format!("{} inline comments", list.len()), None)
         };
+        let restore = list.clone();
+        let restore_path = path;
         let comments = list
             .into_iter()
             .map(|c| ArtifactComment { quote: c.quote, body: c.body })
@@ -862,8 +928,20 @@ impl Ui {
             comments,
         };
         self.active_doc_comment = None;
-        self.doc_composer = None;
-        self.send_message(text, Vec::new(), Vec::new(), Some(artifact_ref), tx);
+        self.send_message_with_recovery(
+            text,
+            Vec::new(),
+            Vec::new(),
+            Some(artifact_ref),
+            Some(Box::new(move |s: &mut Ui| {
+                let entry = s.doc_comments.entry(restore_path).or_default();
+                let mut combined = restore;
+                combined.append(entry);
+                *entry = combined;
+                s.doc_comments_rail_open = None;
+            })),
+            tx,
+        );
     }
 
     pub fn clear_artifact_anchor(&mut self) {
@@ -873,7 +951,7 @@ impl Ui {
     pub fn sort_artifact_table(&mut self, col_id: &str, dir: SortDir) {
         let Some(stage) = &mut self.artifact_stage else { return };
         let Some(LoadedArtifact::Table(table)) = self.artifact_cache.get(&stage.artifact.path) else { return };
-        let Some(col_idx) = table.columns.iter().position(|c| c == col_id) else { return };
+        let Some(col_idx) = artifacts::parse_table_col_id(col_id).filter(|&i| i < table.columns.len()) else { return };
         stage.sorted_order = artifacts::sorted_row_order(table, col_idx, dir);
     }
 
