@@ -408,10 +408,19 @@ fn inbox(s: &Ui, t: &Theme, scale: f32) -> El {
         .child(col().w_full().px(space::XXL).py(space::XL).items_center().child(list))
 }
 
+/// Who works on a task and, for one an MCP client dispatched rather than domo, where it came from.
+fn byline(tv: &TaskView) -> Vec<String> {
+    let mut out: Vec<String> = tv.worker.clone().into_iter().collect();
+    if tv.via.as_deref() == Some("mcp") {
+        out.push("via MCP".into());
+    }
+    out
+}
+
 fn review_inbox_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     let k = &t.kit;
     let c = &k.c;
-    let mut sub_parts: Vec<String> = tv.worker.clone().into_iter().collect();
+    let mut sub_parts = byline(tv);
     if tv.updated_at > 0.0 {
         sub_parts.push(ago(now, tv.updated_at));
     }
@@ -695,7 +704,7 @@ fn task_card_fx_slot(tv: &TaskView, t: &Theme) -> Option<El> {
 fn task_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     let k = &t.kit;
     let c = &k.c;
-    let mut sub: Vec<String> = tv.worker.clone().into_iter().collect();
+    let mut sub = byline(tv);
     if tv.updated_at > 0.0 {
         sub.push(ago(now, tv.updated_at));
     }
@@ -972,8 +981,9 @@ fn board_card(s: &Ui, tv: &TaskView, t: &Theme, scale: f32, now: f64) -> El {
     {
         card = card.child(text(task_summary.trim().to_owned()).font(k.ty.small).color(c.text_base).wrap_anywhere());
     }
-    if let Some(w) = &tv.worker {
-        card = card.child(text(w.clone()).font(t.mono_small()).color(c.text_faint).truncate());
+    let who = byline(tv);
+    if !who.is_empty() {
+        card = card.child(text(who.join(" · ")).font(t.mono_small()).color(c.text_faint).truncate());
     }
     if let Some(p) = &tv.pulse {
         card = card.child(text(counts(p)).font(t.mono_small()).color(c.text_muted).truncate());
