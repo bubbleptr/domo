@@ -303,4 +303,8 @@ async function main() {
   });
 }
 
-if (import.meta.main) await main();
+if (import.meta.main) {
+  // `mcp` is a client of a running domod, never a daemon: it must not reach main(), which would replace domo.sock.
+  if (process.argv[2] === "mcp") await (await import("./mcp/main.ts")).runMcp();
+  else await main();
+}

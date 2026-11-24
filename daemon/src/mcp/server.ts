@@ -1,0 +1,197 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import type { TaskInspection } from "../protocol.ts";
+import type { DomodClient } from "./client.ts";
+
+/** `wait_task`'s default and longest wait. Claude Code aborts a stdio tool call idle for 30 minutes. */
+export const WAIT_DEFAULT_SEC = 300;
+export const WAIT_MAX_SEC = 1500;
+/** Re-reads the task this often while waiting, in case the event stream dropped. */
+const RECHECK_MS = 15_000;
+
+const ok = (value: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] });
+const failed = (err: unknown) => ({ isError: true, content: [{ type: "text" as const, text: err instanceof Error ? err.message : String(err) }] });
+
+async function guarded(fn: () => Promise<unknown>) {
+  try {
+    return ok(await fn());
+  } catch (err) {
+    return failed(err);
+  }
+}
+
+/**
+ * Whether a task needs the caller now: it left the running states or waits on a question the caller can answer.
+ * `awaiting_user` alone is not enough: right after an answer the ledger still says so until the next sync. `stalled`
+ * is not a stop either: domod nudges a silent teammate once on its own, and the task may still deliver.
+ */
+export function needsCaller(t: TaskInspection): boolean {
+  if (t.status === "awaiting_user") return t.openDecisions.some((d) => d.chatSettles);
+  return t.status !== "queued" && t.status !== "active";
+}
+
+/**
+ * Resolves when `taskId` needs the caller or `timeoutSec` passes, whichever comes first. The deadline and the caller's
+ * cancellation reach every request, so a domod that holds its socket but never answers cannot outlast either.
+ */
+export async function waitTask(
+  domod: DomodClient,
+  taskId: string,
+  timeoutSec: number,
+  signal?: AbortSignal,
+): Promise<{ outcome: "settled" | "timeout"; task: TaskInspection }> {
+  const deadline = AbortSignal.timeout(timeoutSec * 1000);
+  const stop = new AbortController();
+  const all = AbortSignal.any([stop.signal, deadline, ...(signal ? [signal] : [])]);
+  // An event that lands while a read is in flight must not be lost: it marks the state dirty for the next loop.
+  let dirty = false;
+  let wake = () => {};
+  const poke = () => {
+    dirty = true;
+    wake();
+  };
+  all.addEventListener("abort", poke);
+  let last: TaskInspection | null = null;
+  try {
+    // Subscribe before the first read, so a change between the two still wakes us.
+    await domod.events(all, (e) => {
+      if (e.type === "tasks" || e.type === "feed") poke();
+    });
+    for (;;) {
+      dirty = false;
+      last = await domod.task(taskId, all);
+      if (needsCaller(last)) return { outcome: "settled", task: last };
+      if (all.aborted) break;
+      if (dirty) continue;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, RECHECK_MS);
+        wake = () => {
+          clearTimeout(timer);
+          wake = () => {};
+          resolve();
+        };
+      });
+      if (all.aborted) break;
+    }
+  } catch (err) {
+    if (!all.aborted) throw err;
+  } finally {
+    stop.abort();
+  }
+  if (signal?.aborted) throw new Error("Cancelled.");
+  if (last === null) throw new Error(`domod didn't answer within ${timeoutSec}s.`);
+  return { outcome: "timeout", task: last };
+}
+
+const taskId = z.string().regex(/^task:[0-9a-f]{8}$/).describe("The task id, like task:3f9a01c2.");
+
+/** The MCP server a user-driven client (such as Claude Code) uses to hand work to Domo's kitchen. */
+export function mcpServer(domod: DomodClient): McpServer {
+  const server = new McpServer(
+    { name: "domo", version: "0.1.0" },
+    {
+      instructions:
+        "Domo runs a kitchen of teammates (pi or codex agents) that each work in their own persistent workspace and deliver " +
+        "a summary plus artifact files. Dispatch work with dispatch_task, then wait_task until it needs you: answer a teammate's " +
+        "question with answer_question, or read the delivery (artifacts are local file paths you can open). Send rework with " +
+        "append_task. Only the user can accept (Complete) or discard a task, in the Domo app.",
+    },
+  );
+
+  server.registerTool(
+    "inspect_tasks",
+    {
+      description: "List Domo's teammates (names usable as dispatch_task's worker) and its tasks with status, summary, artifacts and open questions.",
+      inputSchema: {
+        taskId: taskId.optional(),
+        includeClosed: z.boolean().optional().describe("Also list completed, closed and dead tasks."),
+      },
+    },
+    ({ taskId: id, includeClosed }) =>
+      guarded(async () => {
+        if (id) return await domod.task(id);
+        return await domod.tasks(includeClosed ?? false);
+      }),
+  );
+
+  server.registerTool(
+    "dispatch_task",
+    {
+      description:
+        "Hand a piece of work to a Domo teammate. Describe the repository, paths and what to deliver in the instruction; " +
+        "the teammate works in its own persistent workspace. Leave worker empty to take any free teammate.",
+      inputSchema: {
+        title: z.string().min(1).describe("A short title for the task."),
+        instruction: z.string().min(1).describe("What to do, where, and what to deliver."),
+        worker: z.string().optional().describe("A teammate name from inspect_tasks."),
+      },
+    },
+    ({ title, instruction, worker }) => guarded(() => domod.dispatch({ title, instruction, ...(worker ? { worker } : {}) })),
+  );
+
+  server.registerTool(
+    "append_task",
+    {
+      description:
+        "Send a follow-up instruction or rework to a task, in the same session and workspace. Works on open tasks and resumes " +
+        "in_review, completed and dead ones. interrupt: true stops the current run to take the new direction now.",
+      inputSchema: {
+        taskId,
+        instruction: z.string().min(1),
+        interrupt: z.boolean().optional(),
+      },
+    },
+    ({ taskId: id, instruction, interrupt }) =>
+      guarded(() => domod.append(id, { instruction, ...(interrupt !== undefined ? { interrupt } : {}) })),
+  );
+
+  server.registerTool(
+    "wait_task",
+    {
+      description:
+        "Wait until a task needs you: a teammate asks a question (awaiting_user), delivers (in_review), fails (dead), or is " +
+        "closed or completed. Returns the task either way; outcome is timeout while it is still working, so call again to keep " +
+        "waiting. stalled: true means the teammate stopped without delivering; Domo nudges it once on its own, and if it stays stalled, use append_task.",
+      inputSchema: {
+        taskId,
+        timeoutSec: z.number().int().min(1).max(WAIT_MAX_SEC).optional().describe(`Seconds to wait; default ${WAIT_DEFAULT_SEC}.`),
+      },
+    },
+    ({ taskId: id, timeoutSec }, extra) => guarded(() => waitTask(domod, id, timeoutSec ?? WAIT_DEFAULT_SEC, extra.signal)),
+  );
+
+  server.registerTool(
+    "list_decisions",
+    {
+      description: "List teammates' open questions you can answer with answer_question.",
+      inputSchema: {},
+    },
+    () =>
+      guarded(async () => {
+        const { tasks } = await domod.tasks();
+        return {
+          decisions: tasks.flatMap((t) =>
+            t.openDecisions
+              .filter((d) => d.chatSettles)
+              .map((d) => ({ id: d.id, taskId: t.taskId, title: t.title, worker: t.worker, ...(d.question ? { question: d.question } : {}) })),
+          ),
+        };
+      }),
+  );
+
+  server.registerTool(
+    "answer_question",
+    {
+      description:
+        "Answer a teammate's open question (from wait_task or list_decisions); the task resumes with your reply. " +
+        "Approval cards cannot be answered here; the user handles those in the Domo app.",
+      inputSchema: {
+        decisionId: z.string().min(1),
+        text: z.string().min(1),
+      },
+    },
+    ({ decisionId, text }) => guarded(() => domod.answer(decisionId, { text })),
+  );
+
+  return server;
+}
