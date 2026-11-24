@@ -553,6 +553,7 @@ pub fn artifact_document_scene(s: &mut ui::Ui) {
     let mut snapshot: protocol::StateSnapshot = serde_json::from_str(ui::FIXTURE).expect("fixture decodes");
     let base_seq = snapshot.feed.last().map_or(1, |i| i.seq);
     snapshot.feed.push(protocol::FeedItem {
+        tasks: Vec::new(),
         seq: base_seq + 1,
         at: 1794992400000.0,
         kind: protocol::FeedKind::Domo,
@@ -565,6 +566,7 @@ pub fn artifact_document_scene(s: &mut ui::Ui) {
         artifact_ref: None,
     });
     snapshot.feed.push(protocol::FeedItem {
+        tasks: Vec::new(),
         seq: base_seq + 2,
         at: 1794992405000.0,
         kind: protocol::FeedKind::User,
@@ -586,6 +588,7 @@ pub fn artifact_document_scene(s: &mut ui::Ui) {
         }),
     });
     snapshot.feed.push(protocol::FeedItem {
+        tasks: Vec::new(),
         seq: base_seq + 3,
         at: 1794992410000.0,
         kind: protocol::FeedKind::Domo,

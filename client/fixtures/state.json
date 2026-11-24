@@ -87,7 +87,13 @@
       "origin": {
         "channel": "desktop"
       },
-      "resolved": false
+      "resolved": false,
+      "tasks": [
+        {
+          "id": "task:c57a3762",
+          "title": "Add feature file"
+        }
+      ]
     }
   ],
   "openDecisions": [

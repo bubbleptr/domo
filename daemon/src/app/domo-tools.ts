@@ -1,5 +1,5 @@
 import type { Event, ToolDef } from "@aoa-dev/sdk";
-import { LAST_ORIGIN, msgArtifactsKey, msgOriginKey } from "../channels/router.ts";
+import { LAST_ORIGIN, msgArtifactsKey, msgOriginKey, msgTasksKey } from "../channels/router.ts";
 import type { Artifact, Origin } from "../domain/task.ts";
 import { batchOf, batchTrusted, originOf, type Ctx } from "./context.ts";
 import { createCanvasArtifact } from "./artifacts.ts";
@@ -96,6 +96,12 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
               runArtifacts.delete(runKey);
               const artifacts = [...reportArtifacts, ...presented];
               if (artifacts.length > 0) ctx.kv.set(msgArtifactsKey(msgKey), artifacts);
+              const reported = new Map<string, string>();
+              for (const e of b) {
+                const p = e.payload as { type?: unknown; taskId?: unknown; title?: unknown } | null;
+                if (p?.type === "task_report" && typeof p.taskId === "string") reported.set(p.taskId, typeof p.title === "string" ? p.title : p.taskId);
+              }
+              if (reported.size > 0) ctx.kv.set(msgTasksKey(msgKey), [...reported].map(([id, title]) => ({ id, title })));
               const result = await t.execute({ body }, c);
               if (result && typeof result === "object" && "msgId" in result && typeof result.msgId === "string") {
                 ctx.decisions.noteReply(c.runId, result.msgId);

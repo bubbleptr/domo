@@ -52,7 +52,11 @@ export type FeedItem = {
   artifacts?: Artifact[];
   /** Optional artifact reference when a user message comments on a specific artifact or anchor. */
   artifactRef?: ArtifactRef;
+  /** Tasks whose delivery a domo reply reports, so the bubble can offer to complete them; absent when none. */
+  tasks?: ReportedTask[];
 };
+
+export type ReportedTask = { id: string; title: string };
 
 /** What an open task is doing now, from its teammate runs. Elapsed time is the client's to count. */
 export type TaskPulse = {

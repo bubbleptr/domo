@@ -95,6 +95,17 @@ pub struct FeedItem {
     /// Optional artifact reference on a user's feedback message.
     #[serde(default, rename = "artifactRef")]
     pub artifact_ref: Option<ArtifactRef>,
+    /// Tasks whose delivery a `domo` reply reports.
+    #[serde(default)]
+    pub tasks: Vec<ReportedTask>,
+}
+
+/// A task a `domo` reply reports on, so its bubble can offer to complete it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ReportedTask {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
 }
 
 /// A file attached to a message, kept by domod; its bytes are at `GET /uploads/:id`.

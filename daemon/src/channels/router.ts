@@ -2,7 +2,7 @@ import type { Channel, OutMsg } from "@aoa-dev/sdk";
 import type { Artifact, Origin } from "../domain/task.ts";
 import type { Kv } from "../infra/tables.ts";
 import type { Feed } from "../infra/feed.ts";
-import type { FeedItem } from "../protocol.ts";
+import type { FeedItem, ReportedTask } from "../protocol.ts";
 
 /** One way out to the user: the desktop, or another adapter. */
 export interface Adapter {
@@ -19,6 +19,7 @@ export const LAST_ORIGIN = "last_active_origin";
 const DESKTOP: Origin = { channel: "desktop" };
 export const msgOriginKey = (dedupeKey: string) => `msg_origin:${dedupeKey}`;
 export const msgArtifactsKey = (dedupeKey: string) => `msg_artifacts:${dedupeKey}`;
+export const msgTasksKey = (dedupeKey: string) => `msg_tasks:${dedupeKey}`;
 
 /**
  * The big outbox around the small ones: every message from domo lands in the feed (with any artifacts attached
@@ -63,10 +64,12 @@ export class RouterChannel implements Channel {
     const origins = this.originsFor(m);
     const primary = origins[0]!;
     const artifacts = this.kv.get<Artifact[]>(msgArtifactsKey(m.dedupeKey)) ?? undefined;
+    const tasks = this.kv.get<ReportedTask[]>(msgTasksKey(m.dedupeKey)) ?? undefined;
     const item =
       this.feed.add(`out:${m.id}`, "domo", m.body, {
         origin: primary,
         ...(artifacts?.length ? { artifacts } : {}),
+        ...(tasks?.length ? { tasks } : {}),
       }) ?? this.feed.byKey(`out:${m.id}`)!;
     // Delivered again after a failure: deliver external channels before desktop so retries cannot double-notify desktop (I-OUT-2).
     const ordered = [...origins.filter((o) => o.channel !== "desktop"), ...origins.filter((o) => o.channel === "desktop")];
