@@ -331,6 +331,82 @@ fn a_streamed_reply_keeps_its_first_paragraph_when_a_second_arrives() {
 }
 
 #[test]
+fn a_landed_reply_stops_entering_when_the_next_message_arrives() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    let seq = next_seq(&rt);
+    receive(&mut rt, ServerEvent::Feed { item: item(seq, "domo", "All done here.") });
+    settle(&mut rt);
+    let reply = reply_keys(&rt)[0].clone();
+    assert!(rt.state.entering(&reply), "it arrived while Chat watched");
+
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("thanks".into()));
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.entering("pending-send:1"), "the new message enters");
+    assert!(!rt.state.entering(&reply), "the reply above it is history now, so the send can't replay its entrance");
+}
+
+#[test]
+fn a_send_leaves_the_landed_reply_above_it_still() {
+    for body in ["All done here.", "All **done** here.\n\nAnd a `second` paragraph."] {
+        let (mut rt, _) = runtime_with(Ui::load_fixture);
+        let seq = next_seq(&rt);
+        receive(&mut rt, ServerEvent::Feed { item: item(seq, "domo", body) });
+        settle(&mut rt);
+        let words = |rt: &Runtime<Ui>| {
+            rt.elements().into_iter().filter(|e| e.text.as_deref().is_some_and(|t| t.contains("All"))).collect::<Vec<_>>()
+        };
+        let before = words(&rt);
+        assert_eq!(before.len(), 1, "{body:?}");
+
+        click(&mut rt, "composer");
+        press(&mut rt, Key::Text("thanks".into()));
+        rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+            let now = words(&rt);
+            assert_eq!(now.len(), 1, "the words don't mount again beside themselves ({body:?})");
+            let (b, n) = (&before[0], &now[0]);
+            assert_eq!(n.path, b.path, "the same text node ({body:?})");
+            assert!(!n.exiting && !n.revealing && n.opacity > 0.999, "nothing fades ({body:?}: op {})", n.opacity);
+        }
+    }
+}
+
+#[test]
+fn a_reply_that_begins_mid_entrance_lets_the_sent_bubble_finish_entering() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("quick".into()));
+    rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    let (_, op_before) = rt.presented("pending-send:1").unwrap();
+    let sc_before = rt.presented_pose("pending-send:1").unwrap().scale();
+    assert!(op_before < 0.99, "still entering");
+    receive(&mut rt, ServerEvent::Typing { delta: "On it".into() });
+    rt.frame(1.0 / 60.0);
+    let (_, op_after) = rt.presented("pending-send:1").unwrap();
+    let sc_after = rt.presented_pose("pending-send:1").unwrap().scale();
+    assert!(op_after >= op_before && op_after < 0.999, "it carries on fading in ({op_before} -> {op_after})");
+    assert!(sc_after >= sc_before && sc_after < 0.999, "and growing ({sc_before} -> {sc_after})");
+}
+
+#[test]
+fn a_reply_still_streaming_keeps_revealing_when_the_user_sends() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    receive(&mut rt, ServerEvent::Typing { delta: "Working on ".into() });
+    settle(&mut rt);
+    let reply = reply_keys(&rt)[0].clone();
+
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("also this".into()));
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.entering(&reply), "its words still to come keep fading in");
+}
+
+#[test]
 fn aqua_is_picked_in_settings_and_keeps_its_gel_on_controls_not_bubbles() {
     use domo::fx::MARK_PINSTRIPE;
     let slots = |rt: &Runtime<Ui>, mark: u32| rt.instances.iter().filter(|i| i.params[1] == KIND_EFFECT && i.border[0] as u32 == mark).count();
