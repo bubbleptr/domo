@@ -1370,7 +1370,7 @@ fn resolved_line(verb: &str, body: &str, t: &Theme) -> El {
 
 pub(crate) fn call_evidence(tool: &str, args: &Value, t: &Theme) -> El {
     let k = &t.kit;
-    let mono = |s: String| text(s).font(k.ty.mono).color(k.c.text_base).wrap().wrap_anywhere();
+    let mono = |s: String| text(s).font(t.mono_code()).color(k.c.text_base).wrap().wrap_anywhere();
     let muted = |s: String| text(s).font(t.mono_small()).color(k.c.text_muted).wrap().wrap_anywhere();
     let mut call = design::code_well(t).child(text(tool.to_owned()).font(k.ty.small_medium).color(k.c.text_muted).wrap_anywhere());
     let command = args.get("command").and_then(Value::as_str);

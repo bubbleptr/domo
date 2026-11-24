@@ -1646,6 +1646,11 @@ impl Theme {
         TextStyle::new(11.0, 400.0).mono().lh(16.0)
     }
 
+    /// Monospace at the chat's code step (13 pt): tool-call commands, matching Markdown code blocks and inline code.
+    pub fn mono_code(&self) -> TextStyle {
+        TextStyle { size: 13.0, ..self.kit.ty.mono }
+    }
+
     /// Markdown style inside chat bubbles, question cards, and receipt summaries.
     ///
     /// Code blocks stay plain monospace without syntax colours (spec §1.2).
@@ -1662,6 +1667,11 @@ impl Theme {
             .diff_text(text_color, text_color)
             .diff_hunk(text_color)
             .body_font(self.kit.ty.body)
+            // Chat's type scale is 11 / 13 / 14 / 17: H1 keeps 17, the lower levels sit at body size and stand out by
+            // weight, and inline code joins code blocks at 13.
+            .heading_font(2, TextStyle { weight: 600.0, line_height: 24.0, ..self.kit.ty.body })
+            .heading_font(3, TextStyle { weight: 600.0, line_height: 20.0, ..self.kit.ty.body })
+            .inline_code_font(13.0 / 14.0, 400.0)
             // A ```mermaid fence draws on the code block's card, sized to the bubble's text column.
             .diagram_surface(self.code_bg, self.code_border, text_color.alpha(0.04))
             .diagram_max_width(layout::BUBBLE_MAX_W - 2.0 * space::MD);
