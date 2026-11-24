@@ -170,18 +170,12 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
       artifacts: [expect.objectContaining({ label: "Clean Log" })],
     } satisfies Partial<FeedItem>);
 
-    expect((await s.json("POST", "/tasks/bad-id/read", {})).status).toBe(404);
-    expect(await s.json("POST", `/tasks/${cleanTask.id}/read`, {})).toEqual({ status: 200, body: { read: true } });
-    const readSnap = (await s.json<StateSnapshot>("GET", "/state")).body;
-    expect(readSnap.tasks.find((t) => t.id === cleanTask.id)).toMatchObject({ status: "in_review", reviewRead: true });
-
     expect((await s.json("POST", "/tasks/bad-id/complete", {})).status).toBe(404);
     const compRes = await s.json("POST", `/tasks/${cleanTask.id}/complete`, {});
     expect(compRes).toEqual({ status: 200, body: { status: "completed" } });
     expect((await s.json("POST", `/tasks/${cleanTask.id}/complete`, {})).status).toBe(409);
     const completedSnap = (await s.json<StateSnapshot>("GET", "/state")).body;
     expect(completedSnap.tasks.find((t) => t.id === cleanTask.id)!.status).toBe("completed");
-    expect((await s.json("POST", `/tasks/${cleanTask.id}/read`, {})).status).toBe(409);
 
     expect(completedSnap.feed.filter((item) => item.kind === "notice" && item.body.startsWith("Done ·"))).toEqual([
       expect.objectContaining({ body: "Done · Clean build · 0s" }),

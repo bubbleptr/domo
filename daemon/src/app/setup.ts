@@ -38,7 +38,6 @@ export function setupDomod(
     dispatchTask: async () => refuse(),
     appendTask: async () => refuse(),
     completeTask: async () => refuse(),
-    readReview: async () => refuse(),
     discardTask: async () => refuse(),
     continueTask: async () => refuse(),
     cancelSchedule: async () => refuse(),

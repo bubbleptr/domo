@@ -16,7 +16,6 @@
 | `POST /tasks/:id/append` | `{ instruction, interrupt?, attachments? }` | `200 { queued: true, interrupted }`；MCP 客户端追加指令，语义同前厅 `append_task`（可续跑 `in_review` / `completed` / `dead`）；`closed` 或任务正等待审批卡是 `409` |
 | `POST /decisions/:id/answer` | `{ text }` | `200` 和结果；MCP 客户端回答 `chatSettles: true` 的卡（后厨 `ask_user` 的 `Question` 卡），与前厅 `settle_decision` 同一道闸门：`chatSettles: false` 的卡（含 `domo_bash` 与后厨审批卡）一律 `409`，只能由用户在卡片上处理；`text` 为空是 `400` |
 | `POST /tasks/:id/complete` | `{}` | `200 { status: "completed" }`；在 Tasks 页将处于 `in_review` 的任务验收标记为 `completed`（保留会话与持久化工作区）；不存在或非 `in_review` 态返回 `409 { error }` |
-| `POST /tasks/:id/read` | `{}` | `200 { read: true }`；在 Inbox 页把 `in_review` 任务本轮交付标为已读，任务仍停在 `in_review`、不改 `updatedAt`；重复调用幂等。下一次 `submit_for_review` 重新变为未读；不存在或非 `in_review` 态返回 `409 { error }` |
 | `POST /tasks/:id/discard` | `{}` | `200 { status: "closed", busy }`；在 Tasks 页直接停止并丢弃任一未完成任务：中断在途 run、清理排队事件、resolve 该任务开放的 `call` 决策、标记为 `closed` 并安排关闭 Session，**保留** teammate 的持久化工作区；任务已结束返回 `409 { error }` |
 | `POST /tasks/:id/continue` | `{ instruction? }` | `200 { status: "active", queued: true }`；在 Tasks 页继续一个暂停滞留（`stalled`：无在途 run、无排队事件、无待批决策）的 `active` 任务（可不传请求体或传 `{}`，可选附 `instruction` 补充说明）；任务已结束、非 `active` 态或仍有在途/排队/等待中工作时返回 `409 { error }` |
 | `POST /schedules/:id/cancel` | `{}` | `200 { cancelled: true }`；取消一条处于活跃状态的定时提醒或周期日程（`sched:xxxxxxxx`）；不存在或 ID 格式不匹配返 `404`，已完成或已取消返 `409 { error }` |
@@ -208,7 +207,6 @@ type TaskView = {
   createdAt: number;
   updatedAt: number;
   pulse?: TaskPulse;            // 只在开放任务上出现（queued | active | awaiting_user | in_review）
-  reviewRead?: true;            // 只在 in_review 且用户已在 Inbox 标为已读本轮交付时出现
   via?: "mcp";                  // 只在 MCP 客户端经 POST /tasks 派出的任务上出现
 };
 
@@ -276,4 +274,4 @@ type ServerEvent =
 - 同一前厅轮次的决策卡按触发顺序发布。事件排队时，卡片最多等 8 秒启动；轮次开始后，卡片可等待模型完成长时间思考。该次运行的第一条 `notify` 进入发件箱后，另计 8 秒投递期限：气泡一旦写入 feed 即发布卡片，投递超时也会放行。静默结束、失败或中止会立即放行仍在等该次运行回复的卡片，重启后也会放行失去运行归属的卡片。无关的就绪卡片可独立发布。卡片发布后才出现在 `openDecisions`、Inbox 和 `list_decisions`。
 - 全部交互卡片统一走 `kind: "decision"`（`POST /decisions/:id`）。按钮文案直接渲染 `offers.{approve,deny,reply}` 声明的 `label`（如 `ask_user` 提问卡的内联输入与 `Send`）。回复输入框在 `chatSettles: true` 时显示 `"What should change? Or just tell domo."`，否则显示 `"What should change?"`。
 - Chat 在派活时显示 `Dispatched` 或 `Queued`。用户验收使任务从 `in_review` 进入 `completed` 时，Chat 写入一条 `Done · 标题 · 耗时`。耗时从派活或最近一次重新打开任务算到验收，包含本轮排队和等待审阅的时间。
-- Tasks 页按 4 列看板（`Queued · In progress · In review · Done`）展示，Inbox 页同步展示未读的 `in_review` 任务卡，只提供 `Mark read`（`POST /tasks/:id/read`）与 `Show in Tasks`，不改变任务状态；在 Tasks 页对 `in_review` 任务点击 `Complete` 调用 `POST /tasks/:id/complete`；对未完成任务点击 `Stop` / `Discard` 直接调用 `POST /tasks/:id/discard`；对处于 `Needs follow-up`（`stalled`）的任务点击 `Continue` 直接调用 `POST /tasks/:id/continue`。区分未开跑排队（`Queued` / `Queued for <worker>`）与已绑定工作区、等待队友上一轮结束接续的 `active` 排队（`Waiting for <worker>`）。
+- Tasks 页按 4 列看板（`Queued · In progress · In review · Done`）展示，Inbox 页同步展示所有 `in_review` 任务卡（不再有已读状态；旧版 `POST /tasks/:id/read` 与 `TaskView.reviewRead` 已退役），提供 `Complete`、`Reply`（纯客户端：切到 Chat、在输入框前置任务标题与 id 并聚焦）与 `Show in Tasks`；在 Inbox 或 Tasks 页对 `in_review` 任务点击 `Complete` 调用 `POST /tasks/:id/complete`；对未完成任务点击 `Stop` / `Discard` 直接调用 `POST /tasks/:id/discard`；对处于 `Needs follow-up`（`stalled`）的任务点击 `Continue` 直接调用 `POST /tasks/:id/continue`。区分未开跑排队（`Queued` / `Queued for <worker>`）与已绑定工作区、等待队友上一轮结束接续的 `active` 排队（`Waiting for <worker>`）。

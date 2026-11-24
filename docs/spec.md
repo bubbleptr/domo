@@ -216,7 +216,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 窗口左侧导航栏固定为 **`Chat · Inbox · Tasks · Schedules · Agents`**，底部为 **`Settings`**（或 `⌘,`）：
 
 - **Chat**：无限单流对话。用户气泡居右、`domo` 气泡居左；`domo` 气泡内紧随 Markdown 正文内联渲染 `FeedItem.artifacts`（结果图片以缩略图展示、点击调用系统默认程序打开；非图片文件展示文件名/标签并支持点击打开）。未决 `Question` 卡片落在左侧泳道，支持原地输入作答。
-- **Inbox**：统一收拢待回答的 `Question` 提问卡（及任何未决/历史卡片）、未读的 `in_review` 任务卡（带摘要、产物与 `Mark read` / `Show in Tasks`；Inbox 只管已读，验收与丢弃在 Tasks 页或聊天里做，下一轮交付重新变为未读）和连续失败的任务告警（`dead`），处理或忽略后清零。
+- **Inbox**：统一收拢待回答的 `Question` 提问卡（及任何未决/历史卡片）、所有 `in_review` 任务卡（带摘要、产物与 `Complete` / `Reply` / `Show in Tasks`；作为聊天的补漏清单，没有已读状态，任务离开 `in_review`——无论在哪个界面验收或返工——卡片才消失）和连续失败的任务告警（`dead`），处理或忽略后清零。
 - **Tasks**：按生命周期分为 **4 列看板 `Queued · In progress · In review · Done`**（`queued` 落 `Queued`，显示 `Queued` 或 `Queued for <worker>`；`active` / `awaiting_user` 落 `In progress`，其中已有工作区上下文等待原队友腾出槽位时显示 `Waiting for <worker>` 以区别于未开跑的 `Queued`；`in_review` 落 `In review`；`completed` / `closed` / `dead` 落 `Done`；窗口过窄时自动退回列表视图）。折叠卡片展示标题、两行摘要（实时 `doing…`、未决提问、`summary`、`lastError` 或搁浅提示）与状态；展开卡片展示 `worker`、运行次数（`1 run` / `{n} runs`）、完整 `summary`、产物列表与截图以及 `Answer in Chat` / `Complete` / `Stop` / `Discard` / `Continue` 按钮。看板卡片默认折叠；列表视图卡片默认展开，也可点标题收起。
 - **Schedules**：按即将到期与周期日程分组展示活跃中的定时提醒、间隔日程与 cron 日程，支持一键取消。
 - **Agents**：配置前厅 `Domo` 模型与 1–8 位命名 `Teammates`（名称支持中文与空格、保存后锁定仅可新增或移除，支持 `Open folder` 直达 `agents/<workspace>/`，可选 `description`、`Pi` / `Codex` runtime 与对应模型/推理强度，有 Codex 队友时显示共享 `Codex connection` 状态），实时展示每位队友的 `running` / `queued` / `idle` 状态条。**无 `Verifier` 卡片。**

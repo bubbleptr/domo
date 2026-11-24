@@ -79,25 +79,53 @@ fn sidebar_counts_open_decisions_and_undismissed_failures_and_inbox_renders_them
 }
 
 #[test]
-fn review_tasks_in_inbox_only_mark_read_and_leave_acceptance_to_tasks() {
+fn review_tasks_stay_in_inbox_until_completed_or_sent_back() {
     let (mut rt, api) = runtime_with(domo::inbox_scene);
     let rev_texts = texts_in(&rt, "inbox-review:task:c57a3762");
     assert!(rev_texts.iter().any(|t| t == "Added feature.txt."), "{rev_texts:?}");
-    // Reading a review must not accept or discard the task.
-    assert!(rt.find("inbox-complete:task:c57a3762").is_none());
-    assert!(rt.find("inbox-discard:task:c57a3762").is_none());
+    // No way to clear a delivery without handling it: the card is the reminder for one missed in Chat.
+    assert!(rt.find("inbox-read:task:c57a3762").is_none());
 
-    reveal(&mut rt, "inbox-read:task:c57a3762");
-    click(&mut rt, "inbox-read:task:c57a3762");
-    assert_eq!(api.wire(), [("/tasks/task:c57a3762/read".to_owned(), json!({}))]);
+    reveal(&mut rt, "inbox-complete:task:c57a3762");
+    click(&mut rt, "inbox-complete:task:c57a3762");
+    assert_eq!(api.wire(), [("/tasks/task:c57a3762/complete".to_owned(), json!({}))]);
 
-    // domod answers with the same task, still in review, now read: it leaves the Inbox and its count.
+    // Handled anywhere (here, Tasks, or domo after a reply in Chat), the task leaves in_review and the card goes.
     let mut tasks = rt.state.model.tasks.clone();
-    tasks.iter_mut().find(|t| t.id == "task:c57a3762").unwrap().review_read = true;
+    tasks.iter_mut().find(|t| t.id == "task:c57a3762").unwrap().status = domo::protocol::TaskStatus::Completed;
     rt.update(move |s, _| s.apply(ServerEvent::Tasks { tasks }));
     settle(&mut rt);
     assert!(rt.find("inbox-review:task:c57a3762").is_none());
     assert!(texts_in(&rt, "page-inbox").iter().any(|t| t == "3"), "{:?}", texts_in(&rt, "page-inbox"));
+}
+
+#[test]
+fn replying_to_a_review_opens_chat_with_the_task_named_in_the_composer() {
+    let (mut rt, _) = runtime_with(domo::inbox_scene);
+    reveal(&mut rt, "inbox-reply:task:c57a3762");
+    click(&mut rt, "inbox-reply:task:c57a3762");
+    assert_eq!(rt.state.page, Page::Chat);
+    let draft = rt.state.composer.text.clone();
+    assert!(draft.contains("task:c57a3762"), "{draft:?}");
+    assert!(rt.elements().into_iter().any(|e| e.focused && e.key.as_deref() == Some("composer")));
+
+    // A draft already in the composer is kept, with the task put in front of it.
+    rt.update(|s, _| {
+        s.composer = rune::TextEdit::new("looks good but");
+        s.show(Page::Inbox);
+    });
+    settle(&mut rt);
+    reveal(&mut rt, "inbox-reply:task:c57a3762");
+    click(&mut rt, "inbox-reply:task:c57a3762");
+    let draft = rt.state.composer.text.clone();
+    assert!(draft.contains("task:c57a3762") && draft.ends_with("looks good but"), "{draft:?}");
+
+    // Replying again swaps the reference instead of stacking a second one.
+    rt.update(|s, _| s.show(Page::Inbox));
+    settle(&mut rt);
+    reveal(&mut rt, "inbox-reply:task:c57a3762");
+    click(&mut rt, "inbox-reply:task:c57a3762");
+    assert_eq!(rt.state.composer.text, draft);
 }
 
 #[test]

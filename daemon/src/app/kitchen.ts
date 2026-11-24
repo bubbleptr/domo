@@ -7,7 +7,7 @@ import { collectArtifacts, type ArtifactInput } from "./artifacts.ts";
 import { withAttachments } from "./attachments.ts";
 import { noticeTitle } from "./task-notice.ts";
 import { Canvas } from "./canvas.ts";
-import { closePendingKey, reviewReadKey, stallKey, taskOfSession, type Ctx } from "./context.ts";
+import { closePendingKey, stallKey, taskOfSession, type Ctx } from "./context.ts";
 import { confineWorkspace, protectHome } from "./protect.ts";
 
 export { confineWorkspace, protectHome };
@@ -128,7 +128,6 @@ function coderSpec(
         : [];
       ctx.ledger.update(task.id, { status: "in_review", summary, artifacts });
       ctx.kv.delete(stallKey(task.id));
-      ctx.kv.delete(reviewReadKey(task.id));
       const reportKey = `report:${task.id}:${c.runId ?? c.sessionId}:${c.callId}`;
       if (task.via === "mcp") {
         // The MCP client that dispatched it is watching the ledger; waking domo would report it twice.
