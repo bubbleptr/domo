@@ -24,6 +24,27 @@ cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo
 - **Settings**：分 `General`（唤起快捷键、发送键、主题 `Monochrome` / `Warm Paper`）、`Computer`（`workspacesDir` 与 `domod` 状态、日志、重启）和 `Vault`（所有 API Key）。两处编辑同一份草稿，多数改动保存即生效，不打断正在跑的任务；增删 teammate（删除保留磁盘工作区目录）、切换 runtime 或移动 `workspacesDir` 等拓扑改动需要重启 `domod`。key 写进 `~/.domo/env`（`0600`），Vault 只显示「`Saved` / `From environment` / `Missing`」，不回显值。
 - **快捷键与本机偏好**：`⌃⌥⌘D` 从任意应用唤起窗口并聚焦输入框，在 Domo 里再按一次隐藏窗口（`General` 里可改键或关掉）。唤起快捷键、发送键、主题、Tasks 视图、已忽略告警和侧栏收起与宽度存在本机 `~/Library/Application Support/dev.domo.app/prefs.json`，不进 `domod` 的配置。
 
+### 在 Claude Code 里用 Domo（MCP）
+
+`domod` 跑着时，可以把 Domo 接进 Claude Code（或任何 stdio MCP 客户端），在那里派单、等交付、回答队友的提问：
+
+```bash
+claude mcp add --scope user domo -- bun <仓库路径>/daemon/src/main.ts mcp
+```
+
+`main.ts mcp` 只是连到运行中 `domod` 的 stdio MCP 服务（`$DOMO_HOME/domo.sock`，设了 `DOMO_PORT` 时走回环端口 + `~/.domo/token`）：不起守护进程、不写 `~/.domo`、不读任何 key；`domod` 没在跑时工具直接报错。六个工具：
+
+| 工具 | 作用 |
+| --- | --- |
+| `inspect_tasks` | 列出 teammates 与任务（状态、摘要、产物路径、待答提问） |
+| `dispatch_task` | 派单，任务记 `via: "mcp"`，交付时不唤醒前厅 `domo`，只发 notice 与系统通知 |
+| `append_task` | 追加指令或返工，可 `interrupt`，可续跑已交付/已完成/失败的任务 |
+| `wait_task` | 等到任务需要你：提问、交付、失败、停滞或被关闭；默认 300 秒、最长 1500 秒，超时返回当前状态，可再次调用 |
+| `list_decisions` | 列出可回答的队友提问 |
+| `answer_question` | 回答队友的 `Question` 卡；审批卡一律拒绝，只能在 Domo 里由你本人处理 |
+
+结单（`Complete`）、丢弃、审批与日程只在 Domo 客户端里操作。`wait_task` 超过约 2 分钟时 Claude Code 会把调用转到后台，结束后照常回到对话。
+
 开机常驻（macOS LaunchAgent，登录时启动、退出自动拉起，日志在 `~/.domo/domod.log`）：
 
 ```bash
@@ -92,7 +113,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - **定时提醒与周期日程**：定时提醒与周期例行检查存储在应用层 `domo_schedules` 表中，由 `ScheduleRunner` 在到点后通过 `canvas.append` 投递进当前 `canvas:k`（不绑定单个 `SessionId`，也不会因换代 `closeSession` 被取消，支持本地时区 5 段 cron 与休眠合批）；未显式指定渠道时，桌面聚焦回传桌面，否则回传 `last_active_origin`。客户端 `Schedules` 页展示活跃日程并支持一键取消。
 - **打断与丢弃**：`agent.abort(sessionId)` 用于在途打断（A8）与丢弃。丢弃（Tasks 页的 `Stop` / `Discard` 或 `discard_task`）会中止在途 run、清空排队事件、resolve 关联 `call` 决策并标为 `closed`；SDK 中断后重新放回 inbox 的事件由后厨的 `whileOpen` 包装层空跑消化，待无在途 run 时干净关闭 Session，**并保留持久化工作区**。
 - **附件副本**：转给后厨的附件在每次 run 前复制进 `<agentWorkspace>/.domo-attachments/<id>/<name>`（若目录在 Git 仓库内，自动写入 `.gitignore` 为 `*` 防提交）：后厨碰不到 `~/.domo` 的任何路径。
-- **MCP 入口（daemon 端）**：`GET /tasks`、`POST /tasks`、`POST /tasks/:id/append` 与 `POST /decisions/:id/answer` 让用户驱动的 MCP 客户端（如 Claude Code）派单、追话、查进度和回答后厨 `Question` 卡，见 `docs/protocol.md`。这类任务记 `via: "mcp"`，交付时不往前厅画布投 `task_report`（不唤醒 `domo`、不重复汇报），改为一条 feed notice 加系统通知；结单、丢弃、审批卡与日程仍只在客户端由用户本人操作。
+- **MCP 入口**：`main.ts mcp`（见「在 Claude Code 里用 Domo」）经 `GET /tasks`、`POST /tasks`、`POST /tasks/:id/append` 与 `POST /decisions/:id/answer` 四个端点，让用户驱动的 MCP 客户端（如 Claude Code）派单、追话、查进度和回答后厨 `Question` 卡，见 `docs/protocol.md`。这类任务记 `via: "mcp"`，交付时不往前厅画布投 `task_report`（不唤醒 `domo`、不重复汇报），改为一条 feed notice 加系统通知；结单、丢弃、审批卡与日程仍只在客户端由用户本人操作。
 - **系统通知**：由 `Domo.app` 自己通过 Rune 的 `rune_mac::notify`（`UNUserNotificationCenter`，带 Domo 名字和图标）发送：`domod` 只在没有聚焦窗口连着时往 SSE 推 `notify` 事件。未打包时从 `cargo run` 启动的客户端不弹系统通知，消息均留在 feed 里。
 
 ## Pi teammate
