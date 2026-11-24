@@ -92,7 +92,7 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
               if (artifacts.length > 0) ctx.kv.set(msgArtifactsKey(msgKey), artifacts);
               const result = await t.execute({ body }, c);
               if (result && typeof result === "object" && "msgId" in result && typeof result.msgId === "string") {
-                ctx.decisions.noteReply(b, result.msgId);
+                ctx.decisions.noteReply(c.runId, result.msgId);
               }
               return result;
             },
@@ -131,7 +131,9 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
         const { attachments, ...a } = raw as { title: string; instruction: string; worker?: string; attachments?: string[] };
         const b = batch(c.sessionId);
         const files = forwarded(ctx, attachments);
-        return dispatch(ctx, { id: dispatchId(c.sessionId, c.callId), ...a, attachments: files, origin: originFor(b) });
+        const result = dispatch(ctx, { id: dispatchId(c.sessionId, c.callId), ...a, attachments: files, origin: originFor(b) });
+        ctx.decisions.noteTask(c.runId, result.taskId);
+        return result;
       },
     },
     {
@@ -153,7 +155,9 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
       async execute(raw, c) {
         const { attachments, ...a } = raw as { taskId: string; instruction: string; interrupt?: boolean; attachments?: string[] };
         const files = forwarded(ctx, attachments);
-        return appendTo(ctx, { ...a, attachments: files, key: `append:${c.sessionId}:${c.callId}` });
+        const result = appendTo(ctx, { ...a, attachments: files, key: `append:${c.sessionId}:${c.callId}` });
+        ctx.decisions.noteTask(c.runId, a.taskId);
+        return result;
       },
     },
     {

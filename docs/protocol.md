@@ -228,7 +228,7 @@ type ServerEvent =
 - `activity` 是聊天里 `domo` 回话前的一行临时状态，收到 `label: null` 或 `kind: "domo"` 的 `feed` 时清掉。
 - 不认识的事件类型、字段照常忽略：协议只加不删。
 - `tasks` 只在列表 JSON 变了时发：`pulse` 在工具调用开始、结束和 run 结束时变，不随 token 变。
-- 决策卡按照触发顺序进入 feed。同轮有前厅回复时，先发布第一条气泡，再发布卡片；卡片发布后才出现在 `openDecisions` 和 Inbox。前厅静默结束、运行失败或没有相关轮次时即可发布。每张卡从触发起最多等 8 秒，超过这个时间的回复可能排在卡片后面。
+- 同一前厅轮次的决策卡按触发顺序发布。事件排队时，卡片最多等 8 秒启动；轮次开始后，卡片可等待模型完成长时间思考。该次运行的第一条 `notify` 进入发件箱后，另计 8 秒投递期限：气泡一旦写入 feed 即发布卡片，投递超时也会放行。静默结束、失败或中止会立即放行仍在等该次运行回复的卡片，重启后也会放行失去运行归属的卡片。无关的就绪卡片可独立发布。卡片发布后才出现在 `openDecisions`、Inbox 和 `list_decisions`。
 - 全部交互卡片统一走 `kind: "decision"`（`POST /decisions/:id`）。按钮文案直接渲染 `offers.{approve,deny,reply}` 声明的 `label`（如 `ask_user` 提问卡的内联输入与 `Send`）。回复输入框在 `chatSettles: true` 时显示 `"What should change? Or just tell domo."`，否则显示 `"What should change?"`。
 - Chat 在派活时显示 `Dispatched` 或 `Queued`。用户验收使任务从 `in_review` 进入 `completed` 时，Chat 写入一条 `Done · 标题 · 耗时`。耗时从派活或最近一次重新打开任务算到验收，包含本轮排队和等待审阅的时间。
 - Tasks 页按 4 列看板（`Queued · In progress · In review · Done`）展示，Inbox 页同步展示未读的 `in_review` 任务卡，只提供 `Mark read`（`POST /tasks/:id/read`）与 `Show in Tasks`，不改变任务状态；在 Tasks 页对 `in_review` 任务点击 `Complete` 调用 `POST /tasks/:id/complete`；对未完成任务点击 `Stop` / `Discard` 直接调用 `POST /tasks/:id/discard`；对处于 `Needs follow-up`（`stalled`）的任务点击 `Continue` 直接调用 `POST /tasks/:id/continue`。区分未开跑排队（`Queued` / `Queued for <worker>`）与已绑定工作区、等待队友上一轮结束接续的 `active` 排队（`Waiting for <worker>`）。
