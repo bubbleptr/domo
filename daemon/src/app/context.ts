@@ -7,6 +7,7 @@ import type { Uploads } from "../infra/uploads.ts";
 import type { Kv, ScheduleLedger, TaskLedger } from "../infra/tables.ts";
 import type { DesktopAdapter } from "../channels/desktop.ts";
 import type { RouterChannel } from "../channels/router.ts";
+import type { WorkspaceGc } from "./workspace-gc.ts";
 import type { Decisions } from "./decisions.ts";
 
 /** What every part of domod shares. Agents are filled in once registered. */
@@ -17,6 +18,7 @@ export type Ctx = {
   timeZone: string;
   config: DomoConfig;
   ledger: TaskLedger;
+  workspaceGc: WorkspaceGc;
   schedules: ScheduleLedger;
   kv: Kv;
   feed: Feed;
@@ -32,6 +34,10 @@ export type Ctx = {
   /** Configured kitchen teammates (`config.teammates`). */
   coders: Agent[];
 };
+
+export function coderBusy(coder: Agent) {
+  return coder.read.events({ status: "in_run" }).length > 0 || coder.read.events({ status: "pending" }).length > 0;
+}
 
 export const DEFAULT_STALL_NUDGE_MS = 15_000;
 export const DOMO_INBOX = "domo";

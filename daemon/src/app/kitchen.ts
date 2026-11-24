@@ -26,7 +26,8 @@ function requireTask(ctx: Ctx, agentName: string, sessionId: string) {
  * SDK has no way to drop them, so the run they get ends at once and the sync pass finishes closing the session.
  */
 function whileOpen(ctx: Ctx, agentName: string, inner: AgentRuntime): AgentRuntime {
-  const over = (sessionId: string): RunResult | null => {
+  const over = async (sessionId: string): Promise<RunResult | null> => {
+    await ctx.workspaceGc.yieldToWork(agentName);
     const agent = ctx.coders.find((a) => a.name === agentName)!;
     const task = taskOfSession(ctx, agent, sessionId);
     if (!task || isOpen(task)) return null;
@@ -34,8 +35,8 @@ function whileOpen(ctx: Ctx, agentName: string, inner: AgentRuntime): AgentRunti
     return { end: { kind: "silent" } };
   };
   return inner.kind === "harness"
-    ? { kind: "harness", run: async (input) => over(input.session.id) ?? inner.run(input) }
-    : { kind: "kernel", run: async (input) => over(input.session.id) ?? inner.run(input) };
+    ? { kind: "harness", run: async (input) => (await over(input.session.id)) ?? inner.run(input) }
+    : { kind: "kernel", run: async (input) => (await over(input.session.id)) ?? inner.run(input) };
 }
 
 /**
@@ -181,7 +182,8 @@ function coderSpec(
 }
 
 export const PI_CODER_PROMPT = `You operate strictly inside your own persistent workspace (your current working directory under <workspacesDir>/agents/) with network access and zero approval popups inside it.
-- Reuse repos/<host>/<owner>/<repo>/checkout in your workspace across tasks. Clone once, verify the remote, and work on a branch for the task. Resume its branch on follow-up. If the checkout is busy or contains another task's changes, use a linked worktree under the same repository's worktrees/ directory.
+- Prefer repos/<host>/<owner>/<repo>/checkout for sequential tasks. Clone once and verify the remote. When checkout is clean and no open task owns it, fetch and switch to your task branch directly there, even if a previous task left its branch checked out. The stable source path lets Cargo reuse build artifacts. Resume its branch on follow-up.
+- Use worktrees/<taskSlug> only for concurrent work or to preserve another task's changes. Use the eight hex digits after task: as the directory name. domod reclaims linked worktrees after completion or discard when the teammate is idle. Keep scratch files in the repo's .tmp directory or remove them before submit_for_review.
 - Keep build caches across tasks. For Cargo, configure target-dir = "target" under [build] in the repository slot's .cargo/config.toml (one level above checkout). Install dependencies, build, test, and produce outputs inside your workspace.
 - Do not modify or escape outside your workspace, and never touch ~/.domo, <workspacesDir>/domo, or .codex-home.
 - Verify your work before handing off, then call submit_for_review({ summary, artifacts }). The user decides when the task is complete and may send follow-up revisions; whenever visual or file output helps the user (UI previews, charts, generated files), produce PNG screenshots or output files inside your workspace and include them in artifacts.

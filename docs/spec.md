@@ -240,7 +240,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 | **A4** | 两层边界与密钥隔离 | 前厅 `domo` 运行分类器 `allow`/`unsure`/`block` `bash`、触发超时转后台及 `protectBrowseHome` 阻断；后厨 `pi` / `codex` 在各自工作区写作、跑 `bash` 并尝试越界读写与触碰禁区，同时检查环境变量 | 前厅 `allow` 秒跑/转后台，`unsure` 发非阻塞审批卡不锁画布；后厨工作区内零弹窗顺畅执行，工作区外写与禁区路径被硬阻断；API Key 已从 `process.env` 剥离，端点与日志均不可见 |
 | **A5** | 无感换代不断忆 | 模拟 `canvas:1` 达阈值滚入 `canvas:2`，随后旧任务 `task:1` 调用 `submit_for_review` 回报 | `memory/notes/canvas-1.md` 与 `memory/index.md` 留有交接摘要；`canvas:2` 正确接住 `task_report` 并向用户投递通知与产物 |
 | **A6** | 一等产物直达对话与持久化快照 | 后厨调用 `submit_for_review({ summary, artifacts })` 提交截图与日志文件，随后同一工作区再跑新任务修改同名源路径 | 产物快照保存在 `~/.domo/artifacts/<taskHex>/` 不被后续任务覆盖；`TaskView.artifacts` 与 `domo` 回复的 `FeedItem.artifacts` 均完整携带该快照列表 |
-| **A7** | 持久化工作区、已完工续跑与安全丢弃 | 多任务在持久化工作区运行；对 `completed`（或 `in_review`/`dead`）任务调用 `append_task` 续跑；对运行中任务调用 `discard_task` | 工作区在任务结束或丢弃后均完整保留；`append_task` 能在原 Session 与原工作区续跑完成二次修改；丢弃操作中断在途 run、标为 `closed` 并清掉未决卡片 |
+| **A7** | 持久化工作区、已完工续跑与安全丢弃 | 多任务在持久化工作区运行；对 `completed`（或 `in_review`/`dead`）任务调用 `append_task` 续跑；对运行中任务调用 `discard_task` | 工作区和主检出跨任务保留，空闲时按[后厨仓库与构建缓存](agents/workspace.md)回收已结单的临时工作树和旧构建缓存；`append_task` 能在原 Session 与原工作区续跑完成二次修改；丢弃操作中断在途 run、标为 `closed` 并清掉未决卡片 |
 | **A8** | 连续 3 次改口打断不进死信 | 后厨在途运行中，连续 3 次触发 `append_task(..., interrupt: true)` | 在途运行收到 `AbortSignal` 停下，新指令在同一 `Session` 接续执行并最终提交审阅，事件不进入 `dead` |
 | **A9** | 客户端无头可验证 | 向 Rune Headless 实例灌入包含气泡内联 `artifacts`、4 列 Tasks 看板、Inbox 待验收卡、未决 `Question` 卡片、无 Verifier 的 Agents 页与 `General · Computer · Vault` 设置页的快照 | 元素树包含对应控件 `key` 与内联产物节点，输出非空渲染 PNG，脚本点击触发预期请求 |
 

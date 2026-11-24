@@ -1,7 +1,7 @@
 import { AwaitingApproval } from "@aoa-dev/sdk";
 import { isOpen, type Origin, type TaskId, type TaskRecord, type TaskVia } from "../domain/task.ts";
 import type { Forwarded } from "./attachments.ts";
-import { closePendingKey, queuedEventsKey, resumedAtKey, reviewReadKey, stallKey, workerOf, type Ctx } from "./context.ts";
+import { closePendingKey, coderBusy, queuedEventsKey, resumedAtKey, reviewReadKey, stallKey, workerOf, type Ctx } from "./context.ts";
 import { ackDeadEvents, buildContinuePrompt, taskIdleState } from "./stall.ts";
 import { elapsedTime, noticeTitle } from "./task-notice.ts";
 
@@ -40,11 +40,7 @@ export function scheduleQueued(ctx: Ctx): void {
 
   const free = pool
     .map((coder, index) => ({ coder, index }))
-    .filter(({ coder }) => {
-      if (coder.read.events({ status: "in_run" }).length > 0) return false;
-      if (coder.read.events({ status: "pending" }).length > 0) return false;
-      return true;
-    })
+    .filter(({ coder }) => !coderBusy(coder))
     .sort((a, b) => openLoad.get(a.coder.name)! - openLoad.get(b.coder.name)! || a.index - b.index);
 
   for (const task of queued) {
@@ -139,11 +135,17 @@ function reopenTask(ctx: Ctx, taskId: string, status: "queued" | "active"): void
  * Never appends as `user_message` so it cannot settle a deferred call. With `interrupt: true`, aborts any
  * in-flight run for that task so the next run picks up the new instruction right away.
  */
-export function appendTo(
+export async function appendTo(
   ctx: Ctx,
   a: { taskId: string; instruction: string; interrupt?: boolean; attachments?: Forwarded[]; key: string },
-): { queued: true; interrupted: boolean } {
-  const task = ctx.ledger.get(a.taskId);
+): Promise<{ queued: true; interrupted: boolean }> {
+  let task = ctx.ledger.get(a.taskId);
+  while (task?.status === "completed" && task.worker !== null) {
+    const reclaiming = ctx.workspaceGc.yieldToWork(task.worker);
+    if (!reclaiming) break;
+    await reclaiming;
+    task = ctx.ledger.get(a.taskId);
+  }
   if (!task) throw new Error(`No task ${a.taskId}.`);
   if (task.status === "closed") throw new Error(`Task ${task.id} is closed; dispatch a new one instead.`);
 
@@ -245,7 +247,7 @@ export async function closeTaskSessions(ctx: Ctx, task: TaskRecord): Promise<boo
 }
 
 /** Resumes a task stranded in `active` with no live run, pending batch, or open question. */
-export function continueTask(ctx: Ctx, taskId: string, instruction?: string): { status: "active"; queued: true } {
+export async function continueTask(ctx: Ctx, taskId: string, instruction?: string): Promise<{ status: "active"; queued: true }> {
   const task = requireOpen(ctx, taskId);
   if (task.status !== "active") {
     throw new Error(`Task ${taskId} is ${task.status}; only paused active tasks can be continued.`);
@@ -257,7 +259,7 @@ export function continueTask(ctx: Ctx, taskId: string, instruction?: string): { 
   const custom = instruction?.trim();
   const text = custom || buildContinuePrompt(idle.agent, idle.sessionId);
   ctx.kv.delete(stallKey(task.id));
-  appendTo(ctx, {
+  await appendTo(ctx, {
     taskId: task.id,
     instruction: text,
     key: `continue:${task.id}:${crypto.randomUUID()}`,
@@ -270,7 +272,7 @@ export function continueTask(ctx: Ctx, taskId: string, instruction?: string): { 
  * teammate session and persistent workspace so follow-up `append_task` requests can still resume it.
  */
 export function completeTask(ctx: Ctx, taskId: string): { status: "completed" } {
-  ctx.store.db.transaction(() => {
+  const worker = ctx.store.db.transaction(() => {
     const task = ctx.ledger.get(taskId);
     if (!task) throw new Error(`No task ${taskId}.`);
     if (task.status !== "in_review") {
@@ -283,7 +285,9 @@ export function completeTask(ctx: Ctx, taskId: string): { status: "completed" } 
     ctx.kv.delete(reviewReadKey(task.id));
     ctx.decisions.resolveWhere((c) => c.taskId === task.id);
     ctx.feed.add(`done:${task.id}:${crypto.randomUUID()}`, "notice", `Done · ${noticeTitle(task.title)} · ${elapsedTime(done.updatedAt - startedAt)}`);
+    return task.worker;
   })();
+  ctx.workspaceGc.request(worker);
   return { status: "completed" };
 }
 
@@ -320,5 +324,6 @@ export async function discardTask(ctx: Ctx, taskId: string): Promise<{ status: "
 
   const done = await closeTaskSessions(ctx, ctx.ledger.get(task.id)!);
   ctx.feed.add(`finish:${task.id}`, "notice", `Discarded ${task.title}.`);
+  ctx.workspaceGc.request(task.worker);
   return { status: "closed", busy: !done };
 }

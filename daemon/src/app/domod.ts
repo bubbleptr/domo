@@ -20,6 +20,7 @@ import { DomoBashManager, domoBashTools, type DomoBashClassifier, type DomoBashO
 import { domoTools } from "./domo-tools.ts";
 import { coderSpecs, legacyDrainWorkers } from "./kitchen.ts";
 import { protectBrowseHome } from "./protect.ts";
+import { WorkspaceGc, type WorkspaceGcOptions } from "./workspace-gc.ts";
 import { Sync } from "./sync.ts";
 import { appendTo, completeTask, continueTask, discardTask, dispatch, inspect, readReview } from "./tasks.ts";
 import { forwarded } from "./attachments.ts";
@@ -100,6 +101,7 @@ export type DomodOptions = {
   classify?: DomoBashClassifier;
   /** Optional timing and capacity limits for `domo`'s `bash` manager. */
   bash?: DomoBashOptions;
+  workspaceGc?: WorkspaceGcOptions;
 };
 
 /** How often the sync pass runs without a store change, for idle rollover and retried closes. */
@@ -145,6 +147,7 @@ export function createDomod(o: DomodOptions) {
     log,
     stallNudgeMs: o.stallNudgeMs ?? DEFAULT_STALL_NUDGE_MS,
   } as Ctx;
+  ctx.workspaceGc = new WorkspaceGc(ctx, o.workspaceGc);
   const canvas = new Canvas(ctx);
   const bash = new DomoBashManager(ctx, canvas, o.bash);
 
@@ -304,7 +307,7 @@ export function createDomod(o: DomodOptions) {
     /** `POST /tasks/:id/append`: a follow-up from an MCP client, with the same rules as domo's `append_task`. */
     async appendTask(taskId: string, b: AppendBody): Promise<AppendResult> {
       this.requireMcp();
-      const r = appendTo(ctx, {
+      const r = await appendTo(ctx, {
         taskId,
         instruction: b.instruction,
         ...(b.interrupt !== undefined ? { interrupt: b.interrupt } : {}),
@@ -338,7 +341,7 @@ export function createDomod(o: DomodOptions) {
 
     /** Resumes a paused active task (`POST /tasks/:id/continue`). */
     async continueTask(taskId: string, instruction?: string): Promise<unknown> {
-      const r = continueTask(ctx, taskId, instruction);
+      const r = await continueTask(ctx, taskId, instruction);
       await sync.pass();
       return r;
     },
@@ -394,6 +397,7 @@ export function createDomod(o: DomodOptions) {
       unwatch?.();
       timer?.();
       sync.stop();
+      await ctx.workspaceGc.stop();
       await bash.stop();
       await host.stop();
       await Promise.all([pi.stop(), codex.stop()]);
