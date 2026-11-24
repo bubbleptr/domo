@@ -92,6 +92,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - **定时提醒与周期日程**：定时提醒与周期例行检查存储在应用层 `domo_schedules` 表中，由 `ScheduleRunner` 在到点后通过 `canvas.append` 投递进当前 `canvas:k`（不绑定单个 `SessionId`，也不会因换代 `closeSession` 被取消，支持本地时区 5 段 cron 与休眠合批）；未显式指定渠道时，桌面聚焦回传桌面，否则回传 `last_active_origin`。客户端 `Schedules` 页展示活跃日程并支持一键取消。
 - **打断与丢弃**：`agent.abort(sessionId)` 用于在途打断（A8）与丢弃。丢弃（Tasks 页的 `Stop` / `Discard` 或 `discard_task`）会中止在途 run、清空排队事件、resolve 关联 `call` 决策并标为 `closed`；SDK 中断后重新放回 inbox 的事件由后厨的 `whileOpen` 包装层空跑消化，待无在途 run 时干净关闭 Session，**并保留持久化工作区**。
 - **附件副本**：转给后厨的附件在每次 run 前复制进 `<agentWorkspace>/.domo-attachments/<id>/<name>`（若目录在 Git 仓库内，自动写入 `.gitignore` 为 `*` 防提交）：后厨碰不到 `~/.domo` 的任何路径。
+- **MCP 入口（daemon 端）**：`GET /tasks`、`POST /tasks`、`POST /tasks/:id/append` 与 `POST /decisions/:id/answer` 让用户驱动的 MCP 客户端（如 Claude Code）派单、追话、查进度和回答后厨 `Question` 卡，见 `docs/protocol.md`。这类任务记 `via: "mcp"`，交付时不往前厅画布投 `task_report`（不唤醒 `domo`、不重复汇报），改为一条 feed notice 加系统通知；结单、丢弃、审批卡与日程仍只在客户端由用户本人操作。
 - **系统通知**：由 `Domo.app` 自己通过 Rune 的 `rune_mac::notify`（`UNUserNotificationCenter`，带 Domo 名字和图标）发送：`domod` 只在没有聚焦窗口连着时往 SSE 推 `notify` 事件。未打包时从 `cargo run` 启动的客户端不弹系统通知，消息均留在 feed 里。
 
 ## Pi teammate

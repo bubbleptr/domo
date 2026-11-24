@@ -35,10 +35,10 @@ Domo 是一个常驻的本地个人云电脑与编码/事务参谋：`daemon/`�
   - 前厅 `domo` 可运行短等待自动转后台 `bash`（`bash` / `bash_status` / `bash_kill`），以非登录 shell `zsh -fc` + macOS `sandbox-exec` 执行层与 `protectBrowseHome` 硬阻断 `~/.domo` 与 `.codex-home`，并由带超时与取消保护的安全分类器（`models.classifier`，默认沿用 `models.domo`）把关；分类器判 `unsure`、超时或异常时只发非阻塞 `domo_bash` `Approval` 卡片（`chatSettles: false`），绝不暂停前厅单流。
 - **前厅单流与非阻塞提问（`I-PRM-2` / A2–A3）**：
   - 前厅 `domo` 只有一个单流画布，不挂载 `ask_user` / `write` / `edit`，不阻塞等答复，也不直接改业务代码。
-  - 仅后厨 `ask_user` 生成 `Question` 决策卡（`chatSettles: true`）暂停任务等待用户答复；等待期间前厅单流保持畅通。任何 `chatSettles: false` 卡片（含 `domo_bash` `Approval` 卡）绝不可由前厅模型通过 `settle_decision` 代批。
+  - 仅后厨 `ask_user` 生成 `Question` 决策卡（`chatSettles: true`）暂停任务等待用户答复；等待期间前厅单流保持畅通。`Question` 卡可由用户本人、前厅 `settle_decision` 或用户驱动的 MCP 客户端（`POST /decisions/:id/answer`）答复。任何 `chatSettles: false` 卡片（含 `domo_bash` `Approval` 卡）绝不可由前厅模型通过 `settle_decision` 或 MCP 客户端代批。
 - **持久化工作区、一等产物与任务生命周期（A6 / A7 / A8）**：
   - 每位 teammate 拥有跨任务持久化工作区 `<workspacesDir>/agents/<workspace>/`（`0700`；新建分配 `<slug>-<8位hex>`，旧配置兼容 `agents/<name>/`，名字保存后锁定），任务结束、失败、丢弃或移除队友时**不得删除**该工作区目录；丢弃仅中止在途 run、清理排队事件、标记 `closed` 并关闭关联任务 Session。
-  - 后厨仅调用 `submit_for_review` 提交本轮交付与产物进入 `in_review`，不得自行将任务置为 `completed`；`submit_for_review` 必须将声明产物快照复制到 `~/.domo/artifacts/<taskHex>/`（校验存在、常规文件、`<= 20 MB`、不在自我保护禁区且未越界出当前 teammate 工作区）并同步传至 `TaskView.artifacts` 与 `domo` 回复的 `FeedItem.artifacts`，防止后续轮次或任务覆盖历史交付。仅用户本人可通过前厅受信任用户轮次的 `complete_task` 或客户端 `Complete`（`POST /tasks/:id/complete`）将 `in_review` 任务验收结单为 `completed`。
+  - 后厨仅调用 `submit_for_review` 提交本轮交付与产物进入 `in_review`，不得自行将任务置为 `completed`；`submit_for_review` 必须将声明产物快照复制到 `~/.domo/artifacts/<taskHex>/`（校验存在、常规文件、`<= 20 MB`、不在自我保护禁区且未越界出当前 teammate 工作区）并同步传至 `TaskView.artifacts` 与 `domo` 回复的 `FeedItem.artifacts`（MCP 派出的 `via: "mcp"` 任务不唤醒 `domo`，只进 `TaskView` 与 `GET /tasks`），防止后续轮次或任务覆盖历史交付。仅用户本人可通过前厅受信任用户轮次的 `complete_task` 或客户端 `Complete`（`POST /tasks/:id/complete`）将 `in_review` 任务验收结单为 `completed`。
   - `append_task` 既可向开放任务（`queued` / `active` / `awaiting_user` / `in_review`）追补指令或返工意见，也必须支持在原 Session 与原工作区续跑 `completed` / `dead` 任务；主动打断（`interrupt: true`）不得导致事件进入死信。
 
 ## 5. 协议与 Fixture 同步

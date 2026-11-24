@@ -5,6 +5,7 @@ import { teammateWorkspaceDir, type CoderRuntime } from "../config.ts";
 import { isOpen } from "../domain/task.ts";
 import { collectArtifacts, type ArtifactInput } from "./artifacts.ts";
 import { withAttachments } from "./attachments.ts";
+import { noticeTitle } from "./task-notice.ts";
 import { Canvas } from "./canvas.ts";
 import { closePendingKey, reviewReadKey, stallKey, taskOfSession, type Ctx } from "./context.ts";
 import { confineWorkspace, protectHome } from "./protect.ts";
@@ -127,9 +128,15 @@ function coderSpec(
       ctx.ledger.update(task.id, { status: "in_review", summary, artifacts });
       ctx.kv.delete(stallKey(task.id));
       ctx.kv.delete(reviewReadKey(task.id));
+      const reportKey = `report:${task.id}:${c.runId ?? c.sessionId}:${c.callId}`;
+      if (task.via === "mcp") {
+        // The MCP client that dispatched it is watching the ledger; waking domo would report it twice.
+        ctx.router.notice(reportKey, "Domo · ready for review", `In review · ${noticeTitle(task.title)} · ${name}`);
+        return { status: "in_review", summary, artifacts };
+      }
       canvas.append({
         source: "agent_message",
-        dedupeKey: `report:${task.id}:${c.runId ?? c.sessionId}:${c.callId}`,
+        dedupeKey: reportKey,
         payload: {
           type: "task_report",
           taskId: task.id,

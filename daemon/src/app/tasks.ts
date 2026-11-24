@@ -1,5 +1,5 @@
 import { AwaitingApproval } from "@aoa-dev/sdk";
-import { isOpen, type Origin, type TaskId, type TaskRecord } from "../domain/task.ts";
+import { isOpen, type Origin, type TaskId, type TaskRecord, type TaskVia } from "../domain/task.ts";
 import type { Forwarded } from "./attachments.ts";
 import { closePendingKey, queuedEventsKey, resumedAtKey, reviewReadKey, stallKey, workerOf, type Ctx } from "./context.ts";
 import { ackDeadEvents, buildContinuePrompt, taskIdleState } from "./stall.ts";
@@ -77,7 +77,7 @@ export function requireOpen(ctx: Ctx, taskId: string): TaskRecord {
 
 export function dispatch(
   ctx: Ctx,
-  a: { id: TaskId; title: string; instruction: string; worker?: string; attachments?: Forwarded[]; origin: Origin },
+  a: { id: TaskId; title: string; instruction: string; worker?: string; attachments?: Forwarded[]; origin: Origin; via?: TaskVia },
 ): { taskId: TaskId; worker: string | null } {
   const requestedWorker = a.worker?.trim() || undefined;
   const initialEvent: QueuedEvent = {
@@ -114,7 +114,7 @@ export function dispatch(
   if (requestedWorker && !resolvedWorker) {
     throw new Error(`No teammate ${requestedWorker}; known: ${ctx.config.teammates.map((t) => t.name).join(", ") || "none"}.`);
   }
-  const task = ctx.ledger.insert({ id: a.id, title: a.title, origin: a.origin, worker: resolvedWorker?.name ?? null, status: "queued" });
+  const task = ctx.ledger.insert({ id: a.id, title: a.title, origin: a.origin, via: a.via ?? "domo", worker: resolvedWorker?.name ?? null, status: "queued" });
   enqueueTaskEvent(ctx, a.id, initialEvent);
   scheduleQueued(ctx);
   const assigned = ctx.ledger.get(task.id)!;
@@ -218,6 +218,7 @@ export function inspect(ctx: Ctx, o: { taskId?: string; includeClosed?: boolean 
         id: d.data.id,
         tag: d.data.tag,
         subject: d.data.subject,
+        ...(d.data.tag === "Question" && d.data.evidence.kind === "generic" && d.data.evidence.summary ? { question: d.data.evidence.summary } : {}),
         offers: Object.keys(d.data.offers),
         chatSettles: d.data.chatSettles,
       })),

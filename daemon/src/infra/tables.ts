@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { callDecisionId, decisionKey, type DecisionCard } from "../domain/decision.ts";
 import type { ScheduleId, ScheduleRecord, ScheduleSpec, ScheduleStatus } from "../domain/schedule.ts";
-import { OPEN_STATUSES, type Artifact, type Origin, type TaskId, type TaskRecord, type TaskStatus } from "../domain/task.ts";
+import { OPEN_STATUSES, type Artifact, type Origin, type TaskId, type TaskRecord, type TaskStatus, type TaskVia } from "../domain/task.ts";
 
 type LegacyApproval = {
   callId: string;
@@ -136,6 +136,7 @@ export function migrate(db: Database): void {
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     origin TEXT NOT NULL DEFAULT '{"channel":"desktop"}',
+    via TEXT NOT NULL DEFAULT 'domo',
     worker TEXT NOT NULL DEFAULT '',
     session_id TEXT,
     summary TEXT,
@@ -147,6 +148,7 @@ export function migrate(db: Database): void {
   const taskColumns = db.query<{ name: string }, []>("PRAGMA table_info(domo_tasks)").all().map((c) => c.name);
   if (!taskColumns.includes("summary")) db.run("ALTER TABLE domo_tasks ADD COLUMN summary TEXT");
   if (!taskColumns.includes("artifacts")) db.run("ALTER TABLE domo_tasks ADD COLUMN artifacts TEXT");
+  if (!taskColumns.includes("via")) db.run("ALTER TABLE domo_tasks ADD COLUMN via TEXT NOT NULL DEFAULT 'domo'");
   migrateLegacyTasks(db, taskColumns);
 
   db.run("CREATE TABLE IF NOT EXISTS domo_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
@@ -187,6 +189,7 @@ type TaskRow = {
   id: string;
   title: string;
   origin: string;
+  via: string;
   worker: string;
   session_id: string | null;
   summary: string | null;
@@ -200,6 +203,7 @@ const toTask = (r: TaskRow): TaskRecord => ({
   id: r.id as TaskId,
   title: r.title,
   origin: JSON.parse(r.origin) as Origin,
+  via: r.via === "mcp" ? "mcp" : "domo",
   worker: r.worker || null,
   sessionId: r.session_id ?? null,
   summary: r.summary ?? null,
@@ -220,12 +224,15 @@ export class TaskLedger {
     this.cols = new Set(db.query<{ name: string }, []>("PRAGMA table_info(domo_tasks)").all().map((c) => c.name));
   }
 
-  insert(t: Omit<TaskRecord, "createdAt" | "updatedAt" | "sessionId" | "summary" | "artifacts"> & { summary?: string | null; artifacts?: Artifact[] }): TaskRecord {
+  insert(
+    t: Omit<TaskRecord, "createdAt" | "updatedAt" | "sessionId" | "summary" | "artifacts" | "via"> & { summary?: string | null; artifacts?: Artifact[]; via?: TaskVia },
+  ): TaskRecord {
     const at = this.now();
     const pairs: [string, string | number | null][] = [
       ["id", t.id],
       ["title", t.title],
       ["origin", JSON.stringify(t.origin)],
+      ["via", t.via ?? "domo"],
       ["worker", t.worker ?? ""],
       ["summary", t.summary ?? null],
       ["artifacts", t.artifacts?.length ? JSON.stringify(t.artifacts) : null],

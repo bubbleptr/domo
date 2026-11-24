@@ -132,7 +132,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 
 ### 3.3 桌面投递与产物回传（`RouterChannel` & `DesktopAdapter`）
 
-- **产物随消息上屏**：当后厨调用 `submit_for_review({ summary, artifacts })` 后，任务进入 `in_review`（待人工验收对齐），`task_report` 事件进入 `domo` 画布；当 `domo` 在该批次内调用 `notify`（或 `replyFallback` 为静默输出自动补发 `notify`）时，`RouterChannel.deliver` 通过 KV 记录（`msg_artifacts:<msgKey>`）将报告里的 `Artifact[]` 关联到该条 `domo` `FeedItem.artifacts`，直接推往前端内联渲染。
+- **产物随消息上屏**：当后厨调用 `submit_for_review({ summary, artifacts })` 后，任务进入 `in_review`（待人工验收对齐），`task_report` 事件进入 `domo` 画布（`via: "mcp"` 的任务除外，见 §4.2）；当 `domo` 在该批次内调用 `notify`（或 `replyFallback` 为静默输出自动补发 `notify`）时，`RouterChannel.deliver` 通过 KV 记录（`msg_artifacts:<msgKey>`）将报告里的 `Artifact[]` 关联到该条 `domo` `FeedItem.artifacts`，直接推往前端内联渲染。
 - **系统通知**：`DesktopAdapter` 在没有聚焦窗口（`?focused=1`）连接时，通过 SSE 推送 `notify` 事件，由 `Domo.app` 以自身身份调用 `UNUserNotificationCenter` 弹出系统通知（覆盖 `domo` 消息、`Question` 决策卡及连续失败三次的任务停机提醒）。
 
 ---
@@ -161,7 +161,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
   1. 逐一解析 `artifacts` 中的路径（支持 `~` 展开及相对 `workdir` 路径），通过 `realpathSync` 验证文件存在、为常规文件、大小不超过 `20 MB`，不在 `protectHome` 自我保护禁区内，且未越界出当前 teammate 的持久化工作区；若任意项不合法，抛出明确错误让 teammate 修正。
   2. 将每个产物拷贝快照至 `~/.domo/artifacts/<taskHex>/<timestamp>-<index>-<basename>`（`label` 默认取 `basename`），确保同一持久化工作区在后续返工轮次或后续任务中改动文件时，历史聊天记录引用的旧快照永远不被覆盖。
   3. 更新 `TaskLedger`：`status = "in_review"`、`summary`、`artifacts`，清理 `stallKey`。该状态不占用 teammate 的执行槽位，也不触发防搁浅催促，但允许用户与 `domo` 多轮对齐返工（`append_task` → `active` → `submit_for_review` → `in_review`），直至用户通过前厅 `complete_task` 或客户端 `Complete` 按钮确认成功（`completed`）。
-  4. 向 `domo` 画布投递 `task_report`（含 `taskId`、`title`、`worker`、`status: "in_review"`、`summary`、`artifacts`），由 `domo` 简短汇报并把产物直接带进聊天气泡。
+  4. 向 `domo` 画布投递 `task_report`（含 `taskId`、`title`、`worker`、`status: "in_review"`、`summary`、`artifacts`），由 `domo` 简短汇报并把产物直接带进聊天气泡。MCP 客户端经 `POST /tasks` 派出的任务（`via: "mcp"`）例外：不投 `task_report`、不唤醒 `domo`，改为一条 `In review` feed notice 与系统通知，由发起的 MCP 客户端通过 `GET /tasks` 读取摘要与产物。
 
 ### 4.3 连续发多条消息讨论同一件事的处理矩阵
 
@@ -179,6 +179,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 - **前厅永不阻塞**：`domo` 的 `canvas:k` 保持空闲开放，用户在等待回答或并行讨论其他事项时发出的消息绝不会被误判为对挂起提问的答复。
 - **卡片发布时机**：同一前厅轮次产生的审批与提问卡依次跟在首条回复气泡后；长时间思考不会提前放出卡片。静默结束、重启恢复及排队与投递超时的处理见[客户端约定](protocol.md#客户端约定)。
 - **双通道作答**：用户既可以直接在 Chat 卡片或 **Inbox** 页面填写并发送（直达 `POST /decisions/:id` → `agent.answer(...)`），也可以在聊天里自然告诉 `domo`，由 `domo` 通过 `settle_decision` 转发给对应的 `Question` 卡片。
+- **MCP 入口作答**：用户驱动的 MCP 客户端（如 Claude Code，经 `POST /decisions/:id/answer`）同样可以回答 `chatSettles: true` 的 `Question` 卡，与 `settle_decision` 共用 `fromChat` 闸门；`chatSettles: false` 的卡依旧只能由用户在卡片上处理。
 
 ### 4.5 Session 生命周期、防搁浅与中断收口
 

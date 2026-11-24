@@ -17,6 +17,7 @@ test("canvas rollover stores conversation, conclusions, attachments, and caps th
         id: "task:11112222",
         title: "Fix bug",
         origin: { channel: "desktop" },
+        via: "domo",
         worker: "coder-1",
         sessionId: "s1",
         summary: "done",

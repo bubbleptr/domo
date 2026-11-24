@@ -3,14 +3,14 @@ import { join } from "node:path";
 import { createHost, dirMemory, systemClock, type Agent, type AgentRuntime, type Clock, type HarnessRuntime, type Memory, type RunInput } from "@aoa-dev/sdk";
 import type { SqliteStore } from "@aoa-dev/sdk";
 import type { DomoConfig } from "../config.ts";
-import type { Origin } from "../domain/task.ts";
+import { newTaskId, type Origin } from "../domain/task.ts";
 import { Feed } from "../infra/feed.ts";
 import { Uploads, onWire, type Stored } from "../infra/uploads.ts";
 import { Kv, ScheduleLedger, TaskLedger, migrate } from "../infra/tables.ts";
 import { DesktopAdapter } from "../channels/desktop.ts";
 import { RouterChannel, type Adapter } from "../channels/router.ts";
 import { AlreadyDecided, type DecisionCard } from "../domain/decision.ts";
-import { type Attachment, type DecideBody, type FeedPage, type ServerEvent, type StateSnapshot } from "../protocol.ts";
+import { type AppendBody, type AppendResult, type Attachment, type DecideBody, type DispatchBody, type DispatchResult, type FeedPage, type ServerEvent, type StateSnapshot, type TasksInspection } from "../protocol.ts";
 import { Canvas } from "./canvas.ts";
 import { Decisions } from "./decisions.ts";
 import { replyFallback } from "./reply.ts";
@@ -21,7 +21,8 @@ import { domoTools } from "./domo-tools.ts";
 import { coderSpecs, legacyDrainWorkers } from "./kitchen.ts";
 import { protectBrowseHome } from "./protect.ts";
 import { Sync } from "./sync.ts";
-import { completeTask, continueTask, discardTask, readReview } from "./tasks.ts";
+import { appendTo, completeTask, continueTask, discardTask, dispatch, inspect, readReview } from "./tasks.ts";
+import { forwarded } from "./attachments.ts";
 import { ensureWorkspaces } from "./workspaces.ts";
 import { liveModels, liveSettings, type Models, type Runtimes } from "./live-config.ts";
 import { ScheduleNotFound } from "./schedules.ts";
@@ -255,6 +256,50 @@ export function createDomod(o: DomodOptions) {
     /** Settles any open decision card (`POST /decisions/:id`). */
     async decide(id: string, answer: DecideBody, via = "domo-ui"): Promise<unknown> {
       const r = await decisions.settle(id, answer, { via });
+      await sync.pass();
+      return r;
+    },
+
+    /** `POST /decisions/:id/answer`: an MCP client replies to a card the chat may settle; card-only ones are refused. */
+    async answer(id: string, text: string): Promise<unknown> {
+      const r = await decisions.settle(id, { outcome: "reply", text }, { via: "mcp", fromChat: true });
+      await sync.pass();
+      return r;
+    },
+
+    /** `GET /tasks`: the teammates and tasks, as domo's `inspect_tasks` sees them. */
+    inspectTasks(includeClosed: boolean): TasksInspection {
+      return {
+        teammates: ctx.config.teammates.map((t) => ({ name: t.name, runtime: t.runtime, description: t.description?.trim() || null })),
+        tasks: inspect(ctx, { includeClosed }),
+      };
+    },
+
+    /** `POST /tasks`: a task from an MCP client; it reports to the feed and desktop, not to domo. */
+    async dispatchTask(b: DispatchBody): Promise<DispatchResult> {
+      const attachments = forwarded(ctx, b.attachments);
+      const r = dispatch(ctx, {
+        id: newTaskId(),
+        title: b.title.trim(),
+        instruction: b.instruction,
+        ...(b.worker !== undefined ? { worker: b.worker } : {}),
+        attachments,
+        origin: { channel: "desktop" },
+        via: "mcp",
+      });
+      await sync.pass();
+      return r;
+    },
+
+    /** `POST /tasks/:id/append`: a follow-up from an MCP client, with the same rules as domo's `append_task`. */
+    async appendTask(taskId: string, b: AppendBody): Promise<AppendResult> {
+      const r = appendTo(ctx, {
+        taskId,
+        instruction: b.instruction,
+        ...(b.interrupt !== undefined ? { interrupt: b.interrupt } : {}),
+        attachments: forwarded(ctx, b.attachments),
+        key: `append:mcp:${taskId}:${crypto.randomUUID()}`,
+      });
       await sync.pass();
       return r;
     },
