@@ -510,7 +510,9 @@ impl Ui {
         self.api.post(req);
     }
 
-    fn send_composer(&mut self) {
+    /// Sends what the composer holds. Read back up the thread or not, the chat glides down to the new bubble so its
+    /// entrance plays in view, and follows the conversation from there.
+    fn send_composer(&mut self, tx: &mut Tx) {
         let Some(attachments) = self.staging.ready() else {
             self.error = Some(WAIT_FOR_UPLOADS.into());
             return;
@@ -526,6 +528,7 @@ impl Ui {
         self.arrive(format!("pending-send:{id}"));
         let replies_then = self.replies_seen;
         self.pending_sends.push(PendingSend { id, text: text.clone(), attachments: staged_metas });
+        tx.scroll_to_bottom("viewport");
         self.error = None;
         self.api.post_with(
             Request::Send { text, attachments },
@@ -991,15 +994,15 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         .placeholder("Message domo", c.text_faint)
         .on_edit(|s: &mut Ui| &mut s.composer)
         // ⌘Return sends whichever key is set; plain Return sends or breaks the line as set.
-        .on_input_key(|s: &mut Ui, ev, _| {
+        .on_input_key(|s: &mut Ui, ev, tx| {
             let send = ev.key == rune::Key::Enter && ev.mods.cmd;
             if send {
-                s.send_composer();
+                s.send_composer(tx);
             }
             send
         })
-        .on_submit(|s: &mut Ui, _| match s.send_key {
-            crate::prefs::SendKey::Enter => s.send_composer(),
+        .on_submit(|s: &mut Ui, tx| match s.send_key {
+            crate::prefs::SendKey::Enter => s.send_composer(tx),
             crate::prefs::SendKey::CommandEnter => s.composer.insert("\n"),
         })
         .on_input_paste(|s: &mut Ui, content, _| s.paste_files(content));
@@ -1024,7 +1027,7 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
         None => round_button("send", "Send", &icons::ARROW_UP, c.bg_contrast, c.text_contrast, None, t).opacity(if ready { 1.0 } else { 0.40 }),
     };
     let send = send
-        .on_press(|s: &mut Ui| s.send_composer());
+        .on_press_tx(|s: &mut Ui, tx: &mut Tx| s.send_composer(tx));
     let bar_fill = if t.is_editorial() && !t.dark { t.card_bg } else { c.layer_01 };
     // One tree for both layouts, so the field keeps focus, caret and composition: + and send stay pinned to the
     // bottom corners and only the field's insets change, which the bar's height springs with.

@@ -453,3 +453,30 @@ fn every_preset_lays_out_inline_code_and_cjk_as_tall_as_monochrome_does() {
         assert!(h < mono * 1.3, "{theme:?}'s stream is {h}pt tall against Monochrome's {mono}pt");
     }
 }
+
+#[test]
+fn sending_while_reading_back_brings_the_chat_down_to_the_new_bubble() {
+    let (mut rt, _) = runtime_with(Ui::load_fixture);
+    for _ in 0..30 {
+        let seq = next_seq(&rt);
+        rt.update(move |s, _| s.apply(ServerEvent::Feed { item: item(seq, "domo", "A line of history to scroll past.") }));
+    }
+    settle(&mut rt);
+    let in_view = |rt: &Runtime<Ui>, key: &str| {
+        let (_, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+        let (bar, _) = rt.presented("composer-box").unwrap();
+        (0.0..bar[1]).contains(&y)
+    };
+    for _ in 0..20 {
+        rt.wheel(600.0, 300.0, 120.0);
+        settle(&mut rt);
+    }
+    let last = rt.state.feed_item_key(rt.state.model.feed.last().unwrap().seq);
+    assert!(!in_view(&rt, &last), "reading further up, the latest message is out of view");
+
+    click(&mut rt, "composer");
+    press(&mut rt, Key::Text("one more thing".into()));
+    press(&mut rt, Key::Enter);
+    settle(&mut rt);
+    assert!(in_view(&rt, "pending-send:1"), "the chat comes down to show what was sent");
+}
