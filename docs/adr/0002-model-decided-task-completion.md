@@ -1,6 +1,6 @@
 # ADR-0002: 任务默认由 domo 验收结单，只把例外升级给人
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-25
 
 ## Problem
