@@ -1146,7 +1146,9 @@ impl Ui {
     /// Opens Chat with the task named at the front of the composer, so domo knows which delivery the reply is about.
     pub(crate) fn reply_to_task(&mut self, task_id: &str, tx: &mut Tx) {
         let Some(title) = self.model.tasks.iter().find(|t| t.id == task_id).map(|t| t.title.clone()) else { return };
-        let draft = self.composer.text.clone();
+        let prefix = |t: &crate::protocol::TaskView| format!("Re \"{}\" ({}): ", t.title, t.id);
+        let draft = &self.composer.text;
+        let draft = self.model.tasks.iter().find_map(|t| draft.strip_prefix(&prefix(t))).unwrap_or(draft).to_owned();
         self.composer = TextEdit::new(format!("Re \"{title}\" ({task_id}): {draft}"));
         self.show(Page::Chat);
         tx.focus("composer", false);

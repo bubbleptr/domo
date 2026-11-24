@@ -119,6 +119,13 @@ fn replying_to_a_review_opens_chat_with_the_task_named_in_the_composer() {
     click(&mut rt, "inbox-reply:task:c57a3762");
     let draft = rt.state.composer.text.clone();
     assert!(draft.contains("task:c57a3762") && draft.ends_with("looks good but"), "{draft:?}");
+
+    // Replying again swaps the reference instead of stacking a second one.
+    rt.update(|s, _| s.show(Page::Inbox));
+    settle(&mut rt);
+    reveal(&mut rt, "inbox-reply:task:c57a3762");
+    click(&mut rt, "inbox-reply:task:c57a3762");
+    assert_eq!(rt.state.composer.text, draft);
 }
 
 #[test]
