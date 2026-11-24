@@ -256,7 +256,7 @@ type ServerEvent =
 
 ### 历史数据升级与兼容
 
-- `domod` 启动时在 `migrate(db)` 中将旧库 `domo_tasks` 里的历史状态原地迁移：`merged`、`ready_to_merge` → `completed`（若 `summary` 为空则从历史 `receipt` JSON 回填 `summary` 与 `artifacts`）；`verifying` → `active`；`in_review` 作为现行待人工验收态原样保留。旧库 `domo_feed` 的 `approval` / `receipt` 行已统一升级为 `kind: "decision"`。
+- `domod` 启动时在 `migrate(db)` 中将旧库 `domo_tasks` 里的历史状态原地迁移：`merged`、`ready_to_merge` → `completed`（若 `summary` 为空则从历史 `receipt` JSON 回填 `summary` 与 `artifacts`）；`verifying` → `active`；`in_review` 作为现行待验收态原样保留。旧库 `domo_feed` 的 `approval` / `receipt` 行已统一升级为 `kind: "decision"`。
 - 客户端对协议解码保持向后兼容：若遇到旧版状态（`verifying` 视作 `active`，`ready_to_merge` / `merged` 视作 `completed`，`in_review` 对应 `InReview`，其余未知值落入 `other`）、历史 `FeedKind`（`approval` / `receipt`）或历史 `DecisionEvidence`（`call` / `receipt` 或未知 `other`）以及旧版残留字段（`repo`、`branch`、`prUrl`、`receipt`、`commits`、`baseAhead`），均安全忽略或宽容降级渲染，不触发解码失败。
 
 ## 客户端约定

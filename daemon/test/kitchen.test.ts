@@ -302,6 +302,41 @@ test("a task_report turn lets domo complete that task, and only that task", asyn
   expect(w.d.ctx.ledger.get(idOf("second"))!.status).not.toBe("completed");
 });
 
+test("a report cannot complete its task on a timer run", async () => {
+  const w = await world({
+    domo: [
+      dispatch,
+      { calls: [{ tool: "notify", callId: "n1", args: { body: "Ready for review." } }] },
+      { calls: [{ tool: "complete_task", callId: "timer-complete", args: () => ({ taskId: w.d.ctx.ledger.list()[0]!.id }) }] },
+    ],
+    coders: [[{ calls: [{ tool: "submit_for_review", callId: "s1", args: { summary: "done" } }] }]],
+  });
+  w.d.send("add feature");
+  await w.settle();
+  const task = w.d.ctx.ledger.list()[0]!;
+  expect(task.status).toBe("in_review");
+
+  // A schedule fires in the same batch as a (re-delivered) report of this very task.
+  const thread = w.d.canvas.current();
+  w.d.domo.append({
+    source: "timer",
+    dedupeKey: "timer:mixed",
+    thread,
+    payload: { type: "schedule", scheduleId: "sched:00000001", title: "check", prompt: "check" },
+    trusted: true,
+  });
+  w.d.domo.append({
+    source: "agent_message",
+    dedupeKey: "report:mixed",
+    thread,
+    payload: { type: "task_report", taskId: task.id, title: task.title, worker: task.worker, status: "in_review", summary: "done", artifacts: [] },
+    trusted: true,
+  });
+  await w.settle();
+  expect(w.runtimes.domo.runs.at(-1)!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("Cannot complete") });
+  expect(w.d.ctx.ledger.get(task.id)!.status).toBe("in_review");
+});
+
 test("kitchen prompts name only domain tools and share unified harness guidance", () => {
   expect(PI_CODER_PROMPT).toBe(CODEX_CODER_PROMPT);
   for (const name of ["read", "write", "edit", "grep", "find", "ls", "bash"]) {
