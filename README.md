@@ -32,7 +32,7 @@ cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo
 claude mcp add --scope user domo -- bun <仓库路径>/daemon/src/main.ts mcp
 ```
 
-`main.ts mcp` 只是连到运行中 `domod` 的 stdio MCP 服务（`$DOMO_HOME/domo.sock`，设了 `DOMO_PORT` 时走回环端口 + `~/.domo/token`）：不起守护进程、不写 `~/.domo`、不读任何 key；`domod` 没在跑时工具直接报错。六个工具：
+`main.ts mcp` 只是连到运行中 `domod` 的 stdio MCP 服务（`$DOMO_HOME/domo.sock`，设了 `DOMO_PORT` 时走回环端口 + `~/.domo/token`）：不起守护进程、不写 `~/.domo`、不读任何 key；`domod` 没在跑时工具直接报错。`domod` 用了自定义 `DOMO_HOME` 或 `DOMO_PORT` 时，同样传给 MCP 服务：`claude mcp add … -e DOMO_HOME=… -- bun …`。六个工具：
 
 | 工具 | 作用 |
 | --- | --- |

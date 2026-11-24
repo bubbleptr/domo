@@ -21,13 +21,13 @@ async function guarded(fn: () => Promise<unknown>) {
 }
 
 /**
- * Whether a task needs the caller now: it left the running states, stalled, or waits on a question the caller can
- * answer. `awaiting_user` alone is not enough: right after an answer the ledger still says so until the next sync.
+ * Whether a task needs the caller now: it left the running states or waits on a question the caller can answer.
+ * `awaiting_user` alone is not enough: right after an answer the ledger still says so until the next sync. `stalled`
+ * is not a stop either: domod nudges a silent teammate once on its own, and the task may still deliver.
  */
 export function needsCaller(t: TaskInspection): boolean {
   if (t.status === "awaiting_user") return t.openDecisions.some((d) => d.chatSettles);
-  if (t.status === "queued" || t.status === "active") return t.stalled;
-  return true;
+  return t.status !== "queued" && t.status !== "active";
 }
 
 /** Resolves when `taskId` needs the caller or `timeoutSec` passes, whichever comes first. */
@@ -40,26 +40,35 @@ export async function waitTask(
   const stop = new AbortController();
   const onAbort = () => stop.abort();
   signal?.addEventListener("abort", onAbort);
+  // An event that lands while a read is in flight must not be lost: it marks the state dirty for the next loop.
+  let dirty = false;
   let wake = () => {};
+  const poke = () => {
+    dirty = true;
+    wake();
+  };
+  stop.signal.addEventListener("abort", poke);
   try {
     // Subscribe before the first read, so a change between the two still wakes us.
     await domod.events(stop.signal, (e) => {
-      if (e.type === "tasks" || e.type === "feed") wake();
+      if (e.type === "tasks" || e.type === "feed") poke();
     });
     const deadline = Date.now() + timeoutSec * 1000;
     for (;;) {
+      dirty = false;
       const task = await domod.task(taskId);
       if (needsCaller(task)) return { outcome: "settled", task };
+      if (signal?.aborted) throw new Error("Cancelled.");
       const left = deadline - Date.now();
       if (left <= 0) return { outcome: "timeout", task };
-      if (stop.signal.aborted) throw new Error("Cancelled.");
+      if (dirty) continue;
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, Math.min(left, RECHECK_MS));
         wake = () => {
           clearTimeout(timer);
+          wake = () => {};
           resolve();
         };
-        stop.signal.addEventListener("abort", () => wake(), { once: true });
       });
     }
   } finally {
@@ -134,8 +143,9 @@ export function mcpServer(domod: DomodClient): McpServer {
     "wait_task",
     {
       description:
-        "Wait until a task needs you: a teammate asks a question (awaiting_user), delivers (in_review), stops (dead), " +
-        "stalls, or is closed. Returns the task either way; outcome is timeout if it is still working, so call again to keep waiting.",
+        "Wait until a task needs you: a teammate asks a question (awaiting_user), delivers (in_review), fails (dead), or is " +
+        "closed or completed. Returns the task either way; outcome is timeout while it is still working, so call again to keep " +
+        "waiting. stalled: true means the teammate stopped without delivering; Domo nudges it once on its own, and if it stays stalled, use append_task.",
       inputSchema: {
         taskId,
         timeoutSec: z.number().int().min(1).max(WAIT_MAX_SEC).optional().describe(`Seconds to wait; default ${WAIT_DEFAULT_SEC}.`),

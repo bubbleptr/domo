@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -24,10 +24,10 @@ async function connected(domod: DomodClient) {
   return { client, call, data, close: () => client.close() };
 }
 
-async function withDomod(coder: Script[]) {
+async function withDomod(coder: Script[], o: { stallNudgeMs?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "domo-mcp-"));
   const sock = join(dir, "d.sock");
-  const w = await world({ config: { coders: 1 }, coders: [coder] });
+  const w = await world({ config: { coders: 1 }, coders: [coder], ...o });
   const srv = serve(w.d, { unix: sock });
   const mcp = await connected(new DomodClient({ unix: sock }));
   return {
@@ -95,6 +95,43 @@ test("dispatch, wait for the question, answer it, and wait for the delivery with
   }
 });
 
+test("wait_task keeps waiting through a stall that domod's nudge recovers", async () => {
+  const s = await withDomod([{}, implement("late.txt", "c1", { summary: "Delivered after the nudge." })], { stallNudgeMs: 5_000 });
+  try {
+    const made = s.data<{ taskId: string }>(await s.call("dispatch_task", { title: "Quiet", instruction: "do it" }));
+    await s.w.settle();
+    // Stalled before the nudge is not a stop: the wait runs out instead of returning.
+    const early = s.data<Waited & { task: { stalled: boolean } }>(await s.call("wait_task", { taskId: made.taskId, timeoutSec: 1 }));
+    expect(early.outcome).toBe("timeout");
+    expect(early.task.stalled).toBe(true);
+    const waiting = s.call("wait_task", { taskId: made.taskId, timeoutSec: 10 });
+    s.w.clock.advance(5_000);
+    await s.w.settle();
+    const r = s.data<Waited>(await waiting);
+    expect(r.outcome).toBe("settled");
+    expect(r.task.status).toBe("in_review");
+    expect(r.task.summary).toBe("Delivered after the nudge.");
+  } finally {
+    await s.close();
+  }
+});
+
+test("the client reaches domod on DOMO_PORT with the bearer token", async () => {
+  const w = await world({ config: { coders: 1 } });
+  const home = mkdtempSync(join(tmpdir(), "domo-mcp-port-"));
+  writeFileSync(join(home, "token"), "t0k3n\n");
+  const srv = serve(w.d, { port: 0, token: "t0k3n" });
+  try {
+    const mcp = await connected(new DomodClient({ port: srv.port!, tokenFile: join(home, "token") }));
+    const r = await mcp.call("inspect_tasks");
+    expect(r.isError).toBeFalsy();
+    await mcp.close();
+  } finally {
+    srv.stop(true);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("wait_task times out on a task still running and refuses an unknown task", async () => {
   const s = await withDomod([]);
   try {
@@ -126,6 +163,33 @@ test("domod errors come back as tool errors", async () => {
     expect(r.content[0]!.text).toContain("Domo isn't running");
   } finally {
     await down.close();
+  }
+});
+
+test("`main.ts mcp` finds the running domod under DOMO_HOME and leaves its socket alone", async () => {
+  const w = await world({ config: { coders: 1 } });
+  const home = mkdtempSync(join(tmpdir(), "domo-mcp-live-"));
+  const sock = join(home, "domo.sock");
+  const srv = serve(w.d, { unix: sock });
+  const client = new Client({ name: "test", version: "0" });
+  try {
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [join(import.meta.dir, "..", "src", "main.ts"), "mcp"],
+        env: { PATH: process.env.PATH ?? "", DOMO_HOME: home },
+        stderr: "ignore",
+      }),
+    );
+    const r = (await client.callTool({ name: "inspect_tasks", arguments: {} })) as ToolResult;
+    expect(r.isError).toBeFalsy();
+    expect(JSON.parse(r.content[0]!.text).teammates).toHaveLength(1);
+    expect(existsSync(join(home, "domod.pid"))).toBe(false);
+    expect((await fetch("http://d/tasks", { unix: sock })).status).toBe(200);
+  } finally {
+    await client.close();
+    srv.stop(true);
+    rmSync(home, { recursive: true, force: true });
   }
 });
 
