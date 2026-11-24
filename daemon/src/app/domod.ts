@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { createHost, dirMemory, systemClock, type Agent, type AgentRuntime, type Clock, type HarnessRuntime, type Memory, type RunInput } from "@aoa-dev/sdk";
 import type { SqliteStore } from "@aoa-dev/sdk";
 import type { DomoConfig } from "../config.ts";
-import { newTaskId, type Origin } from "../domain/task.ts";
+import { newTaskId, type ArtifactRef, type Origin } from "../domain/task.ts";
 import { Feed } from "../infra/feed.ts";
 import { Uploads, onWire, type Stored } from "../infra/uploads.ts";
 import { Kv, ScheduleLedger, TaskLedger, migrate } from "../infra/tables.ts";
@@ -241,9 +241,9 @@ export function createDomod(o: DomodOptions) {
       return ctx.coders;
     },
 
-    /** A message from the user (`POST /send`), with files from `upload`. */
-    send(text: string, origin: Origin = { channel: "desktop" }, trusted = true, attachments: Attachment[] = []): void {
-      canvas.user(text, origin, { trusted, attachments });
+    /** A message from the user (`POST /send`), with files from `upload` and optional `artifactRef`. */
+    send(text: string, origin: Origin = { channel: "desktop" }, trusted = true, attachments: Attachment[] = [], artifactRef?: ArtifactRef): void {
+      canvas.user(text, origin, { trusted, attachments, ...(artifactRef ? { artifactRef } : {}) });
     },
 
     /** `POST /uploads`: a file to attach to a message. */

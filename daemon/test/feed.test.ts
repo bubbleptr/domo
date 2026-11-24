@@ -22,6 +22,7 @@ test("Feed stores items, omits empty artifacts, preserves non-empty artifacts, p
 
   const plain = feed.add("m1", "user", "hello", { origin: { channel: "desktop" } })!;
   expect(plain.artifacts).toBeUndefined();
+  expect(plain.artifactRef).toBeUndefined();
   expect(feed.add("m1", "user", "duplicate")).toBeNull();
 
   const withArt = feed.add("m2", "domo", "ready", {
@@ -41,6 +42,20 @@ test("Feed stores items, omits empty artifacts, preserves non-empty artifacts, p
   expect(feed.resolve("m2")).toBe(true);
   expect(feed.resolve("m2")).toBe(false);
   expect(feed.byKey("m2")!.resolved).toBe(true);
+
+  const withRef = feed.add("m4-ref", "user", "revise section", {
+    origin: { channel: "desktop" },
+    artifactRef: { id: "art:p1", rev: 1, kind: "document", label: "Plan", path: "/tmp/p.md", anchor: "Intro" },
+  })!;
+  expect(withRef.artifactRef).toEqual({
+    id: "art:p1",
+    rev: 1,
+    kind: "document",
+    label: "Plan",
+    path: "/tmp/p.md",
+    anchor: "Intro",
+  });
+  expect(feed.byKey("m4-ref")!.artifactRef).toEqual(withRef.artifactRef);
 });
 
 test("migrate upgrades legacy pre-refactor domo_tasks and domo_feed schemas without data loss or NOT NULL errors on new inserts", () => {

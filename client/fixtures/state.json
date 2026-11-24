@@ -22,6 +22,24 @@
     {
       "seq": 2,
       "at": 1794992400000,
+      "kind": "notice",
+      "body": "Dispatched · Add feature file · coder-1",
+      "data": null,
+      "origin": null,
+      "resolved": false
+    },
+    {
+      "seq": 3,
+      "at": 1794992400000,
+      "kind": "notice",
+      "body": "Dispatched · Clean build · coder-2",
+      "data": null,
+      "origin": null,
+      "resolved": false
+    },
+    {
+      "seq": 4,
+      "at": 1794992400000,
       "kind": "domo",
       "body": "Two tasks are underway.",
       "data": null,
@@ -31,7 +49,7 @@
       "resolved": false
     },
     {
-      "seq": 3,
+      "seq": 5,
       "at": 1794992400000,
       "kind": "decision",
       "body": "Clean build: Should build/ be removed permanently?",
@@ -61,7 +79,7 @@
       "resolved": false
     },
     {
-      "seq": 4,
+      "seq": 6,
       "at": 1794992400000,
       "kind": "domo",
       "body": "**Add feature file** is done: Added feature.txt.",
@@ -74,7 +92,7 @@
   ],
   "openDecisions": [
     {
-      "seq": 3,
+      "seq": 5,
       "at": 1794992400000,
       "kind": "decision",
       "body": "Clean build: Should build/ be removed permanently?",

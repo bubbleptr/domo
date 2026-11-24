@@ -321,3 +321,46 @@ test("TCP serve enforces bearer token authorization", async () => {
     s.close();
   }
 });
+
+test("POST /send validates and persists optional artifactRef", async () => {
+  const s = await served();
+  try {
+    expect((await s.json("POST", "/send", { text: "bad", artifactRef: "nope" })).status).toBe(400);
+    expect((await s.json("POST", "/send", { text: "bad", artifactRef: { label: "x" } })).status).toBe(400);
+    expect((await s.json("POST", "/send", { text: "bad", artifactRef: { label: "x", path: "/tmp/x.md", rev: 0 } })).status).toBe(400);
+
+    const ok = await s.json("POST", "/send", {
+      text: "Please tighten step 2",
+      artifactRef: {
+        id: "art:plan-1",
+        rev: 1,
+        kind: "document",
+        label: "Plan",
+        path: "/tmp/plan.md",
+        anchor: "Step 2",
+        comments: [{ quote: "blocking request path", body: "Add timeout fallback" }],
+      },
+    });
+    expect(ok.status).toBe(202);
+    expect((await s.json("POST", "/send", {
+      text: "bad comments",
+      artifactRef: { label: "Plan", path: "/tmp/plan.md", comments: [{ quote: "", body: "x" }] },
+    })).status).toBe(400);
+    expect((await s.json("POST", "/send", {
+      text: "bad comments type",
+      artifactRef: { label: "Plan", path: "/tmp/plan.md", comments: "nope" },
+    })).status).toBe(400);
+    await s.w.settle();
+    const snap = (await s.json<StateSnapshot>("GET", "/state")).body;
+    const msg = snap.feed.find((f) => f.kind === "user" && f.body === "Please tighten step 2")!;
+    expect(msg.artifactRef).toMatchObject({
+      id: "art:plan-1",
+      rev: 1,
+      kind: "document",
+      anchor: "Step 2",
+      comments: [{ quote: "blocking request path", body: "Add timeout fallback" }],
+    });
+  } finally {
+    s.close();
+  }
+});

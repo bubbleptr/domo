@@ -8,6 +8,7 @@ use rune_kit::{
     ShortcutRecorder, TextInput,
 };
 
+use crate::artifacts;
 use crate::design::{self, AlertToast, PopUpButton, Themed, PushButton, Segmented, Theme, ToggleSwitch, ThemePreset, Tone, icons, layout, space};
 use crate::prefs::SendKey;
 use crate::protocol::{
@@ -22,6 +23,8 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     let k = &t.kit;
     let scale = cx.env().scale;
     let mut layer = Vec::new();
+    let vw = cx.layout_with("kit-root", |r| r[2]).unwrap_or(crate::SIZE.0);
+    let split_stage = s.page == Page::Chat && s.artifact_stage.is_some() && vw >= artifacts::SPLIT_MIN_WIDTH;
     let (title, main, trailing) = if s.gallery {
         (Some("Design System"), design::gallery(&t), None)
     } else {
@@ -31,7 +34,20 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
             // the pane's border: children draw over their parent's border.
             Page::Chat => {
                 let b = Some(design::PANE_BORDER);
-                (None, el().pin(b, b, b, b).child(ui::chat(s, &t, scale, cx)), None)
+                if split_stage {
+                    let stage_w = artifacts::split_stage_width(s, vw);
+                    let split_pane = row()
+                        .w_full()
+                        .h_full()
+                        .min_h(0.0)
+                        .min_w(0.0)
+                        .child(el().grow(1.0).h_full().min_w(0.0).min_h(0.0).child(ui::chat(s, &t, scale, cx)))
+                        .child(el().w(1.0).h_full().fill(k.c.border_base).a11y_hidden())
+                        .child(artifacts::view_stage(s, &t, cx, Some(stage_w), false));
+                    (None, el().pin(b, b, b, b).child(split_pane), None)
+                } else {
+                    (None, el().pin(b, b, b, b).child(ui::chat(s, &t, scale, cx)), None)
+                }
             }
             Page::Inbox => {
                 let page = col().w_full().h_full()
@@ -83,6 +99,12 @@ pub fn view(s: &Ui, cx: &mut Cx<Ui>) -> El {
     }
     if let Some(lb) = &s.lightbox {
         lightbox_dialog(s, lb, &t, scale, cx, &mut layer);
+    }
+    if s.artifact_stage.is_some() && !split_stage && !s.gallery {
+        artifact_stage_dialog(s, &t, cx, &mut layer);
+    }
+    if !s.gallery && s.lightbox.is_none() {
+        artifacts::stage_overlays(s, &t, cx, &mut layer);
     }
     rune_kit::root(split, layer)
 }
@@ -215,6 +237,26 @@ fn lightbox_dialog(s: &Ui, lb: &ui::Lightbox, t: &Theme, scale: f32, cx: &Cx<Ui>
             .a11y_hidden(),
     );
     layer.push(el().key("lightbox-layer").absolute(0.0, 0.0).w_full().h_full().padding(space::XXL).center().child(panel));
+}
+
+fn artifact_stage_dialog(s: &Ui, t: &Theme, cx: &Cx<Ui>, layer: &mut Vec<El>) {
+    let k = &t.kit;
+    let c = &k.c;
+    let panel = artifacts::view_stage(s, t, cx, None, true)
+        .modal(true, |s: &mut Ui| s.close_artifact_stage())
+        .modal_click_outside(true);
+    layer.push(
+        el().key("artifact-stage-backdrop")
+            .absolute(0.0, 0.0)
+            .w_full()
+            .h_full()
+            .backdrop_blur(12.0)
+            .fill(c.scrim)
+            .token_motion(k.motion.overlay)
+            .on_press(|s: &mut Ui| s.close_artifact_stage())
+            .a11y_hidden(),
+    );
+    layer.push(el().key("artifact-stage-layer").absolute(0.0, 0.0).w_full().h_full().padding(space::XXL).center().child(panel));
 }
 
 /// Toasts, top right under the toolbar (the composer holds the bottom), above any dialog: domod being unreachable
@@ -2469,6 +2511,19 @@ pub fn on_key(s: &mut Ui, ev: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == rune::Key::Escape && s.lightbox.is_some() {
         tx.unclipped_flights();
         s.lightbox = None;
+        return true;
+    }
+    if ev.key == rune::Key::Escape && s.doc_composer.is_some() {
+        s.cancel_doc_comment();
+        return true;
+    }
+    if ev.key == rune::Key::Escape && s.doc_selection.is_some() {
+        s.doc_selection = None;
+        tx.clear_text_selection();
+        return true;
+    }
+    if ev.key == rune::Key::Escape && s.artifact_stage.is_some() {
+        s.close_artifact_stage();
         return true;
     }
     if rune_kit::shell::is_sidebar_toggle(ev) {

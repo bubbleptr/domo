@@ -13,10 +13,13 @@ import type {
   DecisionTone,
   EvidenceRow,
 } from "./domain/decision.ts";
-import type { Artifact, Origin, TaskRecord, TaskStatus } from "./domain/task.ts";
+import type { Artifact, ArtifactComment, ArtifactKind, ArtifactRef, Origin, TaskRecord, TaskStatus } from "./domain/task.ts";
 
 export type {
   Artifact,
+  ArtifactComment,
+  ArtifactKind,
+  ArtifactRef,
   DecisionAnswer,
   DecisionCard,
   DecisionEvidence,
@@ -45,8 +48,10 @@ export type FeedItem = {
   resolved: boolean;
   /** Files on a user's message; absent when there are none. */
   attachments?: Attachment[];
-  /** Artifacts reported with a domo completion reply; absent when there are none. */
+  /** Artifacts reported with a domo completion reply or presented via `present_artifact`; absent when there are none. */
   artifacts?: Artifact[];
+  /** Optional artifact reference when a user message comments on a specific artifact or anchor. */
+  artifactRef?: ArtifactRef;
 };
 
 /** What an open task is doing now, from its teammate runs. Elapsed time is the client's to count. */
@@ -125,7 +130,7 @@ export type ServerEvent =
   | { type: "notify"; id: string; title: string; body: string };
 
 /** `attachments`: ids from `POST /uploads`. `text` may be empty when there are some. */
-export type SendBody = { text: string; attachments?: string[] };
+export type SendBody = { text: string; attachments?: string[]; artifactRef?: ArtifactRef };
 export type DecideBody = DecisionAnswer;
 export type ContinueBody = { instruction?: string };
 

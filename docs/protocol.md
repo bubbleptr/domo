@@ -9,7 +9,7 @@
 | `GET /events?focused=1` | | SSE，每帧 `data: <ServerEvent JSON>`；`: keepalive` 注释帧每 8 秒一次 |
 | `POST /uploads?name=<文件名>` | 文件原始字节 | `201 Attachment`；存进 `~/.domo/uploads/<id>/<name>`，名字只留最后一段、去掉控制字符。超过 20 MB 是 `413`，空文件或没给 `name` 是 `400` |
 | `GET /uploads/:id` | | 文件原始字节，`content-type` 是它的 `mime`，带 `x-content-type-options: nosniff`；不是图片的加 `content-disposition: attachment`。`id` 不是 16 位十六进制或不存在是 `404` |
-| `POST /send` | `{ text, attachments? }` | `202 { ok: true }`；`attachments` 是 `/uploads` 返回的 `id`，不认识的 id 是 `400`；带了附件时 `text` 可以为空 |
+| `POST /send` | `{ text, attachments?, artifactRef? }` | `202 { ok: true }`；`attachments` 是 `/uploads` 返回的 `id`，不认识的 id 是 `400`；带了附件时 `text` 可以为空；`artifactRef` 为用户针对某张 Artifact 或其中段落/行做反馈时携带的结构化引用（`{ id?, rev?, label, path, kind?, anchor?, excerpt? }`），校验不通过返回 `400` |
 | `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }` | `200` 和结果；`id` 是 `DecisionCard.id`（需做 URL 编码，或直接拼 path）。当前主要用于结算后厨 `ask_user` 提问卡（`reply`）、前厅 `domo_bash` 非阻塞命令审批卡（`approve` / `deny`）及自定义/历史决策卡，直接调用等待中 `agent.answer(...)` 或触发异步命令执行。对正在结算或已解决的卡片、未被 `offers` 提供的 outcome、缺少必填 `text` 的 `reply` 返回 `409 { error }`；结构非法返回 `400` |
 | `GET /tasks?includeClosed=1` | | 仅在 `experimental.mcp` 开启时可用（以下三个 MCP 端点同样，关闭时 `409`）。`TasksInspection`：可派单的 teammates（`name` / `runtime` / `description`）和任务明细（状态、summary、artifacts 绝对路径、运行情况、开放决策卡，`Question` 卡带 `question` 原文）；不带 `includeClosed=1` 只列开放任务。供 MCP 客户端查询 |
 | `POST /tasks` | `{ title, instruction, worker?, attachments? }` | `201 { taskId, worker }`；MCP 客户端（如 Claude Code）派单，语义同前厅 `dispatch_task`，任务记 `via: "mcp"`：交付时**不**唤醒前厅 `domo`，改为写一条 `In review · <title> · <worker>` notice 并在无聚焦窗口时发系统通知。`title` / `instruction` 为空或 `attachments` 有不认识的 id 是 `400`；不认识的 `worker` 是 `409` |
@@ -123,7 +123,25 @@ type StateSnapshot = {
 };
 
 type Attachment = { id: string; name: string; mime: string; size: number };  // 字节在 GET /uploads/:id；domod 那边的路径不出现在协议里
-type Artifact = { label: string; path: string };                             // domod 本机快照路径（~/.domo/artifacts/<taskHex>/…，其中 taskHex 为 task: 后 8 位十六进制 ID）
+type ArtifactKind = "image" | "document" | "table" | "file";
+type Artifact = {
+  id?: string;          // 稳定逻辑 ID（如 "art:plan-1a2b3c"），跨轮迭代复用
+  rev?: number;         // 版本号（v1, v2, ...）
+  kind?: ArtifactKind;  // 缺省时由客户端按扩展名推断，兼容旧快照
+  label: string;
+  path: string;         // domod 本机快照路径（~/.domo/artifacts/<taskHex>/… 或 ~/.domo/artifacts/canvas/…）
+};
+type ArtifactComment = { quote: string; body: string };
+type ArtifactRef = {
+  id?: string;
+  rev?: number;
+  label: string;
+  path: string;
+  kind?: ArtifactKind;
+  anchor?: string;             // 如 Markdown 划词引用摘要 / 锚点、表格行号
+  excerpt?: string;            // 选中内容摘要
+  comments?: ArtifactComment[]; // Notion 式文档内联划词批注列表（单条或批量提交）
+};
 
 type FeedItem = {
   seq: number;                // 单调递增，客户端按它排序、去重
@@ -134,7 +152,8 @@ type FeedItem = {
   origin: { channel: string; replyTo?: string } | null;
   resolved: boolean;          // 卡片已处理（approve / deny / reply、discard 或被新指令作废）
   attachments?: Attachment[]; // 用户消息带的文件；没有就不出现
-  artifacts?: Artifact[];     // domo 回复携带的任务结果产物（图片/文件）；没有就不出现
+  artifacts?: Artifact[];     // domo 回复携带的任务结果或前厅呈交的产物；没有就不出现
+  artifactRef?: ArtifactRef;  // 用户消息针对某张 Artifact/锚点反馈时携带的上下文引用；没有就不出现
 };
 
 type DecisionOutcome = "approve" | "deny" | "reply";
@@ -247,7 +266,7 @@ type ServerEvent =
 - 聊天只画最新的 200 条（快照不足 200 条即全部历史）；顶部的「Load earlier」先多画手里已有的 50 条，没有了再用 `GET /feed?before=<最旧的 seq>` 拉前一页，按 `seq` 合并，屏幕上的内容不跳；`more: false` 后不再拉。
 - 粘贴的图片、粘贴或拖进窗口的文件先 `POST /uploads`，发送时把 id 放进 `/send` 的 `attachments`；上传还没完成时不发。用户消息上的图片（png/jpeg/gif/webp）用 `GET /uploads/:id` 取来显示缩略图，点开时取到临时文件、用默认看图程序打开；其他文件只显示名字和大小。
 - 消息正文是 Markdown：代码块等宽显示、带复制按钮，不按语言着色（包括 diff）；链接只打开 `http`/`https`/`mailto`，本机绝对路径在 Finder 里显示出来，不打开；其他链接点了没反应。用户自己的消息按原样显示。
-- `FeedItem.artifacts`、`TaskView.artifacts` 与 `DecisionEvidence.artifacts` 中的路径均为 `domod` 所在机器上的快照文件（`~/.domo/artifacts/...`）：图片（png/jpg/gif/webp）在 `domo` 聊天气泡、Tasks 卡片与决策卡片内直接内联显示缩略图并可点击用系统默认程序打开；其他文件列出标签并支持点击打开。
+- `FeedItem.artifacts`、`TaskView.artifacts` 与 `DecisionEvidence.artifacts` 中的路径均为 `domod` 所在机器上的快照文件（`~/.domo/artifacts/...`）：图片（png/jpg/gif/webp）在 `domo` 聊天气泡、Tasks 卡片与决策卡片内直接内联显示缩略图并可点击进 Lightbox 或系统程序；`document`（Markdown + 内联 Mermaid）与 `table`（CSV/TSV/JSON）在聊天气泡内显示轻量版本卡并可点开右侧 Stage 检视、切换版本与选中段落/行回传 `artifactRef`；其他文件列出标签并支持点击打开。
 - 窗口聚焦时用 `?focused=1` 连接：此时 `domod` 不发 `notify`。焦点变化时重连。
 - `notify` 由窗口以 `Domo.app` 的身份发成系统通知（macOS 是 UNUserNotificationCenter，第一次会请求权限），通知标识用事件的 `id`，同一个 app 开了几个窗口也只弹一条；点通知把窗口带到前台、切到 Chat。`domod` 自己不弹通知：没有窗口连着时没人收，消息都在 feed 里。会发 `notify` 的有：`domo` 的消息、决策卡片（如 `Question`）、连续失败三次后停下的任务。
 - `typing` 增量在下一条 `kind: "domo"` 的 `feed` 到达时清空；domo 一轮 run 结束（含失败、打断）时若仍有未成气泡的文字，推 `typing_end` 并清空快照里的 `typing`。

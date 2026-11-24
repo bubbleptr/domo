@@ -1,6 +1,6 @@
 import type { Memory, NewEvent } from "@aoa-dev/sdk";
 import { formatLocalIso } from "../domain/cron.ts";
-import type { Origin, TaskRecord } from "../domain/task.ts";
+import type { ArtifactRef, Origin, TaskRecord } from "../domain/task.ts";
 import type { Attachment, FeedItem } from "../protocol.ts";
 import { LAST_ORIGIN } from "../channels/router.ts";
 import type { Ctx } from "./context.ts";
@@ -12,8 +12,11 @@ const LAST_HANDOFF = "canvas_last_handoff_epoch";
 const CARRY = "canvas_carry_pending";
 const LAST_ACTIVITY = "canvas_last_activity";
 
-/** A message's files as domo sees them: by id (`read_attachment`), as clients do. */
-const filesOf = (i: Pick<FeedItem, "attachments">) => (i.attachments?.length ? { attachments: i.attachments } : {});
+/** A message's files and artifact context as domo sees them. */
+const filesOf = (i: Pick<FeedItem, "attachments" | "artifactRef">) => ({
+  ...(i.attachments?.length ? { attachments: i.attachments } : {}),
+  ...(i.artifactRef ? { artifactRef: i.artifactRef } : {}),
+});
 
 const epochOf = (thread: string) => Number(thread.slice("canvas:".length));
 
@@ -51,7 +54,10 @@ export function handoffNote(
   const conversation = talk.map((i) => {
     const body = excerpt(i.body, i.kind === "user" ? HANDOFF_USER_CHARS : HANDOFF_DOMO_CHARS);
     const files = (i.attachments ?? []).map((a) => ` [${singleLine(a.name)}, attachment ${a.id}]`).join("");
-    return `- **${i.kind}** (${new Date(i.at).toISOString()}): ${body}${files}`;
+    const ref = i.artifactRef
+      ? ` [ref ${singleLine(i.artifactRef.label)}${i.artifactRef.rev ? ` v${i.artifactRef.rev}` : ""}${i.artifactRef.anchor ? ` · ${singleLine(i.artifactRef.anchor)}` : ""}${i.artifactRef.comments?.length ? ` · ${i.artifactRef.comments.length} comments` : ""}]`
+      : "";
+    return `- **${i.kind}** (${new Date(i.at).toISOString()}): ${body}${files}${ref}`;
   });
   return [
     `# Canvas epoch ${epoch} handoff`,
@@ -179,16 +185,23 @@ export class Canvas {
     this.ctx.domo.append({ ...e, payload, thread: this.current() });
   }
 
-  /** A message from the user, from wherever they wrote it, with any files they attached. */
-  user(text: string, origin: Origin, o: { trusted?: boolean; key?: string; attachments?: Attachment[] } = {}): void {
+  /** A message from the user, from wherever they wrote it, with any files or artifact context they attached. */
+  user(text: string, origin: Origin, o: { trusted?: boolean; key?: string; attachments?: Attachment[]; artifactRef?: ArtifactRef } = {}): void {
     const { kv, feed, clock, timeZone } = this.ctx;
     const now = clock.now();
     const key = o.key ?? crypto.randomUUID();
     const attachments = o.attachments ?? [];
     kv.set(LAST_ORIGIN, origin);
     kv.set(LAST_ACTIVITY, now);
-    feed.add(`in:${key}`, "user", text, { origin, attachments });
-    const payload = { type: "user", text, origin, at: formatLocalIso(now, timeZone), tz: timeZone, ...filesOf({ attachments }) };
+    feed.add(`in:${key}`, "user", text, { origin, attachments, ...(o.artifactRef ? { artifactRef: o.artifactRef } : {}) });
+    const payload = {
+      type: "user",
+      text,
+      origin,
+      at: formatLocalIso(now, timeZone),
+      tz: timeZone,
+      ...filesOf({ attachments, artifactRef: o.artifactRef }),
+    };
     this.append({ source: "user_message", dedupeKey: key, payload, trusted: o.trusted ?? true });
   }
 

@@ -2,6 +2,7 @@ import type { Event, ToolDef } from "@aoa-dev/sdk";
 import { LAST_ORIGIN, msgArtifactsKey, msgOriginKey } from "../channels/router.ts";
 import type { Artifact, Origin } from "../domain/task.ts";
 import { batchOf, batchTrusted, originOf, type Ctx } from "./context.ts";
+import { createCanvasArtifact } from "./artifacts.ts";
 import { appendTo, completeTask, discardTask, dispatch, dispatchId, inspect } from "./tasks.ts";
 import { externalTools } from "./external.ts";
 import { browseTools } from "./browse.ts";
@@ -63,6 +64,7 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
     return dedupeOrigins(list);
   };
   const originFor = (b: Event[]): Origin => originsFor(b)[0]!;
+  const runArtifacts = new Map<string, Artifact[]>();
 
   const tools: ToolDef[] = builtins
     .filter((t) => t.name !== "ask_user" && t.name !== "wake_me_at" && t.name !== "cancel_wake")
@@ -85,10 +87,14 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
               // The same key the kernel gives the message, so the router finds these origins and artifacts when it delivers.
               const targets = originsFor(b, scheduleId);
               ctx.kv.set(msgOriginKey(msgKey), targets.length === 1 ? targets[0]! : targets);
-              const artifacts = b.flatMap((e) => {
+              const reportArtifacts = b.flatMap((e) => {
                 const p = e.payload as { type?: unknown; artifacts?: unknown } | null;
                 return p?.type === "task_report" && Array.isArray(p.artifacts) ? (p.artifacts as Artifact[]) : [];
               });
+              const runKey = c.runId ?? c.sessionId;
+              const presented = runArtifacts.get(runKey) ?? [];
+              runArtifacts.delete(runKey);
+              const artifacts = [...reportArtifacts, ...presented];
               if (artifacts.length > 0) ctx.kv.set(msgArtifactsKey(msgKey), artifacts);
               const result = await t.execute({ body }, c);
               if (result && typeof result === "object" && "msgId" in result && typeof result.msgId === "string") {
@@ -104,6 +110,31 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
     ...extraTools,
     ...externalTools(),
     readAttachment(ctx),
+    {
+      name: "present_artifact",
+      description:
+        "Present a structured Markdown document (including inline ```mermaid diagrams) or comparison/data table (CSV or JSON) " +
+        "directly in the chat so the user can inspect it in the side Stage and send anchored feedback. Pass the same id to publish a new revision.",
+      schema: obj(
+        {
+          id: str("Optional stable logical id (e.g. 'auth-plan' or 'art:auth-plan') to update across revisions."),
+          label: str("Short human-readable title shown on the artifact card."),
+          kind: { type: "string", enum: ["document", "table"], description: "Artifact type: document (Markdown) or table (CSV / JSON)." },
+          content: str("Full UTF-8 Markdown, CSV/TSV, or JSON ({ columns, rows } or array of row objects)."),
+        },
+        ["label", "kind", "content"],
+      ),
+      risk: "low",
+      async execute(raw, c) {
+        const a = raw as { id?: string; label: string; kind: "document" | "table"; content: string };
+        const artifact = createCanvasArtifact({ home: ctx.config.home, now: ctx.clock.now(), kv: ctx.kv }, a);
+        const runKey = c.runId ?? c.sessionId;
+        const list = runArtifacts.get(runKey) ?? [];
+        list.push(artifact);
+        runArtifacts.set(runKey, list);
+        return artifact;
+      },
+    },
     {
       name: "dispatch_task",
       description:
@@ -337,4 +368,5 @@ export const DOMO_PROMPT = `You are Domo, the user's personal chief of staff run
 - Merge new stable user preferences, workflows, and conventions into preferences.md. Record confirmed findings in notes/<topic>.md and keep one pointer per file in index.md. Leave notes/canvas-<k>.md to domod for epoch handoffs.
 - A follow-up constraint, review revision, correction, or continuation (on queued, active, awaiting_user, in_review, completed, or dead tasks) goes to append_task (with interrupt: true when changing direction mid-run). Unrelated work is its own task.
 - When a task_report or bash_done event arrives, report its result cleanly with notify and invite the user to review or request changes; any artifacts from a task_report are automatically attached inline to your reply for the user. Only call complete_task after the user explicitly confirms the task succeeded.
+- Use present_artifact to share structured Markdown documents (including inline \`\`\`mermaid diagrams) or comparison/data tables (CSV or JSON { columns, rows } / row objects) whenever visual structure communicates faster than prose; pass the same id to publish a new revision. When a user message carries artifactRef, respond directly to that artifact/anchor and revise with the same id when appropriate.
 - You cannot settle decisions with chatSettles: false; the user answers those on their card.`;

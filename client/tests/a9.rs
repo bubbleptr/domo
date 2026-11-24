@@ -229,7 +229,7 @@ fn enter_in_the_composer_sends_its_text_once_and_clears_it() {
     assert!(api.wire().is_empty(), "an empty composer sends nothing");
     press(&mut rt, Key::Text("also bump the version".into()));
     press(&mut rt, Key::Enter);
-    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "also bump the version".into(), attachments: vec![] }]);
+    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "also bump the version".into(), attachments: vec![], artifact_ref: None }]);
     assert_eq!(rt.state.composer.text, "");
 
     press(&mut rt, Key::Text("and the changelog".into()));

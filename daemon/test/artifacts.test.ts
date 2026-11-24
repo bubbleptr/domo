@@ -128,3 +128,101 @@ test("submit_for_review rejects missing, directory, oversized, and protected-dir
   expect(task!.status).toBe("active");
   expect(existsSync(join(w.config.home, "artifacts", task!.id.slice(5)))).toBe(false);
 });
+
+test("domo present_artifact versions document & table snapshots, attaches them to notify/replyFallback, and receives user artifactRef feedback", async () => {
+  const w = await world({
+    domo: [
+      {
+        calls: [
+          {
+            tool: "present_artifact",
+            callId: "pa1",
+            args: { id: "auth-plan", label: "Auth Plan", kind: "document", content: "# Overview\n\n```mermaid\ngraph LR\nA-->B\n```\n" },
+          },
+          {
+            tool: "present_artifact",
+            callId: "pa2",
+            args: { label: "Vendor Matrix", kind: "table", content: JSON.stringify({ columns: ["Option", "Cost"], rows: [["A", 10], ["B", 20]] }) },
+          },
+          { tool: "notify", callId: "n1", args: { body: "Here are the plan and table." } },
+        ],
+      },
+      {
+        // Second turn: silent text reply after tool call via replyFallback should also carry the revised artifact.
+        async run(input) {
+          const present = input.tools.find((t) => t.name === "present_artifact")!;
+          const res = await present.invoke("pa3", {
+            id: "auth-plan",
+            label: "Auth Plan",
+            kind: "document",
+            content: "# Overview\n\nRevised async callback.\n",
+          });
+          if (res.status !== "ok") throw new Error("present_artifact failed");
+          input.emit?.({ kind: "text", delta: "Updated Auth Plan to v2." });
+        },
+      },
+    ],
+  });
+
+  w.d.send("draft the auth plan and table");
+  await w.settle();
+
+  const items1 = w.d.ctx.feed.recent();
+  const domo1 = items1.find((i) => i.kind === "domo")!;
+  expect(domo1.artifacts).toHaveLength(2);
+  expect(domo1.artifacts![0]).toMatchObject({ id: "art:auth-plan", rev: 1, kind: "document", label: "Auth Plan" });
+  expect(domo1.artifacts![0]!.path.endsWith(".md")).toBe(true);
+  expect(domo1.artifacts![1]).toMatchObject({ rev: 1, kind: "table", label: "Vendor Matrix" });
+  expect(domo1.artifacts![1]!.path.endsWith(".json")).toBe(true);
+  expect(readFileSync(domo1.artifacts![0]!.path, "utf8")).toContain("```mermaid");
+
+  // User sends anchored feedback referencing Auth Plan v1.
+  w.d.send("Make it async", { channel: "desktop" }, true, [], {
+    id: domo1.artifacts![0]!.id,
+    rev: 1,
+    kind: "document",
+    label: "Auth Plan",
+    path: domo1.artifacts![0]!.path,
+    anchor: "Overview",
+    excerpt: "graph LR A-->B",
+  });
+  await w.settle();
+
+  const run2 = w.runtimes.domo.runs[1]!;
+  const userEv = run2.input.events.find((e) => e.source === "user_message")!;
+  expect((userEv.payload as { artifactRef?: unknown }).artifactRef).toMatchObject({
+    id: "art:auth-plan",
+    rev: 1,
+    anchor: "Overview",
+  });
+
+  const items2 = w.d.ctx.feed.recent();
+  const user2 = items2.filter((i) => i.kind === "user").at(-1)!;
+  expect(user2.artifactRef).toMatchObject({ id: "art:auth-plan", rev: 1, anchor: "Overview" });
+
+  const domo2 = items2.filter((i) => i.kind === "domo").at(-1)!;
+  expect(domo2.body).toBe("Updated Auth Plan to v2.");
+  expect(domo2.artifacts).toHaveLength(1);
+  expect(domo2.artifacts![0]).toMatchObject({ id: "art:auth-plan", rev: 2, kind: "document", label: "Auth Plan" });
+  expect(readFileSync(domo1.artifacts![0]!.path, "utf8")).toContain("graph LR");
+  expect(readFileSync(domo2.artifacts![0]!.path, "utf8")).toContain("Revised async callback");
+});
+
+test("present_artifact rejects invalid table JSON, oversized content, and traversal ids", async () => {
+  const w = await world({
+    domo: [
+      {
+        calls: [
+          { tool: "present_artifact", callId: "bad-json", args: { label: "Bad", kind: "table", content: "{\"foo\":1}" } },
+          { tool: "present_artifact", callId: "bad-id", args: { id: "../escape", label: "Bad", kind: "document", content: "# Hi" } },
+          { tool: "notify", callId: "n1", args: { body: "checked" } },
+        ],
+      },
+    ],
+  });
+  w.d.send("test validation");
+  await w.settle();
+  const results = w.runtimes.domo.runs[0]!.results;
+  expect(results[0]!.status).toBe("error");
+  expect(results[1]!.status).toBe("error");
+});

@@ -98,7 +98,7 @@ fn shift_enter_starts_a_line_and_enter_sends_every_line() {
     press(&mut rt, Key::Text("second line".into()));
     assert!(api.wire().is_empty(), "Shift+Enter sends nothing");
     press(&mut rt, Key::Enter);
-    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "first line\nsecond line".into(), attachments: vec![] }]);
+    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "first line\nsecond line".into(), attachments: vec![], artifact_ref: None }]);
     assert_eq!(rt.state.composer.text, "");
 }
 
@@ -110,7 +110,7 @@ fn a_pasted_traceback_keeps_its_lines_and_indentation() {
     rt.paste(traceback);
     settle(&mut rt);
     press(&mut rt, Key::Enter);
-    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: traceback.into(), attachments: vec![] }]);
+    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: traceback.into(), attachments: vec![], artifact_ref: None }]);
 }
 
 #[test]
@@ -875,7 +875,7 @@ fn a_pasted_screenshot_and_a_dropped_log_go_with_the_next_message() {
         "staged thumbnail: {:?}", face.rect);
     snap(&mut rt, "chat-staged.png");
     press(&mut rt, Key::Enter);
-    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "the stream is cut off".into(), attachments: vec!["a1".into(), "b2".into()] }]);
+    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "the stream is cut off".into(), attachments: vec!["a1".into(), "b2".into()], artifact_ref: None }]);
     assert!(rt.find("staged:1").is_none(), "sent files leave the composer");
 }
 
@@ -890,7 +890,7 @@ fn a_file_alone_is_a_message_and_a_removed_one_stays_behind() {
     click(&mut rt, "unstage:2");
     api.answer(&mut rt, Ok((201, uploaded("b2", "shot.png", "image/png"))));
     click(&mut rt, "send");
-    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: String::new(), attachments: vec!["a1".into()] }]);
+    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: String::new(), attachments: vec!["a1".into()], artifact_ref: None }]);
 }
 
 #[test]
@@ -1048,7 +1048,7 @@ fn with_command_return_to_send_return_starts_a_new_line() {
 
     rt.key(KeyEvent { key: Key::Enter, mods: Mods { cmd: true, ..Mods::default() } });
     settle(&mut rt);
-    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "first\nsecond".into(), attachments: vec![] }]);
+    assert_eq!(*api.posts.lock().unwrap(), [Request::Send { text: "first\nsecond".into(), attachments: vec![], artifact_ref: None }]);
     assert_eq!(rt.state.composer.text, "");
 }
 
