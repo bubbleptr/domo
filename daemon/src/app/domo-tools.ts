@@ -155,7 +155,7 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
       async execute(raw, c) {
         const { attachments, ...a } = raw as { taskId: string; instruction: string; interrupt?: boolean; attachments?: string[] };
         const files = forwarded(ctx, attachments);
-        const result = appendTo(ctx, { ...a, attachments: files, key: `append:${c.sessionId}:${c.callId}` });
+        const result = await appendTo(ctx, { ...a, attachments: files, key: `append:${c.sessionId}:${c.callId}` });
         ctx.decisions.noteTask(c.runId, a.taskId);
         return result;
       },

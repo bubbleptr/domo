@@ -127,9 +127,9 @@ export class RecordingAdapter implements Adapter {
   }
 }
 
-const cleanups: (() => void)[] = [];
-export function cleanup() {
-  for (const c of cleanups.splice(0)) c();
+const cleanups: (() => void | Promise<void>)[] = [];
+export async function cleanup() {
+  for (const c of cleanups.splice(0).reverse()) await c();
 }
 
 export type World = Awaited<ReturnType<typeof world>>;
@@ -166,6 +166,7 @@ export async function world(o: {
   bash?: DomoBashOptions;
   /** Where the temp home goes; the system temp dir when unset. */
   root?: string;
+  workspaceGc?: DomodOptions["workspaceGc"];
 }) {
   const home = mkdtempSync(join(o.root ?? tmpdir(), "domo-test-"));
   const store = sqliteStore(":memory:");
@@ -228,6 +229,7 @@ export async function world(o: {
   const d: Domod = createDomod({
     store,
     config,
+    workspaceGc: o.workspaceGc,
     ...(o.live ? {} : { clock }),
     log: (l) => logs.push(l),
     adapters: o.adapters ?? [],
@@ -252,6 +254,7 @@ export async function world(o: {
     },
   });
 
+  cleanups.push(() => d.ctx.workspaceGc.stop());
   d.subscribe((e) => {
     if (e.type === "notify") notified.push(e.body);
   });

@@ -196,6 +196,7 @@ export class Sync {
     const nextScheduleDue = this.scheduleRunner.pass();
     this.scheduleTimer = this.armTimer(this.scheduleTimer, nextScheduleDue);
     scheduleQueued(ctx);
+    ctx.workspaceGc.pass();
     const nextStallDue = reconcileStalled(ctx);
     this.stallTimer = this.armTimer(this.stallTimer, nextStallDue);
     await this.canvas.maybeRoll();
