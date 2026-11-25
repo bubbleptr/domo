@@ -227,6 +227,26 @@ test("`main.ts mcp` finds the running domod under DOMO_HOME and leaves its socke
   }
 });
 
+test("`main.ts mcp` answers a 2026-07-28 client over stdio", async () => {
+  const home = mkdtempSync(join(tmpdir(), "domo-mcp-modern-"));
+  const client = new Client({ name: "test", version: "0" }, { versionNegotiation: { mode: "auto" } });
+  try {
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [join(import.meta.dir, "..", "src", "main.ts"), "mcp"],
+        env: { PATH: process.env.PATH ?? "", DOMO_HOME: home },
+        stderr: "ignore",
+      }),
+    );
+    expect(client.getNegotiatedProtocolVersion()).toBe("2026-07-28");
+    expect((await client.listTools()).tools).toHaveLength(6);
+  } finally {
+    await client.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("`main.ts mcp` speaks MCP over stdio and never starts a daemon", async () => {
   const home = mkdtempSync(join(tmpdir(), "domo-mcp-home-"));
   const transport = new StdioClientTransport({

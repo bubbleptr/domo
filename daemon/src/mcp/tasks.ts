@@ -57,6 +57,7 @@ function base(handle: string, t: TaskInspection) {
 function statusMessage(t: TaskInspection): string {
   if (t.status === "queued") return "Queued for a free teammate.";
   if (t.stalled) return `${t.worker} stopped without delivering; Domo nudges it once on its own.`;
+  if (t.openDecisions.some((d) => d.chatSettles)) return `${t.worker} asked a question.`;
   if (t.openDecisions.length > 0) return "Waiting for the user to approve a step in the Domo app.";
   return `${t.worker} is working.`;
 }

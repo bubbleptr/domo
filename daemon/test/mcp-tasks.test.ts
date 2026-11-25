@@ -335,3 +335,41 @@ test("declining the question completes the wait instead of asking again, and lea
     await s.close();
   }
 });
+
+test("a question already open when the wait starts still goes to the user, until they decline or cancel", async () => {
+  const s = await withDomod([{ calls: [{ tool: "ask_user", callId: "q1", args: { question: "Both presets?" } }] }], { tasks: true, elicitation: true });
+  try {
+    const made = s.text<{ taskId: string }>((await s.tool("dispatch_task", { title: "Ask", instruction: "ask first" })).result!);
+    await s.w.settle();
+
+    const first = CreateTaskResultV2Schema.parse((await s.tool("wait_task", { taskId: made.taskId })).result);
+    const asking = GetTaskResultV2Schema.parse((await s.rpc("tasks/get", { taskId: first.taskId })).result);
+    if (asking.status !== "input_required") throw new Error(`expected input_required, got ${asking.status}`);
+
+    // A headless client cancels on input_required; that must not bring the same form back on the next wait.
+    await s.rpc("tasks/cancel", { taskId: first.taskId });
+    const after = (await s.tool("wait_task", { taskId: made.taskId })).result!;
+    expect(after.resultType).not.toBe("task");
+    expect(s.text<Waited>(after).task.status).toBe("awaiting_user");
+  } finally {
+    await s.close();
+  }
+});
+
+test("after a decline, the next wait on the same question settles at once", async () => {
+  const s = await withDomod([{ calls: [{ tool: "ask_user", callId: "q1", args: { question: "Both presets?" } }] }], { tasks: true, elicitation: true });
+  try {
+    const made = s.text<{ taskId: string }>((await s.tool("dispatch_task", { title: "Ask", instruction: "ask first" })).result!);
+    await s.w.settle();
+    const first = CreateTaskResultV2Schema.parse((await s.tool("wait_task", { taskId: made.taskId })).result);
+    const asking = GetTaskResultV2Schema.parse((await s.rpc("tasks/get", { taskId: first.taskId })).result);
+    if (asking.status !== "input_required") throw new Error(`expected input_required, got ${asking.status}`);
+    const [questionId] = Object.keys(asking.inputRequests);
+    await s.rpc("tasks/update", { taskId: first.taskId, inputResponses: { [questionId!]: { action: "decline" } } });
+
+    const after = (await s.tool("wait_task", { taskId: made.taskId })).result!;
+    expect(after.resultType).not.toBe("task");
+  } finally {
+    await s.close();
+  }
+});
