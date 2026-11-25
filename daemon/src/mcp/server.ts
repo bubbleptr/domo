@@ -1,4 +1,5 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, type Transport } from "@modelcontextprotocol/server";
+import { serveStdio, type StdioServerHandle } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 import type { TaskInspection } from "../protocol.ts";
 import type { DomodClient } from "./client.ts";
@@ -102,10 +103,10 @@ export function mcpServer(domod: DomodClient): McpServer {
     "inspect_tasks",
     {
       description: "List Domo's teammates (names usable as dispatch_task's worker) and its tasks with status, summary, artifacts and open questions.",
-      inputSchema: {
+      inputSchema: z.object({
         taskId: taskId.optional(),
         includeClosed: z.boolean().optional().describe("Also list completed, closed and dead tasks."),
-      },
+      }),
     },
     ({ taskId: id, includeClosed }) =>
       guarded(async () => {
@@ -120,11 +121,11 @@ export function mcpServer(domod: DomodClient): McpServer {
       description:
         "Hand a piece of work to a Domo teammate. Describe the repository, paths and what to deliver in the instruction; " +
         "the teammate works in its own persistent workspace. Leave worker empty to take any free teammate.",
-      inputSchema: {
+      inputSchema: z.object({
         title: z.string().min(1).describe("A short title for the task."),
         instruction: z.string().min(1).describe("What to do, where, and what to deliver."),
         worker: z.string().optional().describe("A teammate name from inspect_tasks."),
-      },
+      }),
     },
     ({ title, instruction, worker }) => guarded(() => domod.dispatch({ title, instruction, ...(worker ? { worker } : {}) })),
   );
@@ -135,11 +136,11 @@ export function mcpServer(domod: DomodClient): McpServer {
       description:
         "Send a follow-up instruction or rework to a task, in the same session and workspace. Works on open tasks and resumes " +
         "in_review, completed and dead ones. interrupt: true stops the current run to take the new direction now.",
-      inputSchema: {
+      inputSchema: z.object({
         taskId,
         instruction: z.string().min(1),
         interrupt: z.boolean().optional(),
-      },
+      }),
     },
     ({ taskId: id, instruction, interrupt }) =>
       guarded(() => domod.append(id, { instruction, ...(interrupt !== undefined ? { interrupt } : {}) })),
@@ -152,19 +153,19 @@ export function mcpServer(domod: DomodClient): McpServer {
         "Wait until a task needs you: a teammate asks a question (awaiting_user), delivers (in_review), fails (dead), or is " +
         "closed or completed. Returns the task either way; outcome is timeout while it is still working, so call again to keep " +
         "waiting. stalled: true means the teammate stopped without delivering; Domo nudges it once on its own, and if it stays stalled, use append_task.",
-      inputSchema: {
+      inputSchema: z.object({
         taskId,
         timeoutSec: z.number().int().min(1).max(WAIT_MAX_SEC).optional().describe(`Seconds to wait; default ${WAIT_DEFAULT_SEC}.`),
-      },
+      }),
     },
-    ({ taskId: id, timeoutSec }, extra) => guarded(() => waitTask(domod, id, timeoutSec ?? WAIT_DEFAULT_SEC, extra.signal)),
+    ({ taskId: id, timeoutSec }, ctx) => guarded(() => waitTask(domod, id, timeoutSec ?? WAIT_DEFAULT_SEC, ctx.mcpReq.signal)),
   );
 
   server.registerTool(
     "list_decisions",
     {
       description: "List teammates' open questions you can answer with answer_question.",
-      inputSchema: {},
+      inputSchema: z.object({}),
     },
     () =>
       guarded(async () => {
@@ -185,13 +186,21 @@ export function mcpServer(domod: DomodClient): McpServer {
       description:
         "Answer a teammate's open question (from wait_task or list_decisions); the task resumes with your reply. " +
         "Approval cards cannot be answered here; the user handles those in the Domo app.",
-      inputSchema: {
+      inputSchema: z.object({
         decisionId: z.string().min(1),
         text: z.string().min(1),
-      },
+      }),
     },
     ({ decisionId, text }) => guarded(() => domod.answer(decisionId, { text })),
   );
 
   return server;
+}
+
+/**
+ * Serves the MCP server on `transport` (stdio by default). The opening exchange picks the era per connection, so a
+ * 2025-era client (an `initialize`) and a 2026-07-28 one (`server/discover`) both get the same tools.
+ */
+export function serveMcp(domod: DomodClient, transport?: Transport): StdioServerHandle {
+  return serveStdio(() => mcpServer(domod), transport ? { transport } : {});
 }

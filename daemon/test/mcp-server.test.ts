@@ -2,11 +2,10 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { DomodClient } from "../src/mcp/client.ts";
-import { mcpServer } from "../src/mcp/server.ts";
+import { serveMcp } from "../src/mcp/server.ts";
 import { serve } from "../src/transport/server.ts";
 import { cleanup, implement, world, type Script } from "./support.ts";
 
@@ -14,22 +13,23 @@ afterEach(cleanup);
 
 type ToolResult = { isError?: boolean; content: { type: string; text: string }[] };
 
-async function connected(domod: DomodClient) {
-  const server = mcpServer(domod);
+/** A client on `era`: the default is a 2025-era client such as today's Claude Code; `modern` pins 2026-07-28. */
+async function connected(domod: DomodClient, era: "legacy" | "modern" = "legacy") {
   const [a, b] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "test", version: "0" });
-  await Promise.all([server.connect(a), client.connect(b)]);
+  serveMcp(domod, a);
+  const client = new Client({ name: "test", version: "0" }, era === "modern" ? { versionNegotiation: { mode: { pin: "2026-07-28" } } } : {});
+  await client.connect(b);
   const call = async (name: string, args: Record<string, unknown> = {}) => (await client.callTool({ name, arguments: args })) as ToolResult;
   const data = <T>(r: ToolResult): T => JSON.parse(r.content[0]!.text) as T;
   return { client, call, data, close: () => client.close() };
 }
 
-async function withDomod(coder: Script[], o: { stallNudgeMs?: number } = {}) {
+async function withDomod(coder: Script[], o: { stallNudgeMs?: number; era?: "legacy" | "modern" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "domo-mcp-"));
   const sock = join(dir, "d.sock");
   const w = await world({ config: { coders: 1, experimental: { mcp: true } }, coders: [coder], ...o });
   const srv = serve(w.d, { unix: sock });
-  const mcp = await connected(new DomodClient({ unix: sock }));
+  const mcp = await connected(new DomodClient({ unix: sock }), o.era);
   return {
     w,
     sock,
@@ -49,6 +49,21 @@ test("exposes exactly the six task tools", async () => {
   try {
     const { tools } = await s.client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(["answer_question", "append_task", "dispatch_task", "inspect_tasks", "list_decisions", "wait_task"]);
+  } finally {
+    await s.close();
+  }
+});
+
+test("a 2026-07-28 client gets the same six tools, the instructions, and working calls", async () => {
+  const s = await withDomod([], { era: "modern" });
+  try {
+    expect(s.client.getNegotiatedProtocolVersion()).toBe("2026-07-28");
+    expect(s.client.getInstructions()).toContain("dispatch_task");
+    const { tools } = await s.client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(["answer_question", "append_task", "dispatch_task", "inspect_tasks", "list_decisions", "wait_task"]);
+    const made = s.data<{ taskId: string }>(await s.call("dispatch_task", { title: "Slow", instruction: "take a while" }));
+    const r = s.data<Waited>(await s.call("wait_task", { taskId: made.taskId, timeoutSec: 1 }));
+    expect(r.outcome).toBe("timeout");
   } finally {
     await s.close();
   }
