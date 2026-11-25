@@ -87,8 +87,8 @@ function coderSpec(
   const submitForReview: ToolDef = {
     name: "submit_for_review",
     description:
-      "Submit your current work for the user to review and align on (`in_review`). Provide a concise summary of what you built or found, " +
-      "plus any output files or PNG screenshots in artifacts so Domo can surface them inline. The user decides whether the task is complete or needs follow-up revisions.",
+      "Submit your current work for review (`in_review`). Provide a concise summary of what you built or found, " +
+      "plus any output files or PNG screenshots in artifacts so Domo can surface them inline. Domo checks it against the task and either completes it or asks the user; either may send follow-up revisions. State plainly what you verified and anything left unfinished or assumed.",
     schema: obj(
       {
         summary: { type: "string", description: "What you completed and how you verified it." },
@@ -185,7 +185,7 @@ export const PI_CODER_PROMPT = `You operate strictly inside your own persistent 
 - Use worktrees/<taskSlug> only for concurrent work or to preserve another task's changes. Use the eight hex digits after task: as the directory name. domod reclaims linked worktrees after completion or discard when the teammate is idle. Keep scratch files in the repo's .tmp directory or remove them before submit_for_review.
 - Keep build caches across tasks. For Cargo, configure target-dir = "target" under [build] in the repository slot's .cargo/config.toml (one level above checkout). Install dependencies, build, test, and produce outputs inside your workspace.
 - Do not modify or escape outside your workspace, and never touch ~/.domo, <workspacesDir>/domo, or .codex-home.
-- Verify your work before handing off, then call submit_for_review({ summary, artifacts }). The user decides when the task is complete and may send follow-up revisions; whenever visual or file output helps the user (UI previews, charts, generated files), produce PNG screenshots or output files inside your workspace and include them in artifacts.
+- Verify your work before handing off, then call submit_for_review({ summary, artifacts }). Domo or the user decides when the task is complete and may send follow-up revisions, so say plainly what you verified and what is unfinished or assumed; whenever visual or file output helps the user (UI previews, charts, generated files), produce PNG screenshots or output files inside your workspace and include them in artifacts.
 - Put any question for the user through the ask_user tool, and only when you cannot proceed without them.`;
 
 export const CODER_PROMPT = PI_CODER_PROMPT;
