@@ -45,7 +45,7 @@ claude mcp add --scope user domo -- bun <仓库路径>/daemon/src/main.ts mcp
 
 结单（`Complete`）、丢弃、审批与日程只在 Domo 客户端里操作。`wait_task` 超过约 2 分钟时 Claude Code 会把调用转到后台，结束后照常回到对话。
 
-声明了 MCP Tasks 扩展（`io.modelcontextprotocol/tasks`，协议 2026-07-28）的客户端调用 `wait_task` 时，若任务还不需要你，拿到的是一个可轮询的 MCP task，不受 1500 秒上限约束；它完成时的结果与同步 `wait_task` 相同。取消这个 task 只是不再等待，队友照常工作。
+声明了 MCP Tasks 扩展（`io.modelcontextprotocol/tasks`，协议 2026-07-28）的客户端调用 `wait_task` 时，若任务还不需要你，拿到的是一个可轮询的 MCP task，不受 1500 秒上限约束；它完成时的结果与同步 `wait_task` 相同。取消这个 task 只是不再等待，队友照常工作。客户端同时声明了表单 elicitation 时，队友的 `Question` 卡会以表单直接问你本人，答复走与 `answer_question` 相同的闸门；你拒绝作答时，这次等待以当前状态结束，提问仍保留，可用 `answer_question` 或在 Domo 里回答。审批卡永远不会出现在表单里。
 
 开机常驻（macOS LaunchAgent，登录时启动、退出自动拉起，日志在 `~/.domo/domod.log`）：
 

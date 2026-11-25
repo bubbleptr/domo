@@ -246,3 +246,92 @@ test("a wait ends once a stall outlasts Domo's one nudge and needs the user's fo
     await s.close();
   }
 });
+
+type Inputs = Record<string, { method: string; params: { message: string; requestedSchema: { properties: Record<string, unknown>; required: string[] } } }>;
+
+/** Raises a card-only Approval on `taskId`, like a kitchen permission request: never answerable from MCP. */
+async function raiseApproval(s: Awaited<ReturnType<typeof withDomod>>, taskId: string) {
+  await s.w.d.ctx.decisions.raise({
+    body: "Approve external token rotation?",
+    origin: { channel: "desktop" },
+    card: {
+      id: "card:priv",
+      kind: "confirm",
+      tag: "Approval",
+      tone: "attention",
+      subject: "Rotate token",
+      agent: "coder-1",
+      taskId,
+      offers: { approve: { label: "Allow" }, deny: { label: "Deny" } },
+      chatSettles: false,
+      evidence: { kind: "generic", summary: "Card-only confirmation" },
+    },
+    handler: { approve: async () => {} },
+  });
+}
+
+test("with elicitation, a teammate's question asks the user through the task and the answer resumes it", async () => {
+  const s = await withDomod(
+    [
+      { calls: [{ tool: "ask_user", callId: "q1", args: { question: "Both presets?" } }] },
+      implement("shot.txt", "c1", { summary: "Fixed both." }),
+    ],
+    { tasks: true, elicitation: true },
+  );
+  try {
+    const made = s.text<{ taskId: string }>((await s.tool("dispatch_task", { title: "Fix contrast", instruction: "fix it" })).result!);
+    const task = CreateTaskResultV2Schema.parse((await s.tool("wait_task", { taskId: made.taskId })).result);
+    await s.w.settle();
+    await raiseApproval(s, made.taskId);
+
+    const asking = GetTaskResultV2Schema.parse((await s.rpc("tasks/get", { taskId: task.taskId })).result);
+    if (asking.status !== "input_required") throw new Error(`expected input_required, got ${asking.status}`);
+    const inputs = asking.inputRequests as Inputs;
+    // Only the Question: an Approval card never reaches an MCP client (I-PRM-2).
+    expect(Object.keys(inputs)).toHaveLength(1);
+    const [questionId] = Object.keys(inputs);
+    expect(questionId).not.toBe("card:priv");
+    expect(inputs[questionId!]!.method).toBe("elicitation/create");
+    expect(inputs[questionId!]!.params.message).toContain("Both presets?");
+    expect(inputs[questionId!]!.params.requestedSchema.required).toEqual(["answer"]);
+
+    // The Approval's id in an update goes nowhere; the Question's answer settles it.
+    const updated = await s.rpc("tasks/update", {
+      taskId: task.taskId,
+      inputResponses: {
+        "card:priv": { action: "accept", content: { answer: "approve" } },
+        [questionId!]: { action: "accept", content: { answer: "Yes, both." } },
+      },
+    });
+    expect(updated.error).toBeUndefined();
+    const open = s.w.d.state().openDecisions!.map((c) => c.data?.id);
+    expect(open).toContain("card:priv");
+    expect(open).not.toContain(questionId);
+
+    await s.w.settle();
+    const done = GetTaskResultV2Schema.parse((await s.rpc("tasks/get", { taskId: task.taskId })).result);
+    if (done.status !== "completed") throw new Error(`expected completed, got ${done.status}`);
+    expect(s.text<Waited>(done.result).task.summary).toBe("Fixed both.");
+  } finally {
+    await s.close();
+  }
+});
+
+test("declining the question completes the wait instead of asking again, and leaves the question open", async () => {
+  const s = await withDomod([{ calls: [{ tool: "ask_user", callId: "q1", args: { question: "Both presets?" } }] }], { tasks: true, elicitation: true });
+  try {
+    const made = s.text<{ taskId: string }>((await s.tool("dispatch_task", { title: "Ask", instruction: "ask first" })).result!);
+    const task = CreateTaskResultV2Schema.parse((await s.tool("wait_task", { taskId: made.taskId })).result);
+    await s.w.settle();
+    const asking = GetTaskResultV2Schema.parse((await s.rpc("tasks/get", { taskId: task.taskId })).result);
+    if (asking.status !== "input_required") throw new Error(`expected input_required, got ${asking.status}`);
+    const [questionId] = Object.keys(asking.inputRequests);
+
+    await s.rpc("tasks/update", { taskId: task.taskId, inputResponses: { [questionId!]: { action: "decline" } } });
+    const done = GetTaskResultV2Schema.parse((await s.rpc("tasks/get", { taskId: task.taskId })).result);
+    if (done.status !== "completed") throw new Error(`expected completed, got ${done.status}`);
+    expect(s.text<Waited>(done.result).task.openDecisions.map((d) => d.id)).toEqual([questionId!]);
+  } finally {
+    await s.close();
+  }
+});

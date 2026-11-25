@@ -32,6 +32,15 @@ function declared(ctx: ServerContext): ClientCapabilities {
 
 export const declaresTasks = (ctx: ServerContext) => declared(ctx).extensions?.[TASKS_EXTENSION] !== undefined;
 
+/** Form elicitation: a bare `elicitation: {}` means form, and so does one that names `form`. */
+export function declaresFormElicitation(ctx: ServerContext): boolean {
+  const e = declared(ctx).elicitation;
+  return e !== undefined && (Object.keys(e).length === 0 || e.form !== undefined);
+}
+
+/** The teammate questions the caller may answer: never a `chatSettles: false` card such as an Approval (I-PRM-2). */
+export const answerable = (t: TaskInspection) => t.openDecisions.filter((d) => d.chatSettles);
+
 const iso = (ms: number) => new Date(ms).toISOString();
 
 function base(handle: string, t: TaskInspection) {
@@ -58,6 +67,23 @@ function ended(handle: string, t: TaskInspection, end: { status: "completed"; re
   return { ...base(handle, t), lastUpdatedAt: new Date().toISOString(), ...end };
 }
 
+/** One form per open question, keyed by its decision id, with a single required `answer`. */
+function questionInputs(t: TaskInspection, questions: TaskInspection["openDecisions"]) {
+  return Object.fromEntries(
+    questions.map((d) => [
+      d.id,
+      {
+        method: "elicitation/create" as const,
+        params: {
+          mode: "form" as const,
+          message: `${t.worker ?? "A teammate"} asks about "${t.title}": ${d.question ?? d.subject}`,
+          requestedSchema: { type: "object", properties: { answer: { type: "string", title: "Answer" } }, required: ["answer"] },
+        },
+      },
+    ]),
+  );
+}
+
 /**
  * The waits this connection started. A wait that ended keeps its end, as terminal states must not change: rework after
  * a delivery starts a new wait rather than reviving this one. Only an ended wait is kept; after a reconnect a handle
@@ -72,12 +98,14 @@ export class Waits {
   }
 
   /**
-   * `tasks/get`: `completed` with `result` once the task needs the caller, `working` until then. `result` is the
+   * `tasks/get`: `input_required` while a teammate's question can go to the user (`ask` holds the questions to ask),
+   * `completed` with `result` once the task needs the caller otherwise, `working` until then. `result` is the
    * `wait_task` tool result, built by the caller from the inspection.
    */
-  state(handle: string, t: TaskInspection, settled: boolean, result: () => Record<string, unknown>) {
+  state(handle: string, t: TaskInspection, settled: boolean, result: () => Record<string, unknown>, ask: TaskInspection["openDecisions"] = []) {
     const end = this.ends.get(handle);
     if (end) return end;
+    if (ask.length > 0) return { ...base(handle, t), status: "input_required" as const, inputRequests: questionInputs(t, ask) };
     if (!settled) return { ...base(handle, t), status: "working" as const, statusMessage: statusMessage(t) };
     const done = ended(handle, t, { status: "completed", result: result() });
     this.ends.set(handle, done);

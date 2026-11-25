@@ -3,7 +3,7 @@ import { serveStdio, type StdioServerHandle } from "@modelcontextprotocol/server
 import { z } from "zod";
 import type { TaskInspection } from "../protocol.ts";
 import type { DomodClient } from "./client.ts";
-import { declaresTasks, TASKS_EXTENSION, taskOfHandle, Waits } from "./tasks.ts";
+import { answerable, declaresFormElicitation, declaresTasks, TASKS_EXTENSION, taskOfHandle, Waits } from "./tasks.ts";
 
 /** `wait_task`'s default and longest wait. Claude Code aborts a stdio tool call idle for 30 minutes. */
 export const WAIT_DEFAULT_SEC = 300;
@@ -212,10 +212,32 @@ export function mcpServer(domod: DomodClient): McpServer {
     ({ decisionId, text }) => guarded(() => domod.answer(decisionId, { text })),
   );
 
+  // Questions the user declined on this connection: the wait completes with them instead of asking again, and they stay
+  // open for answer_question or the Domo app. Losing this on reconnect only means asking once more.
+  const declined = new Set<string>();
   server.server.setRequestHandler("tasks/get", { params: z.object({ taskId: z.string() }) }, async ({ taskId: handle }, ctx) => {
     const t = await domod.task(domoTaskOf(handle), ctx.mcpReq.signal);
-    return waits.state(handle, t, needsCaller(t), () => ok({ outcome: "settled", task: t }));
+    const ask = declaresFormElicitation(ctx) ? answerable(t).filter((d) => !declined.has(d.id)) : [];
+    return waits.state(handle, t, needsCaller(t), () => ok({ outcome: "settled", task: t }), ask);
   });
+  // Answers go through the same gate as answer_question, and only for this task's open questions; anything else, an
+  // Approval card's id included, is ignored as the Tasks extension asks for unknown keys.
+  server.server.setRequestHandler(
+    "tasks/update",
+    { params: z.object({ taskId: z.string() }) },
+    async ({ taskId: handle }, ctx) => {
+      const t = await domod.task(domoTaskOf(handle), ctx.mcpReq.signal);
+      const responses = (ctx.mcpReq.inputResponses ?? {}) as Record<string, { action?: string; content?: { answer?: unknown } }>;
+      for (const d of answerable(t)) {
+        const r = responses[d.id];
+        if (!r) continue;
+        const text = typeof r.content?.answer === "string" ? r.content.answer.trim() : "";
+        if (r.action === "accept" && text) await domod.answer(d.id, { text });
+        else declined.add(d.id);
+      }
+      return {};
+    },
+  );
   // Cancelling stops the wait only: the teammate keeps working, and only the user discards a task, in the Domo app.
   server.server.setRequestHandler("tasks/cancel", { params: z.object({ taskId: z.string() }) }, async ({ taskId: handle }, ctx) => {
     waits.cancel(handle, await domod.task(domoTaskOf(handle), ctx.mcpReq.signal));
