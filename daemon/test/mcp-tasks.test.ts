@@ -51,10 +51,10 @@ async function modern(domod: DomodClient, caps: Caps) {
   return { rpc, tool, text, close: () => handle.close() };
 }
 
-async function withDomod(coder: Script[], caps: Caps) {
+async function withDomod(coder: Script[], caps: Caps, o: { stallNudgeMs?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "domo-mcp-tasks-"));
   const sock = join(dir, "d.sock");
-  const w = await world({ config: { coders: 1, experimental: { mcp: true } }, coders: [coder] });
+  const w = await world({ config: { coders: 1, experimental: { mcp: true } }, coders: [coder], ...o });
   const srv = serve(w.d, { unix: sock });
   const mcp = await modern(new DomodClient({ unix: sock }), caps);
   return {
@@ -170,7 +170,7 @@ test("tasks/get refuses a handle it never issued", async () => {
   const s = await withDomod([], { tasks: true });
   try {
     expect((await s.rpc("tasks/get", { taskId: "nonsense" })).error).toBeDefined();
-    expect((await s.rpc("tasks/get", { taskId: "wait:task:00000000" })).error!.message).toContain("No task task:00000000");
+    expect((await s.rpc("tasks/get", { taskId: "wait:task:00000000:00000000" })).error!.message).toContain("No task task:00000000");
   } finally {
     await s.close();
   }
@@ -183,6 +183,65 @@ test("a 2026-07-28 client that does not declare tasks keeps the blocking wait_ta
     const r = (await s.tool("wait_task", { taskId: made.taskId, timeoutSec: 1 })).result!;
     expect(r.resultType).not.toBe("task");
     expect(s.text<Waited>(r).outcome).toBe("timeout");
+  } finally {
+    await s.close();
+  }
+});
+
+test("a finished wait keeps its result through rework, and the next wait is a different task", async () => {
+  const s = await withDomod(
+    [implement("one.txt", "c1", { summary: "First." }), implement("two.txt", "c2", { summary: "Second." })],
+    { tasks: true },
+  );
+  try {
+    const made = s.text<{ taskId: string }>((await s.tool("dispatch_task", { title: "Two rounds", instruction: "one" })).result!);
+    const first = CreateTaskResultV2Schema.parse((await s.tool("wait_task", { taskId: made.taskId })).result);
+    await s.w.settle();
+    expect(GetTaskResultV2Schema.parse((await s.rpc("tasks/get", { taskId: first.taskId })).result).status).toBe("completed");
+
+    await s.tool("append_task", { taskId: made.taskId, instruction: "two" });
+    const second = CreateTaskResultV2Schema.parse((await s.tool("wait_task", { taskId: made.taskId })).result);
+    expect(second.taskId).not.toBe(first.taskId);
+
+    // Terminal states do not change: the first wait still reports the first delivery.
+    const still = GetTaskResultV2Schema.parse((await s.rpc("tasks/get", { taskId: first.taskId })).result);
+    if (still.status !== "completed") throw new Error(`expected completed, got ${still.status}`);
+    expect(s.text<Waited>(still.result).task.summary).toBe("First.");
+  } finally {
+    await s.close();
+  }
+});
+
+test("a cancelled wait reports cancelled, even after the teammate delivers", async () => {
+  const s = await withDomod([implement("feature.txt", "c1", { summary: "Done." })], { tasks: true });
+  try {
+    const made = s.text<{ taskId: string }>((await s.tool("dispatch_task", { title: "Add", instruction: "do it" })).result!);
+    const task = CreateTaskResultV2Schema.parse((await s.tool("wait_task", { taskId: made.taskId })).result);
+    await s.rpc("tasks/cancel", { taskId: task.taskId });
+    await s.w.settle();
+    expect(GetTaskResultV2Schema.parse((await s.rpc("tasks/get", { taskId: task.taskId })).result).status).toBe("cancelled");
+  } finally {
+    await s.close();
+  }
+});
+
+test("a wait ends once a stall outlasts Domo's one nudge and needs the user's follow-up", async () => {
+  const s = await withDomod([{}, {}], { tasks: true }, { stallNudgeMs: 5_000 });
+  try {
+    const made = s.text<{ taskId: string }>((await s.tool("dispatch_task", { title: "Quiet", instruction: "do it" })).result!);
+    const task = CreateTaskResultV2Schema.parse((await s.tool("wait_task", { taskId: made.taskId })).result);
+    await s.w.settle();
+    // Stalled before the nudge is not a stop: Domo may still recover it.
+    expect(GetTaskResultV2Schema.parse((await s.rpc("tasks/get", { taskId: task.taskId })).result).status).toBe("working");
+    s.w.clock.advance(5_000);
+    await s.w.settle();
+    s.w.clock.advance(5_000);
+    await s.w.settle();
+    const done = GetTaskResultV2Schema.parse((await s.rpc("tasks/get", { taskId: task.taskId })).result);
+    if (done.status !== "completed") throw new Error(`expected completed, got ${done.status}`);
+    const waited = s.text<Waited & { task: { needsFollowUp: boolean } }>(done.result);
+    expect(waited.task.status).toBe("active");
+    expect(waited.task.needsFollowUp).toBe(true);
   } finally {
     await s.close();
   }

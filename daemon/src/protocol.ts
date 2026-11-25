@@ -164,6 +164,8 @@ export type TaskInspection = {
   waitingOn: { kind: string; tool: string } | null;
   openDecisions: { id: string; tag: string; subject: string; question?: string; offers: string[]; chatSettles: boolean }[];
   stalled: boolean;
+  /** Stalled again after Domo's one automatic nudge: it stays stalled until someone sends `append_task` or Continue. */
+  needsFollowUp: boolean;
   /** `end.kind` is `sent`, `silent` or `deferred` (waiting on a question). */
   lastRun: { startedAt: number; end: { kind: string } | null; error: string | null } | null;
 };

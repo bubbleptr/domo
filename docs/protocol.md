@@ -228,6 +228,7 @@ type TaskInspection = {
   waitingOn: { kind: string; tool: string } | null;
   openDecisions: { id: string; tag: string; subject: string; question?: string; offers: string[]; chatSettles: boolean }[];
   stalled: boolean;
+  needsFollowUp: boolean;       // 自动催促一次后仍停滞、已升级给用户；需要 append_task 或 Continue 才会再动
   lastRun: { startedAt: number; end: { kind: string } | null; error: string | null } | null;
 };
 

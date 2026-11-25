@@ -1,22 +1,23 @@
+import { randomBytes } from "node:crypto";
 import type { ServerContext } from "@modelcontextprotocol/server";
 import type { TaskInspection } from "../protocol.ts";
 
 /**
  * The MCP Tasks extension (2026-07-28, `io.modelcontextprotocol/tasks`) on `wait_task`: instead of blocking up to
  * `WAIT_MAX_SEC`, the call returns a task the client polls with `tasks/get` until the Domo task needs it. The MCP task
- * is the wait, not the Domo task: it completes with exactly what `wait_task` would have returned, cancelling it only
- * stops waiting, and the handle is derived from the Domo id so no state outlives a request.
+ * is the wait, not the Domo task: it completes with exactly what `wait_task` would have returned, and cancelling it only
+ * stops waiting. Each wait gets its own handle naming the Domo task, so a poll after a reconnect still finds it.
  */
 export const TASKS_EXTENSION = "io.modelcontextprotocol/tasks";
 
 /** How often the client should poll. Teammates work for minutes; a few seconds of lag costs nothing. */
 export const POLL_INTERVAL_MS = 5_000;
 
-const HANDLE = /^wait:(task:[0-9a-f]{8})$/;
+const HANDLE = /^wait:(task:[0-9a-f]{8}):[0-9a-f]{8}$/;
 
-export const waitHandle = (taskId: string) => `wait:${taskId}`;
+const newHandle = (taskId: string) => `wait:${taskId}:${randomBytes(4).toString("hex")}`;
 
-/** The Domo task id behind a handle from `waitHandle`, or null for anything else. */
+/** The Domo task id behind a wait handle, or null for anything else. */
 export function taskOfHandle(handle: string): string | null {
   return HANDLE.exec(handle)?.[1] ?? null;
 }
@@ -33,9 +34,9 @@ export const declaresTasks = (ctx: ServerContext) => declared(ctx).extensions?.[
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
-function base(t: TaskInspection) {
+function base(handle: string, t: TaskInspection) {
   return {
-    taskId: waitHandle(t.taskId),
+    taskId: handle,
     createdAt: iso(t.createdAt),
     lastUpdatedAt: iso(t.updatedAt),
     // A Domo task never expires: it persists until the user closes it, and so can its wait.
@@ -51,16 +52,40 @@ function statusMessage(t: TaskInspection): string {
   return `${t.worker} is working.`;
 }
 
-/** The `tools/call` reply that starts the wait on a task that does not need the caller yet. */
-export function createdTask(t: TaskInspection) {
-  return { resultType: "task" as const, ...base(t), status: "working" as const, statusMessage: statusMessage(t) };
+type Ended = ReturnType<typeof ended>;
+
+function ended(handle: string, t: TaskInspection, end: { status: "completed"; result: Record<string, unknown> } | { status: "cancelled" }) {
+  return { ...base(handle, t), lastUpdatedAt: new Date().toISOString(), ...end };
 }
 
 /**
- * `tasks/get` for a wait: `completed` with `result` once the task needs the caller, `working` until then.
- * `result` is the `wait_task` tool result, built by the caller from the inspection.
+ * The waits this connection started. A wait that ended keeps its end, as terminal states must not change: rework after
+ * a delivery starts a new wait rather than reviving this one. Only an ended wait is kept; after a reconnect a handle
+ * nobody remembers is read afresh from the Domo task.
  */
-export function waitState(t: TaskInspection, settled: boolean, result: () => Record<string, unknown>) {
-  if (settled) return { ...base(t), status: "completed" as const, result: result() };
-  return { ...base(t), status: "working" as const, statusMessage: statusMessage(t) };
+export class Waits {
+  private readonly ends = new Map<string, Ended>();
+
+  /** The `tools/call` reply that starts a wait on a task that does not need the caller yet. */
+  start(t: TaskInspection) {
+    return { resultType: "task" as const, ...base(newHandle(t.taskId), t), status: "working" as const, statusMessage: statusMessage(t) };
+  }
+
+  /**
+   * `tasks/get`: `completed` with `result` once the task needs the caller, `working` until then. `result` is the
+   * `wait_task` tool result, built by the caller from the inspection.
+   */
+  state(handle: string, t: TaskInspection, settled: boolean, result: () => Record<string, unknown>) {
+    const end = this.ends.get(handle);
+    if (end) return end;
+    if (!settled) return { ...base(handle, t), status: "working" as const, statusMessage: statusMessage(t) };
+    const done = ended(handle, t, { status: "completed", result: result() });
+    this.ends.set(handle, done);
+    return done;
+  }
+
+  /** `tasks/cancel`: the wait ends as cancelled unless it already ended; the Domo task is untouched. */
+  cancel(handle: string, t: TaskInspection): void {
+    if (!this.ends.has(handle)) this.ends.set(handle, ended(handle, t, { status: "cancelled" }));
+  }
 }

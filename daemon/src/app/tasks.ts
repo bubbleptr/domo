@@ -2,7 +2,7 @@ import { AwaitingApproval } from "@aoa-dev/sdk";
 import { isOpen, type Origin, type TaskId, type TaskRecord, type TaskVia } from "../domain/task.ts";
 import type { Forwarded } from "./attachments.ts";
 import { closePendingKey, coderBusy, queuedEventsKey, resumedAtKey, stallKey, workerOf, type Ctx } from "./context.ts";
-import { ackDeadEvents, buildContinuePrompt, taskIdleState } from "./stall.ts";
+import { ackDeadEvents, buildContinuePrompt, stallEscalated, taskIdleState } from "./stall.ts";
 import { elapsedTime, noticeTitle } from "./task-notice.ts";
 
 type QueuedEvent = { dedupeKey: string; payload: Record<string, unknown> };
@@ -227,6 +227,7 @@ export function inspect(ctx: Ctx, o: { taskId?: string; includeClosed?: boolean 
         chatSettles: d.data.chatSettles,
       })),
       stalled: taskIdleState(ctx, t).kind === "stalled",
+      needsFollowUp: stallEscalated(ctx, t),
       lastRun: last ? { startedAt: last.startedAt, end: last.end, error: last.error } : null,
     };
   });

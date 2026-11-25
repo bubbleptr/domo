@@ -3,7 +3,7 @@ import { serveStdio, type StdioServerHandle } from "@modelcontextprotocol/server
 import { z } from "zod";
 import type { TaskInspection } from "../protocol.ts";
 import type { DomodClient } from "./client.ts";
-import { createdTask, declaresTasks, TASKS_EXTENSION, taskOfHandle, waitState } from "./tasks.ts";
+import { declaresTasks, TASKS_EXTENSION, taskOfHandle, Waits } from "./tasks.ts";
 
 /** `wait_task`'s default and longest wait. Claude Code aborts a stdio tool call idle for 30 minutes. */
 export const WAIT_DEFAULT_SEC = 300;
@@ -25,10 +25,12 @@ async function guarded(fn: () => Promise<unknown>) {
 /**
  * Whether a task needs the caller now: it left the running states or waits on a question the caller can answer.
  * `awaiting_user` alone is not enough: right after an answer the ledger still says so until the next sync. `stalled`
- * is not a stop either: domod nudges a silent teammate once on its own, and the task may still deliver.
+ * is not a stop either: domod nudges a silent teammate once on its own, and the task may still deliver; only a stall that
+ * outlasts that nudge (`needsFollowUp`) needs the caller.
  */
 export function needsCaller(t: TaskInspection): boolean {
   if (t.status === "awaiting_user") return t.openDecisions.some((d) => d.chatSettles);
+  if (t.needsFollowUp) return true;
   return t.status !== "queued" && t.status !== "active";
 }
 
@@ -100,6 +102,8 @@ export function mcpServer(domod: DomodClient): McpServer {
     },
   );
 
+  const waits = new Waits();
+
   server.registerTool(
     "inspect_tasks",
     {
@@ -153,7 +157,8 @@ export function mcpServer(domod: DomodClient): McpServer {
       description:
         "Wait until a task needs you: a teammate asks a question (awaiting_user), delivers (in_review), fails (dead), or is " +
         "closed or completed. Returns the task either way; outcome is timeout while it is still working, so call again to keep " +
-        "waiting. stalled: true means the teammate stopped without delivering; Domo nudges it once on its own, and if it stays stalled, use append_task. " +
+        "waiting. stalled: true means the teammate stopped without delivering; Domo nudges it once on its own, and if that fails the wait " +
+        "returns with needsFollowUp: true, so use append_task. " +
         "A client with MCP Tasks gets a task to poll instead, and timeoutSec does not apply.",
       inputSchema: z.object({
         taskId,
@@ -170,7 +175,7 @@ export function mcpServer(domod: DomodClient): McpServer {
       }
       if (needsCaller(t)) return ok({ outcome: "settled", task: t });
       // A CreateTaskResult is not a CallToolResult; the SDK passes it through to the wire as it is.
-      return createdTask(t) as unknown as ReturnType<typeof ok>;
+      return waits.start(t) as unknown as ReturnType<typeof ok>;
     },
   );
 
@@ -209,11 +214,11 @@ export function mcpServer(domod: DomodClient): McpServer {
 
   server.server.setRequestHandler("tasks/get", { params: z.object({ taskId: z.string() }) }, async ({ taskId: handle }, ctx) => {
     const t = await domod.task(domoTaskOf(handle), ctx.mcpReq.signal);
-    return waitState(t, needsCaller(t), () => ok({ outcome: "settled", task: t }));
+    return waits.state(handle, t, needsCaller(t), () => ok({ outcome: "settled", task: t }));
   });
   // Cancelling stops the wait only: the teammate keeps working, and only the user discards a task, in the Domo app.
   server.server.setRequestHandler("tasks/cancel", { params: z.object({ taskId: z.string() }) }, async ({ taskId: handle }, ctx) => {
-    await domod.task(domoTaskOf(handle), ctx.mcpReq.signal);
+    waits.cancel(handle, await domod.task(domoTaskOf(handle), ctx.mcpReq.signal));
     return {};
   });
   server.server.registerCapabilities({ extensions: { [TASKS_EXTENSION]: {} } });
