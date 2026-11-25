@@ -120,6 +120,14 @@ export function buildContinuePrompt(agent: Agent, sessionId: string | null): str
   );
 }
 
+/** True when the task is stalled on the same turn Domo already nudged and escalated: only the user can move it now. */
+export function stallEscalated(ctx: Ctx, task: TaskRecord): boolean {
+  const idle = taskIdleState(ctx, task);
+  if (idle.kind !== "stalled" || !idle.anchorEventId) return false;
+  const prev = ctx.kv.get<StallState>(stallKey(task.id));
+  return prev?.escalated === true && prev.turnKey === `active:${idle.anchorEventId}`;
+}
+
 function escalateStall(ctx: Ctx, task: TaskRecord, turnKey: string, state: StallState): void {
   ctx.kv.set(stallKey(task.id), { ...state, escalated: true });
   ctx.router.notice(
