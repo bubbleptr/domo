@@ -157,6 +157,8 @@ export type TaskInspection = {
   summary: string | null;
   /** Snapshots under `~/.domo/artifacts/<taskHex>/`, absolute paths. */
   artifacts: Artifact[];
+  createdAt: number;
+  updatedAt: number;
   runs: number;
   running: boolean;
   waitingOn: { kind: string; tool: string } | null;

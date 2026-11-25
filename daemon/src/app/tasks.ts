@@ -213,6 +213,8 @@ export function inspect(ctx: Ctx, o: { taskId?: string; includeClosed?: boolean 
       worker: t.worker,
       summary: t.summary,
       artifacts: t.artifacts,
+      createdAt: t.createdAt,
+      updatedAt: t.updatedAt,
       runs: runs.length,
       running: coder?.read.events({ status: "in_run" }).some((e) => e.resume === sessionId) ?? false,
       waitingOn: pending ? { kind: pending.kind, tool: pending.tool } : null,

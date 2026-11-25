@@ -221,6 +221,8 @@ type TaskInspection = {
   worker: string | null;
   summary: string | null;
   artifacts: Artifact[];        // ~/.domo/artifacts/<taskHex>/ 下的快照绝对路径
+  createdAt: number;
+  updatedAt: number;            // 与 TaskView 同源；MCP Tasks 的 createdAt / lastUpdatedAt 由此换算
   runs: number;
   running: boolean;
   waitingOn: { kind: string; tool: string } | null;

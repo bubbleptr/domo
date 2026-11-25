@@ -1,8 +1,9 @@
-import { McpServer, type Transport } from "@modelcontextprotocol/server";
+import { McpServer, ProtocolError, ProtocolErrorCode, type Transport } from "@modelcontextprotocol/server";
 import { serveStdio, type StdioServerHandle } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 import type { TaskInspection } from "../protocol.ts";
 import type { DomodClient } from "./client.ts";
+import { createdTask, declaresTasks, TASKS_EXTENSION, taskOfHandle, waitState } from "./tasks.ts";
 
 /** `wait_task`'s default and longest wait. Claude Code aborts a stdio tool call idle for 30 minutes. */
 export const WAIT_DEFAULT_SEC = 300;
@@ -152,13 +153,25 @@ export function mcpServer(domod: DomodClient): McpServer {
       description:
         "Wait until a task needs you: a teammate asks a question (awaiting_user), delivers (in_review), fails (dead), or is " +
         "closed or completed. Returns the task either way; outcome is timeout while it is still working, so call again to keep " +
-        "waiting. stalled: true means the teammate stopped without delivering; Domo nudges it once on its own, and if it stays stalled, use append_task.",
+        "waiting. stalled: true means the teammate stopped without delivering; Domo nudges it once on its own, and if it stays stalled, use append_task. " +
+        "A client with MCP Tasks gets a task to poll instead, and timeoutSec does not apply.",
       inputSchema: z.object({
         taskId,
         timeoutSec: z.number().int().min(1).max(WAIT_MAX_SEC).optional().describe(`Seconds to wait; default ${WAIT_DEFAULT_SEC}.`),
       }),
     },
-    ({ taskId: id, timeoutSec }, ctx) => guarded(() => waitTask(domod, id, timeoutSec ?? WAIT_DEFAULT_SEC, ctx.mcpReq.signal)),
+    async ({ taskId: id, timeoutSec }, ctx) => {
+      if (!declaresTasks(ctx)) return guarded(() => waitTask(domod, id, timeoutSec ?? WAIT_DEFAULT_SEC, ctx.mcpReq.signal));
+      let t: TaskInspection;
+      try {
+        t = await domod.task(id, ctx.mcpReq.signal);
+      } catch (err) {
+        return failed(err);
+      }
+      if (needsCaller(t)) return ok({ outcome: "settled", task: t });
+      // A CreateTaskResult is not a CallToolResult; the SDK passes it through to the wire as it is.
+      return createdTask(t) as unknown as ReturnType<typeof ok>;
+    },
   );
 
   server.registerTool(
@@ -194,7 +207,24 @@ export function mcpServer(domod: DomodClient): McpServer {
     ({ decisionId, text }) => guarded(() => domod.answer(decisionId, { text })),
   );
 
+  server.server.setRequestHandler("tasks/get", { params: z.object({ taskId: z.string() }) }, async ({ taskId: handle }, ctx) => {
+    const t = await domod.task(domoTaskOf(handle), ctx.mcpReq.signal);
+    return waitState(t, needsCaller(t), () => ok({ outcome: "settled", task: t }));
+  });
+  // Cancelling stops the wait only: the teammate keeps working, and only the user discards a task, in the Domo app.
+  server.server.setRequestHandler("tasks/cancel", { params: z.object({ taskId: z.string() }) }, async ({ taskId: handle }, ctx) => {
+    await domod.task(domoTaskOf(handle), ctx.mcpReq.signal);
+    return {};
+  });
+  server.server.registerCapabilities({ extensions: { [TASKS_EXTENSION]: {} } });
+
   return server;
+}
+
+function domoTaskOf(handle: string): string {
+  const id = taskOfHandle(handle);
+  if (id === null) throw new ProtocolError(ProtocolErrorCode.InvalidParams, `No task ${handle}.`);
+  return id;
 }
 
 /**
