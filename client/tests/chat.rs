@@ -1234,3 +1234,67 @@ fn a_delivery_bubble_completes_its_task_while_the_task_is_in_review() {
     // A bubble that reports nothing has no button.
     assert!(!rt.elements().into_iter().any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("chat-complete:4:"))));
 }
+
+#[test]
+fn aqua_bubbles_draw_a_tail_only_at_the_end_of_each_run_and_stay_still() {
+    use rune::compose::{Compositor, Frame};
+    use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
+
+    let (mut rt, _) = runtime_with(|s| {
+        a_run_of_replies(s);
+        s.theme = domo::design::ThemePreset::Aqua;
+    });
+    let (w, h) = rt.window_viewport();
+    let scale = rt.window_scale();
+    let size = ((w * scale).round() as u32, (h * scale).round() as u32);
+    let gpu = Gpu::headless();
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    renderer.set_srgb_blend(rt.srgb_blend());
+    let target = Offscreen::new(&gpu.device, size.0, size.1);
+    let mut comp = domo::fx::DomoCompositor::new();
+    renderer.upload_images(&gpu.device, &gpu.queue, &mut rt.images);
+    let mut enc = gpu.device.create_command_encoder(&Default::default());
+    {
+        let mut f = Frame {
+            device: &gpu.device,
+            queue: &gpu.queue,
+            encoder: &mut enc,
+            target: &target.view,
+            format: OFFSCREEN_FORMAT,
+            size,
+            dt: 0.0,
+            update_ms: 0.0,
+            rt: &mut rt,
+            ui: &mut renderer,
+        };
+        comp.render(&mut f);
+    }
+    target.copy(&mut enc);
+    gpu.queue.submit([enc.finish()]);
+    let px = target.read(&gpu.device);
+    assert!(!comp.animating(), "Aqua bubbles and pinstripes stay still at rest");
+
+    let at = |x: f32, y: f32| {
+        let i = ((y * SCALE) as usize * size.0 as usize + (x * SCALE) as usize) * 4;
+        [px[i], px[i + 1], px[i + 2]]
+    };
+    let differs = |a: [u8; 3], b: [u8; 3]| (0..3).map(|c| a[c].abs_diff(b[c]) as u32).sum::<u32>() > 12;
+    let rect = |seq: u64| rt.presented(&format!("item:{seq}")).unwrap_or_else(|| panic!("item:{seq}")).0;
+
+    let [l1, y1, _, h1] = rect(1);
+    let [l2, y2, _, h2] = rect(2);
+    let [l3, y3, w3, h3] = rect(3);
+
+    // Mid-run domo bubble (item:1) has no tail outside its bottom-left edge; end-of-run domo bubble (item:2) does.
+    // Sample reference pinstripe pixels at the same Y in the open chat stream (200 pt past the short bubble).
+    let y1_tail = y1 + h1 - 1.5;
+    let (a1, b1) = (at(l1 - 2.0, y1_tail), at(l1 + 200.0, y1_tail));
+    assert!(!differs(a1, b1), "mid-run bubble has no tail: {a1:?} vs {b1:?}");
+    let y2_tail = y2 + h2 - 1.5;
+    let (a2, b2) = (at(l2 - 2.0, y2_tail), at(l2 + 200.0, y2_tail));
+    assert!(differs(a2, b2), "end-of-run domo bubble draws a left tail: {a2:?} vs {b2:?}");
+    // Standalone user bubble (item:3) draws a right tail.
+    let y3_tail = y3 + h3 - 1.5;
+    let (a3, b3) = (at(l3 + w3 + 2.0, y3_tail), at(l3 + w3 - 200.0, y3_tail));
+    assert!(differs(a3, b3), "user bubble draws a right tail: {a3:?} vs {b3:?}");
+}

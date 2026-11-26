@@ -25,13 +25,20 @@ pub const MARK_MATRIX: u32 = 5;
 /// The Aqua chat's pinstriped page ([`pinstripes`]).
 pub const MARK_PINSTRIPE: u32 = 6;
 
-/// The shader modes the matrix and the pinstripes draw in.
+/// An Aqua chat bubble's unified SDF surface + classic tail ([`aqua_bubble`]).
+pub const MARK_AQUA_BUBBLE: u32 = 7;
+
+/// The shader modes the matrix, pinstripes, and Aqua bubbles draw in.
 const MODE_MATRIX: f32 = 4.0;
 const MODE_PINSTRIPE: f32 = 5.0;
+const MODE_AQUA_BUBBLE: f32 = 6.0;
+/// Extra logical-point bleed around an Aqua bubble box to hold the classic tail and drop shadow:
+/// `[left, top, right, bottom]`.
+const AQUA_BUBBLE_BLEED: [f32; 4] = [10.0, 4.0, 10.0, 6.0];
 /// Where the clock stops under Reduce Motion: every matrix shows a lit, readable frame there.
 const STILL_TIME: f32 = 2.4;
 
-const MAX_SLOTS: usize = 64;
+const MAX_SLOTS: usize = 256;
 const UNIFORM_STRIDE: u64 = 256;
 
 /// Places an effect slot covering its parent container's bounds (`pin(0, 0, 0, 0)`).
@@ -54,6 +61,17 @@ pub fn pinstripes([light, dark]: [Color; 2], stripe: f32) -> El {
     el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).effect(MARK_PINSTRIPE).effect_data([light.g, dark.g, stripe, 0.0]).a11y_hidden()
 }
 
+/// Unified SDF surface for an Aqua chat bubble (gradient fill, top 1pt inset white line, 1pt outer edge, soft
+/// drop shadow, and an optional classic curved tail at the bottom sender corner). Static: asks for no frames.
+pub fn aqua_bubble(mine: bool, tail: bool, corners: [f32; 4]) -> El {
+    let [l, t, r, b] = AQUA_BUBBLE_BLEED;
+    el().pin(Some(-l), Some(-t), Some(-r), Some(-b))
+        .corners(corners)
+        .effect(MARK_AQUA_BUBBLE)
+        .effect_data([if mine { 1.0 } else { 0.0 }, if tail { 1.0 } else { 0.0 }, 0.0, 0.0])
+        .a11y_hidden()
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct SlotUniform {
@@ -65,14 +83,18 @@ struct SlotUniform {
     target: [f32; 4],
     /// `[ptr_x_pt, ptr_y_pt, ptr_valid (0.0 or 1.0), time_sec]`.
     pointer: [f32; 4],
-    /// `[mode, smoothed_energy, seed, 0.0]`.
+    /// `[mode, smoothed_energy_or_mine, seed_or_tail, 0.0]`.
     params: [f32; 4],
-    /// `[cadence_0_to_1, key_kick_0_to_1, continuous_wave_phase, 0.0]`.
+    /// `[cadence_0_to_1, key_kick_0_to_1, continuous_wave_phase, 0.0]`, or Aqua bleed `[l, t, r, b]`.
     cadence: [f32; 4],
-    /// Linear `[r, g, b, 1]` ink (the matrix's dots).
+    /// Linear `[r, g, b, 1]` ink (matrix dots / pinstripe levels / Aqua bubble top gradient).
     ink: [f32; 4],
+    /// Linear `[r, g, b, 1]` Aqua bubble bottom gradient.
+    aux0: [f32; 4],
+    /// Linear `[r, g, b, 1]` Aqua bubble 1pt edge.
+    aux1: [f32; 4],
     /// Pad to 256 bytes so each slot aligns to WebGPU's `min_uniform_buffer_offset_alignment`.
-    _pad: [f32; 36],
+    _pad: [f32; 28],
 }
 
 const _: () = assert!(std::mem::size_of::<SlotUniform>() == UNIFORM_STRIDE as usize);
@@ -86,6 +108,8 @@ struct SlotUniform {
     params: vec4<f32>,
     cadence: vec4<f32>,
     ink: vec4<f32>,
+    aux0: vec4<f32>,
+    aux1: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -116,6 +140,75 @@ fn sd_rounded_box(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
     let radius = select(rx.x, rx.y, p.y > 0.0);
     let q = abs(p) - b + vec2<f32>(radius);
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - radius;
+}
+
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+    return mix(b, a, h) - k * h * (1.0 - h);
+}
+
+fn smax(a: f32, b: f32, k: f32) -> f32 {
+    return -smin(-a, -b, k);
+}
+
+fn sd_aqua_bubble(p_body: vec2<f32>, body_size: vec2<f32>, raw_radii: vec4<f32>, mine: f32, has_tail: f32) -> f32 {
+    let max_r = 0.5 * min(body_size.x, body_size.y);
+    let radii = min(raw_radii, vec4<f32>(max_r));
+    let half_b = 0.5 * body_size;
+    let d_box = sd_rounded_box(p_body - half_b, half_b, radii);
+    if has_tail < 0.5 {
+        return d_box;
+    }
+    let q = select(
+        vec2<f32>(-p_body.x, p_body.y - body_size.y),
+        vec2<f32>(p_body.x - body_size.x, p_body.y - body_size.y),
+        mine > 0.5
+    );
+    let d_outer = length(q - vec2<f32>(0.0, -29.0)) - 29.0;
+    let d_cut = length(q - vec2<f32>(9.0, -11.0)) - 10.425;
+    let d_wedge = smax(d_outer, -d_cut, 1.5);
+    let d_tail = smax(d_wedge, smax(-q.y - 14.0, -q.x - min(14.0, half_b.x), 0.5), 0.5);
+    return smin(d_box, d_tail, 1.0);
+}
+
+fn aqua_bubble_sample(local_pt: vec2<f32>, size: vec2<f32>) -> vec4<f32> {
+    let bleed = u.cadence;
+    let body_size = max(size - vec2<f32>(bleed.x + bleed.z, bleed.y + bleed.w), vec2<f32>(1.0, 1.0));
+    let p_body = local_pt - bleed.xy;
+    let mine = u.params.y;
+    let has_tail = u.params.z;
+
+    let d = sd_aqua_bubble(p_body, body_size, u.radii, mine, has_tail);
+    let aa = 0.70 / max(u.viewport_info.z, 1.0);
+
+    let gy = clamp(p_body.y / body_size.y, 0.0, 1.0);
+    var fill_rgb = mix(u.ink.rgb, u.aux0.rgb, gy);
+
+    // 1pt top white inset highlight matching aqua::bubble's inset(1.0, 0.0, 0.0, white 0.7).
+    let d_above = sd_aqua_bubble(p_body - vec2<f32>(0.0, 1.0), body_size, u.radii, mine, has_tail);
+    let hi_mask = (1.0 - smoothstep(-aa, aa, d + 1.0)) * smoothstep(-aa, aa, d_above + 1.0);
+    fill_rgb = mix(fill_rgb, vec3<f32>(1.0), 0.7 * hi_mask);
+
+    // 1pt outer edge stroke.
+    let border_mix = smoothstep(-1.0 - aa, -1.0 + aa, d);
+    let body_rgb = mix(fill_rgb, u.aux1.rgb, border_mix);
+    let body_alpha = 1.0 - smoothstep(-aa, aa, d);
+
+    // Soft drop shadow matching aqua::bubble's Shadow(y: 1.0, blur: 3.0, rgb(0, 30, 80) @ 0.12).
+    let d_sh = sd_aqua_bubble(p_body - vec2<f32>(0.0, 1.0), body_size, u.radii, mine, has_tail);
+    let sh_alpha = 0.12 * exp(-0.5 * pow(max(d_sh + 0.4, 0.0) / 1.6, 2.0));
+    let sh_rgb = vec3<f32>(0.0, 0.01298, 0.08022);
+
+    let out_a = body_alpha + sh_alpha * (1.0 - body_alpha);
+    if out_a <= 0.0005 {
+        discard;
+    }
+    let out_rgb_premul = body_rgb * body_alpha + sh_rgb * sh_alpha * (1.0 - body_alpha);
+    var rgb = clamp(out_rgb_premul / max(out_a, 0.001), vec3<f32>(0.0), vec3<f32>(1.0));
+    if u.viewport_info.w > 0.5 {
+        rgb = linear_to_srgb(rgb);
+    }
+    return vec4<f32>(rgb * out_a, out_a);
 }
 
 fn hash21(p: vec2<f32>) -> f32 {
@@ -243,7 +336,11 @@ fn matrix_field(material: f32, c: vec2<f32>, t: f32) -> f32 {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let mode = u.params.x;
     let size = max(u.rect_origin.zw, vec2<f32>(1.0, 1.0));
+    if mode > 5.5 {
+        return aqua_bubble_sample(in.local_pt, size);
+    }
     let half_size = 0.5 * size;
     let dist = sd_rounded_box(in.local_pt - half_size, half_size, u.radii);
     let aa = 0.70 / max(u.viewport_info.z, 1.0);
@@ -252,7 +349,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
 
-    let mode = u.params.x;
     let energy = clamp(u.params.y, 0.0, 1.0);
     let seed = u.params.z;
     let time = u.pointer.w;
@@ -765,19 +861,33 @@ impl Compositor<Ui> for DomoCompositor {
 
             let matrix = site.mark == MARK_MATRIX;
             let stripes = site.mark == MARK_PINSTRIPE;
-            if !glow && !matrix && !stripes {
+            let aqua_bubble = site.mark == MARK_AQUA_BUBBLE;
+            if !glow && !matrix && !stripes && !aqua_bubble {
                 return;
             }
             moving |= glow || matrix;
-            // A matrix carries `[material, r, g, b]`, pinstripes `[light, dark, stripe, _]`; the others
-            // `[mode, energy, seed, _]`.
-            let (mode, energy, seed, ink) = if matrix {
-                (MODE_MATRIX, 1.0, site.data[0], [site.data[1], site.data[2], site.data[3], 1.0])
+            // A matrix carries `[material, r, g, b]`, pinstripes `[light, dark, stripe, _]`,
+            // Aqua bubbles `[mine, tail, _, _]`, and PixelGlow `[mode, energy, seed, _]`.
+            let (mode, energy, seed, cadence, ink, aux0, aux1) = if matrix {
+                (MODE_MATRIX, 1.0, site.data[0], [0.0; 4], [site.data[1], site.data[2], site.data[3], 1.0], [0.0; 4], [0.0; 4])
             } else if stripes {
-                (MODE_PINSTRIPE, 1.0, 0.0, [site.data[0], site.data[1], site.data[2], 1.0])
+                (MODE_PINSTRIPE, 1.0, 0.0, [0.0; 4], [site.data[0], site.data[1], site.data[2], 1.0], [0.0; 4], [0.0; 4])
+            } else if aqua_bubble {
+                let mine = site.data[0] > 0.5;
+                let (top, bottom, edge) = crate::design::aqua::bubble_palette(mine);
+                (
+                    MODE_AQUA_BUBBLE,
+                    site.data[0],
+                    site.data[1],
+                    AQUA_BUBBLE_BLEED,
+                    [top.r, top.g, top.b, 1.0],
+                    [bottom.r, bottom.g, bottom.b, 1.0],
+                    [edge.r, edge.g, edge.b, 1.0],
+                )
             } else {
                 let energy = if site.mark == MARK_COMPOSER { smoothed_composer_energy } else { site.data[1] };
-                (site.data[0], energy, site.data[2], [0.0; 4])
+                let cad = if site.mark == MARK_COMPOSER { [cad, kick, wave_phase, 0.0] } else { [0.0; 4] };
+                (site.data[0], energy, site.data[2], cad, [0.0; 4], [0.0; 4], [0.0; 4])
             };
 
             let uniform = SlotUniform {
@@ -786,9 +896,11 @@ impl Compositor<Ui> for DomoCompositor {
                 target: [target_w, target_h, s, if site.srgb_blend { 1.0 } else { 0.0 }],
                 pointer: [ptr_x, ptr_y, ptr_valid, time_sec],
                 params: [mode, energy, seed, 0.0],
-                cadence: if site.mark == MARK_COMPOSER { [cad, kick, wave_phase, 0.0] } else { [0.0; 4] },
+                cadence,
                 ink,
-                _pad: [0.0; 36],
+                aux0,
+                aux1,
+                _pad: [0.0; 28],
             };
 
             let offset = (slot_idx as u64) * UNIFORM_STRIDE;

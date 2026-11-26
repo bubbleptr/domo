@@ -545,6 +545,15 @@ pub mod aqua {
         if mine { rgb(146, 182, 230) } else { rgb(196, 201, 209) }
     }
 
+    /// Top gradient, bottom gradient, and 1pt edge colours for an Aqua chat bubble.
+    pub fn bubble_palette(mine: bool) -> (Color, Color, Color) {
+        if mine {
+            (rgb(221, 236, 253), rgb(172, 205, 245), bubble_edge(true))
+        } else {
+            (rgb(255, 255, 255), rgb(234, 237, 242), bubble_edge(false))
+        }
+    }
+
     /// The words on your own bubble: deep navy on its pale blue.
     pub fn mine_ink() -> Color {
         rgb(22, 40, 72)
@@ -563,15 +572,12 @@ pub mod aqua {
     /// only a soft top-to-bottom gradient, a light edge, a white line under its top and a soft drop; dark words on a
     /// pale face, so a long reply reads like body text.
     fn bubble(mine: bool) -> Face {
-        let (fill, stops) = if mine {
-            (rgb(196, 220, 249), vec![(0.0, rgb(221, 236, 253)), (1.0, rgb(172, 205, 245))])
-        } else {
-            (rgb(244, 246, 248), vec![(0.0, rgb(255, 255, 255)), (1.0, rgb(234, 237, 242))])
-        };
+        let (top, bottom, edge) = bubble_palette(mine);
+        let fill = if mine { rgb(196, 220, 249) } else { rgb(244, 246, 248) };
         Face {
             fill,
-            stops,
-            edge: Some((1.0, bubble_edge(mine))),
+            stops: vec![(0.0, top), (1.0, bottom)],
+            edge: Some((1.0, edge)),
             shadows: vec![
                 Shadow { x: 0.0, y: 1.0, blur: 3.0, spread: 0.0, color: rgb(0, 30, 80).alpha(0.12), inset: false },
                 inset(1.0, 0.0, 0.0, Color::WHITE.alpha(0.7)),
@@ -1705,9 +1711,13 @@ pub fn bubble_short_side(t: &Theme) -> f32 {
     2.0 * BUBBLE_PAD_Y + t.kit.ty.body.line_height
 }
 
-/// A chat bubble's surface, before its padding and content: the preset's bubble face where it has faces (for Aqua
-/// its gradient), otherwise its fill and hairline edge.
-pub fn bubble_surface(t: &Theme, mine: bool, corners: [f32; 4]) -> El {
+/// A chat bubble's surface, before its padding and content: for Aqua, a unified WGSL SDF surface with an
+/// optional classic tail (unclipped so the tail and drop shadow protrude cleanly); otherwise its fill and hairline
+/// edge (or preset face).
+pub fn bubble_surface(t: &Theme, mine: bool, corners: [f32; 4], tail: bool) -> El {
+    if t.is_aqua() {
+        return col().child(crate::fx::aqua_bubble(mine, tail, corners));
+    }
     let round = corners.into_iter().fold(0.0, f32::max);
     let shell = smooth_corners(col().corners(corners).clip_corners(corners), round, bubble_short_side(t));
     if let Some(faces) = &t.faces {
@@ -2901,6 +2911,20 @@ pub fn gallery(t: &Theme) -> El {
         buttons
     };
 
+    let gallery_bubble = |mine: bool, msg: &'static str, ink: Color| {
+        if t.is_aqua() {
+            bubble_surface(t, mine, [t.bubble_radius; 4], true)
+                .px(space::MD)
+                .py(BUBBLE_PAD_Y)
+                .child(text(msg).font(k.ty.body).color(ink))
+        } else {
+            let (fill, border) = if mine { (t.user_bubble, t.user_bubble_border) } else { (t.domo_bubble, t.domo_bubble_border) };
+            smooth_corners(el().px(space::MD).py(BUBBLE_PAD_Y).radius(k.radius.xl), k.radius.xl, bubble_short_side(t))
+                .fill(fill)
+                .border(0.5, border)
+                .child(text(msg).font(k.ty.body).color(ink))
+        }
+    };
     let bubbles = surface_card(t)
         .key("gallery-bubbles")
         .child(section_head("Conversation Bubbles", "Quiet surfaces for dialogue; attention goes to tickets.", t))
@@ -2908,18 +2932,8 @@ pub fn gallery(t: &Theme) -> El {
             col()
                 .w_full()
                 .gap(space::SM)
-                .child(
-                    row().w_full().justify_end().child(
-                        smooth_corners(el().px(space::MD).py(BUBBLE_PAD_Y).radius(k.radius.xl), k.radius.xl, bubble_short_side(t)).fill(t.user_bubble).border(0.5, t.user_bubble_border)
-                            .child(text("Add the feature file and clean the build.").font(k.ty.body).color(t.user_bubble_ink)),
-                    ),
-                )
-                .child(
-                    row().w_full().justify_start().child(
-                        smooth_corners(el().px(space::MD).py(BUBBLE_PAD_Y).radius(k.radius.xl), k.radius.xl, bubble_short_side(t)).fill(t.domo_bubble).border(0.5, t.domo_bubble_border)
-                            .child(text("Both tasks are running in their agent workspaces.").font(k.ty.body).color(c.text_base)),
-                    ),
-                ),
+                .child(row().w_full().justify_end().child(gallery_bubble(true, "Add the feature file and clean the build.", t.user_bubble_ink)))
+                .child(row().w_full().justify_start().child(gallery_bubble(false, "Both tasks are running in their agent workspaces.", c.text_base))),
         );
 
     let sample_approval = ticket_card(
