@@ -1850,7 +1850,7 @@ fn bubble_row(mine: bool, run: Run, content: El, t: &Theme) -> El {
     let bottom = if run.before { tight } else { round };
     // Top-left, top-right, bottom-right, bottom-left.
     let corners = if mine { [round, top, bottom, round] } else { [top, round, round, bottom] };
-    let bubble = design::bubble_surface(t, mine, corners).max_w(layout::BUBBLE_MAX_W).shrink()
+    let bubble = design::bubble_surface(t, mine, corners, !run.before).max_w(layout::BUBBLE_MAX_W).shrink()
         // After `shrink`, which zeroes the minimum: never narrower than one line is tall, so its corners keep their room.
         .min_w(design::bubble_short_side(t)).px(space::MD).py(design::BUBBLE_PAD_Y)
         .child(content.shrink());
