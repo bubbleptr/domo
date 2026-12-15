@@ -1,7 +1,14 @@
 {
   "name": "domo",
+  "description": "Always-on local personal cloud computer and coding advisor: Bun daemon on @aoa-dev/sdk + native Rust desktop client on Rune.",
+  "license": "MIT",
   "private": true,
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bubbleptr/domo.git"
+  },
+  "homepage": "https://github.com/bubbleptr/domo#readme",
   "engines": {
     "bun": ">=1.3"
   },
