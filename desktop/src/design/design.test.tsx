@@ -60,8 +60,10 @@ test("six appearances preserve NSH and Domo colors, contrast and fixed light/dar
   await app.waitFor("text:monochrome-dark");
 });
 
-test("the same content retains input and only mounts the selected material", async () => {
-  const app = await open("./DesignScene.tsx", options);
+test("only the selected material is mounted with reduced motion", async () => {
+  // The native driver waits for animations to settle after each interaction.
+  // Keep the continuous shaders still while checking layout across palettes.
+  const app = await open("./DesignScene.tsx", { ...options, reducedMotion: true });
   for (const id of ["warmPaper", "pixelGlow", "aqua", "monochrome"]) {
     await app.press("id:" + id);
     expect(app.shows("id:paper-chat")).toBe(id === "warmPaper");
@@ -71,10 +73,6 @@ test("the same content retains input and only mounts the selected material", asy
     }
     expect(app.shows("id:aqua-stripes")).toBe(id === "aqua");
     expect(app.shows("id:mine-aqua")).toBe(id === "aqua");
-    if (id === "pixelGlow") {
-      await app.hover("id:box");
-      await app.type("id:edit", "输入文字");
-    }
     if (id === "aqua") {
       const bubble = app.layout("id:mine")!;
       const shader = app.layout("id:mine-aqua")!;
@@ -82,5 +80,15 @@ test("the same content retains input and only mounts the selected material", asy
       expect(shader.height).toBe(bubble.height + 10);
     }
   }
+});
+
+test("typing with Pixel Glow running preserves the draft when switching to Aqua", async () => {
+  const app = await open("./DesignScene.tsx", options);
+  await app.press("id:pixelGlow");
+  await app.hover("id:box");
+  await app.type("id:edit", "输入文字");
+  expect(app.shows("id:glow-composer")).toBe(true);
+  await app.press("id:aqua");
+  expect(app.shows("id:mine-aqua")).toBe(true);
   expect(app.value("id:edit")).toBe("输入文字");
 });
