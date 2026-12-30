@@ -35,17 +35,35 @@ export function createLiveTransport(cwd?: string, packaged = false): Transport {
     const executable = packaged ? "asset:/bridge/bin/domo-app-bridge" : "domo-desktop-bridge";
     const proc = process.spawn(executable, [], {
       stdin: "pipe",
-      lines: true,
+      lines: false,
       ...(cwd ? { cwd } : {}),
     });
     child = proc;
+    // NSH caps a line at 8 MiB, but a snapshot can be larger. Its chunk mode
+    // preserves UTF-8. Collect fragments per child and join once per JSON reply.
+    const parts: string[] = [];
     proc.on("exit", () => {
+      parts.length = 0;
       if (proc !== child) return;
       child = undefined;
       disconnect();
     });
-    proc.on("stdout", (line) => {
-      if (proc !== child) return;
+    proc.on("stdout", chunk => {
+      let start = 0;
+      while (proc === child && start < chunk.length) {
+        const end = chunk.indexOf("\n", start);
+        if (end < 0) {
+          parts.push(chunk.slice(start));
+          return;
+        }
+        parts.push(chunk.slice(start, end));
+        const line = parts.join("");
+        parts.length = 0;
+        receive(line);
+        start = end + 1;
+      }
+    });
+    function receive(line: string) {
       let reply: Reply & { id: number };
       try {
         reply = JSON.parse(line);
@@ -69,7 +87,7 @@ export function createLiveTransport(cwd?: string, packaged = false): Transport {
       } else {
         listener.receive(reply);
       }
-    });
+    }
     // A child that exited immediately can call the exit listener during registration.
     if (child !== proc) throw new Error("Domo bridge closed.");
     return proc;

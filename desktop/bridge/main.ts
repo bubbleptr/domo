@@ -20,13 +20,8 @@ const manager = typeof DOMO_INSTALL !== "undefined"
   ? createManaged({ ...DOMO_INSTALL, home: dirname(socket) }) : undefined;
 const active = new Map<number, AbortController>();
 
-// NSH's lines mode caps a line at 8 MiB. Avoid killing every subscription for one oversized reply.
-class ReplyTooLarge extends Error {}
-
 function send(id: number, reply: Reply) {
-  const line = JSON.stringify({ id, ...reply });
-  if (Buffer.byteLength(line) >= 8 * 1024 * 1024) throw new ReplyTooLarge();
-  process.stdout.write(line + "\n");
+  process.stdout.write(JSON.stringify({ id, ...reply }) + "\n");
 }
 
 // Only forward protocol field paths, never validation messages containing user data.
@@ -189,7 +184,7 @@ async function handle(id: number, command: Command) {
     if (active.get(id) === controller) {
       const reason = error instanceof ManagedError ? error.code :
         command.op === "log" || command.op === "workspace" || command.op === "openArtifact" ? "open" : undefined;
-      send(id, { type: "error", status: error instanceof ReplyTooLarge ? 413 : undefined, reason });
+      send(id, { type: "error", reason });
     }
   } finally {
     clearTimeout(timer);
