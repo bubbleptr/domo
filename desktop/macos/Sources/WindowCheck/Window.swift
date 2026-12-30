@@ -39,8 +39,6 @@ func findWindow(_ app: AXUIElement, read: (AXUIElement, String) throws -> AnyObj
         for window in try elements(list, key: key) {
             guard try read(window, kAXRoleAttribute) as? String == kAXWindowRole,
                   try read(window, kAXTitleAttribute) as? String == "Domo" else { continue }
-            if try read(window, kAXMinimizedAttribute) as? Bool == true { return .minimized }
-
             // The host and a restored panel may share the title. NSH exposes
             // the sidebar IDs as direct children, even when labels are folded.
             guard let children = try read(window, kAXChildrenAttribute) else { continue }
@@ -48,9 +46,12 @@ func findWindow(_ app: AXUIElement, read: (AXUIElement, String) throws -> AnyObj
             for child in try elements(children, key: kAXChildrenAttribute) {
                 if let id = try read(child, kAXIdentifierAttribute) as? String {
                     missing.remove(id)
-                    if missing.isEmpty { return .ready(key) }
+                    if missing.isEmpty { break }
                 }
             }
+            guard missing.isEmpty else { continue }
+            if try read(window, kAXMinimizedAttribute) as? Bool == true { return .minimized }
+            return .ready(key)
         }
     }
     return .missing

@@ -30,9 +30,10 @@ final class WindowCheckTests: XCTestCase {
         XCTAssertEqual(result, .ready(kAXMainWindowAttribute))
     }
 
-    func testSameTitledPanelCannotMaskTheFocusedWindow() throws {
+    func testMinimizedSameTitledPanelCannotMaskTheFocusedWindow() throws {
         let result = try findWindow(app) { element, key in
             if key == kAXWindowsAttribute { return [self.panel] as NSArray }
+            if element == self.panel && key == kAXMinimizedAttribute { return true as NSNumber }
             if key == kAXFocusedWindowAttribute { return self.main }
             return self.contents(element, key)
         }
