@@ -8,3 +8,4 @@ client/target
 /.tmp/
 desktop/**/.nsh/
 desktop/bridge/bin/
+/desktop/macos/.build/
