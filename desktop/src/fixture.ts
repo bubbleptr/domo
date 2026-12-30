@@ -51,6 +51,7 @@ export function fixtureTransport(seed: StateSnapshot = initial as StateSnapshot,
         kind: "user", data: null, body: (body as SendBody).text, origin: { channel: "desktop" },
         ...(attachments ? { attachments } : {}),
         resolved: false, seq: (state.feed.at(-1)?.seq ?? 0) + 1, at: Date.now(),
+        artifactRef: (body as SendBody).artifactRef,
       };
       emit({ type: "feed", item });
       return { ok: true };

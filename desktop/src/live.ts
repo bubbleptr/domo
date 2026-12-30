@@ -151,6 +151,12 @@ export function createLiveTransport(cwd?: string): Transport {
     openImage(uploadId) {
       return exchange<void>(nextId++, { op: "openImage", uploadId });
     },
+    artifact(path, signal) {
+      return readBlob({ op: "artifact", path }, signal);
+    },
+    openArtifact(path) {
+      return exchange<void>(nextId++, { op: "openArtifact", path });
+    },
     request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown) {
       return exchange<T>(nextId++, { op: "request", method, path, body });
     },

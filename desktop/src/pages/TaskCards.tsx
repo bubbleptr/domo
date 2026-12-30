@@ -46,7 +46,7 @@ export function InboxTask(props: CardProps) {
         <If when={dead() && task().pulse?.lastError}>
           <Text style={{ fontSize: 12, color: tone("danger").fg }}>Last run failed: {task().pulse?.lastError}</Text>
         </If>
-        <If when={task().artifacts?.length}><Artifacts scope={id()} items={task().artifacts} /></If>
+        <If when={task().artifacts?.length}><Artifacts model={model} scope={id()} items={task().artifacts} /></If>
       </View>
       <View style={{ ...actions, backgroundColor: theme().cardFooterBg, borderTopWidth: 0.5, borderColor: theme().borderBase,
         paddingHorizontal: 12, paddingVertical: 8 }}>
@@ -169,7 +169,7 @@ export function TaskCard(props: CardProps & {
             </If>
           </View>
         }</If>
-        <If when={task().artifacts?.length}><Artifacts items={task().artifacts} scope={task().id} /></If>
+        <If when={task().artifacts?.length}><Artifacts model={model} items={task().artifacts} scope={task().id} /></If>
         <If when={call()}>{(evidence) =>
           <Text style={{ ...meta, userSelect: "text", color: theme().textBase }}>
             {evidence().tool + "\n" + JSON.stringify(evidence().args, null, 2)}
@@ -185,7 +185,7 @@ export function TaskCard(props: CardProps & {
             </Text>
           }</Each>
           <If when={evidence().artifacts?.length}>
-            <Artifacts items={evidence().artifacts ?? []} scope={props.decision?.data?.id ?? task().id} />
+            <Artifacts model={model} items={evidence().artifacts ?? []} scope={props.decision?.data?.id ?? task().id} />
           </If>
         </>}</If>
       </If>

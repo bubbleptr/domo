@@ -187,3 +187,52 @@ test.skipIf(!nsh)("live Chat sends a message and resolves one of two scripted te
     clearTimeout(timer);
   }
 }, 30_000);
+
+test.skipIf(!nsh)("live preview reads a delivered snapshot and sends row feedback to the daemon", async () => {
+  using app = await project();
+  const { dir, env, socket } = app;
+  const canvas = join(env.DOMO_HOME, "artifacts", "canvas");
+  mkdirSync(canvas, { recursive: true });
+  const artifact = { path: join(canvas, "cost-v2.csv"), id: "art:cost", label: "Costs", kind: "table", rev: 2 };
+  writeFileSync(artifact.path, "Name,Cost\nPaper,20\nPen,8");
+  let sent: unknown;
+  const server = Bun.serve({
+    unix: socket,
+    async fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname === "/events") return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(new TextEncoder().encode(": hello\n\n")); },
+      }), { headers: { "Content-Type": "text/event-stream" } });
+      if (url.pathname === "/state") return Response.json({
+        tasks: [], typing: "", feed: [{ seq: 1, kind: "domo", body: "Delivered", artifacts: [artifact] }],
+      });
+      if (url.pathname === "/send") {
+        sent = await req.json();
+        return Response.json({ ok: true }, { status: 202 });
+      }
+      return Response.json({}, { status: 404 });
+    },
+  });
+  try {
+    writeFileSync(join(dir, "App.tsx"), `
+      import { createLiveTransport } from "./src/live";
+      import { start } from "./src/shell";
+      start(createLiveTransport(${JSON.stringify(dir)}), false);
+    `);
+    writeFileSync(join(dir, "Probe.test.tsx"), `
+      import { open, test } from "nsh/test";
+      test("snapshot", async () => {
+        const app = await open("./App.tsx", { platform: "macos", width: 1000, height: 720 });
+        await app.waitFor("id:artifact:1:0");
+        await app.press("id:artifact:1:0");
+        await app.waitFor("id:row:1");
+        await app.press("id:row:1");
+        await app.type("id:artifact-feedback", "Explain");
+        await app.press("id:artifact-send");
+        await app.waitFor("text:0 rows selected · 2 total");
+      });
+    `);
+    await app.test();
+    expect(sent).toEqual({ text: "Explain", artifactRef: { ...artifact, anchor: "Row 2", excerpt: "Name=Pen, Cost=8" } });
+  } finally { await server.stop(true); }
+}, 30_000);

@@ -3,6 +3,8 @@ import { Button as Press, Input } from "nsh/base";
 import type { Artifact, DecisionCard as Card, DecisionTone, FeedItem } from "../../daemon/src/protocol.ts";
 import { gel, mono, preset, theme, tone } from "./design/theme";
 import { Icon, type IconName } from "./design/icons";
+import { SnapshotImage } from "./review/Stage";
+import { kindOf } from "./review/data";
 import type { Model } from "./model";
 
 const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
@@ -47,24 +49,31 @@ export function Field(props: {
   );
 }
 
-export function Artifacts(props: { items: Artifact[]; scope: string }) {
+export function Artifacts(props: { model: Model; items: Artifact[]; scope: string }) {
   const copied = signal<string | null>(null);
   return (
     <View style={{ gap: 4 }}>
       <Each of={props.items}>
         {(item, i) => (
-          <Press testID={"artifact:" + props.scope + ":" + i()} accessibilityLabel={"Copy path for " + item().label}
+          <View style={{ gap: 4, minWidth: 0 }}>
+          <Press testID={"artifact:" + props.scope + ":" + i()} accessibilityLabel={"Review " + item().label}
+            onPress={() => props.model.review.open(item())} hoverStyle={{ opacity: 0.8 }}
+            style={{ gap: 4, borderRadius: 6, padding: 7, backgroundColor: theme().layer02 }}>
+            <If when={kindOf(item()) === "image"}><SnapshotImage model={props.model} item={item()} thumbnail /></If>
+            <Text style={{ color: theme().textBase, fontFamily: mono, fontSize: 12 }}>{item().label}</Text>
+          </Press>
+          <Press testID={"artifact-copy:" + props.scope + ":" + i()} accessibilityLabel={"Copy path for " + item().label}
             onPress={() => {
               void Clipboard.writeText(item().path).then(result => {
                 if (result === "failed") return;
                 copied.set(item().path);
                 setTimeout(() => copied.set(null), 1500);
               }).catch(() => copied.set(null));
-            }} style={{ ...row, borderRadius: 6, padding: 6, backgroundColor: theme().layer02 }}
+            }} style={{ ...row, alignSelf: "flex-start", padding: 3 }}
             hoverStyle={{ opacity: 0.8 }}>
-            <Text style={{ flex: 1, color: theme().textBase, fontFamily: mono, fontSize: 12 }}>{item().label}</Text>
             <Text style={{ color: theme().textMuted, fontSize: 11 }}>{copied() === item().path ? "Copied" : "Copy path"}</Text>
           </Press>
+          </View>
         )}
       </Each>
     </View>
@@ -115,7 +124,7 @@ export function DecisionCard(props: { item: FeedItem; model: Model }) {
               {entry().label + "  " + entry().value}
             </Text>
           )}</Each>
-          <If when={generic()?.artifacts?.length}><Artifacts items={generic()?.artifacts ?? []} scope={id()} /></If>
+          <If when={generic()?.artifacts?.length}><Artifacts model={model} items={generic()?.artifacts ?? []} scope={id()} /></If>
         </View>
         <View style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8, backgroundColor: theme().cardFooterBg,
           borderTopWidth: 0.5, borderColor: theme().borderBase }}>

@@ -39,6 +39,10 @@ function Message(props: { item: FeedItem; model: Model; index: number }) {
     }>
       <View style={{ alignItems: mine() ? "flex-end" : "flex-start" }}>
         <Bubble mine={mine()} testID={"item:" + item().seq} joined={joined(-1)} tail={!joined(1)} style={{ gap: 6 }}>
+          <If when={item().artifactRef}>{ref =>
+            <Button label={ref().label + (ref().anchor ? " · " + ref().anchor : "")}
+              id={"reference:" + item().seq} onPress={() => model.review.open(ref())} />
+          }</If>
           <If when={mine()} else={<Reply body={item().body} />}>
             <If when={item().body}>
               <Text style={{ ...text(), color: theme().userBubbleInk, userSelect: "text" }}>{item().body}</Text>
@@ -47,7 +51,7 @@ function Message(props: { item: FeedItem; model: Model; index: number }) {
           <Each of={item().attachments ?? []}>{(file, index) => (
             <AttachmentView file={file()} model={model} mine={mine()} id={"attachment:" + item().seq + ":" + index()} />
           )}</Each>
-          <If when={item().artifacts?.length}><Artifacts items={item().artifacts ?? []} scope={String(item().seq)} /></If>
+          <If when={item().artifacts?.length}><Artifacts model={model} items={item().artifacts ?? []} scope={String(item().seq)} /></If>
           <Each of={inReview()} key={task => task.id}>{task => (
             <View style={{ alignSelf: "flex-start" }}>
               <Button label={inReview().length > 1 ? "Complete " + task().title : "Complete"}
