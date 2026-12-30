@@ -16,6 +16,7 @@
     "test": "bun test daemon",
     "typecheck": "tsc -p daemon",
     "desktop:check": "cd desktop && nsh check --tsc ../node_modules/.bin/tsc && tsc -p bridge",
+    "desktop:window": "swift run --quiet --package-path desktop/macos WindowCheck",
     "desktop:test": "cd desktop && nsh test && bun test ./bridge",
     "desktop:package": "bun run desktop:check && bun --no-env-file desktop/bridge/package.ts",
     "desktop:build": "cd desktop && export NSH_TSC=\"$PWD/../node_modules/.bin/tsc\" && nsh build --release App.tsx -o .nsh/out/demo && nsh build --release Live.tsx -o .nsh/out/live",

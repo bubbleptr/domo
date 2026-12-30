@@ -91,6 +91,10 @@ DOMO_HOME=/path/to/test-instance bun run desktop:live
 - 对比四套主题的文字、气泡、Metal 动效、降低动态效果和空闲功耗。Pixel Glow 的按键波纹使用近似实现。
 - 检查签名、更新与原有偏好导入。确认仅更新前已运行的应用会重新打开，外部服务与忙碌任务不会被重启。
 
+在 macOS 上验收已启动的 NSH 包时，先从仓库根目录运行 `bun run desktop:window "/绝对路径/Domo.app"`。该命令使用 Swift 和辅助功能接口，只检查指定路径的进程、主窗口及 Chat、Tasks、Agents 三个导航标识，不启动应用、不切换桌面、不读取对话正文。运行环境需已有辅助功能权限。检查器的单元测试使用 `swift test --package-path desktop/macos`。
+
+若当前桌面是另一个应用的全屏空间，`AXWindows` 可能返回空列表。检查器也会查询 `AXMainWindow` 和 `AXFocusedWindow`。输出 `Domo window ready` 表示主窗及导航可访问，窗口可能仍位于其他桌面。要在屏幕上查看，可点 Dock 中的应用图标。隐藏、最小化或未就绪时返回 1，权限或查询异常时返回 2。不要仅凭窗口列表为空就回滚，服务连接和业务数据需另行核对。
+
 ## 交付物审阅
 
 从 Chat、Inbox 和 Tasks 的交付物卡片打开预览。在宽度达到 860 点时并排显示，窄窗口使用弹窗。可选择 Markdown 片段或键入引用添加批注，一次反馈最多 50 条。CSV、TSV 与 JSON 表格支持排序和多行选择，发送时使用源文件行号。失败的反馈和不同版本的草稿保留在当前窗口内。
