@@ -1,4 +1,4 @@
-import { effect, keymap, type ScrollRef, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, keymap, type ScrollRef, Scroll, signal, Text, View } from "nsh";
 import { Input, TextView } from "nsh/base";
 import type { FeedItem } from "../../../daemon/src/protocol.ts";
 import { Artifacts, Button, DecisionCard } from "../components";
@@ -66,6 +66,7 @@ function Message(props: { item: FeedItem; model: Model; index: number }) {
 
 export function Chat(props: { model: Model }) {
   const { model } = props;
+  cleanup(() => model.resident.setComposer());
   let viewport: ScrollRef | undefined;
   let following = true;
   let height = 0;
@@ -88,7 +89,7 @@ export function Chat(props: { model: Model }) {
     <View style={{ flex: 1 }} onFileDragEnter={() => dragging.set(true)} onFileDragLeave={() => dragging.set(false)}
       onFileDrop={event => { dragging.set(false); model.attachments.drop(event); }}>
       <ChatBackdrop />
-      <View style={{ height: 48, alignItems: "center", justifyContent: "center" }}>
+      <View desktop={{ windowDrag: true }} style={{ height: 48, alignItems: "center", justifyContent: "center" }}>
         <View testID="connection" accessibilityLabel={status()} style={{ ...row, borderRadius: 18, paddingVertical: 6,
           paddingHorizontal: 10, backgroundColor: theme().layer01 }}>
           <Icon name="Domo" size={21} color={theme().textBase} />
@@ -151,7 +152,7 @@ export function Chat(props: { model: Model }) {
         <ComposerSurface testID="composer-box" text={model.draft()} busy={model.busy("send") || !!model.state().typing}
           style={{ ...row, padding: 7 }}>
           <Button id="attach" label="Attach files" icon="Add" onPress={model.attachments.pick} disabled={!model.online()} />
-          <Input testID="composer" accessibilityLabel="Message domo" placeholder="Message domo" multiline
+          <Input ref={model.resident.setComposer} testID="composer" accessibilityLabel="Message domo" placeholder="Message domo" multiline
             pasteMaxSize={MAX_UPLOAD_BYTES} onPaste={model.attachments.paste}
             submitBehavior={model.sendKey() === "enter" ? "submit" : "newline"} value={model.draft()}
             onFocus={() => focused.set(true)} onBlur={() => focused.set(false)} onChange={e => model.draft.set(e.value)}

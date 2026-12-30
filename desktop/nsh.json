@@ -1,7 +1,10 @@
 {
   "name": "Domo",
   "id": "dev.domo.nsh",
+  "singleInstance": true,
   "capabilities": {
+    "application": true,
+    "notifications": true,
     "windows": { "kinds": ["normal"], "max": 1 },
     "clipboard": true,
     "picker": true,

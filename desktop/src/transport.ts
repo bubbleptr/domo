@@ -7,6 +7,8 @@ export interface Transport {
   openImage?(id: string): Promise<void>;
   artifact?(path: string, signal: AbortSignal): Promise<Blob>;
   openArtifact?(path: string): Promise<void>;
+  /** One-time import of allowlisted Rune window preferences. No file or path argument. */
+  legacyPreferences?(): Promise<Record<string, string>>;
   request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<T>;
   subscribe(
     focused: boolean,

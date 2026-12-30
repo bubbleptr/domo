@@ -1,5 +1,5 @@
-import { cleanup, keymap, mount, signal, Storage, Text, View, windowSize } from "nsh";
-import { Button as Press } from "nsh/base";
+import { cleanup, keymap, mount, platform, Text, View } from "nsh";
+import { Button as Press, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import { Window } from "nsh/desktop";
 import { Button } from "./components";
 import { SidebarBackdrop } from "./design/effects";
@@ -11,23 +11,25 @@ import { Chat } from "./pages/Chat";
 import { Inbox, Schedules, Tasks } from "./pages/Work";
 import { inboxEntries } from "./pages/workItems";
 import { Agents, Settings } from "./pages/Settings";
+import type { DesktopServices } from "./resident";
 import type { Transport } from "./transport";
 
 function Sidebar(props: { model: Model }) {
   const { model } = props;
-  const collapsed = signal(false);
-  const compact = () => collapsed() || windowSize().width < 730 || (!!model.review.active() && windowSize().width < 1100);
+  const { compact, narrow, toggleSidebar } = model.resident;
   const count = (name: string) => {
     if (name === "Tasks") return model.state().tasks.filter(t => !["completed", "closed", "dead"].includes(t.status)).length;
     if (name === "Inbox") return inboxEntries(model.state(), model.dismissed).length;
     return 0;
   };
   return (
-    <View style={{ width: compact() ? 52 : 192, padding: 8, gap: 3 }}>
+    <View testID="sidebar" style={{ flex: 1, padding: 8, gap: 3 }}>
       <SidebarBackdrop />
-      <View style={{ height: 38, alignItems: "flex-end" }}>
-        <Button label="Toggle sidebar" id="sidebar-toggle" icon="Sidebar" variant="ghost"
-          onPress={() => collapsed.update(v => !v)} />
+      <View style={{ height: 38, alignItems: "flex-end" }} desktop={{ windowDrag: true }}>
+        <If when={!narrow()}>
+          <Button label={compact() ? "Show sidebar" : "Hide sidebar"} id="sidebar-toggle" icon="Sidebar" variant="ghost"
+            onPress={toggleSidebar} />
+        </If>
       </View>
       <Each of={[...pages, "Settings"] as const}>{name => {
         const selected = () => name() === model.page();
@@ -58,40 +60,61 @@ function Sidebar(props: { model: Model }) {
 
 function Shell(props: { model: Model }) {
   const { model } = props;
+  const host = model.resident;
   keymap.bind("mod+,", () => model.settings.set(true));
+  keymap.bind("mod+shift+b", host.toggleSidebar);
+  if (platform.os === "macos") keymap.bind("ctrl+cmd+s", host.toggleSidebar);
+  keymap.bind("mod+1", host.revealChat);
   return (
-    <View style={{ flex: 1, flexDirection: "row", backgroundColor: theme().bgDeep }}>
-      <Sidebar model={model} />
-      <View testID="main-pane" style={{ flex: 1, marginVertical: 8, marginRight: 8, minWidth: 0, overflow: "hidden",
-        backgroundColor: theme().bgBase, borderRadius: theme().radius, borderCurve: "continuous",
-        borderWidth: 1, borderColor: theme().borderBase }}>
-        <If when={!!model.error()}>
-          <View role="alert" style={{ backgroundColor: tone("danger").bg, flexDirection: "row", alignItems: "center", padding: 8 }}>
-            <Text style={{ flex: 1, color: tone("danger").fg, fontSize: 13 }}>{model.error()}</Text>
-            <Button label="Dismiss" id="error-close" variant="ghost" onPress={() => model.error.set("")} />
+    <View style={{ flex: 1, backgroundColor: theme().bgDeep }}>
+      <If when={host.stayOpen && host.compact()}>
+        <View desktop={{ windowDrag: true }} style={{ height: 44 }} />
+      </If>
+      <ResizablePanelGroup style={{ flex: 1, minHeight: 0 }} testID="panes" disabled={host.compact()} handleAccessibilityLabel="Resize sidebar"
+        handleClass="group-hover:bg-ring group-focus-visible:bg-ring group-active:bg-primary">
+        <ResizablePanel fixed size={host.compact() ? 52 : host.sidebar().width}
+          minSize={host.compact() ? 52 : 160} maxSize={host.compact() ? 52 : 320}
+          onResize={e => host.resize(e.size)}>
+          <Sidebar model={model} />
+        </ResizablePanel>
+        <ResizablePanel minSize={200}>
+          <View style={{ flex: 1, flexDirection: "row" }}>
+          <View testID="main-pane" style={{ flex: 1, marginVertical: 8, marginRight: 8, minWidth: 0, overflow: "hidden",
+            backgroundColor: theme().bgBase, borderRadius: theme().radius, borderCurve: "continuous",
+            borderWidth: 1, borderColor: theme().borderBase }}>
+            <If when={!!model.error()}>
+              <View role="alert" style={{ backgroundColor: tone("danger").bg, flexDirection: "row", alignItems: "center", padding: 8 }}>
+                <Text style={{ flex: 1, color: tone("danger").fg, fontSize: 13 }}>{model.error()}</Text>
+                <Button label="Dismiss" id="error-close" variant="ghost" onPress={() => model.error.set("")} />
+              </View>
+            </If>
+            <If when={model.page() === "Chat"}><Chat model={model} /></If>
+            <If when={model.page() === "Inbox"}><Inbox model={model} /></If>
+            <If when={model.page() === "Tasks"}><Tasks model={model} /></If>
+            <If when={model.page() === "Schedules"}><Schedules model={model} /></If>
+            <If when={model.page() === "Agents"}><Agents model={model} /></If>
           </View>
-        </If>
-        <If when={model.page() === "Chat"}><Chat model={model} /></If>
-        <If when={model.page() === "Inbox"}><Inbox model={model} /></If>
-        <If when={model.page() === "Tasks"}><Tasks model={model} /></If>
-        <If when={model.page() === "Schedules"}><Schedules model={model} /></If>
-        <If when={model.page() === "Agents"}><Agents model={model} /></If>
-      </View>
-      <ReviewPane model={model} />
+          <ReviewPane model={model} />
+          </View>
+        </ResizablePanel>
+      </ResizablePanelGroup>
       <If when={model.settings()}><Settings model={model} /></If>
     </View>
   );
 }
 
-export function start(transport: Transport, demo: boolean) {
+export function start(transport: Transport, demo: boolean, services?: DesktopServices) {
   mount(() => {
-    const model = createModel(transport, demo);
+    const model = createModel(transport, demo, services);
     setPreset(null);
-    void Storage.getItem("theme").then(setPreset).catch(() => model.error.set("Cannot load appearance."));
+    void model.preferences.then(values => setPreset(values.theme));
     void model.connect();
     cleanup(model.dispose);
     return (
       <Window id="main" title={demo ? "Domo · Demo" : "Domo"} defaultSize={{ width: 1060, height: 760 }}
+        titleBar={model.resident.stayOpen ? { style: "hidden", height: 50 } : undefined}
+        ref={model.resident.attach} restoreBounds={!demo} minSize={demo ? null : { width: 640, height: 480 }}
+        closeOnPress={!model.resident.stayOpen} onClosePress={() => { if (model.resident.stayOpen) model.resident.hide(); }}
         onFocusChange={e => model.setFocused(e.focused)}>
         <Shell model={model} />
       </Window>

@@ -1,4 +1,5 @@
-import { computed, Scroll, signal, Storage, Text, View, windowSize } from "nsh";
+import { SummonSettings } from "../SummonSettings";
+import { computed, reduceMotion, Scroll, signal, Storage, Text, View, windowSize } from "nsh";
 import { Dialog } from "nsh/base";
 import { Button } from "../components";
 import { variableName, type Configuration } from "../configuration";
@@ -137,7 +138,7 @@ export function Settings(props: { model: Model }) {
     void Storage.setItem("theme", id).catch(() => model.error.set("Cannot save appearance."));
   };
   return (
-    <Dialog testID="settings-dialog" animation="fade" accessibilityLabel="Settings" onOpenChange={e => { if (!e.open) close(); }}
+    <Dialog testID="settings-dialog" animation={reduceMotion() ? "none" : "fade"} accessibilityLabel="Settings" onOpenChange={e => { if (!e.open) close(); }}
       backdropStyle={{ backgroundColor: theme().textBase, opacity: 0.25 }}
       style={{ margin: "auto", width: Math.min(760, windowSize().width - 40), height: Math.min(600, windowSize().height - 44),
         borderRadius: theme().radius, borderWidth: 1, borderColor: theme().borderBase, backgroundColor: theme().bgBase }}>
@@ -157,6 +158,7 @@ export function Settings(props: { model: Model }) {
         </View>
         <Scroll style={{ flex: 1 }} contentStyle={{ padding: 20, gap: 12 }}>
           <If when={current() === "General"}>
+            <SummonSettings model={model} />
             <Text style={{ color: theme().textBase, fontWeight: "600", fontSize: 14 }}>Theme</Text>
             <View role="radiogroup" testID="theme-picker" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
               <Each of={presets}>{entry => (
