@@ -18,14 +18,28 @@ bun run desktop:build
 - `desktop:build` 生成两个入口的发布版 QuickJS 字节码，分别放到 `desktop/.nsh/out/demo` 和 `desktop/.nsh/out/live`。生成 macOS 应用包和签名需要单独处理。
 - NSH 负责运行 `*.test.tsx` 和 `src/*.test.ts`。根目录的 `bunfig.toml` 让 Bun 跳过这些文件，保留 `bridge/*.spec.ts`。单独运行服务端回归可以用 `bun run test`。
 
-有图形环境时，运行 `bun run desktop:demo` 打开 [App.tsx](App.tsx)。示例数据保存在内存里，发送消息只产生本地回显。云端没有桌面宿主时，可选装 NSH Web 测试组件，用以下命令检查布局。应用本身不嵌入 WebView。
+有图形环境时，运行 `bun run desktop:demo` 打开 [App.tsx](App.tsx)。示例数据保存在内存里，发送消息只产生本地回显。要验证发布版字节码，可在 `desktop/` 运行 `nsh test --release`。
+
+### 在 Linux 上验证原生窗口
+
+安装 NSH Linux 测试组件、GTK 4、Graphene、Xvfb 和 xauth。在仓库根目录运行以下步骤，检查示例窗口的主题、提问卡、发送和看板。截图写入已忽略的 `.nsh/`。如只有 NSH Web 测试组件，可将命令中的 `--target linux --headless` 替换为 `--target web` 做布局检查。应用本身不嵌入 WebView。
 
 ```sh
 cd desktop
-nsh test --target web App.tsx <<'EOF'
+nsh test --target linux --headless App.tsx <<'EOF'
+await app.waitFor("id:composer");
 await app.setViewport(1060, 760);
 await app.waitFor("id:reply-input:call:q1");
-await app.screenshot(".nsh/chat.png");
+for (const theme of ["warmPaper", "pixelGlow", "aqua", "monochrome"]) {
+  await app.press("id:nav:settings");
+  await app.press("id:theme:" + theme);
+  await app.press("id:settings-close");
+  await app.waitFor("id:composer");
+  await app.screenshot(".nsh/" + theme + ".png");
+}
+await app.type("id:composer", "Check the build");
+await app.press("id:send");
+await app.waitFor("id:item:7");
 await app.press("id:nav:tasks");
 await app.waitFor("id:tasks-board");
 await app.screenshot(".nsh/tasks.png");
@@ -43,6 +57,8 @@ DOMO_HOME=/path/to/test-instance bun run desktop:live
 启动命令先用 Bun 为当前平台编译 [domo-desktop-bridge](bridge/main.ts)，再把它所在目录临时加到 `PATH`。该助手使用标准输入输出与 TSX 通信，通过 Unix socket 访问本地服务。它不启动或停止 `domod`。目前助手随 Bun 运行时一起编译，在 Linux x64 上约 154 MiB，生成文件已排除在版本控制外。
 
 [权限清单](nsh.json)仅允许启动指定助手，界面没有通用文件系统或网络权限。允许的请求覆盖状态、历史、事件流、配置读写、Pi 与 Codex 状态，以及发送、决策、任务操作和取消日程。每次连接先订阅事件，再读取快照。断线自动重连，失败的写入由用户手动重试。Vault 只显示密钥来源，输入新值后会清空输入框。助手仅转发约定的配置字段错误和保存结果，不把服务端原始错误传到界面。
+
+聊天默认显示最近 200 条，向前每次加载 50 条。重连时根据消息序号合并历史。流式增量没有序号，客户端按完整增量与快照尾部的重叠去重，最终正文以服务端完整消息为准。点击消息内的链接时，macOS 助手只打开经检查的 HTTP、HTTPS 或单收件人邮件地址，本机路径只在 Finder 定位。
 
 ## 在开发机生成本机包
 
@@ -64,7 +80,14 @@ DOMO_HOME=/path/to/test-instance bun run desktop:live
 
 主题代码集中在 [src/design](src/design/)，视觉约束见 [DESIGN.md](DESIGN.md)。Pixel Glow 的按键响应使用原生动画近似原版，缺少着色器支持时保留基础配色。无头测试覆盖六种外观的对比度、切换主题时保留输入和窗口缩放。Web 截图用于检查布局。
 
-已在 Live 入口实现全局呼出、通知、窗口驻留、菜单和侧栏缩放。演示窗口不注册全局快捷键，也不发送系统通知。发布前仍需在 macOS 实机核验 AppKit 窗口、中文输入法、VoiceOver、Metal 动效和功耗、安装与签名。
+### macOS 发布前验收
+
+演示窗口不注册全局快捷键，也不发送系统通知。Linux 的 Xvfb 测试可验证 GTK 布局和输入，系统权限、通知与快捷键依赖实际桌面。以下项目留给独立的 Mac 测试环境，使用临时数据目录和脚本模型。
+
+- 核对 AppKit 的窗口恢复、侧栏缩放、关闭驻留、全局呼出、菜单与点击通知回到 Chat。
+- 确认中文输入法选词不会误发送，VoiceOver 能读出关键控件，文件选择、拖放、粘贴及 Finder 定位正常。
+- 对比四套主题的文字、气泡、Metal 动效、降低动态效果和空闲功耗。Pixel Glow 的按键波纹使用近似实现。
+- 检查签名、更新与原有偏好导入。确认仅更新前已运行的应用会重新打开，外部服务与忙碌任务不会被重启。
 
 ## 交付物审阅
 
