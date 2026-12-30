@@ -1,6 +1,6 @@
 {
   "name": "domo",
-  "description": "Always-on local personal cloud computer and coding advisor: Bun daemon on @aoa-dev/sdk + native Rust desktop client on Rune.",
+  "description": "Always-on local personal cloud computer and coding advisor with a Bun daemon and a native NSH TSX desktop client.",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -17,6 +17,7 @@
     "typecheck": "tsc -p daemon",
     "desktop:check": "cd desktop && nsh check --tsc ../node_modules/.bin/tsc && tsc -p bridge",
     "desktop:test": "cd desktop && nsh test && bun test ./bridge",
+    "desktop:package": "bun run desktop:check && bun --no-env-file desktop/bridge/package.ts",
     "desktop:build": "cd desktop && export NSH_TSC=\"$PWD/../node_modules/.bin/tsc\" && nsh build --release App.tsx -o .nsh/out/demo && nsh build --release Live.tsx -o .nsh/out/live",
     "desktop:demo": "cd desktop && NSH_TSC=\"$PWD/../node_modules/.bin/tsc\" nsh run App.tsx",
     "desktop:bridge": "cd desktop && bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --no-compile-autoload-package-json --no-compile-autoload-tsconfig ./bridge/main.ts --outfile ./bridge/bin/domo-desktop-bridge",

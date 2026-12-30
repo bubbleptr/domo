@@ -2,6 +2,9 @@ import type { Attachment, ServerEvent } from "../../daemon/src/protocol.ts";
 
 /** One client per window. Subscribe opens the stream before the snapshot is requested. */
 export interface Transport {
+  restart?(): Promise<void>;
+  openLog?(): Promise<void>;
+  openWorkspace?(name: string): Promise<void>;
   upload(file: File, signal: AbortSignal): Promise<Attachment>;
   image(id: string, signal: AbortSignal): Promise<Blob>;
   openImage?(id: string): Promise<void>;

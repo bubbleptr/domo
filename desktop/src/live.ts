@@ -15,7 +15,7 @@ interface Listener {
  * Desktop hosts supply an app data directory. A headless host needs an explicit writable cwd.
  * Only the helper belongs to this window. domod runs independently.
  */
-export function createLiveTransport(cwd?: string): Transport {
+export function createLiveTransport(cwd?: string, packaged = false): Transport {
   const pending = new Map<number, Listener>();
   let child: ChildProcess | undefined;
   let nextId = 1;
@@ -32,7 +32,8 @@ export function createLiveTransport(cwd?: string): Transport {
 
   function connect(): ChildProcess {
     if (child) return child;
-    const proc = process.spawn("domo-desktop-bridge", [], {
+    const executable = packaged ? "asset:/bridge/bin/domo-app-bridge" : "domo-desktop-bridge";
+    const proc = process.spawn(executable, [], {
       stdin: "pipe",
       lines: true,
       ...(cwd ? { cwd } : {}),
@@ -56,7 +57,15 @@ export function createLiveTransport(cwd?: string): Transport {
       if (!listener) return;
       if (reply.type === "response" || reply.type === "error") pending.delete(reply.id);
       if (reply.type === "error") {
-        listener.fail(new Error(reply.status ? "domod HTTP " + reply.status : "Lost connection to domod."));
+        const messages = {
+          busy: "Wait for running tasks to finish before restarting.",
+          timeout: "Timed out waiting for domod. Check the daemon log.",
+          unmanaged: "This service is managed outside the app. Restart it from the service that started it.",
+          unavailable: "Cannot reach domod. Check the daemon log.",
+          open: "Could not open this file or folder.",
+        };
+        listener.fail(new Error(reply.reason ? messages[reply.reason] :
+          reply.status ? "domod HTTP " + reply.status : "Lost connection to domod."));
       } else {
         listener.receive(reply);
       }
@@ -124,6 +133,9 @@ export function createLiveTransport(cwd?: string): Transport {
   }
 
   return {
+    restart: packaged ? () => exchange<void>(nextId++, { op: "restart" }) : undefined,
+    openLog: () => exchange<void>(nextId++, { op: "log" }),
+    openWorkspace: name => exchange<void>(nextId++, { op: "workspace", name }),
     legacyPreferences() {
       return exchange<Record<string, string>>(nextId++, { op: "preferences" });
     },

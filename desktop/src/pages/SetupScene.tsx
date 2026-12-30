@@ -10,7 +10,9 @@ const fixture = fixtureTransport({ feed: [], tasks: [], typing: "", setupRequire
 });
 const transport: Transport = {
   ...fixture,
+  restart: host.params.managed ? async () => { restarted = true; } : undefined,
   async request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown) {
+    if (path === "/state" && restarted) return { feed: [], tasks: [], typing: "" } as T;
     if (method === "PUT" && path === "/settings") {
       const data = body as Config;
       if (host.params.refuse || data.models.domo?.modelId !== "test" || data.teammates?.[0]?.name !== "助手") {
@@ -22,4 +24,5 @@ const transport: Transport = {
     return fixture.request<T>(method, path, body);
   },
 };
+let restarted = false;
 start(transport, false);

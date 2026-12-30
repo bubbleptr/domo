@@ -1,6 +1,6 @@
 # Domo 桌面客户端 · NSH + TSX
 
-新客户端与 [Rune 版本](../client/) 并行开发，使用 NSH 原生组件和 signals。公共数据类型来自 [daemon 协议](../daemon/src/protocol.ts)，[交互测试](App.test.tsx)和 Rune A9 共用 [示例数据](../client/fixtures/)。现有 `Domo.app`、服务启动方式和协议都保持不变。
+Domo 的桌面入口使用 NSH 原生组件和 signals。[Rune 版本](../client/) 保留作回退和行为对照。公共数据类型来自 [daemon 协议](../daemon/src/protocol.ts)，[交互测试](App.test.tsx)和 Rune A9 共用 [示例数据](../client/fixtures/)。协议和服务端保持不变。
 
 ## 在云端开发
 
@@ -44,7 +44,15 @@ DOMO_HOME=/path/to/test-instance bun run desktop:live
 
 [权限清单](nsh.json)仅允许启动指定助手，界面没有通用文件系统或网络权限。允许的请求覆盖状态、历史、事件流、配置读写、Pi 与 Codex 状态，以及发送、决策、任务操作和取消日程。每次连接先订阅事件，再读取快照。断线自动重连，失败的写入由用户手动重试。Vault 只显示密钥来源，输入新值后会清空输入框。助手仅转发约定的配置字段错误和保存结果，不把服务端原始错误传到界面。
 
-## 本轮功能与验收范围
+## 在开发机生成本机包
+
+运行 `bun run desktop:package` 生成 [Packaged.tsx](Packaged.tsx) 对应的本机应用，输出位于 `desktop/.nsh/package/`。macOS 14 及以上使用 AppKit，Linux 使用 GTK 4。发布入口通过 `asset:/bridge/bin/domo-app-bridge` 使用随包附带的助手，禁用从 PATH 启动其他程序。macOS 默认使用临时签名，可通过 `DOMO_SIGN_IDENTITY` 指定签名身份。
+
+与原客户端相同，管理助手在构建时记录当前仓库根目录与 Bun 路径，应用依赖这两处路径和仓库已安装的依赖。移动仓库或更换 Bun 路径后需要重新构建。安装脚本在 Mac 上更新 `~/Applications/Domo.app`，只有更新前已打开才会重新打开。打包命令本身不会安装或启动应用。
+
+打包版连接时优先复用正在运行的服务。没有响应时才尝试启动进程组独立的 `domod`。关闭窗口或退出客户端不会关闭服务。管理助手将启动标记和套接字身份保存在服务目录下独立的 `domod-manager.sqlite`，仅在验证归属且任务空闲时允许重启。由终端或 launchd 启动的实例仍由原方式管理。Computer 和 Domod 菜单可打开日志，Agents 可打开已保存的队友工作目录。
+
+## 功能与验收范围
 
 | 区域 | 现状 |
 | --- | --- |
@@ -56,7 +64,7 @@ DOMO_HOME=/path/to/test-instance bun run desktop:live
 
 主题代码集中在 [src/design](src/design/)，视觉约束见 [DESIGN.md](DESIGN.md)。Pixel Glow 的按键响应使用原生动画近似原版，缺少着色器支持时保留基础配色。无头测试覆盖六种外观的对比度、切换主题时保留输入和窗口缩放。Web 截图用于检查布局。
 
-已在 Live 入口实现全局呼出、通知、窗口驻留、菜单和侧栏缩放。演示窗口不注册全局快捷键，也不发送系统通知。在 macOS 上核验 AppKit 窗口、中文输入法、VoiceOver、Metal 动效和功耗，并完成助手随应用打包和签名。
+已在 Live 入口实现全局呼出、通知、窗口驻留、菜单和侧栏缩放。演示窗口不注册全局快捷键，也不发送系统通知。发布前仍需在 macOS 实机核验 AppKit 窗口、中文输入法、VoiceOver、Metal 动效和功耗、安装与签名。
 
 ## 交付物审阅
 

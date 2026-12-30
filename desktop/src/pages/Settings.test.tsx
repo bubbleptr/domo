@@ -95,6 +95,20 @@ for (const refuse of [true, false]) {
   });
 }
 
+test("managed setup restarts into the connected chat after saving", async () => {
+  const app = await open("./SetupScene.tsx", { ...desktop, host: { params: { managed: true } } });
+  await app.waitFor("id:role:domo");
+  await app.press("id:provider-0-trigger");
+  await app.press("text:demo");
+  await app.press("id:add-teammate");
+  await app.type("id:teammate:1:name", "助手");
+  await app.press("id:agents-save");
+  await app.waitFor("id:apply-restart");
+  await app.press("id:apply-restart");
+  await app.waitFor("id:composer");
+  expect(app.shows("id:restart-required")).toBe(false);
+});
+
 test("legacy rosters, default Pi overrides and optional classifier serialize as the daemon expects", () => {
   const role = { provider: "demo", modelId: "sample" };
   const draft = readDraft({ models: { domo: role, coder: role }, coders: 2 });

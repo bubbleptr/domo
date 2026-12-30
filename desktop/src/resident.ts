@@ -11,6 +11,8 @@ export interface DesktopServices {
 }
 
 interface Actions {
+  openLog?: () => void;
+  restart?: () => void;
   reviewing(): boolean;
   openChat(): void;
   openSettings(): void;
@@ -163,6 +165,10 @@ export function createResident(services: DesktopServices | undefined, actions: A
         { label: "Toggle Sidebar", shortcut: "mod+shift+b", onSelect: toggleSidebar },
         { role: "toggleFullScreen" },
       ] },
+      ...(actions.openLog ? [{ label: "Domod", submenu: [
+        { label: "Open domod log", onSelect: actions.openLog },
+        ...(actions.restart ? [{ label: "Restart domod", onSelect: actions.restart }] : []),
+      ] }] : []),
       { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }, { role: "close" }] },
     ]);
   }
