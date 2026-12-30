@@ -4,6 +4,7 @@
   "capabilities": {
     "windows": { "kinds": ["normal"], "max": 1 },
     "clipboard": true,
+    "picker": true,
     "process": { "execute": ["domo-desktop-bridge"], "env": ["DOMO_HOME"] }
   }
 }

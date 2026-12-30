@@ -1,6 +1,6 @@
 import initial from "../../client/fixtures/state.json";
 import settings from "../../client/fixtures/settings.json";
-import type { FeedItem, SendBody, ServerEvent, StateSnapshot } from "../../daemon/src/protocol.ts";
+import type { Attachment, FeedItem, SendBody, ServerEvent, StateSnapshot } from "../../daemon/src/protocol.ts";
 import { reduce, snapshot } from "./state";
 import type { Transport } from "./transport";
 import type { Config, SettingsView } from "./configuration";
@@ -9,6 +9,7 @@ import type { Config, SettingsView } from "./configuration";
 export function fixtureTransport(seed: StateSnapshot = initial as StateSnapshot, configuration = settings as SettingsView): Transport {
   let state = snapshot(seed);
   let view = configuration;
+  const uploads = new Map<string, { meta: Attachment; file: File }>();
   let listener: ((event: ServerEvent) => void) | undefined;
   const emit = (event: ServerEvent) => {
     state = reduce(state, event);
@@ -41,8 +42,14 @@ export function fixtureTransport(seed: StateSnapshot = initial as StateSnapshot,
     const [, group, encoded, action] = path.split("/");
     const id = decodeURIComponent(encoded ?? "");
     if (group === "send") {
+      const attachments = (body as SendBody).attachments?.map(key => {
+        const stored = uploads.get(key);
+        if (!stored) throw Error("Unknown upload.");
+        return stored.meta;
+      });
       const item: FeedItem = {
         kind: "user", data: null, body: (body as SendBody).text, origin: { channel: "desktop" },
+        ...(attachments ? { attachments } : {}),
         resolved: false, seq: (state.feed.at(-1)?.seq ?? 0) + 1, at: Date.now(),
       };
       emit({ type: "feed", item });
@@ -75,11 +82,24 @@ export function fixtureTransport(seed: StateSnapshot = initial as StateSnapshot,
   }
 
   return {
+    async upload(file, signal) {
+      signal.throwIfAborted();
+      const id = (uploads.size + 1).toString(16).padStart(16, "0");
+      const meta = { id, name: file.name, mime: file.type, size: file.size };
+      uploads.set(id, { meta, file });
+      return meta;
+    },
+    async image(id, signal) {
+      signal.throwIfAborted();
+      const selected = uploads.get(id);
+      if (!selected) throw Error("Image unavailable.");
+      return selected.file;
+    },
     async request<T>(method: string, path: string, body?: unknown) { return handle(method, path, body) as T; },
     async subscribe(_, onEvent) {
       listener = onEvent;
       return () => { if (listener === onEvent) listener = undefined; };
     },
-    dispose() { listener = undefined; },
+    dispose() { listener = undefined; uploads.clear(); },
   };
 }

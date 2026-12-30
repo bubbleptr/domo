@@ -152,6 +152,11 @@ test.skipIf(!nsh)("live Chat sends a message and resolves one of two scripted te
       test("send, reply and review", async () => {
         const app = await open("./App.tsx", { platform: "macos", width: 1060, height: 900 });
         await app.waitFor("label:Online");
+        app.onPick(() => [{ name: "binary.dat", data: new Uint8Array(1050000).fill(217) }]);
+        await app.press("id:attach");
+        await app.waitFor("id:uploaded:1", { timeout: 10000 });
+        await app.paste("id:composer", { files: [${JSON.stringify(join(desktop, "../client/fixtures/shot.png"))}] });
+        await app.waitFor("id:thumbnail:uploaded:2");
         await app.type("id:composer", "clean the build");
         await app.press("id:send");
         await app.waitFor("id:reply-input:call:q1");
@@ -168,6 +173,10 @@ test.skipIf(!nsh)("live Chat sends a message and resolves one of two scripted te
     await app.test();
     const state = await (await fetch("http://domod/state", { unix: socket })).json() as StateSnapshot;
     expect(state.feed.filter(item => item.kind === "user").map(item => item.body)).toEqual(["clean the build"]);
+    const files = state.feed.find(item => item.kind === "user")?.attachments ?? [];
+    expect(files.map(file => file.name)).toEqual(["binary.dat", "shot.png"]);
+    const data = await (await fetch("http://domod/uploads/" + files[0]!.id, { unix: socket })).bytes();
+    expect(Buffer.alloc(1050000, 217).equals(data)).toBe(true);
     expect(state.feed.find(item => item.data?.id === "call:q1")?.resolved).toBe(true);
     expect(state.openDecisions?.map(item => item.data?.id)).toEqual(["call:q2"]);
     expect(state.tasks.find(task => task.worker === "coder-1")?.status).toBe("in_review");

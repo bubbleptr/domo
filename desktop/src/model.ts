@@ -1,9 +1,10 @@
 import { batch, signal, Storage } from "nsh";
 import type {
-  DecisionOutcome, FeedItem, FeedPage, ServerEvent, StateSnapshot, TaskView,
+  DecisionOutcome, FeedItem, FeedPage, SendBody, ServerEvent, StateSnapshot, TaskView,
 } from "../../daemon/src/protocol.ts";
 import { mergeFeed, reconcile, reduce, snapshot } from "./state";
 import { createConfiguration } from "./configuration";
+import { createAttachments } from "./attachments";
 import type { Transport } from "./transport";
 
 export const pages = ["Chat", "Inbox", "Tasks", "Schedules", "Agents"] as const;
@@ -18,6 +19,7 @@ export function createModel(transport: Transport, demo: boolean) {
   const configuration = createConfiguration(transport);
   const error = signal("");
   const draft = signal("");
+  const attachments = createAttachments(transport, message => error.set(message));
   const replies = signal<Record<string, string>>({});
   const pending = signal(new Set<string>());
   const hidden = signal<string[]>([]);
@@ -129,7 +131,7 @@ export function createModel(transport: Transport, demo: boolean) {
 
   return {
     configuration, demo, state, connection, online, connect, page, show, settings, draft, error, busy, revealTask,
-    target, outgoing, showEarlier, run, tasksView, sendKey,
+    target, outgoing, showEarlier, run, tasksView, sendKey, attachments,
     request: transport.request.bind(transport),
     setFocused(value: boolean) {
       if (focused === value || disposed) return;
@@ -141,6 +143,7 @@ export function createModel(transport: Transport, demo: boolean) {
       generation++;
       clearTimeout(timer);
       stop?.();
+      attachments.dispose();
       transport.dispose();
     },
     setTasksView(value: "board" | "list") {
@@ -192,14 +195,18 @@ export function createModel(transport: Transport, demo: boolean) {
     send() {
       const original = draft();
       const text = original.trim();
-      if (!text) return;
+      const staged = attachments.staged();
+      if (!attachments.ready() || (!text && !staged.length)) return;
+      const body: SendBody = { text, ...(staged.length ? { attachments: staged.map(item => item.uploaded!.id) } : {}) };
       return run("send", async () => {
         draft.set("");
-        outgoing.set(text);
+        attachments.staged.set([]);
+        outgoing.set(text || staged.map(item => item.name).join(", "));
         try {
-          await transport.request("POST", "/send", { text });
+          await transport.request("POST", "/send", body);
         } catch (e) {
-          draft.update(next => next ? original + "\n" + next : original);
+          if (original) draft.update(next => next ? original + "\n" + next : original);
+          attachments.staged.update(next => [...staged, ...next]);
           throw e;
         } finally { outgoing.set(""); }
       });

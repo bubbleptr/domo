@@ -6,6 +6,8 @@ import { Bubble, ChatBackdrop, ComposerSurface, PaperIllustration, ThinkingMatri
 import { Icon } from "../design/icons";
 import { mono, theme, tone } from "../design/theme";
 import type { Model } from "../model";
+import { MAX_UPLOAD_BYTES } from "../fileLimits";
+import { AttachmentQueue, AttachmentView } from "./Attachments";
 
 const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
 const column = { alignSelf: "center", width: "100%", maxWidth: 720, paddingHorizontal: 12 } as const;
@@ -38,12 +40,12 @@ function Message(props: { item: FeedItem; model: Model; index: number }) {
       <View style={{ alignItems: mine() ? "flex-end" : "flex-start" }}>
         <Bubble mine={mine()} testID={"item:" + item().seq} joined={joined(-1)} tail={!joined(1)} style={{ gap: 6 }}>
           <If when={mine()} else={<Reply body={item().body} />}>
-            <Text style={{ ...text(), color: theme().userBubbleInk, userSelect: "text" }}>{item().body}</Text>
+            <If when={item().body}>
+              <Text style={{ ...text(), color: theme().userBubbleInk, userSelect: "text" }}>{item().body}</Text>
+            </If>
           </If>
-          <Each of={item().attachments ?? []}>{file => (
-            <Text style={{ fontSize: 11, fontFamily: mono, color: mine() ? theme().userBubbleInk : theme().textMuted }}>
-              {file().name + "  " + file().size + " B"}
-            </Text>
+          <Each of={item().attachments ?? []}>{(file, index) => (
+            <AttachmentView file={file()} model={model} mine={mine()} id={"attachment:" + item().seq + ":" + index()} />
           )}</Each>
           <If when={item().artifacts?.length}><Artifacts items={item().artifacts ?? []} scope={String(item().seq)} /></If>
           <Each of={inReview()} key={task => task.id}>{task => (
@@ -67,6 +69,7 @@ export function Chat(props: { model: Model }) {
   let firstSeq: number | undefined;
   const inputHeight = signal(28);
   const focused = signal(false);
+  const dragging = signal(false);
   const submit = () => {
     following = true;
     viewport?.scrollToEnd();
@@ -78,7 +81,8 @@ export function Chat(props: { model: Model }) {
   const empty = () => !model.state().feed.length && !model.state().typing;
   const status = () => model.demo ? "Demo" : model.online() ? "Online" : model.connection() === "offline" ? "Offline" : "Connecting";
   return (
-    <View style={{ flex: 1 }}>
+    <View style={{ flex: 1 }} onFileDragEnter={() => dragging.set(true)} onFileDragLeave={() => dragging.set(false)}
+      onFileDrop={event => { dragging.set(false); model.attachments.drop(event); }}>
       <ChatBackdrop />
       <View style={{ height: 48, alignItems: "center", justifyContent: "center" }}>
         <View testID="connection" accessibilityLabel={status()} style={{ ...row, borderRadius: 18, paddingVertical: 6,
@@ -139,17 +143,25 @@ export function Chat(props: { model: Model }) {
         </View>
       </Scroll>
       <View style={{ ...column, paddingTop: 8, paddingBottom: 16, gap: 8 }}>
-        <ComposerSurface text={model.draft()} busy={model.busy("send") || !!model.state().typing}
-          style={{ ...row, paddingLeft: 18, paddingRight: 7, paddingVertical: 7 }}>
+        <AttachmentQueue model={model} />
+        <ComposerSurface testID="composer-box" text={model.draft()} busy={model.busy("send") || !!model.state().typing}
+          style={{ ...row, padding: 7 }}>
+          <Button id="attach" label="Attach files" icon="Add" onPress={model.attachments.pick} disabled={!model.online()} />
           <Input testID="composer" accessibilityLabel="Message domo" placeholder="Message domo" multiline
+            pasteMaxSize={MAX_UPLOAD_BYTES} onPaste={model.attachments.paste}
             submitBehavior={model.sendKey() === "enter" ? "submit" : "newline"} value={model.draft()}
             onFocus={() => focused.set(true)} onBlur={() => focused.set(false)} onChange={e => model.draft.set(e.value)}
             onSubmit={submit} onContentSizeChange={e => inputHeight.set(Math.min(140, Math.max(28, e.size.height)))}
             style={{ ...text(), flex: 1, minWidth: 0, height: inputHeight(), placeholderColor: theme().textFaint }} />
           <Button label="Send" id="send" icon="Send" variant="primary" onPress={submit}
-            disabled={!model.draft().trim() || model.busy("send") || !model.online()} />
+            disabled={(!model.draft().trim() && !model.attachments.staged().length) || !model.attachments.ready()
+              || model.busy("send") || !model.online()} />
         </ComposerSurface>
       </View>
+      <If when={dragging()}>
+        <View style={{ position: "absolute", pointerEvents: "none", left: 4, top: 4, right: 4, bottom: 4,
+          borderWidth: 2, borderRadius: theme().radius, borderColor: theme().borderFocus }} />
+      </If>
     </View>
   );
 }

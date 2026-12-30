@@ -1,6 +1,9 @@
 import process, { type ChildProcess } from "process";
+import { Buffer } from "buffer";
+import type { Attachment } from "../../daemon/src/protocol.ts";
 import type { Command, Reply } from "../bridge/messages.ts";
 import type { Transport } from "./transport.ts";
+import { FILE_CHUNK_BYTES, MAX_UPLOAD_BYTES } from "./fileLimits.ts";
 
 interface Listener {
   receive(reply: Reply): void;
@@ -76,16 +79,80 @@ export function createLiveTransport(cwd?: string): Transport {
     }
   }
 
-  return {
-    request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown) {
-      return new Promise<T>((resolve, reject) => {
-        start(nextId++, { op: "request", method, path, body }, {
-          receive: (reply) => {
-            if (reply.type === "response") resolve(reply.value as T);
-          },
-          fail: reject,
-        });
+  function cancel(id: number) {
+    const listener = pending.get(id);
+    pending.delete(id);
+    listener?.fail(new Error("Transfer cancelled."));
+    try { child?.write(JSON.stringify({ id, op: "cancel" }) + "\n"); }
+    catch { disconnect(); }
+  }
+
+  function exchange<T>(id: number, command: Command, bytes?: (base64: string) => void) {
+    return new Promise<T>((resolve, reject) => {
+      start(id, command, {
+        receive(reply) {
+          if (reply.type === "response") resolve(reply.value as T);
+          if (reply.type === "bytes" && bytes) {
+            try { bytes(reply.data); }
+            catch { cancel(id); }
+          }
+        },
+        fail: reject,
       });
+    });
+  }
+
+  async function readBlob(command: Command, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const id = nextId++;
+    const abort = () => cancel(id);
+    signal.addEventListener("abort", abort);
+    try {
+      const parts: Uint8Array[] = [];
+      let total = 0;
+      const meta = await exchange<{ size: number; mime: string }>(id, command, data => {
+        const part = Buffer.from(data, "base64");
+        total += part.byteLength;
+        if (total > MAX_UPLOAD_BYTES) throw Error("File exceeds 20 MB.");
+        parts.push(part);
+      });
+      if (total !== meta.size) throw Error("Incomplete download.");
+      return new Blob(parts, { type: meta.mime });
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  }
+
+  return {
+    async upload(file, signal) {
+      signal.throwIfAborted();
+      const id = nextId++;
+      const abort = () => cancel(id);
+      signal.addEventListener("abort", abort);
+      try {
+        for (let offset = 0; offset < file.size; offset += FILE_CHUNK_BYTES) {
+          const slice = await file.slice(offset, offset + FILE_CHUNK_BYTES).arrayBuffer();
+          signal.throwIfAborted();
+          const data = Buffer.from(slice).toString("base64");
+          const uploaded = await exchange<Attachment | null>(id, { op: "upload", name: file.name, size: file.size, offset, data });
+          if (uploaded) return uploaded;
+        }
+        throw Error("Incomplete upload.");
+      } catch (e) {
+        if (!signal.aborted) cancel(id);
+        throw e;
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+    },
+    image(uploadId, signal) {
+      return readBlob({ op: "image", uploadId }, signal);
+    },
+    openImage(uploadId) {
+      return exchange<void>(nextId++, { op: "openImage", uploadId });
+    },
+    request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown) {
+      return exchange<T>(nextId++, { op: "request", method, path, body });
     },
     subscribe(focused, onEvent, onClose) {
       return new Promise<() => void>((resolve, reject) => {
