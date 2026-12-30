@@ -375,10 +375,9 @@ fn queued_and_waiting_for_worker_states_are_clearly_distinguished() {
 
 #[test]
 fn a_stalled_task_shows_needs_follow_up_and_continues_on_click() {
-    use domo::design::ThemePreset;
     use domo::protocol::ServerEvent;
 
-    for (preset, dark) in [(ThemePreset::Monochrome, true), (ThemePreset::WarmPaper, false)] {
+    for dark in [true, false] {
         let (mut rt, api) = common::runtime_themed(|s| {
             s.load_fixture();
             s.page = Page::Tasks;
@@ -394,8 +393,6 @@ fn a_stalled_task_shows_needs_follow_up_and_continues_on_click() {
             .unwrap();
             s.apply(ServerEvent::Tasks { tasks: vec![stalled] });
         }, dark);
-        rt.update(move |s, _| s.theme = preset);
-        common::settle(&mut rt);
 
         assert_eq!(column_of(&rt, "task:stall01"), "in-progress");
         let texts = common::texts(&rt);

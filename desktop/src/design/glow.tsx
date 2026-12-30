@@ -91,7 +91,7 @@ export function ComposerSurface(props: ComposerProps) {
       };
     }
     return {
-      backgroundColor: preset() === "warmPaper" && !t.dark ? t.cardBg : t.layer01,
+      backgroundColor: t.layer01,
       borderColor: t.borderBase, boxShadow: "0 2px 12px " + t.shadow,
     };
   };

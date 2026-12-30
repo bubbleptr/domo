@@ -1,12 +1,8 @@
 //! Domo's visual design system: one source of truth for surface tokens, semantic state tones,
-//! typography roles, spacing, consolidated icons, humanist SVG illustrations, domain primitives,
+//! typography roles, spacing, consolidated icons, domain primitives,
 //! and a headless-verifiable gallery scene.
-//!
-//! Supports [`ThemePreset::Monochrome`] (the default Monochrome Ink palette) and
-//! [`ThemePreset::WarmPaper`] (an editorial cotton-paper, terracotta, serif, and humanist-SVG
-//! exploration inspired by classic Anthropic craft).
 
-use rune::{Color, Cx, El, Family, MotionIntent, ScrollSpec, Shadow, Spring, SpringPair, TextStyle, Transition, Vec2, col, el, icon, oklch, row, text};
+use rune::{Color, Cx, El, MotionIntent, ScrollSpec, Shadow, Spring, SpringPair, TextStyle, Transition, Vec2, col, el, icon, oklch, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, MarkdownStyle, Radius, State, StateColors};
 use serde::{Deserialize, Serialize};
 
@@ -152,16 +148,6 @@ pub mod icons {
         view: 24.0,
         body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></g>"#,
     };
-    pub static CIRCLE_ALERT: Icon = Icon {
-        name: "lucide-circle-alert",
-        view: 24.0,
-        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></g>"#,
-    };
-    pub static CIRCLE_HELP: Icon = Icon {
-        name: "lucide-circle-help",
-        view: 24.0,
-        body: r#"<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></g>"#,
-    };
     pub static CIRCLE_INFO: Icon = Icon {
         name: "lucide-info",
         view: 24.0,
@@ -179,182 +165,13 @@ pub mod icons {
     };
 }
 
-/// Handcrafted two-tone editorial SVG illustrations for the `WarmPaper` theme.
-///
-/// Every icon pairs warm mineral-pigment washes (`#...`) with ink linework in `currentColor`, so
-/// Rune's SVG pipeline (`ColorAndCurrent`) adapts the ink cleanly between cotton paper and evening study.
-pub mod illustrations {
-    use rune::Icon;
-
-    /// A tilted note card with a resting pencil: leave a note and domo takes it from there.
-    pub static WRITING_DESK: Icon = Icon {
-        name: "domo-ill-writing-desk",
-        view: 160.0,
-        body: concat!(
-            r##"<circle cx="112" cy="46" r="26" fill="#C96442" fill-opacity="0.24"/>"##,
-            r##"<rect x="46" y="50" width="72" height="86" rx="8" transform="rotate(-6 76 87)" fill="#C4A882" fill-opacity="0.34"/>"##,
-            r##"<g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"##,
-            r##"<g transform="rotate(-6 76 87)"><rect x="40" y="44" width="72" height="86" rx="8"/><path d="M54 64 H96"/><path d="M54 78 H90" stroke-opacity="0.5"/><path d="M54 92 H80" stroke-opacity="0.5"/></g>"##,
-            r##"<line x1="20" y1="140" x2="140" y2="140" stroke-opacity="0.3"/>"##,
-            r##"</g>"##,
-            r##"<g transform="rotate(-50 117 108)" stroke-linejoin="round" stroke-linecap="round">"##,
-            r##"<rect x="130" y="101" width="8" height="14" rx="3" fill="#C96442" fill-opacity="0.45"/>"##,
-            r##"<path d="M96 101 H135 a3 3 0 0 1 3 3 V112 a3 3 0 0 1 -3 3 H96 L82 108 Z M130 101 V115 M96 101 V115" fill="none" stroke="currentColor" stroke-width="3"/>"##,
-            r##"<path d="M82 108 L87 105.5 V110.5 Z" fill="currentColor"/>"##,
-            r##"</g>"##,
-        ),
-    };
-
-    /// An open letter tray with one checked slip: the Inbox is caught up.
-    pub static ARCHIVAL_LEDGER: Icon = Icon {
-        name: "domo-ill-archival-ledger",
-        view: 160.0,
-        body: concat!(
-            r##"<circle cx="114" cy="42" r="22" fill="#C96442" fill-opacity="0.24"/>"##,
-            r##"<path transform="translate(6 -5)" d="M24 104 H48 L56 116 H104 L112 104 H136 V130 a6 6 0 0 1 -6 6 H30 a6 6 0 0 1 -6 -6 Z" fill="#6F9474" fill-opacity="0.3"/>"##,
-            r##"<circle cx="80" cy="86" r="11" fill="#C96442" fill-opacity="0.3"/>"##,
-            r##"<g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"##,
-            r##"<path d="M48 104 V47 a7 7 0 0 1 7 -7 H105 a7 7 0 0 1 7 7 V104"/>"##,
-            r##"<path d="M60 56 H92"/><path d="M60 68 H100" stroke-opacity="0.5"/>"##,
-            r##"<path d="M75 86 L79 90 L86 82"/>"##,
-            r##"<path d="M24 104 H48 L56 116 H104 L112 104 H136 V130 a6 6 0 0 1 -6 6 H30 a6 6 0 0 1 -6 -6 Z"/>"##,
-            r##"</g>"##,
-        ),
-    };
-
-    /// Three dome-shaped figures, domo flanked by two teammates, each with its own pigment wash.
-    pub static ATELIER_WORKSHOP: Icon = Icon {
-        name: "domo-ill-atelier-workshop",
-        view: 160.0,
-        body: concat!(
-            r##"<path transform="translate(5 -5)" d="M22 134 V94 a16 16 0 0 1 32 0 V134 Z" fill="#C4A882" fill-opacity="0.38"/>"##,
-            r##"<path transform="translate(5 -5)" d="M58 134 V70 a22 22 0 0 1 44 0 V134 Z" fill="#C96442" fill-opacity="0.3"/>"##,
-            r##"<path transform="translate(5 -5)" d="M106 134 V94 a16 16 0 0 1 32 0 V134 Z" fill="#6F9474" fill-opacity="0.32"/>"##,
-            r##"<g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"##,
-            r##"<path d="M22 134 V94 a16 16 0 0 1 32 0 V134"/>"##,
-            r##"<path d="M58 134 V70 a22 22 0 0 1 44 0 V134"/>"##,
-            r##"<path d="M106 134 V94 a16 16 0 0 1 32 0 V134"/>"##,
-            r##"<path d="M14 134 H146"/>"##,
-            r##"</g>"##,
-            r##"<path d="M124 22 Q126 31 135 33 Q126 35 124 44 Q122 35 113 33 Q122 31 124 22 Z" fill="#C96442"/>"##,
-            r##"<g fill="currentColor">"##,
-            r##"<ellipse cx="71.5" cy="76" rx="3.6" ry="5.2"/><ellipse cx="88.5" cy="76" rx="3.6" ry="5.2"/>"##,
-            r##"<ellipse cx="35" cy="98" rx="3" ry="4.4"/><ellipse cx="46" cy="98" rx="3" ry="4.4"/>"##,
-            r##"<ellipse cx="114" cy="98" rx="3" ry="4.4"/><ellipse cx="125" cy="98" rx="3" ry="4.4"/>"##,
-            r##"</g>"##,
-        ),
-    };
-
-
-
-
-
-    /// Domo dozing under its dome with a drift of `z`s: domod is not running, so there is no one to take a note yet.
-    pub static DOMO_RESTING: Icon = Icon {
-        name: "domo-ill-domo-resting",
-        view: 160.0,
-        body: concat!(
-            r##"<path transform="translate(5 -5)" d="M52 134 V82 a28 28 0 0 1 56 0 V134 Z" fill="#C96442" fill-opacity="0.3"/>"##,
-            r##"<g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"##,
-            r##"<path d="M52 134 V82 a28 28 0 0 1 56 0 V134"/>"##,
-            r##"<path d="M65 88 q5 5 10 0 M85 88 q5 5 10 0"/>"##,
-            r##"<path d="M28 134 H132"/>"##,
-            r##"</g>"##,
-            r##"<path d="M114 50 h12 l-12 13 h12 M132 30 h8 l-8 9 h8" fill="none" stroke="#C96442" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>"##,
-        ),
-    };
-
-    /// A key with a terracotta tag: first run, waiting for model keys in the Vault.
-    pub static VAULT_KEYS: Icon = Icon {
-        name: "domo-ill-vault-keys",
-        view: 160.0,
-        body: concat!(
-            r##"<circle cx="64" cy="66" r="26" fill="#C4A882" fill-opacity="0.38"/>"##,
-            r##"<rect x="30" y="104" width="34" height="22" rx="5" transform="rotate(-10 47 115)" fill="#C96442" fill-opacity="0.32"/>"##,
-            r##"<g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"##,
-            r##"<circle cx="58" cy="72" r="20"/>"##,
-            r##"<circle cx="58" cy="72" r="6"/>"##,
-            r##"<path d="M76 81 L128 105 M110 97 L105 108 M122 102 L117 113"/>"##,
-            r##"<path d="M48 90 Q44 98 46 104"/>"##,
-            r##"<rect x="30" y="104" width="34" height="22" rx="5" transform="rotate(-10 47 115)"/>"##,
-            r##"<path d="M20 138 H140" stroke-opacity="0.3"/>"##,
-            r##"</g>"##,
-            r##"<circle cx="40" cy="113" r="2.4" transform="rotate(-10 47 115)" fill="currentColor"/>"##,
-            r##"<path d="M120 28 Q122 37 131 39 Q122 41 120 50 Q118 41 109 39 Q118 37 120 28 Z" fill="#C96442"/>"##,
-        ),
-    };
-
-    /// A wall calendar with one marked day beside a clock: nothing scheduled yet.
-    pub static SCHEDULE_CALENDAR: Icon = Icon {
-        name: "domo-ill-schedule-calendar",
-        view: 160.0,
-        body: concat!(
-            r##"<rect transform="translate(6 -5)" x="30" y="42" width="72" height="90" rx="8" fill="#C4A882" fill-opacity="0.36"/>"##,
-            r##"<circle transform="translate(5 -5)" cx="124" cy="112" r="20" fill="#6F9474" fill-opacity="0.34"/>"##,
-            r##"<circle cx="66" cy="98" r="10" fill="#C96442" fill-opacity="0.4"/>"##,
-            r##"<g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"##,
-            r##"<rect x="30" y="42" width="72" height="90" rx="8"/>"##,
-            r##"<path d="M30 62 H102 M48 34 V50 M84 34 V50"/>"##,
-            r##"<circle cx="124" cy="112" r="20"/>"##,
-            r##"<path d="M124 100 V112 L132 118"/>"##,
-            r##"<path d="M14 138 H146" stroke-opacity="0.3"/>"##,
-            r##"</g>"##,
-            r##"<g fill="currentColor">"##,
-            r##"<circle cx="46" cy="80" r="3" fill-opacity="0.5"/><circle cx="66" cy="80" r="3" fill-opacity="0.5"/><circle cx="86" cy="80" r="3" fill-opacity="0.5"/>"##,
-            r##"<circle cx="46" cy="98" r="3" fill-opacity="0.5"/><circle cx="66" cy="98" r="3.4"/><circle cx="86" cy="98" r="3" fill-opacity="0.5"/>"##,
-            r##"<circle cx="46" cy="116" r="3" fill-opacity="0.5"/><circle cx="66" cy="116" r="3" fill-opacity="0.5"/>"##,
-            r##"</g>"##,
-        ),
-    };
-
-    /// A lidded pot with no steam: the kitchen is quiet, no tasks yet.
-    pub static KITCHEN_POT: Icon = Icon {
-        name: "domo-ill-kitchen-pot",
-        view: 160.0,
-        body: concat!(
-            r##"<circle cx="116" cy="50" r="22" fill="#C96442" fill-opacity="0.24"/>"##,
-            r##"<path transform="translate(6 -5)" d="M38 92 H122 V118 a14 14 0 0 1 -14 14 H52 a14 14 0 0 1 -14 -14 Z" fill="#C4A882" fill-opacity="0.38"/>"##,
-            r##"<g fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">"##,
-            r##"<path d="M38 92 H122 V118 a14 14 0 0 1 -14 14 H52 a14 14 0 0 1 -14 -14 Z"/>"##,
-            r##"<path d="M38 102 H26 M122 102 H134"/>"##,
-            r##"<path d="M42 86 a38 20 0 0 1 76 0 Z"/>"##,
-            r##"<path d="M73 66 V61 H87 V66"/>"##,
-            r##"<path d="M14 138 H146" stroke-opacity="0.3"/>"##,
-            r##"</g>"##,
-        ),
-    };
-
-    /// Warm terracotta-washed circular seal cradling Domo's silhouette.
-    pub static DOMO_CREST: Icon = Icon {
-        name: "domo-ill-crest",
-        view: 32.0,
-        body: concat!(
-            r##"<circle cx="16" cy="16" r="14" fill="#C96442" fill-opacity="0.13"/>"##,
-            r##"<circle cx="16" cy="16" r="14" fill="none" stroke="#C96442" stroke-opacity="0.45" stroke-width="1.1"/>"##,
-            r##"<path fill-rule="evenodd" fill="currentColor" d="M16 6.5a9.5 9.5 0 1 1 0 19a9.5 9.5 0 1 1 0-19ZM12.9 12.2c-1.1 0-1.8 1-1.8 2.3s.7 2.3 1.8 2.3s1.8-1 1.8-2.3s-.7-2.3-1.8-2.3ZM19.1 12.2c-1.1 0-1.8 1-1.8 2.3s.7 2.3 1.8 2.3s1.8-1 1.8-2.3s-.7-2.3-1.8-2.3Z"/>"##,
-        ),
-    };
-
-    /// Classic printmaker's warm terracotta 8-ray editorial spark / colophon fleuron.
-    pub static COLOPHON_SPARK: Icon = Icon {
-        name: "domo-ill-colophon-spark",
-        view: 32.0,
-        body: concat!(
-            r##"<circle cx="16" cy="16" r="12" fill="#C96442" fill-opacity="0.12"/>"##,
-            r##"<path d="M16 4.5V10.5M16 21.5V27.5M4.5 16H10.5M21.5 16H27.5" stroke="#C96442" stroke-width="2.0" stroke-linecap="round" fill="none"/>"##,
-            r##"<path d="M7.9 7.9L12.1 12.1M19.9 19.9L24.1 24.1M24.1 7.9L19.9 12.1M12.1 19.9L7.9 24.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/>"##,
-            r##"<circle cx="16" cy="16" r="2.8" fill="none" stroke="currentColor" stroke-width="1.6"/>"##,
-        ),
-    };
-}
-
 /// Curated visual identity presets selectable in Settings and headless preview scenes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ThemePreset {
     #[default]
-    Monochrome,
-    WarmPaper,
+    #[serde(alias = "monochrome", alias = "warmPaper")]
+    Default,
     PixelGlow,
     /// Calm gradient bubbles and gel controls over pinstripes, always light.
     Aqua,
@@ -364,7 +181,7 @@ impl ThemePreset {
     /// The bubble material this preset's chat moves by.
     pub fn material(self) -> BubbleMaterial {
         match self {
-            ThemePreset::Monochrome | ThemePreset::WarmPaper | ThemePreset::PixelGlow => BubbleMaterial::Solid,
+            ThemePreset::Default | ThemePreset::PixelGlow => BubbleMaterial::Solid,
             ThemePreset::Aqua => BubbleMaterial::Aqua,
         }
     }
@@ -924,12 +741,10 @@ impl BubbleMaterial {
     }
 }
 
-const SERIF_FAMILY: Family = Family::Named("\"Iowan Old Style\", Charter, Georgia, \"Songti SC\"");
-
 /// Seed controlling the neutral surface tint and optional chromatic primary accent.
 ///
-/// Re-theming Domo later (for example to warm paper neutrals or a signature brand colour) only
-/// requires changing [`ThemeSeed::MONOCHROME`] or passing a custom seed to [`Theme::from_seed`].
+/// Re-theming Domo later (for example to a signature brand colour) only
+/// requires changing [`ThemeSeed::DEFAULT`] or passing a custom seed to [`Theme::from_seed`].
 #[derive(Clone, Copy, Debug)]
 pub struct ThemeSeed {
     pub neutral_hue: f32,
@@ -940,12 +755,12 @@ pub struct ThemeSeed {
 }
 
 impl ThemeSeed {
-    pub const MONOCHROME: ThemeSeed = ThemeSeed { neutral_hue: 260.0, neutral_chroma: 0.0, accent: None };
+    pub const DEFAULT: ThemeSeed = ThemeSeed { neutral_hue: 260.0, neutral_chroma: 0.0, accent: None };
 }
 
 impl Default for ThemeSeed {
     fn default() -> Self {
-        Self::MONOCHROME
+        Self::DEFAULT
     }
 }
 
@@ -982,7 +797,7 @@ pub struct Theme {
     pub shadow_color: Color,
     /// What this preset's bubbles are made of; it sets their motion.
     pub material: BubbleMaterial,
-    /// The thinking matrix's dots: the preset's accent ink (plain ink in Monochrome).
+    /// The thinking matrix's dots: the preset's accent ink (plain ink in Default).
     pub matrix_ink: Color,
     /// A bubble's corner radius, and the tighter one where two bubbles of a run meet on the sender's side.
     pub bubble_radius: f32,
@@ -1032,18 +847,16 @@ struct ThemeTokens {
     warning: StateColors,
     info: StateColors,
     danger: StateColors,
-    radius: Option<Radius>,
 }
 
 impl Theme {
     pub fn new(dark: bool) -> Theme {
-        Self::for_preset(dark, ThemePreset::Monochrome)
+        Self::for_preset(dark, ThemePreset::Default)
     }
 
     pub fn for_preset(dark: bool, preset: ThemePreset) -> Theme {
         match preset {
-            ThemePreset::Monochrome => Self::from_seed(dark, ThemeSeed::default()),
-            ThemePreset::WarmPaper => Self::warm_paper(dark),
+            ThemePreset::Default => Self::from_seed(dark, ThemeSeed::default()),
             ThemePreset::PixelGlow => Self::pixel_glow(dark),
             ThemePreset::Aqua => Self::aqua(),
         }
@@ -1051,10 +864,6 @@ impl Theme {
 
     pub fn is_aqua(&self) -> bool {
         self.preset == ThemePreset::Aqua
-    }
-
-    pub fn is_editorial(&self) -> bool {
-        self.preset == ThemePreset::WarmPaper
     }
 
     pub fn is_pixel_glow(&self) -> bool {
@@ -1074,7 +883,7 @@ impl Theme {
             let user_bubble = seed.accent.map_or_else(|| tone(0.285), |(_, d)| d);
             let user_bubble_ink = best_ink(user_bubble, tone(0.145), Color::WHITE);
             ThemeTokens {
-                preset: ThemePreset::Monochrome,
+                preset: ThemePreset::Default,
                 bg_deep: tone(0.145),
                 bg_base: tone(0.182),
                 layer_01,
@@ -1129,7 +938,6 @@ impl Theme {
                     border: oklch(0.37, 0.08, 25.0),
                     icon: oklch(0.72, 0.18, 25.0),
                 },
-                radius: None,
             }
         } else {
             let text_base = tone(0.165);
@@ -1139,7 +947,7 @@ impl Theme {
                 None => (tone(0.185), tone(0.990), tone(0.32)),
             };
             ThemeTokens {
-                preset: ThemePreset::Monochrome,
+                preset: ThemePreset::Default,
                 bg_deep: tone(0.952),
                 bg_base: tone(0.988),
                 layer_01: tone(0.974),
@@ -1194,145 +1002,6 @@ impl Theme {
                     border: oklch(0.86, 0.07, 25.0),
                     icon: oklch(0.54, 0.19, 25.0),
                 },
-                radius: None,
-            }
-        };
-        Self::build(dark, tokens)
-    }
-
-    fn warm_paper(dark: bool) -> Theme {
-        let radius = Some(Radius { xs: 4.0, sm: 6.0, md: 9.0, lg: 14.0, xl: 18.0 });
-        let tokens = if dark {
-            let text_base = oklch(0.952, 0.006, 82.0);
-            let layer_01 = oklch(0.230, 0.005, 74.0);
-            let layer_02 = oklch(0.274, 0.006, 74.0);
-            let accent_bg = oklch(0.515, 0.105, 40.0);
-            let accent_fg = oklch(0.995, 0.003, 86.0);
-            let user_bubble = oklch(0.282, 0.008, 74.0);
-            ThemeTokens {
-                preset: ThemePreset::WarmPaper,
-                bg_deep: oklch(0.165, 0.004, 70.0),
-                bg_base: oklch(0.198, 0.005, 72.0),
-                layer_01,
-                layer_02,
-                layer_03: oklch(0.310, 0.007, 74.0),
-                layer_04: oklch(0.348, 0.007, 74.0),
-                text_base,
-                text_muted: oklch(0.735, 0.008, 78.0),
-                text_faint: oklch(0.585, 0.008, 76.0),
-                border_muted: text_base.alpha(0.08),
-                border_base: text_base.alpha(0.125),
-                border_strong: text_base.alpha(0.20),
-                border_focus: oklch(0.68, 0.10, 40.0),
-                hover: text_base.alpha(0.055),
-                pressed: text_base.alpha(0.095),
-                accent_bg,
-                accent_fg,
-                text_accent: oklch(0.75, 0.095, 42.0),
-                user_bubble,
-                user_bubble_ink: text_base,
-                user_bubble_border: text_base.alpha(0.10),
-                domo_bubble: layer_01,
-                domo_bubble_border: text_base.alpha(0.075),
-                card_bg: oklch(0.240, 0.006, 74.0),
-                card_footer_bg: oklch(0.212, 0.005, 72.0),
-                code_bg: oklch(0.178, 0.004, 70.0),
-                code_border: text_base.alpha(0.09),
-                bg_button_neutral: layer_02,
-                shadow_color: Color::BLACK.alpha(0.28),
-                elevation_shadow: Color::BLACK.alpha(0.28),
-                success: StateColors {
-                    bg: oklch(0.245, 0.026, 152.0),
-                    fg: oklch(0.80, 0.105, 152.0),
-                    border: oklch(0.37, 0.048, 152.0),
-                    icon: oklch(0.76, 0.115, 152.0),
-                },
-                warning: StateColors {
-                    bg: oklch(0.255, 0.028, 78.0),
-                    fg: oklch(0.83, 0.11, 80.0),
-                    border: oklch(0.39, 0.052, 78.0),
-                    icon: oklch(0.80, 0.115, 78.0),
-                },
-                info: StateColors {
-                    bg: oklch(0.245, 0.025, 245.0),
-                    fg: oklch(0.80, 0.095, 245.0),
-                    border: oklch(0.37, 0.048, 245.0),
-                    icon: oklch(0.77, 0.105, 245.0),
-                },
-                danger: StateColors {
-                    bg: oklch(0.245, 0.032, 22.0),
-                    fg: oklch(0.78, 0.135, 22.0),
-                    border: oklch(0.38, 0.058, 22.0),
-                    icon: oklch(0.75, 0.145, 22.0),
-                },
-                radius,
-            }
-        } else {
-            let text_base = oklch(0.185, 0.007, 65.0);
-            let sepia = oklch(0.30, 0.012, 68.0);
-            let layer_01 = oklch(0.991, 0.004, 85.0);
-            let layer_02 = oklch(0.948, 0.009, 80.0);
-            let card_bg = oklch(0.996, 0.003, 86.0);
-            let accent_bg = oklch(0.515, 0.105, 40.0);
-            let accent_fg = oklch(0.995, 0.003, 86.0);
-            let shadow = oklch(0.25, 0.015, 60.0).alpha(0.06);
-            ThemeTokens {
-                preset: ThemePreset::WarmPaper,
-                bg_deep: oklch(0.950, 0.008, 82.0),
-                bg_base: oklch(0.978, 0.006, 84.0),
-                layer_01,
-                layer_02,
-                layer_03: oklch(0.922, 0.010, 78.0),
-                layer_04: oklch(0.892, 0.011, 76.0),
-                text_base,
-                text_muted: oklch(0.455, 0.009, 70.0),
-                text_faint: oklch(0.570, 0.009, 72.0),
-                border_muted: sepia.alpha(0.075),
-                border_base: sepia.alpha(0.12),
-                border_strong: sepia.alpha(0.20),
-                border_focus: accent_bg,
-                hover: sepia.alpha(0.045),
-                pressed: sepia.alpha(0.085),
-                accent_bg,
-                accent_fg,
-                text_accent: accent_bg,
-                user_bubble: layer_02,
-                user_bubble_ink: text_base,
-                user_bubble_border: sepia.alpha(0.10),
-                domo_bubble: layer_01,
-                domo_bubble_border: sepia.alpha(0.08),
-                card_bg,
-                card_footer_bg: oklch(0.964, 0.007, 82.0),
-                code_bg: oklch(0.962, 0.007, 82.0),
-                code_border: sepia.alpha(0.09),
-                bg_button_neutral: card_bg,
-                shadow_color: shadow,
-                elevation_shadow: shadow,
-                success: StateColors {
-                    bg: oklch(0.960, 0.024, 152.0),
-                    fg: oklch(0.525, 0.11, 152.0),
-                    border: oklch(0.88, 0.04, 152.0),
-                    icon: oklch(0.45, 0.115, 152.0),
-                },
-                warning: StateColors {
-                    bg: oklch(0.960, 0.028, 72.0),
-                    fg: oklch(0.54, 0.12, 58.0),
-                    border: oklch(0.88, 0.055, 72.0),
-                    icon: oklch(0.58, 0.13, 60.0),
-                },
-                info: StateColors {
-                    bg: oklch(0.960, 0.020, 245.0),
-                    fg: oklch(0.535, 0.11, 245.0),
-                    border: oklch(0.88, 0.04, 245.0),
-                    icon: oklch(0.48, 0.115, 245.0),
-                },
-                danger: StateColors {
-                    bg: oklch(0.960, 0.024, 22.0),
-                    fg: oklch(0.55, 0.15, 22.0),
-                    border: oklch(0.88, 0.05, 22.0),
-                    icon: oklch(0.50, 0.16, 22.0),
-                },
-                radius,
             }
         };
         Self::build(dark, tokens)
@@ -1405,7 +1074,6 @@ impl Theme {
                 border: oklch(0.87, 0.05, 22.0),
                 icon: oklch(0.56, 0.18, 25.0),
             },
-            radius: None,
         };
         let mut t = Self::build(false, tokens);
         t.kit.ty.body = t.kit.ty.body.family(aqua::FAMILY);
@@ -1479,16 +1147,12 @@ impl Theme {
                 border: oklch(0.36, 0.09, 25.0),
                 icon: oklch(0.74, 0.19, 25.0),
             },
-            radius: None,
         };
         Self::build(true, tokens)
     }
 
     fn build(dark: bool, t: ThemeTokens) -> Theme {
         let mut kit = Kit::neutral(dark);
-        if let Some(radius) = t.radius {
-            kit.radius = radius;
-        }
         let c = &mut kit.c;
         c.page = t.bg_deep;
         c.bg_base = t.bg_base;
@@ -1616,33 +1280,6 @@ impl Theme {
             Tone::Active => c.info,
             Tone::Danger => c.danger,
             Tone::Muted => StateColors { bg: c.layer_02, fg: c.text_muted, border: c.border_muted, icon: c.icon_muted },
-        }
-    }
-
-    /// Heading style paired with editorial illustrations (e.g. `The Atelier`).
-    pub fn editorial_heading(&self) -> TextStyle {
-        if self.is_editorial() {
-            TextStyle::new(14.5, 600.0).family(SERIF_FAMILY).lh(21.0)
-        } else {
-            self.kit.ty.ui_medium
-        }
-    }
-
-    /// Display greeting / masthead headline style for empty states and gallery masthead.
-    pub fn editorial_display(&self) -> TextStyle {
-        if self.is_editorial() {
-            TextStyle::new(22.0, 400.0).family(SERIF_FAMILY).lh(30.0)
-        } else {
-            TextStyle::new(20.0, 500.0).lh(28.0)
-        }
-    }
-
-    /// Quiet editorial italic caption style for empty states and illustration labels.
-    pub fn editorial_italic(&self) -> TextStyle {
-        if self.is_editorial() {
-            TextStyle::new(13.0, 400.0).family(SERIF_FAMILY).italic().lh(19.0)
-        } else {
-            self.kit.ty.small
         }
     }
 
@@ -2654,19 +2291,6 @@ pub fn left_lane(child: El) -> El {
     row().w_full().justify_start().child(child)
 }
 
-fn ticket_badge(tone: Tone, t: &Theme) -> Option<&'static rune::Icon> {
-    if !t.is_editorial() {
-        return None;
-    }
-    match tone {
-        Tone::Pass => Some(&icons::CIRCLE_CHECK),
-        Tone::Attention => Some(&icons::CIRCLE_ALERT),
-        Tone::Active => Some(&icons::CIRCLE_HELP),
-        Tone::Danger => Some(&icons::CIRCLE_X),
-        Tone::Muted => None,
-    }
-}
-
 struct TicketHeader<'a> {
     tone: Tone,
     tag: &'a str,
@@ -2682,11 +2306,7 @@ fn build_ticket_card(head: TicketHeader<'_>, t: &Theme, body: impl IntoIterator<
     let inner_r = (r - edge).max(0.0);
 
     let pill = status_pill(tag, tone, tone != Tone::Danger, t);
-    let mut title_row = row().w_full().gap(space::SM).center_y();
-    if let Some(badge) = ticket_badge(tone, t) {
-        title_row = title_row.child(icon(badge, 16.0).color(t.tone(tone).icon).a11y_hidden());
-    }
-    title_row = title_row
+    let title_row = row().w_full().gap(space::SM).center_y()
         .child(text(title.to_owned()).font(t.kit.ty.ui_medium).color(c.text_base).truncate().shrink())
         .child(el().grow(1.0))
         .child(pill);
@@ -2799,14 +2419,9 @@ pub fn gallery(t: &Theme) -> El {
             .child(text(fill.hex()[..7].to_owned()).font(t.mono_small()).color(ink.alpha(0.75)).truncate())
     };
 
-    let (surfaces_title, surfaces_desc) = if t.is_editorial() {
-        ("Surfaces & Cotton Paper", "Light unbleached OKLCH paper ladder; muted terracotta anchors decisions.")
-    } else {
-        ("Surfaces & Monochrome Ink", "Neutral OKLCH ladder; colour is reserved for semantic status.")
-    };
     let surfaces = surface_card(t)
         .key("gallery-surfaces")
-        .child(section_head(surfaces_title, surfaces_desc, t))
+        .child(section_head("Surfaces & Default Ink", "Neutral OKLCH ladder; colour is reserved for semantic status.", t))
         .child(
             row()
                 .w_full()
@@ -2818,35 +2433,17 @@ pub fn gallery(t: &Theme) -> El {
                 .child(swatch("contrast", c.bg_contrast, c.text_contrast)),
         );
 
-    let typography = if t.is_editorial() {
-        surface_card(t)
-            .key("gallery-type")
-            .child(section_head(
-                "Typography Separation",
-                "SF Pro carries all UI & chat prose; Serif is reserved for empty states & illustrations; mono marks facts.",
-                t,
-            ))
-            .child(
-                col()
-                    .w_full()
-                    .gap(space::XS)
-                    .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("UI & Chat · SF Pro system sans").font(k.ty.ui_medium).color(c.text_base).truncate().shrink()).child(text("13 / 20").font(t.mono_small()).color(c.text_faint)))
-                    .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("Empty State · Editorial Serif").font(t.editorial_heading()).color(c.text_muted).truncate().shrink()).child(text("14.5 / 21").font(t.mono_small()).color(c.text_faint)))
-                    .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("coder-1 · task:c57a3762 · 1.4 s").font(t.mono_small()).color(c.text_base).truncate().shrink()).child(text("mono 11 / 16").font(t.mono_small()).color(c.text_faint))),
-            )
-    } else {
-        surface_card(t)
-            .key("gallery-type")
-            .child(section_head("Typography Separation", "SF Pro carries human prose; SF Mono marks machine facts.", t))
-            .child(
-                col()
-                    .w_full()
-                    .gap(space::XS)
-                    .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("UI Medium · Card & Section Heading").font(k.ty.ui_medium).color(c.text_base).truncate().shrink()).child(text("13 / 20").font(t.mono_small()).color(c.text_faint)))
-                    .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("Body · Concise status and reasoning prose").font(k.ty.body).color(c.text_muted).truncate().shrink()).child(text("14 / 21").font(t.mono_small()).color(c.text_faint)))
-                    .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("coder-1 · task:c57a3762 · 1.4 s").font(t.mono_small()).color(c.text_base).truncate().shrink()).child(text("mono 11 / 16").font(t.mono_small()).color(c.text_faint))),
-            )
-    };
+    let typography = surface_card(t)
+        .key("gallery-type")
+        .child(section_head("Typography Separation", "SF Pro carries human prose; SF Mono marks machine facts.", t))
+        .child(
+            col()
+                .w_full()
+                .gap(space::XS)
+                .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("UI Medium · Card & Section Heading").font(k.ty.ui_medium).color(c.text_base).truncate().shrink()).child(text("13 / 20").font(t.mono_small()).color(c.text_faint)))
+                .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("Body · Concise status and reasoning prose").font(k.ty.body).color(c.text_muted).truncate().shrink()).child(text("14 / 21").font(t.mono_small()).color(c.text_faint)))
+                .child(row().w_full().gap(space::SM).justify_between().center_y().child(text("coder-1 · task:c57a3762 · 1.4 s").font(t.mono_small()).color(c.text_base).truncate().shrink()).child(text("mono 11 / 16").font(t.mono_small()).color(c.text_faint))),
+        );
 
     let statuses = surface_card(t)
         .key("gallery-tones")
@@ -2863,14 +2460,9 @@ pub fn gallery(t: &Theme) -> El {
                 .child(status_pill("Closed", Tone::Muted, false, t)),
         );
 
-    let buttons_desc = if t.is_editorial() {
-        "Terracotta clay primary ink with warm paper, outline, ghost, and brick secondaries."
-    } else {
-        "Monochrome primary ink with neutral, outline, ghost, and danger secondaries."
-    };
     let buttons = surface_card(t)
         .key("gallery-buttons")
-        .child(section_head("Action Hierarchy", buttons_desc, t))
+        .child(section_head("Action Hierarchy", "Primary ink with neutral, outline, ghost, and danger secondaries.", t))
         .child(
             row()
                 .w_full()
@@ -2980,77 +2572,7 @@ pub fn gallery(t: &Theme) -> El {
                 .child(row().w_full().gap(space::SM).center_y().child(icon(&icons::CROSS, 12.0).color(c.icon_faint)).child(text("Decided · Held release v2.4").font(k.ty.small).color(c.text_muted).truncate())),
         );
 
-    let artwork_card = |key: &str,
-                        title: &str,
-                        desc: &str,
-                        rows: [&[(&'static rune::Icon, &str)]; 2],
-                        label_style: TextStyle,
-                        mark: &'static rune::Icon,
-                        strip_label: &str,
-                        badges: [(&'static rune::Icon, Tone); 4]| {
-        let bw = 0.5;
-        let tile = |(glyph, label): (&'static rune::Icon, &str)| {
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(space::XS)
-                .py(space::SM)
-                .px(space::XS)
-                .items_center()
-                .radius(k.radius.md)
-                .fill(c.bg_base)
-                .border(bw, c.border_muted)
-                .child(icon(glyph, 88.0).color(c.text_base))
-                .child(text(label.to_owned()).font(label_style).color(c.text_muted).truncate())
-        };
-        surface_card(t)
-            .key(key.to_owned())
-            .child(section_head(title, desc, t))
-            .children(rows.into_iter().map(|tiles| row().w_full().gap(space::SM).children(tiles.iter().copied().map(tile))))
-            .child(
-                row()
-                    .w_full()
-                    .gap(space::MD)
-                    .center_y()
-                    .px(space::SM)
-                    .py(space::XS)
-                    .radius(k.radius.md)
-                    .fill(c.bg_base)
-                    .border(bw, c.border_muted)
-                    .child(icon(mark, 26.0).color(c.text_base))
-                    .child(text(strip_label.to_owned()).font(k.ty.small_medium).color(c.text_muted))
-                    .child(el().grow(1.0))
-                    .children(badges.into_iter().map(|(b, tone)| icon(b, 18.0).color(t.tone(tone).icon))),
-            )
-    };
-
-    let mut left = col().grow(1.0).min_w(0.0).gap(space::MD).child(surfaces).child(typography).child(statuses).child(buttons);
-    if t.is_editorial() {
-        left = left.child(artwork_card(
-            "gallery-illustrations",
-            "Humanist SVG Illustrations",
-            "Two-tone risograph washes paired with adaptive ink linework.",
-            [
-                &[(&illustrations::WRITING_DESK, "Desk"), (&illustrations::ARCHIVAL_LEDGER, "Ledger"), (&illustrations::ATELIER_WORKSHOP, "Atelier")],
-                &[
-                    (&illustrations::DOMO_RESTING, "Resting"),
-                    (&illustrations::VAULT_KEYS, "Keys"),
-                    (&illustrations::SCHEDULE_CALENDAR, "Calendar"),
-                    (&illustrations::KITCHEN_POT, "Pot"),
-                ],
-            ],
-            t.editorial_italic(),
-            &illustrations::DOMO_CREST,
-            "Crest & Status Icons",
-            [
-                (&icons::CIRCLE_CHECK, Tone::Pass),
-                (&icons::CIRCLE_ALERT, Tone::Attention),
-                (&icons::CIRCLE_HELP, Tone::Active),
-                (&icons::CIRCLE_X, Tone::Danger),
-            ],
-        ));
-    }
-
+    let left = col().grow(1.0).min_w(0.0).gap(space::MD).child(surfaces).child(typography).child(statuses).child(buttons);
     let right = col()
         .grow(1.0)
         .min_w(0.0)
@@ -3060,27 +2582,8 @@ pub fn gallery(t: &Theme) -> El {
         .child(left_lane(sample_question))
         .child(resolved_sample);
 
-    let mut content = col().w_full().max_w(840.0).gap(space::MD);
-    if t.is_editorial() {
-        let masthead = surface_card(t)
-            .key("gallery-editorial-masthead")
-            .child(
-                row()
-                    .w_full()
-                    .gap(space::MD)
-                    .center_y()
-                    .child(icon(&illustrations::COLOPHON_SPARK, 30.0).color(c.text_base))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .gap(space::XXS)
-                            .child(text("Warm Paper & Humanist Ink").font(t.editorial_display()).color(c.text_base))
-                            .child(text("Light cotton rag, muted terracotta clay, clean sans UI, and two-tone archival ink.").font(t.editorial_italic()).color(c.text_muted).wrap()),
-                    ),
-            );
-        content = content.child(masthead);
-    }
-    content = content.child(row().w_full().gap(space::MD).items_start().child(left).child(right));
+    let content = col().w_full().max_w(840.0).gap(space::MD)
+        .child(row().w_full().gap(space::MD).items_start().child(left).child(right));
 
     col()
         .key("design-system")
@@ -3114,7 +2617,7 @@ mod tests {
 
     #[test]
     fn each_preset_wears_its_material() {
-        for preset in [ThemePreset::Monochrome, ThemePreset::WarmPaper, ThemePreset::PixelGlow] {
+        for preset in [ThemePreset::Default, ThemePreset::PixelGlow] {
             assert_eq!(Theme::for_preset(false, preset).material, BubbleMaterial::Solid, "{preset:?}");
         }
         assert_eq!(Theme::for_preset(false, ThemePreset::Aqua).material, BubbleMaterial::Aqua);
@@ -3174,7 +2677,7 @@ mod tests {
                 assert!(contrast_ratio(surface, c.text_muted) >= 4.5, "{preset:?} dark={dark} text_muted contrast={}", contrast_ratio(surface, c.text_muted));
                 assert!(contrast_ratio(surface, c.text_faint) >= 3.0, "{preset:?} dark={dark} text_faint contrast={}", contrast_ratio(surface, c.text_faint));
             }
-            let min_btn = if preset == ThemePreset::Monochrome { 10.0 } else { 4.5 };
+            let min_btn = if preset == ThemePreset::Default { 10.0 } else { 4.5 };
             assert!(contrast_ratio(c.bg_contrast, c.text_contrast) >= min_btn, "{preset:?} dark={dark} contrast button={}", contrast_ratio(c.bg_contrast, c.text_contrast));
             assert!(contrast_ratio(t.user_bubble, t.user_bubble_ink) >= 7.0, "{preset:?} dark={dark} user bubble={}", contrast_ratio(t.user_bubble, t.user_bubble_ink));
             for tone in [Tone::Pass, Tone::Attention, Tone::Active, Tone::Danger] {
@@ -3185,18 +2688,17 @@ mod tests {
     }
 
     #[test]
-    fn monochrome_themes_meet_wcag_contrast_floors_in_dark_and_light() {
-        assert_contrast_floors(ThemePreset::Monochrome);
-    }
-
-    #[test]
-    fn warm_paper_themes_meet_wcag_contrast_floors_in_dark_and_light() {
-        assert_contrast_floors(ThemePreset::WarmPaper);
+    fn default_themes_meet_wcag_contrast_floors_in_dark_and_light() {
+        assert_contrast_floors(ThemePreset::Default);
+        for dark in [false, true] {
+            assert_eq!(Theme::for_preset(dark, ThemePreset::Default).dark, dark);
+        }
     }
 
     #[test]
     fn pixel_glow_themes_meet_wcag_contrast_floors_in_dark_and_light() {
         assert_contrast_floors(ThemePreset::PixelGlow);
+        assert!(Theme::for_preset(false, ThemePreset::PixelGlow).dark);
     }
 
     #[test]
@@ -3257,7 +2759,7 @@ mod tests {
     fn aqua_body_text_sets_in_lucida_grande() {
         let line = "Two tasks are underway, both moving.";
         let (aqua, _) = rune::text::measure(line, &[], Theme::for_preset(false, ThemePreset::Aqua).kit.ty.body, None);
-        let (plain, _) = rune::text::measure(line, &[], Theme::for_preset(false, ThemePreset::Monochrome).kit.ty.body, None);
+        let (plain, _) = rune::text::measure(line, &[], Theme::for_preset(false, ThemePreset::Default).kit.ty.body, None);
         assert!((aqua - plain).abs() > 1.0, "Aqua body text measures as the sans slot ({aqua} vs {plain})");
     }
 

@@ -70,7 +70,11 @@ test("theme choice, keyboard settings and the chat draft survive the dialog", as
   await app.type("id:composer", "First");
   await app.keyboard.press("mod+,");
   await app.waitFor("id:theme-picker");
-  for (const theme of ["warmPaper", "pixelGlow", "aqua", "monochrome"]) {
+  expect(app.texts()).toContain("Default");
+  expect(app.texts()).toContain("Follows system appearance");
+  expect(app.shows("id:theme:warmPaper")).toBe(false);
+  expect(app.shows("id:theme:monochrome")).toBe(false);
+  for (const theme of ["pixelGlow", "aqua", "default"]) {
     await app.press("id:theme:" + theme);
     expect(app.storage().theme).toBe(theme);
   }
@@ -90,6 +94,16 @@ test("theme choice, keyboard settings and the chat draft survive the dialog", as
   await app.keyboard.press("mod+enter");
   await app.waitFor("id:item:7");
   expect(app.value("id:composer")).toBe("");
+});
+
+test("old system themes open as Default and can be replaced", async () => {
+  for (const theme of ["monochrome", "warmPaper"]) {
+    const app = await open("./App.tsx", { ...desktop, storage: { theme } });
+    await app.press("id:nav:settings");
+    await app.waitFor("text:Follows system appearance");
+    await app.press("id:theme:default");
+    expect(app.storage().theme).toBe("default");
+  }
 });
 
 test("a cold launch restores appearance and keeps navigation usable at compact width", async () => {

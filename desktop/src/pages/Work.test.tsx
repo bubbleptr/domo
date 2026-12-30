@@ -40,7 +40,7 @@ test("Inbox reveals a review, resizing to a list keeps the action available", as
   expect(app.shows("id:inbox-decision:call:q1")).toBe(true);
 });
 
-for (const theme of ["monochrome", "warmPaper", "pixelGlow", "aqua"]) {
+for (const theme of ["default", "pixelGlow", "aqua"]) {
   test(theme + " aligns all four columns and fits expanded actions just above the breakpoint", async () => {
     const app = await open("../../App.tsx", { ...desktop, width: 870, storage: { theme } });
     await app.press("id:nav:tasks");

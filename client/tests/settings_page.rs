@@ -448,7 +448,7 @@ fn the_summon_shortcut_takes_typing_from_a_settings_field_to_the_composer() {
 
 #[test]
 fn text_fields_take_typing_alike_on_every_preset() {
-    for preset in [domo::design::ThemePreset::Monochrome, domo::design::ThemePreset::Aqua] {
+    for preset in [domo::design::ThemePreset::Default, domo::design::ThemePreset::Aqua] {
         let (mut rt, _) = opened_at(Category::Computer);
         rt.update(move |s, _| s.theme = preset);
         common::settle(&mut rt);
@@ -465,7 +465,7 @@ fn text_fields_take_typing_alike_on_every_preset() {
     }
 }
 
-const PRESETS: [domo::design::ThemePreset; 2] = [domo::design::ThemePreset::Monochrome, domo::design::ThemePreset::Aqua];
+const PRESETS: [domo::design::ThemePreset; 2] = [domo::design::ThemePreset::Default, domo::design::ThemePreset::Aqua];
 
 fn themed_at(category: Category, preset: domo::design::ThemePreset) -> (Runtime<Ui>, std::sync::Arc<common::Recorder>) {
     let (mut rt, api) = opened_at(category);

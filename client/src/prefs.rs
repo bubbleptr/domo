@@ -258,20 +258,24 @@ mod tests {
     }
 
     #[test]
-    fn the_theme_preset_survives_a_relaunch_and_unknown_values_fall_back_to_monochrome() {
+    fn the_theme_preset_survives_a_relaunch_and_legacy_or_unknown_values_use_default() {
         use crate::design::ThemePreset;
         let file = File::new("theme");
         let mut ui = crate::ui::Ui::with_prefs(std::sync::Arc::new(crate::api::NoApi), "/tmp/domo-test.sock".into(), Prefs::at(file.path()));
-        assert_eq!(ui.theme, ThemePreset::Monochrome);
-        ui.set_theme(ThemePreset::WarmPaper);
-        assert_eq!(theme(&Prefs::at(file.path())), ThemePreset::WarmPaper);
+        assert_eq!(ui.theme, ThemePreset::Default);
         ui.set_theme(ThemePreset::PixelGlow);
         assert_eq!(theme(&Prefs::at(file.path())), ThemePreset::PixelGlow);
         ui.set_theme(ThemePreset::Aqua);
         assert_eq!(theme(&Prefs::at(file.path())), ThemePreset::Aqua);
-        file.write(r#"{ "theme": "swiss" }"#);
-        assert_eq!(theme(&Prefs::at(file.path())), ThemePreset::Monochrome);
-        file.write(r#"{ "theme": "neonCyber" }"#);
-        assert_eq!(theme(&Prefs::at(file.path())), ThemePreset::Monochrome);
+        ui.set_theme(ThemePreset::Default);
+        assert_eq!(Prefs::at(file.path()).get::<String>(THEME).as_deref(), Some("default"));
+        for old in ["monochrome", "warmPaper"] {
+            file.write(&format!(r#"{{ "theme": "{old}" }}"#));
+            assert_eq!(Prefs::at(file.path()).get::<ThemePreset>(THEME), Some(ThemePreset::Default));
+        }
+        for unknown in ["swiss", "neonCyber"] {
+            file.write(&format!(r#"{{ "theme": "{unknown}" }}"#));
+            assert_eq!(theme(&Prefs::at(file.path())), ThemePreset::Default);
+        }
     }
 }

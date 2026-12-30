@@ -33,6 +33,10 @@ test("only recognized Rune preferences come from the fixed path, never a link or
       sidebar: '{"open":true,"width":320}', dismissedTasks: '["task:cafedada"]',
     });
     expect(readFileSync(path, "utf8")).toBe(original);
+    for (const theme of ["monochrome", "warmPaper", "default", "pixelGlow"]) {
+      writeFileSync(path, JSON.stringify({ theme }));
+      expect(read()).toEqual({ theme: theme === "pixelGlow" ? "pixelGlow" : "default" });
+    }
     writeFileSync(path, '{"theme":"unknown","sidebar":{"open":false},"summon":{"enabled":true,"shortcut":"z"}}');
     expect(read()).toEqual({});
     writeFileSync(path, "malformed");

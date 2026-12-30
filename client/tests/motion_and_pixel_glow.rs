@@ -14,16 +14,21 @@ use serde_json::json;
 #[test]
 fn pixel_glow_theme_selectable_in_settings_and_mounts_its_glow_slots_only_for_pixel_glow() {
     let (mut rt, _) = runtime_with(Ui::load_fixture);
-    assert_eq!(rt.state.theme, ThemePreset::Monochrome);
+    assert_eq!(rt.state.theme, ThemePreset::Default);
     assert_eq!(
         rt.instances.iter().filter(|i| i.params[1] == KIND_EFFECT).count(),
         0,
-        "Monochrome emits no GPU effect slots while domo is not thinking"
+        "Default emits no GPU effect slots while domo is not thinking"
     );
 
     click(&mut rt, "page-settings");
-    assert!(rt.find("theme-picker/segment2").is_some(), "Pixel Glow segment exists in Settings");
-    click(&mut rt, "theme-picker/segment2");
+    let elements = rt.elements();
+    for (i, label) in ["Default", "Pixel Glow", "Aqua"].iter().enumerate() {
+        let segment = elements.iter().find(|e| e.path.ends_with(&format!("theme-picker/segment{i}"))).unwrap();
+        assert_eq!(segment.label.as_deref(), Some(*label));
+    }
+    assert!(rt.find("theme-picker/segment3").is_none());
+    click(&mut rt, "theme-picker/segment1");
     assert_eq!(rt.state.theme, ThemePreset::PixelGlow);
 
     click(&mut rt, "settings-close");
@@ -38,15 +43,15 @@ fn pixel_glow_theme_selectable_in_settings_and_mounts_its_glow_slots_only_for_pi
     );
     click(&mut rt, "page-chat");
 
-    // Switching back to Monochrome removes all effect slots.
+    // Switching back to Default removes all effect slots.
     click(&mut rt, "page-settings");
     click(&mut rt, "theme-picker/segment0");
-    assert_eq!(rt.state.theme, ThemePreset::Monochrome);
+    assert_eq!(rt.state.theme, ThemePreset::Default);
     click(&mut rt, "settings-close");
     assert_eq!(
         rt.instances.iter().filter(|i| i.params[1] == KIND_EFFECT).count(),
         0,
-        "switching back to Monochrome drops all effect slots"
+        "switching back to Default drops all effect slots"
     );
 }
 

@@ -2,7 +2,7 @@ import { cleanup, effect, keymap, type ScrollRef, Scroll, signal, Text, View, ty
 import { Input, TextView } from "nsh/base";
 import type { FeedItem } from "../../../daemon/src/protocol.ts";
 import { Artifacts, Button, DecisionCard } from "../components";
-import { Bubble, ChatBackdrop, ComposerSurface, PaperIllustration, ThinkingMatrix } from "../design/effects";
+import { Bubble, ChatBackdrop, ComposerSurface, ThinkingMatrix } from "../design/effects";
 import { Icon } from "../design/icons";
 import { mono, theme, tone } from "../design/theme";
 import type { Model } from "../model";
@@ -138,7 +138,6 @@ export function Chat(props: { model: Model }) {
           </If>
           <If when={empty()}>
             <View style={{ alignItems: "center", gap: 12, paddingTop: 64 }}>
-              <PaperIllustration scene={!model.online() ? "offline" : model.state().setupRequired ? "setup" : "chat"} />
               <Text style={{ ...text(), color: theme().textMuted }}>
                 {model.online() ? model.state().setupRequired || "What would you like to do?" : "Waiting for domod…"}
               </Text>

@@ -1236,42 +1236,6 @@ impl Ui {
     }
 }
 
-/// The editorial empty chat: a welcome, or, when there is no one to take a note yet, why not (domod down, or first
-/// run waiting for keys).
-fn chat_empty(s: &Ui, t: &Theme) -> El {
-    let k = &t.kit;
-    let c = &k.c;
-    use design::illustrations::{DOMO_RESTING, VAULT_KEYS, WRITING_DESK};
-    let setup = s.conn == Conn::Up && s.settings.setup.is_some();
-    let (key, art, title, body) = if s.conn == Conn::Down {
-        ("chat-offline-editorial", &DOMO_RESTING, "domod is resting", "Chat picks up again as soon as it's back.")
-    } else if setup {
-        ("chat-setup-editorial", &VAULT_KEYS, "Let's set up the kitchen", "Add your model keys in the Vault, then save to start domod.")
-    } else {
-        ("chat-empty-editorial", &WRITING_DESK, "What shall we tend to?", "Leave a note below — domo sorts the work and brings back the results.")
-    };
-    let empty = col()
-        .key(key)
-        .w_full()
-        .pt(64.0)
-        .pb(space::XXL)
-        .items_center()
-        .gap(space::MD)
-        .child(icon(art, 124.0).color(c.text_base))
-        .child(text(title).font(t.editorial_display()).color(c.text_base))
-        .child(text(body).font(t.editorial_italic()).color(c.text_muted).wrap());
-    if !setup {
-        return empty;
-    }
-    empty.child(
-        PushButton::new("Open Vault")
-            .variant(ButtonVariant::Contrast)
-            .on_press(|s: &mut Ui| s.open_settings_at(crate::settings::Category::Vault))
-            .key("chat-setup-vault")
-            .build(t),
-    )
-}
-
 /// The stream scrolls behind the capsule and clips at the composer’s vertical midpoint.
 pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     let k = &t.kit;
@@ -1280,9 +1244,6 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     // The thread moves as one: every bubble follows its new place on the material's spring.
     let mut stream = col().key("stream").w_full().max_w(layout::PAGE_MAX_W).self_center().px(space::MD)
         .pt(rune_kit::shell::TOOLBAR_HEIGHT).gap(space::MD).token_motion(motion.reflow);
-    if s.model.feed.is_empty() && s.model.typing.is_empty() && s.model.activity.is_none() && t.is_editorial() {
-        stream = stream.child(chat_empty(s, t));
-    }
     let start = s.chat_start();
     if start > 0 || (s.model.older != Older::Exhausted && !s.model.feed.is_empty()) {
         let loading = start == 0 && s.model.older == Older::Loading;
@@ -1374,8 +1335,7 @@ pub(crate) fn chat(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
 }
 
 fn domo_avatar(t: &Theme, size: f32) -> El {
-    let crest = if t.is_editorial() { &design::illustrations::DOMO_CREST } else { &icons::DOMO };
-    icon(crest, size).color(t.kit.c.icon_base).a11y_hidden()
+    icon(&icons::DOMO, size).color(t.kit.c.icon_base).a11y_hidden()
 }
 
 fn chat_capsule(conn: Conn, compact: bool, t: &Theme) -> El {
@@ -1447,7 +1407,6 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     };
     let send = send
         .on_press_tx(|s: &mut Ui, tx: &mut Tx| s.send_composer(tx));
-    let bar_fill = if t.is_editorial() && !t.dark { t.card_bg } else { c.layer_01 };
     // One tree for both layouts, so the field keeps focus, caret and composition: + and send stay pinned to the
     // bottom corners and only the field's insets change, which the bar's height springs with.
     let beside = BUTTON + space::SM;
@@ -1458,7 +1417,7 @@ fn composer(s: &Ui, t: &Theme, scale: f32, cx: &Cx<Ui>) -> El {
     let bar = col().key("composer-box").w_full().min_h(48.0).padding(space::SM).gap(space::SM).radius(space::XXL);
     let mut bar = match faces {
         Some(f) => f.field.paint(bar, 0.0).shadow(1.0, 6.0, t.shadow_color).border(1.0, if s.drop_over { c.border_focus } else { f.field.edge.map_or(ring, |e| e.1) }),
-        None => bar.fill(bar_fill).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color),
+        None => bar.fill(c.layer_01).border(1.0, ring).shadow(2.0, 12.0, t.shadow_color),
     }
     .on_background_press_tx(|_: &mut Ui, tx| tx.focus("composer", false));
     if t.is_pixel_glow() {

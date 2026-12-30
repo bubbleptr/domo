@@ -1,24 +1,10 @@
-import { Image, Shader, Text, reduceMotion, shadersAvailable, signal, token } from "nsh";
+import { Shader, Text, reduceMotion, shadersAvailable, signal } from "nsh";
 import { Pinstripes } from "./aqua";
 import { Glow, glowing } from "./glow";
-import { illustrations } from "./illustrations";
 import { preset, theme } from "./theme";
 
 export { Bubble } from "./aqua";
 export { CardGlow, ComposerSurface } from "./glow";
-
-export function PaperIllustration(props: { scene: keyof typeof illustrations }) {
-  const image = () => {
-    const ink = token("foreground").slice(0, 7);
-    const art = illustrations[props.scene].replaceAll("currentColor", ink);
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">${art}</svg>`;
-    return "data:image/svg+xml," + encodeURIComponent(svg);
-  };
-  return <If when={preset() === "warmPaper"}>
-    <Image testID={"paper-" + props.scene} accessibilityElementsHidden src={image()}
-      style={{ alignSelf: "center", width: 128, height: 128 }} />
-  </If>;
-}
 
 export function SidebarBackdrop() {
   return <If when={glowing()}><Glow mode="sidebar" energy={0.9} /></If>;

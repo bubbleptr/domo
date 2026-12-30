@@ -48,7 +48,7 @@ fn tm_id(rt: &rune::Runtime<Ui>, index: usize) -> u64 {
 
 #[test]
 fn agents_holds_domo_and_teammates_but_no_verifier_classifier_or_keys() {
-    let (mut rt, _) = opened();
+    let (rt, _) = opened();
     for key in ["role:domo", "role:teammates", "add-teammate"] {
         assert!(rt.find(key).is_some(), "{key}");
     }
@@ -59,13 +59,6 @@ fn agents_holds_domo_and_teammates_but_no_verifier_classifier_or_keys() {
     assert!(rt.find(&format!("teammate:{}", tm_id(&rt, 0))).is_some());
     assert!(rt.find(&format!("teammate:{}", tm_id(&rt, 1))).is_some());
     assert!(!rt.elements().iter().any(|e| e.path.contains("key-value") || e.path.contains("keyEnv")), "keys belong elsewhere");
-
-    rt.update(|s, _| s.theme = domo::design::ThemePreset::WarmPaper);
-    common::settle(&mut rt);
-    let atelier = texts_in(&rt, "agents-atelier");
-    assert!(atelier.iter().any(|t| t == "The Atelier"));
-    assert!(atelier.iter().any(|t| t.contains("persistent workspace")));
-    assert!(!atelier.iter().any(|t| t.to_ascii_lowercase().contains("verifier")));
 }
 
 #[test]
@@ -819,7 +812,7 @@ fn domo_thinking_and_optional_classifier_round_trip_and_clear() {
 
 #[test]
 fn a_select_opens_chooses_and_closes_alike_on_every_preset() {
-    for preset in [domo::design::ThemePreset::Monochrome, domo::design::ThemePreset::Aqua] {
+    for preset in [domo::design::ThemePreset::Default, domo::design::ThemePreset::Aqua] {
         let (mut rt, _) = opened();
         rt.update(move |s, _| s.theme = preset);
         common::settle(&mut rt);

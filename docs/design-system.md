@@ -4,21 +4,20 @@
 
 ## 主题与材质
 
-`Settings → General → Theme` 中的选择经 [setPreset](../desktop/src/design/theme.ts) 同时更新 NSH 内置控件和自绘表面。`theme()` 返回当前配色，`tone()` 返回状态前景和背景。页面应读取这些值，禁止硬编码色值。NSH Storage 保留原预设 ID，未知值回落到 `monochrome`。切换主题需保留输入内容。
+`Settings → General → Theme` 中的选择经 [setPreset](../desktop/src/design/theme.ts) 同时更新 NSH 内置控件和自绘表面。`theme()` 返回当前配色，`tone()` 返回状态前景和背景。页面应读取这些值，禁止硬编码色值。首次使用、读取旧值 `monochrome` 或 `warmPaper`、以及遇到未知值时使用 `default`。已有的 Pixel Glow 和 Aqua 选择保持不变。切换主题需保留输入内容。
 
 | 预设 | 存储 ID | 外观 | 主要材质 |
 | --- | --- | --- | --- |
-| Monochrome（默认） | `monochrome` | 跟随系统 | 中性墨色阶梯，彩色提示状态 |
-| Warm Paper | `warmPaper` | 跟随系统 | 棉纸表面、赤陶色操作按钮与 [SVG 插图](../desktop/src/design/illustrations.ts) |
+| Default（默认） | `default` | 跟随系统 | 中性墨色阶梯，彩色提示状态 |
 | Pixel Glow | `pixelGlow` | 固定深色 | 深色表面，[WGSL 光效](../desktop/src/design/glow.tsx) 覆盖侧栏、输入框、背景和卡片 |
 | Aqua | `aqua` | 固定浅色 | [条纹与气泡](../desktop/src/design/aqua.tsx)，可按下的按钮使用 `gel()` 渐变表面 |
 
-四套预设共[六种配色](../desktop/src/design/palettes.ts)。[effects.tsx](../desktop/src/design/effects.tsx) 统一提供 `Bubble`、`ThinkingMatrix`、`ComposerSurface` 等组件。仅挂载所选主题需要的材质。开启系统“减少动态效果”后，思考点阵与 Pixel Glow 光效保持静止。着色器不可用时仍须显示文字、状态和操作。详见[动效与降级约定](../desktop/DESIGN.md)。
+三套预设共[四种配色](../desktop/src/design/palettes.ts)。[effects.tsx](../desktop/src/design/effects.tsx) 统一提供 `Bubble`、`ThinkingMatrix`、`ComposerSurface` 等组件。仅挂载所选主题需要的材质。开启系统“减少动态效果”后，思考点阵与 Pixel Glow 光效保持静止。着色器不可用时仍须显示文字、状态和操作。详见[动效与降级约定](../desktop/DESIGN.md)。
 
 ### 语义色与对比度
 
 - 侧栏用 `bgDeep`，主面板用 `bgBase`，嵌套表面依次用 `layer01`、`layer02`。在 `bgBase`、`layer01`、`cardBg`、`cardFooterBg` 上，正文 `textBase`、次要文字 `textMuted`、弱提示 `textFaint` 的对比度分别至少为 12:1、4.5:1、3:1。
-- 主按钮 `accentFg` 对 `accentBg` 的对比度在 Monochrome 下至少为 10:1，其余主题至少为 4.5:1。用户气泡 `userBubbleInk` 对 `userBubble` 至少为 7:1。
+- 主按钮 `accentFg` 对 `accentBg` 的对比度在 Default 下至少为 10:1，其余主题至少为 4.5:1。用户气泡 `userBubbleInk` 对 `userBubble` 至少为 7:1。
 - `tone("pass")` 表示完成，`attention` 表示待处理，`active` 表示运行或交互，`danger` 表示失败或拒绝。这四种状态的前景对背景至少为 4.5:1。`muted` 表示排队、关闭或空闲，使用 `textMuted` 和 `layer02`。状态需同时显示文字。
 
 ## 页面和控件
@@ -38,7 +37,7 @@ bun run desktop:test
 bun run desktop:build
 ```
 
-[设计测试](../desktop/src/design/design.test.tsx) 用 `nsh/test` 检查六种外观、对比度、材质挂载和切换时的输入。修改交互后补充对应页面的回归测试。核对常规与窄窗口、侧栏缩放、键盘焦点和减少动态效果。使用 [Web 测试目标](../desktop/README.md) 可在云端生成布局截图。有图形环境时可运行 `bun run desktop:demo` 查看内存夹具。截图只用于检查，禁止提交临时产物或覆盖 `client/fixtures/shot.png`。
+[设计测试](../desktop/src/design/design.test.tsx) 用 `nsh/test` 检查四种外观、对比度、材质挂载和切换时的输入。修改交互后补充对应页面的回归测试。核对常规与窄窗口、侧栏缩放、键盘焦点和减少动态效果。使用 [Web 测试目标](../desktop/README.md) 可在云端生成布局截图。有图形环境时可运行 `bun run desktop:demo` 查看内存夹具。截图只用于检查，禁止提交临时产物或覆盖 `client/fixtures/shot.png`。
 
 macOS 实机需单独核验文字排版、输入法、VoiceOver、全局快捷键、系统通知和 Metal 动效。
 
@@ -63,17 +62,16 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 
 ## 2. 单点换肤与预设架构（`ThemeSeed` / `ThemePreset`）
 
-当前默认视觉风格为 `ThemePreset::Monochrome`（`ThemeSeed::MONOCHROME`，纯黑白墨色）。未来如要切换基础中性灰阶或品牌强调色，**只需修改 `ThemeSeed::MONOCHROME`（或传入 `Theme::from_seed`）**，页面与组件代码无需改动：
+当前默认视觉风格为 `ThemePreset::Default`（`ThemeSeed::DEFAULT`，纯黑白墨色）。未来如要切换基础中性灰阶或品牌强调色，**只需修改 `ThemeSeed::DEFAULT`（或传入 `Theme::from_seed`）**，页面与组件代码无需改动：
 
 - `neutral_hue` / `neutral_chroma`：控制整套表面与次要文本的中性底色倾向（`0.0` 为纯灰）。
 - `accent: Option<(Color, Color)>`：可选 `(light_accent, dark_accent)`，用于主按钮（`ButtonVariant::Contrast` / `Submit`）与用户消息气泡；内部通过 `best_ink` 按 WCAG 对比度自动反算前景色。
 
-在此之上，客户端通过 `ThemePreset` 提供可在 `Settings → General → Theme` 实时切换的策展主题（存入本机 `prefs.json` 的 `"theme"` 键，未知或损坏值自动回落至 `Monochrome`）：
+在此之上，客户端通过 `ThemePreset` 提供可在 `Settings → General → Theme` 实时切换的策展主题（存入本机 `prefs.json` 的 `"theme"` 键，未知或损坏值自动回落至 `Default`）：
 
-- **`ThemePreset::Monochrome`（默认）**：纯中性黑白墨色，主按钮对比度 `≥ 10:1`。
-- **`ThemePreset::WarmPaper`**：轻暖棉纸表面阶梯与柔和圆角、淡赤陶主按钮（对比度门限 `≥ 4.5:1`，经 `design::tests` 单元测试锁定），常规 UI、对话气泡与按钮维持 `SF Pro` + `SF Mono`，仅在空状态与插画区域使用 `Iowan Old Style` 衬线，并搭配 `design::illustrations::*` 的双色自适应（`ColorAndCurrent`）SVG 插画（卡片状态徽标统一用 Lucide 图标 `CIRCLE_CHECK` / `CIRCLE_ALERT` / `CIRCLE_HELP` / `CIRCLE_X`，按 `Tone` 着色，不再手绘印章）：插画统一 160 视框、3px 圆头墨线、单一主体与错位颜料色块；Chat 空状态按连接状态切换（domod 未运行 → `DOMO_RESTING`，首次运行待配置 → `VAULT_KEYS` + Open Vault，其余 → `WRITING_DESK`），Inbox / Tasks / Schedules 分别使用 `ARCHIVAL_LEDGER` / `KITCHEN_POT` / `SCHEDULE_CALENDAR`。
-- **`ThemePreset::PixelGlow`**：深黑 OLED 炭墨表面搭配原生 Metal/WGSL GPU 合成器（`client/src/fx.rs`、`DomoCompositor`）。仅在该主题下挂载 `El::effect` 槽位：`MARK_COMPOSER` 在输入胶囊底缘绘制随输入/生成状态、实时键入频率（`TypingCadence` 漏桶积分 + 连续波相位，打字越快波峰越高、粒子跃升越高且每次敲击带瞬态脉冲）与指针位置律动的像素矩阵光谱波、离散发光粒子与 SDF 边缘高光（光谱底色为无缝循环调色板，随连续波相位与低频噪声沿底缘持续流动、打字越快流得越快；空闲时为冰蓝/长春花/紫/玫瑰/薄荷柔和流光，活跃/发送时升起全彩光谱），`MARK_CARD` 为进行中/待审阅任务卡与凭据卡表头顶缘添加极细的像素微光，`MARK_AMBIENT` 在主背景撒入极低透明度的闪烁像素尘，`MARK_SIDEBAR` 在左侧栏用嵌套域扭曲 fBm（Domain-Warped fBm）采样 `3pt` 像素点阵绘制非周期有机暗调像素星云并向主栏边界自然衰减，绝不喧宾夺主；系统减弱动态（`reduced_motion`）开启时自动冻结为静态帧。切换回 `Monochrome` / `WarmPaper` 时只为 Domo 的思考点阵（`MARK_MATRIX`，见 §5.1）运行合成管线；没有点阵在屏的帧直接走 rune 默认绘制（零额外 GPU 开销）。
-- **`ThemePreset::Aqua`**：固定亮色（忽略系统暗色），材质为 `BubbleMaterial::Aqua`。整套界面取自 Aqua：浅灰钢蓝表面阶梯、`rgb(29 29 31)` 正文、Aqua 蓝 `rgb(28 111 220)` 主按钮/链接/焦点/思考点阵。主按钮与次按钮为果冻胶囊（`aqua::faces()` 的 `primary` / `secondary`，见 §5.3）。凝胶只给可按的控件，气泡保持安静（`aqua::bubble_palette` 提供的双色渐变、1pt 浅色边、顶部白色 `inset` 细线与一层淡投影，不带 `gloss` 高光层、明暗分界或内发光，多行文字不会被横线切开）：对话气泡由 `fx::aqua_bubble`（`MARK_AQUA_BUBBLE`，静态，不请求动画帧）在单条 WGSL SDF 管线里与经典 iChat 弯钩小尾巴一体绘制，同一发送者连续气泡只对末尾一条（`!run.before`）画尾巴，使 1pt 描边、渐变与投影自然包住尾巴且在细条纹底板上无接缝。用户气泡为浅蓝底深海军蓝字（`aqua::mine_ink()`），domo 气泡为白到浅灰；每一档渐变上用户气泡不低于 7:1、domo 气泡不低于 12:1，由 `aqua_meets_the_contrast_floors_with_its_reference_bubble` 锁定。Composer 仍是浮在条纹上的胶囊，不做独立底栏：胶囊取 `field` 表面（白底、灰边、顶部内阴影）；＋ 取 `secondary` 银色凝胶，发送取 `primary` 蓝色凝胶，无内容时按参考稿的禁用按钮整体淡到 `FACE_DISABLED`（0.5），仍是蓝色。全页只有这两个圆按钮在 Chat 里带 `gloss`，由 `aqua_is_picked_in_settings_and_keeps_its_gel_on_controls_not_bubbles` 锁定。没有文字阴影（rune 不支持）。气泡与正文（`kit.ty.body`）使用 `Lucida Grande`（`Family::Named("Lucida Grande")`：rune 只在含逗号时按 CSS 列表解析，单个名字若带引号会找不到字体、悄悄回落到无衬线，由 `aqua_body_text_sets_in_lucida_grande` 锁定）。Aqua 的 Markdown 行内代码不加内边距（`inline_code_pad(0.0)`）：rune 会把代码块两侧的窄空格塞进行盒，正文为 Lucida Grande 时这一步塌陷，整行被拉高到数万点；由 `every_preset_lays_out_inline_code_and_cjk_as_tall_as_monochrome_does` 锁定。Chat 底板为 3pt 横向细条纹（`fx::pinstripes`，`MARK_PINSTRIPE`，静态，不请求动画帧），其他页面用条纹均值灰 `bg_base`。
+- **`ThemePreset::Default`（默认）**：纯中性黑白墨色，主按钮对比度 `≥ 10:1`。
+- **`ThemePreset::PixelGlow`**：深黑 OLED 炭墨表面搭配原生 Metal/WGSL GPU 合成器（`client/src/fx.rs`、`DomoCompositor`）。仅在该主题下挂载 `El::effect` 槽位：`MARK_COMPOSER` 在输入胶囊底缘绘制随输入/生成状态、实时键入频率（`TypingCadence` 漏桶积分 + 连续波相位，打字越快波峰越高、粒子跃升越高且每次敲击带瞬态脉冲）与指针位置律动的像素矩阵光谱波、离散发光粒子与 SDF 边缘高光（光谱底色为无缝循环调色板，随连续波相位与低频噪声沿底缘持续流动、打字越快流得越快；空闲时为冰蓝/长春花/紫/玫瑰/薄荷柔和流光，活跃/发送时升起全彩光谱），`MARK_CARD` 为进行中/待审阅任务卡与凭据卡表头顶缘添加极细的像素微光，`MARK_AMBIENT` 在主背景撒入极低透明度的闪烁像素尘，`MARK_SIDEBAR` 在左侧栏用嵌套域扭曲 fBm（Domain-Warped fBm）采样 `3pt` 像素点阵绘制非周期有机暗调像素星云并向主栏边界自然衰减，绝不喧宾夺主；系统减弱动态（`reduced_motion`）开启时自动冻结为静态帧。切换回 `Default` 时只为 Domo 的思考点阵（`MARK_MATRIX`，见 §5.1）运行合成管线；没有点阵在屏的帧直接走 rune 默认绘制（零额外 GPU 开销）。
+- **`ThemePreset::Aqua`**：固定亮色（忽略系统暗色），材质为 `BubbleMaterial::Aqua`。整套界面取自 Aqua：浅灰钢蓝表面阶梯、`rgb(29 29 31)` 正文、Aqua 蓝 `rgb(28 111 220)` 主按钮/链接/焦点/思考点阵。主按钮与次按钮为果冻胶囊（`aqua::faces()` 的 `primary` / `secondary`，见 §5.3）。凝胶只给可按的控件，气泡保持安静（`aqua::bubble_palette` 提供的双色渐变、1pt 浅色边、顶部白色 `inset` 细线与一层淡投影，不带 `gloss` 高光层、明暗分界或内发光，多行文字不会被横线切开）：对话气泡由 `fx::aqua_bubble`（`MARK_AQUA_BUBBLE`，静态，不请求动画帧）在单条 WGSL SDF 管线里与经典 iChat 弯钩小尾巴一体绘制，同一发送者连续气泡只对末尾一条（`!run.before`）画尾巴，使 1pt 描边、渐变与投影自然包住尾巴且在细条纹底板上无接缝。用户气泡为浅蓝底深海军蓝字（`aqua::mine_ink()`），domo 气泡为白到浅灰；每一档渐变上用户气泡不低于 7:1、domo 气泡不低于 12:1，由 `aqua_meets_the_contrast_floors_with_its_reference_bubble` 锁定。Composer 仍是浮在条纹上的胶囊，不做独立底栏：胶囊取 `field` 表面（白底、灰边、顶部内阴影）；＋ 取 `secondary` 银色凝胶，发送取 `primary` 蓝色凝胶，无内容时按参考稿的禁用按钮整体淡到 `FACE_DISABLED`（0.5），仍是蓝色。全页只有这两个圆按钮在 Chat 里带 `gloss`，由 `aqua_is_picked_in_settings_and_keeps_its_gel_on_controls_not_bubbles` 锁定。没有文字阴影（rune 不支持）。气泡与正文（`kit.ty.body`）使用 `Lucida Grande`（`Family::Named("Lucida Grande")`：rune 只在含逗号时按 CSS 列表解析，单个名字若带引号会找不到字体、悄悄回落到无衬线，由 `aqua_body_text_sets_in_lucida_grande` 锁定）。Aqua 的 Markdown 行内代码不加内边距（`inline_code_pad(0.0)`）：rune 会把代码块两侧的窄空格塞进行盒，正文为 Lucida Grande 时这一步塌陷，整行被拉高到数万点；由 `every_preset_lays_out_inline_code_and_cjk_as_tall_as_default_does` 锁定。Chat 底板为 3pt 横向细条纹（`fx::pinstripes`，`MARK_PINSTRIPE`，静态，不请求动画帧），其他页面用条纹均值灰 `bg_base`。
 
 ---
 
@@ -119,14 +117,14 @@ Domo 不是代码编辑器，也不做重型 Diff 查看器（见 [spec.md](spec
 - **4pt 间距阶梯**：`XXS (2)` · `XS (4)` · `SM (8)` · `MD (12)` · `LG (16)` · `XL (20)` · `XXL (24)`。
 - **统一版心**：Chat、Inbox、Agents 页面与 Tasks 列表视图内容列统一 `layout::PAGE_MAX_W = 720.0`；Tasks 看板最宽 `layout::BOARD_MAX_W = 1280.0`（见 `board_column`）；Settings 对话框 `760 × 600`。
 - **嵌套圆角同心**：内层贴着外层边角、间距 `gap` 小于外层圆角时，内外圆角应满足 `outer = inner + gap`，让两条圆弧同一圆心（如 `board_column` 为 `radius.lg + SM`，卡片保持 `radius.lg`）。胶囊（半径 = 高度/2）不受此限；`gap ≥ outer` 时规则不再约束。
-- **连续曲率圆角**：大面积表面（卡片、票据卡、有卡片的看板列（空列只有列头，放不下曲线）、内嵌分组、Settings 窗口与标题栏、Lightbox、菜单、Toast）用 `El::continuous_corners()`（Apple 的 continuous 曲线），消除圆弧接直边处的曲率突变。贴着父元素圆角的子层（票据卡底部操作条、标题栏顶角）要一起开。胶囊与圆形（状态徽标、圆点、开关、圆按钮、输入胶囊）一律保持圆弧：连续曲线从角上要占约 1.53 倍半径的边长，放不下时 rune 会把它画成方块。尺寸会缩成胶囊的表面用 `design::smooth_corners(e, radius, short)`，只在 `continuous_fits` 成立时开启。气泡按单行高度判断，所以 Monochrome 的气泡开启，WarmPaper 与 Aqua 的单行气泡保持胶囊。由 `pills_and_circles_never_take_continuous_corners` 锁定。Pixel Glow 光效（`fx::slot`）的着色器只认圆弧，对它开连续圆角无效；任务卡的光效由卡片的连续圆角裁切兜住，票据卡头部光效未裁切，实测在卡片圆角内看不出越界。
+- **连续曲率圆角**：大面积表面（卡片、票据卡、有卡片的看板列（空列只有列头，放不下曲线）、内嵌分组、Settings 窗口与标题栏、Lightbox、菜单、Toast）用 `El::continuous_corners()`（Apple 的 continuous 曲线），消除圆弧接直边处的曲率突变。贴着父元素圆角的子层（票据卡底部操作条、标题栏顶角）要一起开。胶囊与圆形（状态徽标、圆点、开关、圆按钮、输入胶囊）一律保持圆弧：连续曲线从角上要占约 1.53 倍半径的边长，放不下时 rune 会把它画成方块。尺寸会缩成胶囊的表面用 `design::smooth_corners(e, radius, short)`，只在 `continuous_fits` 成立时开启。气泡按单行高度判断，所以 Default 的气泡开启，Aqua 的单行气泡保持胶囊。由 `pills_and_circles_never_take_continuous_corners` 锁定。Pixel Glow 光效（`fx::slot`）的着色器只认圆弧，对它开连续圆角无效；任务卡的光效由卡片的连续圆角裁切兜住，票据卡头部光效未裁切，实测在卡片圆角内看不出越界。
 - **Chat 裁切**：自动贴底时，最后一条消息的外缘与输入胶囊上沿留出 `space::XL`（20pt）。消息视口延伸到输入胶囊的垂直中线。胶囊用不透明表面盖住气泡，上半部圆角外仍可看到经过的内容，中线以下全宽裁切。底部没有模糊或渐变，顶部 48pt 使用四层磨砂（σ1 / 3 / 6 / 10），每隔 12pt 交叉淡出，染色取自当前主题的 `bg_base`。整个 Chat 页内缩 `PANE_BORDER`（1pt）放在主面板描边以内：子元素会画在父元素的描边之上，不内缩的话滚到顶部的消息会盖住描边。磨砂顶角圆角取 `radius.lg - PANE_BORDER`。圆角写在模糊元素自身的 `corners` 上，不用 `clip_corners`：按 rune 文档，复杂的裁切交集会画成独立图层，而图层里的 backdrop 只有图层自己已经画过的内容，实测模糊几乎消失。圆角最大只能取盒子高度的一半，所以较矮的磨砂层，模糊元素至少要有两倍圆角高，再由本层的渐隐裁切截回原高度。
 - **Chat 双侧对话泳道**：
   - 用户气泡居右、Domo 气泡居左（上限 `BUBBLE_MAX_W = 540.0`）；`domo` 气泡内紧随正文展示任务内联图片与产物文件芯片。
   - Chat 中的决策卡（`Question` 及宽容解码的历史卡片）及已消解留痕行统一通过 `design::left_lane` 落在左侧 Domo 对话泳道中，卡片按内容自适应宽度（`CARD_MIN_W = 300.0` .. `CARD_MAX_W = 480.0`），不会切入右侧用户泳道（Agents / Settings 页与 Tasks 列表视图则使用铺满 `720pt` 版心的 `surface_card`）。
 
 - **原生物理动效与共享元素（全主题通用）**：
-  - 气泡材质（`design::BubbleMaterial`，由 `ThemePreset::material()` 决定，`Theme.material` 读取）：材质持有气泡的全部动效（`BubbleMaterial::motion()`）。`Monochrome` / `WarmPaper` / `PixelGlow` 为 `Solid`，`Aqua` 为 `Aqua`。气泡外观由 `design::bubble_surface` 按材质绘制，圆角与同组相接处的收紧圆角取 `Theme.bubble_radius` / `bubble_join`。
+  - 气泡材质（`design::BubbleMaterial`，由 `ThemePreset::material()` 决定，`Theme.material` 读取）：材质持有气泡的全部动效（`BubbleMaterial::motion()`）。`Default` / `PixelGlow` 为 `Solid`，`Aqua` 为 `Aqua`。气泡外观由 `design::bubble_surface` 按材质绘制，圆角与同组相接处的收紧圆角取 `Theme.bubble_radius` / `bubble_join`。
     | 材质 | 对话流整体弹簧（`stream` 的 `token_motion`） | 发送入场 | 回复展开（左上角起） | 逐词出现 | 思考点阵 |
     | :--- | :--- | :--- | :--- | :--- | :--- |
     | `Solid` | 0.42 s / 阻尼 0.86 | 自下方 22pt 升起，0.9→1，0.38 s | 0.5→1，0.56 s | 0.24 s 淡入 | 5×5 拨弦：基频 + 较弱的二倍频 |
@@ -198,7 +196,7 @@ rune-kit 控件只会画扁平色、`Elevation` 阴影和两段渐变。主题�
    cargo run -- --snap /tmp/design-dark.png --scene design-system --theme dark
    cargo run -- --snap /tmp/design-light.png --scene design-system --theme light
    ```
-   如需核对主对话、内联产物、Tasks 四列看板或 Settings 弹窗，可使用 `--scene fixture`、`task-artifacts`、`tasks-board`、`inbox`、`agents`、`settings-computer`、`settings-vault` 检查；针对 `WarmPaper` 预设可使用 `--scene paper-gallery`、`paper-chat`、`paper-welcome`、`paper-offline`、`paper-setup`、`paper-tasks`、`paper-tasks-empty`、`paper-schedules-empty`、`paper-agents`、`paper-inbox`、`paper-inbox-empty`；针对 `PixelGlow` 预设可使用 `--scene pixel-chat`、`pixel-busy`、`pixel-tasks`、`pixel-gallery`；针对 `Aqua` 可使用 `aqua-chat`、`aqua-busy`（输入框有字，发送为蓝色凝胶）、`aqua-browsing`、`aqua-gallery`，`aqua-reply`（回复展开逐帧）与 `aqua-cjk`（中文用户消息与带 Markdown 的中文回复）。动效可用 `--scene motion-reply`（在夹具上按时间注入 `Activity` → 三段 `Typing` → `domo` 记录）配合 `--out DIR --frames N --fps F --start S` 逐帧导出回复展开；发送动效用 `--script` 回放点按输入框、键入与回车。**禁止将临时 `.png` 提交或覆盖 `client/fixtures/shot.png`**（`a9.rs` 依赖该夹具的 `800×520` 尺寸）。
+   如需核对主对话、内联产物、Tasks 四列看板或 Settings 弹窗，可使用 `--scene fixture`、`task-artifacts`、`tasks-board`、`inbox`、`agents`、`settings-computer`、`settings-vault` 检查；针对 `PixelGlow` 预设可使用 `--scene pixel-chat`、`pixel-busy`、`pixel-tasks`、`pixel-gallery`；针对 `Aqua` 可使用 `aqua-chat`、`aqua-busy`（输入框有字，发送为蓝色凝胶）、`aqua-browsing`、`aqua-gallery`，`aqua-reply`（回复展开逐帧）与 `aqua-cjk`（中文用户消息与带 Markdown 的中文回复）。动效可用 `--scene motion-reply`（在夹具上按时间注入 `Activity` → 三段 `Typing` → `domo` 记录）配合 `--out DIR --frames N --fps F --start S` 逐帧导出回复展开；发送动效用 `--script` 回放点按输入框、键入与回车。**禁止将临时 `.png` 提交或覆盖 `client/fixtures/shot.png`**（`a9.rs` 依赖该夹具的 `800×520` 尺寸）。
 2. **禁止双轨 Token**：`client/` 业务代码不得引入 `rune::tok` 或散落的硬编码 `oklch(...)`、魔法字号和魔法间距；新元素颜色、圆角、间距必须从 `design::{Theme, space, layout}` 与 `t.kit` 读取。
 3. **无头测试契约**：所有可交互控件必须保留稳定的 `.key(...)` 与可访问 `.label(...)`（例如 `reply:<decisionId>`、`stop:<taskId>`、`continue:<taskId>`、`artifact:<scopeId>:<index>`、`vault-status:<name>`），且主夹具的关键按钮必须在 `900×720` 默认窗口首屏可点击。
 4. **运行完整测试与静态检查**：

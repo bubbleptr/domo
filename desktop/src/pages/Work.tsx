@@ -2,8 +2,7 @@ import { cleanup, computed, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { FeedItem, ScheduleView, TaskView } from "../../../daemon/src/protocol.ts";
 import type { Model } from "../model";
 import { Button, DecisionCard } from "../components";
-import { PaperIllustration } from "../design/effects";
-import { mono, preset, serif, space, theme } from "../design/theme";
+import { mono, space, theme } from "../design/theme";
 import { Badge, InboxTask, TaskCard } from "./TaskCards";
 import { ago, inboxEntries, lane, lanes, until } from "./workItems";
 
@@ -32,8 +31,7 @@ function Header(props: { title: string; children?: JSX.Element }) {
 function Empty(props: { scene: "inbox" | "tasks" | "schedules"; title: string; detail: string }) {
   return (
     <View testID={props.scene + "-empty"} style={{ alignItems: "center", paddingVertical: 56, gap: space.md }}>
-      <PaperIllustration scene={props.scene} />
-      <Text style={{ color: theme().textBase, fontSize: 18, fontWeight: "600", fontFamily: preset() === "warmPaper" ? serif : theme().fontFamily }}>
+      <Text style={{ color: theme().textBase, fontSize: 18, fontWeight: "600", fontFamily: theme().fontFamily }}>
         {props.title}
       </Text>
       <Text style={{ fontSize: 13, color: theme().textMuted, textAlign: "center" }}>{props.detail}</Text>

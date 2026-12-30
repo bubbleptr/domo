@@ -27,7 +27,7 @@ function checkContrast(app: App, name: string) {
     verify("textMuted", bg, 4.5);
     verify("textFaint", bg, 3);
   }
-  verify("accentFg", "accentBg", name === "monochrome" ? 10 : 4.5);
+  verify("accentFg", "accentBg", name === "default" ? 10 : 4.5);
   verify("userBubbleInk", "userBubble", 7);
   for (const tone of ["pass", "attention", "active", "danger"]) verify(tone + "-fg", tone + "-bg", 4.5);
   expect(color(app, "muted-fg")).toBe(color(app, "textMuted"));
@@ -40,10 +40,10 @@ function checkContrast(app: App, name: string) {
   }
 }
 
-test("six appearances preserve NSH and Domo colors, contrast and fixed light/dark overrides", async () => {
+test("four appearances preserve NSH and Domo colors, contrast and fixed light/dark overrides", async () => {
   const app = await open("./DesignScene.tsx", { ...options, reducedMotion: true });
   const seen = new Set<string>();
-  for (const id of ["monochrome", "warmPaper", "pixelGlow", "aqua"]) {
+  for (const id of ["default", "pixelGlow", "aqua"]) {
     await app.press("id:" + id);
     for (const mode of ["light", "dark"] as const) {
       await app.setColorScheme(mode);
@@ -55,18 +55,17 @@ test("six appearances preserve NSH and Domo colors, contrast and fixed light/dar
       checkContrast(app, id);
     }
   }
-  expect(seen.size).toBe(6);
+  expect(seen.size).toBe(4);
   await app.press("id:reset");
-  await app.waitFor("text:monochrome-dark");
+  await app.waitFor("text:default-dark");
 });
 
 test("only the selected material is mounted with reduced motion", async () => {
   // The native driver waits for animations to settle after each interaction.
   // Keep the continuous shaders still while checking layout across palettes.
   const app = await open("./DesignScene.tsx", { ...options, reducedMotion: true });
-  for (const id of ["warmPaper", "pixelGlow", "aqua", "monochrome"]) {
+  for (const id of ["pixelGlow", "aqua", "default"]) {
     await app.press("id:" + id);
-    expect(app.shows("id:paper-chat")).toBe(id === "warmPaper");
     expect(app.shows("id:thinking-matrix")).toBe(true);
     for (const layer of ["ambient", "sidebar", "composer", "card"]) {
       expect(app.shows("id:glow-" + layer)).toBe(id === "pixelGlow");

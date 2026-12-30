@@ -405,28 +405,12 @@ fn inbox(s: &Ui, t: &Theme, scale: f32) -> El {
 
     let mut list = col().key("inbox").w_full().max_w(layout::PAGE_MAX_W).gap(space::MD);
     if entries.is_empty() {
-        list = list.child(if t.is_editorial() {
-            col()
-                .key("inbox-empty-editorial")
-                .w_full()
-                .pt(56.0)
-                .pb(space::XL)
-                .items_center()
-                .gap(space::MD)
-                .child(icon(&design::illustrations::ARCHIVAL_LEDGER, 116.0).color(c.text_base))
-                .child(text("All caught up").font(t.editorial_display()).color(c.text_base))
-                .child(
-                    text("Questions, reviews, and alerts will land here.")
-                        .key("inbox-empty")
-                        .font(t.editorial_italic())
-                        .color(c.text_muted),
-                )
-        } else {
+        list = list.child(
             text("All caught up. Questions, reviews, and alerts will land here.")
                 .key("inbox-empty")
                 .font(k.ty.body)
-                .color(c.text_muted)
-        });
+                .color(c.text_muted),
+        );
     } else {
         for entry in entries {
             let card = match entry {
@@ -664,20 +648,9 @@ fn tasks(s: &Ui, t: &Theme, board: bool, scale: f32) -> El {
     let c = &k.c;
     let mut list = col().key("tasks").w_full().max_w(layout::PAGE_MAX_W).gap(space::MD);
     if s.model.tasks.is_empty() {
-        list = list.child(if t.is_editorial() {
-            col()
-                .key("tasks-empty-editorial")
-                .w_full()
-                .pt(56.0)
-                .pb(space::XL)
-                .items_center()
-                .gap(space::MD)
-                .child(icon(&design::illustrations::KITCHEN_POT, 116.0).color(c.text_base))
-                .child(text("The kitchen is quiet").font(t.editorial_display()).color(c.text_base))
-                .child(text("No tasks yet. Ask domo for something in Chat.").key("tasks-empty").font(t.editorial_italic()).color(c.text_muted))
-        } else {
-            text("No tasks yet. Ask domo for something in Chat.").key("tasks-empty").font(k.ty.body).color(c.text_muted)
-        });
+        list = list.child(
+            text("No tasks yet. Ask domo for something in Chat.").key("tasks-empty").font(k.ty.body).color(c.text_muted),
+        );
     }
     let now = now_ms();
     if board && !s.model.tasks.is_empty() {
@@ -1199,28 +1172,12 @@ fn schedules(s: &Ui, t: &Theme) -> El {
     let now = now_ms();
     let mut list = col().key("schedules").w_full().max_w(layout::PAGE_MAX_W).gap(space::LG);
     if s.model.schedules.is_empty() {
-        list = list.child(if t.is_editorial() {
-            col()
-                .key("schedules-empty-editorial")
-                .w_full()
-                .pt(56.0)
-                .pb(space::XL)
-                .items_center()
-                .gap(space::MD)
-                .child(icon(&design::illustrations::SCHEDULE_CALENDAR, 116.0).color(c.text_base))
-                .child(text("Nothing scheduled").font(t.editorial_display()).color(c.text_base))
-                .child(
-                    text("Ask domo in Chat to set a reminder or recurring check-in.")
-                        .key("schedules-empty")
-                        .font(t.editorial_italic())
-                        .color(c.text_muted),
-                )
-        } else {
+        list = list.child(
             text("Nothing scheduled. Ask domo in Chat to set a reminder or recurring check-in.")
                 .key("schedules-empty")
                 .font(k.ty.body)
-                .color(c.text_muted)
-        });
+                .color(c.text_muted),
+        );
     } else {
         let mut upcoming: Vec<&ScheduleView> = s.model.schedules.iter().filter(|sc| sc.kind == ScheduleKind::Once).collect();
         let mut recurring: Vec<&ScheduleView> = s.model.schedules.iter().filter(|sc| sc.kind != ScheduleKind::Once).collect();
@@ -1700,35 +1657,7 @@ fn banner(s: &Ui, t: &Theme, here: Surface) -> Option<El> {
 // Agents
 
 fn agents(s: &Ui, t: &Theme, layer: &mut Vec<El>) -> El {
-    let k = &t.kit;
-    let c = &k.c;
     let mut page = col().w_full().max_w(layout::PAGE_MAX_W).gap(space::LG);
-    if t.is_editorial() {
-        page = page.child(
-            design::surface_card(t)
-                .key("agents-atelier")
-                .child(
-                    row()
-                        .w_full()
-                        .gap(space::MD)
-                        .center_y()
-                        .child(icon(&design::illustrations::ATELIER_WORKSHOP, 80.0).color(c.text_base))
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .shrink()
-                                .gap(1.0)
-                                .child(text("The Atelier").font(t.editorial_heading()).color(c.text_base))
-                                .child(
-                                    text("Front-desk domo routes requests to named kitchen teammates, each running in its own persistent workspace.")
-                                        .font(k.ty.small)
-                                        .color(c.text_muted)
-                                        .wrap(),
-                                ),
-                        ),
-                ),
-        );
-    }
     if let Some(b) = banner(s, t, Surface::Agents) {
         page = page.child(b);
     }
@@ -2213,34 +2142,29 @@ fn send_key(s: &Ui, t: &Theme) -> El {
 
 fn theme_card(s: &Ui, t: &Theme) -> El {
     let picked = match s.theme {
-        ThemePreset::Monochrome => 0,
-        ThemePreset::WarmPaper => 1,
-        ThemePreset::PixelGlow => 2,
-        ThemePreset::Aqua => 3,
+        ThemePreset::Default => 0,
+        ThemePreset::PixelGlow => 1,
+        ThemePreset::Aqua => 2,
     };
-    let picker = Segmented::new(&["Monochrome", "Warm Paper", "Pixel Glow", "Aqua"], Some(picked))
+    let picker = Segmented::new(&["Default", "Pixel Glow", "Aqua"], Some(picked))
         .label("Theme")
         .on_pick(|s: &mut Ui, i: usize, _: &mut Tx| {
             let preset = match i {
-                1 => ThemePreset::WarmPaper,
-                2 => ThemePreset::PixelGlow,
-                3 => ThemePreset::Aqua,
-                _ => ThemePreset::Monochrome,
+                1 => ThemePreset::PixelGlow,
+                2 => ThemePreset::Aqua,
+                _ => ThemePreset::Default,
             };
             s.set_theme(preset);
         })
-        
         .key("theme-picker")
         .build(t);
     let desc = match s.theme {
-        ThemePreset::Monochrome => "Monochrome ink surfaces; colour reserved for status signals.",
-        ThemePreset::WarmPaper => "Light warm cotton paper, muted terracotta accents, and humanist SVG illustrations.",
+        ThemePreset::Default => "Neutral ink surfaces that follow the system’s light or dark appearance.",
         ThemePreset::PixelGlow => "Obsidian dark canvas with GPU pixel-matrix spectrum waves and luminous particles.",
         ThemePreset::Aqua => "Glossy jelly bubbles in Aqua blue over pinstripes, always light.",
     };
     design::surface_card(t)
         .key("theme-card")
-        // Four presets leave the description too little room beside them; the picker goes underneath.
         .child(col().w_full().gap(space::MD).child(design::section_head("Theme", desc, t)).child(picker))
 }
 

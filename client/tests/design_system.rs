@@ -1,5 +1,5 @@
 //! Headless verification of Domo's design system: the living gallery renders cleanly in dark
-//! and light monochrome themes, and the main fixture flow stays interactive in light mode too.
+//! and light default themes, and the main fixture flow stays interactive in light mode too.
 
 mod common;
 
@@ -44,7 +44,7 @@ fn design_system_gallery_renders_all_showcase_sections_in_dark_and_light() {
             assert!(rt.find(key).is_some(), "dark={dark}: missing gallery element {key}");
         }
         let shown = texts(&rt);
-        for label in ["Surfaces & Monochrome Ink", "Semantic Status Tones", "Action Hierarchy", "Clean build", "Ship v2.4"] {
+        for label in ["Surfaces & Default Ink", "Semantic Status Tones", "Action Hierarchy", "Clean build", "Ship v2.4"] {
             assert!(shown.iter().any(|t| t.contains(label)), "dark={dark}: missing {label:?}");
         }
 
@@ -59,7 +59,7 @@ fn design_system_gallery_renders_all_showcase_sections_in_dark_and_light() {
 /// it takes focus, read as they would on rune-kit's own.
 #[test]
 fn faced_buttons_keep_their_key_label_and_focus() {
-    for preset in [ThemePreset::Monochrome, ThemePreset::Aqua] {
+    for preset in [ThemePreset::Default, ThemePreset::Aqua] {
         let (mut rt, _) = runtime_themed(domo::design_system, false);
         rt.update(move |s, _| s.theme = preset);
         settle(&mut rt);
@@ -118,86 +118,6 @@ fn chat_cards_sit_in_left_conversational_lane_and_adapt_to_content() {
 }
 
 #[test]
-fn warm_paper_gallery_welcome_and_fixture_render_and_stay_interactive() {
-    for dark in [true, false] {
-        let (mut gallery_rt, _) = runtime_themed(domo::paper_gallery, dark);
-        for key in [
-            "design-system",
-            "gallery-editorial-masthead",
-            "gallery-surfaces",
-            "gallery-type",
-            "gallery-tones",
-            "gallery-buttons",
-            "gallery-illustrations",
-            "gallery-bubbles",
-            "gallery-approval",
-            "gallery-question",
-            "gallery-resolved",
-        ] {
-            assert!(gallery_rt.find(key).is_some(), "dark={dark}: missing paper gallery element {key}");
-        }
-        let (w, h, px) = render(&mut gallery_rt);
-        assert_eq!(px.len(), (w * h * 4) as usize);
-        let (pixels, _) = px.as_chunks::<4>();
-        assert!(pixels.iter().any(|p| *p != pixels[0]), "dark={dark}: paper gallery frame is blank");
-
-        let (mut welcome_rt, _) = runtime_themed(domo::paper_welcome, dark);
-        assert!(welcome_rt.find("chat-empty-editorial").is_some(), "dark={dark}: missing editorial welcome");
-        let (_, _, wpx) = render(&mut welcome_rt);
-        let (wpixels, _) = wpx.as_chunks::<4>();
-        assert!(wpixels.iter().any(|p| *p != wpixels[0]), "dark={dark}: paper welcome frame is blank");
-
-        let (mut chat_rt, api) = runtime_themed(domo::paper_chat, dark);
-        let stream = chat_rt.presented("stream").expect("paper stream is drawn").0;
-        let lane_left = stream[0] + space::MD;
-        let question_key = card_key(&chat_rt, |d| d.id == "call:q1");
-        let card = chat_rt.presented(&question_key).expect("paper card is drawn").0;
-        assert!((card[0] - lane_left).abs() < 1.5, "dark={dark} {question_key} sits on left lane: {card:?}");
-        assert!(
-            card[2] >= layout::CARD_MIN_W - 0.5 && card[2] <= layout::CARD_MAX_W + 0.5,
-            "dark={dark} {question_key} width bounds: {card:?}"
-        );
-        let (_, _, cpx) = render(&mut chat_rt);
-        let (cpixels, _) = cpx.as_chunks::<4>();
-        assert!(cpixels.iter().any(|p| *p != cpixels[0]), "dark={dark}: paper chat frame is blank");
-
-        chat_rt.state.replies.insert("call:q1".into(), rune::TextEdit::new("Yes"));
-        settle(&mut chat_rt);
-        click(&mut chat_rt, "reply:call:q1");
-        api.assert_decisions(&[
-            ("call:q1", serde_json::json!({ "outcome": "reply", "text": "Yes" })),
-        ]);
-    }
-}
-
-#[test]
-fn paper_empty_chat_does_not_invite_a_note_while_domod_is_down() {
-    for dark in [true, false] {
-        let (mut rt, _) = runtime_themed(domo::paper_welcome, dark);
-        rt.update(|s, _| s.conn = domo::ui::Conn::Down);
-        settle(&mut rt);
-        assert!(rt.find("chat-offline-editorial").is_some(), "dark={dark}: offline empty state");
-        assert!(rt.find("chat-empty-editorial").is_none(), "dark={dark}: no welcome while domod is down");
-
-        rt.update(|s, _| s.conn = domo::ui::Conn::Up);
-        settle(&mut rt);
-        assert!(rt.find("chat-empty-editorial").is_some(), "dark={dark}: the welcome comes back once domod is up");
-        assert!(rt.find("chat-offline-editorial").is_none(), "dark={dark}");
-    }
-}
-
-#[test]
-fn paper_empty_chat_on_first_run_points_to_the_vault() {
-    let (mut rt, _) = runtime_themed(domo::paper_welcome, false);
-    rt.update(|s, _| s.settings.setup = Some("No config at /home/.domo/config.json".into()));
-    settle(&mut rt);
-    assert!(rt.find("chat-empty-editorial").is_none(), "no welcome before domod is set up");
-    assert!(rt.find("chat-setup-editorial").is_some(), "setup empty state");
-    click(&mut rt, "chat-setup-vault");
-    assert_eq!(rt.state.settings_open, Some(domo::settings::Category::Vault));
-}
-
-#[test]
 fn aqua_decision_buttons_stand_on_faces_and_still_settle() {
     let (mut rt, api) = runtime_with(|s| {
         domo::busy(s);
@@ -217,7 +137,7 @@ fn aqua_decision_buttons_stand_on_faces_and_still_settle() {
 
 #[test]
 fn switches_keep_role_and_label_and_slide_their_thumb_on_every_preset() {
-    for preset in [ThemePreset::Monochrome, ThemePreset::Aqua] {
+    for preset in [ThemePreset::Default, ThemePreset::Aqua] {
         let (mut rt, _) = runtime_with(Ui::load_fixture);
         rt.update(move |s, _| s.theme = preset);
         click(&mut rt, "page-settings");
@@ -246,7 +166,7 @@ fn switches_keep_role_and_label_and_slide_their_thumb_on_every_preset() {
 
 #[test]
 fn segmented_controls_keep_their_radios_and_pick_on_every_preset() {
-    for preset in [ThemePreset::Monochrome, ThemePreset::Aqua] {
+    for preset in [ThemePreset::Default, ThemePreset::Aqua] {
         let (mut rt, _) = runtime_with(Ui::load_fixture);
         rt.update(move |s, _| s.theme = preset);
         click(&mut rt, "page-settings");
@@ -273,7 +193,7 @@ fn segmented_controls_keep_their_radios_and_pick_on_every_preset() {
 fn cards_lanes_and_groups_keep_their_keys_and_roles_on_every_preset() {
     let card = |key: &str| ["column:", "task:", "board:", "inbox-", "teammate:", "role:", "schedule:"].iter().any(|p| key.starts_with(p));
     let mut seen: Vec<Vec<(String, &'static str, Option<String>)>> = Vec::new();
-    for preset in [ThemePreset::Monochrome, ThemePreset::Aqua] {
+    for preset in [ThemePreset::Default, ThemePreset::Aqua] {
         let (mut rt, api) = runtime_with(Ui::load_fixture);
         rt.update(move |s, _| s.theme = preset);
         settle(&mut rt);

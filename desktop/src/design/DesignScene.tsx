@@ -1,7 +1,7 @@
 import { View, Text, colorScheme, mount, signal, token } from "nsh";
 import { Input } from "nsh/base";
 import { aquaSurfaces } from "./aqua";
-import { Bubble, CardGlow, ChatBackdrop, ComposerSurface, PaperIllustration, SidebarBackdrop, ThinkingMatrix } from "./effects";
+import { Bubble, CardGlow, ChatBackdrop, ComposerSurface, SidebarBackdrop, ThinkingMatrix } from "./effects";
 import { gel, preset, presets, setPreset, theme, tone } from "./theme";
 
 const colors = [
@@ -47,7 +47,6 @@ function DesignScene() {
       <View style={{ flexDirection: "row", gap: 24 }}>
         <View style={{ width: 160, backgroundColor: theme().bgDeep }}><SidebarBackdrop /></View>
         <View style={{ flex: 1, gap: 12 }}>
-          <PaperIllustration scene="chat" />
           <Bubble testID="mine" mine style={{ alignSelf: "flex-end" }}>
             <Text style={{ color: theme().userBubbleInk }}>测试中文和行内代码</Text>
           </Bubble>

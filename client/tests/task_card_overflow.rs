@@ -3,7 +3,7 @@ mod common;
 use std::path::Path;
 
 use common::{SCALE, render, runtime_themed, runtime_with, settle};
-use domo::design::{ThemePreset, layout, space};
+use domo::design::{layout, space};
 use domo::ui::{Conn, Page, Ui};
 use rune::Runtime;
 use serde_json::json;
@@ -53,50 +53,47 @@ fn assert_complete_image(frame: &[u8], stride: u32, [x, y, w, h]: [f32; 4]) {
 #[test]
 fn task_images_fit_the_content_rect_and_preserve_all_four_edges() {
     for dark in [false, true] {
-        for preset in [ThemePreset::Monochrome, ThemePreset::WarmPaper] {
-            for range in [0..2, 0..1, 1..2] {
-                let images = &IMAGES[range.clone()];
-                let (mut rt, _) = runtime_themed(fixture, dark);
-                rt.update(|s, _| {
-                    s.theme = preset;
-                    let task = &mut s.model.tasks[0];
-                    task.artifacts = task.artifacts[range].to_vec();
-                });
-                for size in [(1100.0, 560.0), domo::MIN_SIZE, (480.0, 480.0)] {
-                    rt.set_viewport(size, SCALE);
-                    settle(&mut rt);
-                    let [cx, cy, cw, ch] = rect(&rt, "task:overflow");
-                    let board = rt.find("tasks-board").is_some();
-                    assert_eq!(board, size.0 == 1100.0);
-                    let pad = if board { space::MD } else { space::LG };
-                    let (width, height, frame) = render(&mut rt);
-                    if images.len() == 2 && board && !dark && preset == ThemePreset::Monochrome {
-                        rune::render::write_png(
-                            &Path::new(env!("CARGO_TARGET_TMPDIR")).join("task-overflow.png"),
-                            width,
-                            height,
-                            &frame,
-                        )
-                        .unwrap();
-                    }
-                    let mut previous_bottom = cy + space::MD;
-                    for (i, (_, w, h)) in images.iter().enumerate() {
-                        let image @ [x, y, iw, ih] = rect(&rt, &format!("artifact:overflow:{i}"));
-                        assert!(
-                            x >= cx + pad
-                                && x + iw <= cx + cw - pad + 0.01
-                                && y >= previous_bottom
-                                && y + ih <= cy + ch - space::MD + 0.01,
-                            "{size:?}: image {i} {image:?} outside card {cx},{cy} {cw}x{ch}, inset {pad}"
-                        );
-                        let expected = (cw - 2.0 * pad).min(w / SCALE).min(layout::THUMB_MAX_H * w / h);
-                        assert!(
-                            (iw - expected).abs() < 1.0 && (ih - expected * h / w).abs() < 1.0,
-                            "expected width {expected}, got {iw}x{ih}"
-                        );
-                        assert_complete_image(&frame, width, image);
-                        previous_bottom = y + ih;
-                    }
+        for range in [0..2, 0..1, 1..2] {
+            let images = &IMAGES[range.clone()];
+            let (mut rt, _) = runtime_themed(fixture, dark);
+            rt.update(|s, _| {
+                let task = &mut s.model.tasks[0];
+                task.artifacts = task.artifacts[range].to_vec();
+            });
+            for size in [(1100.0, 560.0), domo::MIN_SIZE, (480.0, 480.0)] {
+                rt.set_viewport(size, SCALE);
+                settle(&mut rt);
+                let [cx, cy, cw, ch] = rect(&rt, "task:overflow");
+                let board = rt.find("tasks-board").is_some();
+                assert_eq!(board, size.0 == 1100.0);
+                let pad = if board { space::MD } else { space::LG };
+                let (width, height, frame) = render(&mut rt);
+                if images.len() == 2 && board && !dark {
+                    rune::render::write_png(
+                        &Path::new(env!("CARGO_TARGET_TMPDIR")).join("task-overflow.png"),
+                        width,
+                        height,
+                        &frame,
+                    )
+                    .unwrap();
+                }
+                let mut previous_bottom = cy + space::MD;
+                for (i, (_, w, h)) in images.iter().enumerate() {
+                    let image @ [x, y, iw, ih] = rect(&rt, &format!("artifact:overflow:{i}"));
+                    assert!(
+                        x >= cx + pad
+                            && x + iw <= cx + cw - pad + 0.01
+                            && y >= previous_bottom
+                            && y + ih <= cy + ch - space::MD + 0.01,
+                        "{size:?}: image {i} {image:?} outside card {cx},{cy} {cw}x{ch}, inset {pad}"
+                    );
+                    let expected = (cw - 2.0 * pad).min(w / SCALE).min(layout::THUMB_MAX_H * w / h);
+                    assert!(
+                        (iw - expected).abs() < 1.0 && (ih - expected * h / w).abs() < 1.0,
+                        "expected width {expected}, got {iw}x{ih}"
+                    );
+                    assert_complete_image(&frame, width, image);
+                    previous_bottom = y + ih;
                 }
             }
         }

@@ -52,7 +52,7 @@ Domo 是一个常驻的本地个人云电脑与编码/事务参谋。`daemon/` �
 
 - 保持薄客户端定位，不做代码编辑器或逐行 Diff 对比器（`docs/spec.md` §1.2）。
 - `desktop/` 界面复用 `desktop/src/design/` 的 `theme()`、`tone()`、`space`、图标和材质，以及 `desktop/src/components.tsx` 中的共享组件。页面层禁止散落裸色值。旧版 `client/` 继续复用 `client/src/design.rs` 的 `Theme`、`Tone`、`space`、`layout`、`icons` 及原语组件，**不得**重新引入 `rune::tok` 或在页面层散落 `oklch(...)` / `Color::...`。
-- 四套预设共六种外观。`Monochrome` 与 `Warm Paper` 跟随系统明暗，`Pixel Glow` 固定深色，`Aqua` 固定浅色。对比度与主题切换见 `desktop/src/design/design.test.tsx`，旧版对比度继续由 `design::tests` 校验。
+- 三套预设共四种外观。默认主题 `Default` 跟随系统明暗，`Pixel Glow` 固定深色，`Aqua` 固定浅色。对比度与主题切换见 `desktop/src/design/design.test.tsx`，旧版对比度继续由 `design::tests` 校验。
 - 界面结构约束：左栏为 `Chat · Inbox · Tasks · Schedules · Agents`，`Tasks` 看板固定为 4 列（`Queued · In progress · In review · Done`），`Settings` 对话框固定为 `General · Computer · Vault` 三栏，`Agents` 页配置 `Domo` 与 `Teammates`（无 `Verifier`）；`domo` 气泡、Inbox 审阅卡与任务卡内联渲染 `artifacts`。
 - 可交互控件必须保持稳定的 `testID` 与可访问的 `accessibilityLabel`。新增交互或视觉回归在 `desktop/` 补 `nsh/test` 测试。旧版保留 `key` 与 `label`，测试放在 `client/tests/`。
 

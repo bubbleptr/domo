@@ -225,7 +225,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 - **Schedules**：按即将到期与周期日程分组展示活跃中的定时提醒、间隔日程与 cron 日程，支持一键取消。
 - **Agents**：配置前厅 `Domo` 模型与 1–8 位命名 `Teammates`（名称支持中文与空格、保存后锁定仅可新增或移除，支持 `Open folder` 直达 `agents/<workspace>/`，可选 `description`、`Pi` / `Codex` runtime 与对应模型/推理强度，有 Codex 队友时显示共享 `Codex connection` 状态），实时展示每位队友的 `running` / `queued` / `idle` 状态条。**无 `Verifier` 卡片。**
 - **Settings 对话框**：固定分为 **`General · Computer · Vault`** 三栏（无 `Repositories` 与 `Permissions`）：
-  - `General` 提供全局唤起快捷键（默认 `⌃⌥⌘D`）、发送键（`Return` / `⌘ Return`）与四种主题。`Monochrome`、`Warm Paper` 跟随系统明暗，`Pixel Glow` 固定深色，`Aqua` 固定浅色。
+  - `General` 提供全局唤起快捷键（默认 `⌃⌥⌘D`）、发送键（`Return` / `⌘ Return`）与三种主题。默认主题 `Default` 跟随系统明暗，`Pixel Glow` 固定深色，`Aqua` 固定浅色。
   - `Computer` 提供 `workspacesDir`、Pi 与 Codex 运行时设置、MCP 开关、服务连接状态及 `Open log`。应用包的 `Restart domod` 在有排队、执行中、等待用户答复或尚未收尾的任务时拒绝重启，待空闲后手动重试。
   - `Vault`：管理 `~/.domo/env`（`0600`）中的 API Key（仅展示 `Saved` / `From environment` / `Missing`，不回显值）。
 - **交付物审阅**：Chat、Inbox 与 Tasks 共用预览和批注。窗口宽度达到 860 点时并排查看，窄窗口使用弹窗。支持文档、表格和图片，反馈关联到产物版本，预览助手只读取允许范围内的快照。
@@ -248,7 +248,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 | **A6** | 一等产物直达对话与持久化快照 | 后厨调用 `submit_for_review({ summary, artifacts })` 提交截图与日志文件，随后同一工作区再跑新任务修改同名源路径 | 产物快照保存在 `~/.domo/artifacts/<taskHex>/` 不被后续任务覆盖；`TaskView.artifacts` 与 `domo` 回复的 `FeedItem.artifacts` 均完整携带该快照列表 |
 | **A7** | 持久化工作区、已完工续跑与安全丢弃 | 多任务在持久化工作区运行；对 `completed`（或 `in_review`/`dead`）任务调用 `append_task` 续跑；对运行中任务调用 `discard_task` | 工作区和主检出跨任务保留，空闲时按[后厨仓库与构建缓存](agents/workspace.md)回收已结单的临时工作树和旧构建缓存；`append_task` 能在原 Session 与原工作区续跑完成二次修改；丢弃操作中断在途 run、标为 `closed` 并清掉未决卡片 |
 | **A8** | 连续 3 次改口打断不进死信 | 后厨在途运行中，连续 3 次触发 `append_task(..., interrupt: true)` | 在途运行收到 `AbortSignal` 停下，新指令在同一 `Session` 接续执行并最终提交审阅，事件不进入 `dead` |
-| **A9** | 客户端无头可验证 | 以共享夹具驱动 NSH 窗口，覆盖气泡内联 `artifacts`、四列 Tasks 看板、Inbox 待验收卡、未决 `Question`、无 Verifier 的 Agents 页与 `General · Computer · Vault` 设置页 | 能通过稳定的 `testID` 与可访问名称定位控件和内联产物。脚本交互触发预期请求，六种外观通过对比度测试。使用 NSH Web 测试目标另行导出非空布局截图 |
+| **A9** | 客户端无头可验证 | 以共享夹具驱动 NSH 窗口，覆盖气泡内联 `artifacts`、四列 Tasks 看板、Inbox 待验收卡、未决 `Question`、无 Verifier 的 Agents 页与 `General · Computer · Vault` 设置页 | 能通过稳定的 `testID` 与可访问名称定位控件和内联产物。脚本交互触发预期请求，四种外观通过对比度测试。使用 NSH Web 测试目标另行导出非空布局截图 |
 
 ---
 

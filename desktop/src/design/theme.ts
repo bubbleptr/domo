@@ -3,8 +3,7 @@ import { palettes as p } from "./palettes";
 
 // IDs match the existing prefs.json, including their spelling and case.
 export const presets = [
-  { id: "monochrome", label: "Monochrome" },
-  { id: "warmPaper", label: "Warm Paper" },
+  { id: "default", label: "Default" },
   { id: "pixelGlow", label: "Pixel Glow" },
   { id: "aqua", label: "Aqua" },
 ] as const;
@@ -12,17 +11,15 @@ export const presets = [
 export type Preset = (typeof presets)[number]["id"];
 export type Tone = "pass" | "active" | "attention" | "danger" | "muted";
 export const mono = "ui-monospace";
-export const serif = "Iowan Old Style, Charter, Georgia, Songti SC, serif";
 export const space = { xxs: 2, xs: 4, sm: 8, md: 12, lg: 16, xl: 20, xxl: 24 } as const;
 
 const appearances = {
-  monochrome: { scheme: "system", light: p.monochromeLight, dark: p.monochromeDark },
-  warmPaper: { scheme: "system", light: p.warmPaperLight, dark: p.warmPaperDark },
+  default: { scheme: "system", light: p.defaultLight, dark: p.defaultDark },
   pixelGlow: { scheme: "dark", light: p.pixelGlow, dark: p.pixelGlow },
   aqua: { scheme: "light", light: p.aqua, dark: p.aqua },
 } as const;
 
-const selected = signal<Preset>("monochrome");
+const selected = signal<Preset>("default");
 export const preset = () => selected();
 export const theme = () => appearances[preset()][colorScheme()];
 
@@ -48,7 +45,7 @@ function tokens(t: ReturnType<typeof theme>) {
 }
 
 export function setPreset(value: unknown) {
-  const id = presets.find(({ id }) => id === value)?.id ?? "monochrome";
+  const id = presets.find(({ id }) => id === value)?.id ?? "default";
   const { scheme, light, dark } = appearances[id];
   setTheme({ cssVars: { light: tokens(light), dark: tokens(dark) } });
   setColorScheme(scheme);

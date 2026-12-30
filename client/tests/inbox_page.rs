@@ -234,7 +234,7 @@ fn view_in_chat_jumps_to_feed_item_while_older_open_decisions_still_render() {
 }
 
 #[test]
-fn empty_inbox_renders_inbox_zero_in_both_themes() {
+fn empty_inbox_renders_inbox_zero_in_dark_and_light() {
     for dark in [true, false] {
         let (rt, _) = runtime_themed(|s| {
             s.conn = domo::ui::Conn::Up;
@@ -242,15 +242,6 @@ fn empty_inbox_renders_inbox_zero_in_both_themes() {
         }, dark);
         assert!(rt.find("inbox-empty").is_some(), "dark={dark}");
         assert!(texts(&rt).iter().any(|t| t == "All caught up. Questions, reviews, and alerts will land here."), "dark={dark}");
-
-        let (paper, _) = runtime_themed(|s| {
-            s.conn = domo::ui::Conn::Up;
-            s.page = Page::Inbox;
-            s.theme = domo::design::ThemePreset::WarmPaper;
-        }, dark);
-        assert!(paper.find("inbox-empty-editorial").is_some(), "paper dark={dark}");
-        assert!(paper.find("inbox-empty").is_some(), "paper dark={dark}");
-        assert!(texts(&paper).iter().any(|t| t == "Questions, reviews, and alerts will land here."), "paper dark={dark}");
     }
 }
 

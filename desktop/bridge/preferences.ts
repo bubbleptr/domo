@@ -17,7 +17,8 @@ export function legacyPreferences(): Record<string, string> {
     const bytes = Buffer.alloc(file.size);
     if (readSync(fd, bytes) !== bytes.length) return {};
     const src = JSON.parse(bytes.toString());
-    if (["monochrome", "warmPaper", "aqua", "pixelGlow"].includes(src.theme)) prefs.theme = src.theme;
+    if (src.theme === "monochrome" || src.theme === "warmPaper") prefs.theme = "default";
+    else if (["default", "aqua", "pixelGlow"].includes(src.theme)) prefs.theme = src.theme;
     if (["list", "board"].includes(src.tasksView)) prefs.tasksView = src.tasksView;
     if (["enter", "commandEnter"].includes(src.sendKey)) prefs.sendKey = src.sendKey;
     if (Array.isArray(src.dismissedTasks)) {

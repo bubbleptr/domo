@@ -101,49 +101,6 @@ pub fn spec() -> rune::AppSpec<ui::Ui> {
             ("design-system", design_system),
             // domo thinks, then streams a reply that lands as its feed item: dump it with `--frames`.
             ("motion-reply", reply_demo),
-            ("paper-chat", paper_chat),
-            ("paper-welcome", paper_welcome),
-            ("paper-offline", |s| {
-                paper_welcome(s);
-                s.conn = ui::Conn::Down;
-            }),
-            ("paper-setup", |s| {
-                paper_welcome(s);
-                s.settings.setup = Some("No config at /Users/me/.domo/config.json".into());
-            }),
-            ("paper-tasks", |s| {
-                live_tasks(s);
-                s.page = ui::Page::Tasks;
-                s.theme = design::ThemePreset::WarmPaper;
-            }),
-            ("paper-tasks-empty", |s| {
-                s.conn = ui::Conn::Up;
-                s.page = ui::Page::Tasks;
-                s.theme = design::ThemePreset::WarmPaper;
-            }),
-            ("paper-agents", |s| {
-                agents_scene(s);
-                s.theme = design::ThemePreset::WarmPaper;
-            }),
-            ("paper-inbox", |s| {
-                inbox_scene(s);
-                s.theme = design::ThemePreset::WarmPaper;
-            }),
-            ("paper-inbox-empty", |s| {
-                s.conn = ui::Conn::Up;
-                s.page = ui::Page::Inbox;
-                s.theme = design::ThemePreset::WarmPaper;
-            }),
-            ("paper-schedules", |s| {
-                schedules_scene(s);
-                s.theme = design::ThemePreset::WarmPaper;
-            }),
-            ("paper-schedules-empty", |s| {
-                s.conn = ui::Conn::Up;
-                s.page = ui::Page::Schedules;
-                s.theme = design::ThemePreset::WarmPaper;
-            }),
-            ("paper-gallery", paper_gallery),
             ("pixel-chat", |s| {
                 s.load_fixture();
                 s.theme = design::ThemePreset::PixelGlow;
@@ -279,24 +236,6 @@ pub fn design_system(s: &mut ui::Ui) {
     s.conn = ui::Conn::Up;
     s.sidebar = s.sidebar.collapsed();
     s.gallery = true;
-}
-
-/// The design system gallery rendered in the `WarmPaper` editorial theme.
-pub fn paper_gallery(s: &mut ui::Ui) {
-    design_system(s);
-    s.theme = design::ThemePreset::WarmPaper;
-}
-
-/// The main chat fixture rendered in the `WarmPaper` editorial theme.
-pub fn paper_chat(s: &mut ui::Ui) {
-    s.load_fixture();
-    s.theme = design::ThemePreset::WarmPaper;
-}
-
-/// An empty chat screen showcasing the `WarmPaper` editorial desk illustration.
-pub fn paper_welcome(s: &mut ui::Ui) {
-    s.conn = ui::Conn::Up;
-    s.theme = design::ThemePreset::WarmPaper;
 }
 
 /// The fixture plus a generic release decision, a domo reply, domod down, and typing in flight.

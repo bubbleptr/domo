@@ -131,7 +131,7 @@ fn a_reply_that_arrives_whole_still_opens_and_reveals_its_words() {
 
 #[test]
 fn the_thinking_matrix_draws_under_every_theme_and_leaves_with_the_line() {
-    for preset in [ThemePreset::Monochrome, ThemePreset::WarmPaper, ThemePreset::PixelGlow] {
+    for preset in [ThemePreset::Default, ThemePreset::PixelGlow] {
         let (mut rt, _) = runtime_with(Ui::load_fixture);
         rt.update(move |s, _| s.theme = preset);
         settle(&mut rt);
@@ -415,11 +415,11 @@ fn aqua_is_picked_in_settings_and_keeps_its_gel_on_controls_not_bubbles() {
     let glosses = |rt: &Runtime<Ui>| keyed(rt, "gloss") - keyed(rt, "face");
 
     let (mut rt, _) = runtime_with(Ui::load_fixture);
-    assert_eq!(glosses(&rt), 0, "Monochrome bubbles are flat");
+    assert_eq!(glosses(&rt), 0, "Default bubbles are flat");
     assert_eq!(slots(&rt, MARK_PINSTRIPE), 0);
 
     click(&mut rt, "page-settings");
-    click(&mut rt, "theme-picker/segment3");
+    click(&mut rt, "theme-picker/segment2");
     assert_eq!(rt.state.theme, ThemePreset::Aqua);
     click(&mut rt, "settings-close");
     // Gel marks what can be pressed: the composer's + and send wear it, the bubbles stay calm.
@@ -434,7 +434,7 @@ fn aqua_is_picked_in_settings_and_keeps_its_gel_on_controls_not_bubbles() {
 }
 
 #[test]
-fn every_preset_lays_out_inline_code_and_cjk_as_tall_as_monochrome_does() {
+fn every_preset_lays_out_inline_code_and_cjk_as_tall_as_default_does() {
     // Lucida Grande (Aqua's face) once stretched any line with inline code tens of thousands of points tall: rune
     // fits the chip's padding spaces into the line box, and with that face the fit collapsed.
     let stream_h = |rt: &Runtime<Ui>| rt.elements().into_iter().find(|e| e.key.as_deref() == Some("stream")).expect("stream").rect[3];
@@ -447,10 +447,10 @@ fn every_preset_lays_out_inline_code_and_cjk_as_tall_as_monochrome_does() {
         settle(&mut rt);
         stream_h(&rt)
     };
-    let mono = measure(ThemePreset::Monochrome);
-    for theme in [ThemePreset::WarmPaper, ThemePreset::PixelGlow, ThemePreset::Aqua] {
+    let baseline = measure(ThemePreset::Default);
+    for theme in [ThemePreset::PixelGlow, ThemePreset::Aqua] {
         let h = measure(theme);
-        assert!(h < mono * 1.3, "{theme:?}'s stream is {h}pt tall against Monochrome's {mono}pt");
+        assert!(h < baseline * 1.3, "{theme:?}'s stream is {h}pt tall against Default's {baseline}pt");
     }
 }
 

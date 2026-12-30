@@ -195,17 +195,15 @@ fn chat_paints_four_blurs_across_the_header_and_none_below_it() {
     use rune::render::KIND_BACKDROP_BLUR;
 
     for dark in [true, false] {
-        for scene in [Ui::load_fixture, domo::paper_chat] {
-            let (rt, _) = runtime_themed(scene, dark);
-            let [left, top, width, _] = rt.presented("chat").unwrap().0;
-            let blurs: Vec<_> = rt.instances.iter().filter(|i| i.params[1] == KIND_BACKDROP_BLUR).collect();
-            assert_eq!(blurs.len(), 4);
-            assert!(blurs.len() <= rune::MAX_BACKDROP_BLURS);
-            for (blur, (height, sigma)) in blurs.iter().zip([(48.0, 1.0), (36.0, 3.0), (24.0, 6.0), (12.0, 10.0)]) {
-                // Across the chat, which sits inside the pane's border, clipped to the band's height.
-                assert_eq!(blur.clip, [left, top, left + width, top + height].map(|v| v * SCALE));
-                assert_eq!(blur.params[0], sigma * SCALE);
-            }
+        let (rt, _) = runtime_themed(Ui::load_fixture, dark);
+        let [left, top, width, _] = rt.presented("chat").unwrap().0;
+        let blurs: Vec<_> = rt.instances.iter().filter(|i| i.params[1] == KIND_BACKDROP_BLUR).collect();
+        assert_eq!(blurs.len(), 4);
+        assert!(blurs.len() <= rune::MAX_BACKDROP_BLURS);
+        for (blur, (height, sigma)) in blurs.iter().zip([(48.0, 1.0), (36.0, 3.0), (24.0, 6.0), (12.0, 10.0)]) {
+            // Across the chat, which sits inside the pane's border, clipped to the band's height.
+            assert_eq!(blur.clip, [left, top, left + width, top + height].map(|v| v * SCALE));
+            assert_eq!(blur.params[0], sigma * SCALE);
         }
     }
 }
@@ -213,32 +211,30 @@ fn chat_paints_four_blurs_across_the_header_and_none_below_it() {
 #[test]
 fn chat_header_blur_leaves_the_panel_border_and_corners_sharp() {
     for dark in [true, false] {
-        for scene in [Ui::load_fixture, domo::paper_chat] {
-            let (mut rt, _) = runtime_themed(scene, dark);
-            let [left, top, width, height] = rt.presented("main-pane").unwrap().0.map(|v| (v * SCALE) as usize);
-            let (stride, _, frame) = render(&mut rt);
-            let px = |x: usize, y: usize| {
-                let i = (y * stride as usize + x) * 4;
-                [frame[i], frame[i + 1], frame[i + 2]]
-            };
-            let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
-            let (window, border) = (px(left, top - 4), px(left, top + height / 2));
-            // The bottom-left corner has no blur over it. Mirrored, its border and the window past its arc must
-            // read the same at the top-left; the antialiased fringe between border and interior may blend.
-            let r = (16.0 * SCALE) as usize;
-            for dy in 0..r {
-                for dx in 0..r {
-                    let below = px(left + dx, top + height - 1 - dy);
-                    if near(below, window) || near(below, border) {
-                        let above = px(left + dx, top + dy);
-                        assert!(near(above, below), "dark {dark}: corner px ({dx},{dy}) {above:?} vs mirrored {below:?}");
-                    }
+        let (mut rt, _) = runtime_themed(Ui::load_fixture, dark);
+        let [left, top, width, height] = rt.presented("main-pane").unwrap().0.map(|v| (v * SCALE) as usize);
+        let (stride, _, frame) = render(&mut rt);
+        let px = |x: usize, y: usize| {
+            let i = (y * stride as usize + x) * 4;
+            [frame[i], frame[i + 1], frame[i + 2]]
+        };
+        let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
+        let (window, border) = (px(left, top - 4), px(left, top + height / 2));
+        // The bottom-left corner has no blur over it. Mirrored, its border and the window past its arc must
+        // read the same at the top-left; the antialiased fringe between border and interior may blend.
+        let r = (16.0 * SCALE) as usize;
+        for dy in 0..r {
+            for dx in 0..r {
+                let below = px(left + dx, top + height - 1 - dy);
+                if near(below, window) || near(below, border) {
+                    let above = px(left + dx, top + dy);
+                    assert!(near(above, below), "dark {dark}: corner px ({dx},{dy}) {above:?} vs mirrored {below:?}");
                 }
             }
-            // The top border, under the blur, matches the left border, which has none.
-            let (top_edge, side_edge) = (px(left + width / 5, top), px(left, top + height / 2));
-            assert!(near(top_edge, side_edge), "dark {dark}: top border {top_edge:?} vs side border {side_edge:?}");
         }
+        // The top border, under the blur, matches the left border, which has none.
+        let (top_edge, side_edge) = (px(left + width / 5, top), px(left, top + height / 2));
+        assert!(near(top_edge, side_edge), "dark {dark}: top border {top_edge:?} vs side border {side_edge:?}");
     }
 }
 
@@ -353,80 +349,76 @@ fn glyph_pixels(painted: &[[u8; 4]], bare: &[[u8; 4]], range: std::ops::Range<us
 
 #[test]
 fn pinned_last_line_is_complete_and_the_scanline_above_the_composer_is_clear() {
-    use domo::design::ThemePreset::{Monochrome, WarmPaper};
     use rune::render::KIND_GLYPH;
 
-    for theme in [WarmPaper, Monochrome] {
-        for dark in [false, true] {
-            for size in [domo::MIN_SIZE, (1100.0, 560.0)] {
-                let (mut rt, _) = runtime_themed(edge_chat, dark);
-                rt.set_viewport(size, SCALE);
-                rt.update(move |s, _| s.theme = theme);
-                let width = (size.0 * SCALE) as usize;
-                let height = (size.1 * SCALE) as u32;
-                let mut draw = common::frame_renderer((width as u32, height));
-                for case in ComposerCase::all() {
-                    case.apply(&mut rt);
-                    settle(&mut rt);
-                    assert_eq!(rt.scroll_at_bottom("viewport"), Some(true), "composer resize lost the pinned end");
-                    let resting_gap = |rt: &Runtime<Ui>| {
-                        // Arrived as a live event, the reply keeps the key of the bubble it opened in.
-                        let [_, y, _, height] = rt.presented(&rt.state.feed_item_key(8)).unwrap().0;
-                        rt.presented("composer-box").unwrap().0[1] - (y + height)
-                    };
-                    let pinned_gap = resting_gap(&rt);
-                    assert_eq!(pinned_gap, space::XL, "pinned_message_gap");
-                    let view = rt.presented("viewport").unwrap().0;
-                    let pointer = (view[0] + 4.0, view[1] + view[3] / 2.0);
-                    rt.wheel(pointer.0, pointer.1, 96.0);
-                    settle(&mut rt);
-                    assert_eq!(rt.scroll_at_bottom("viewport"), Some(false));
-                    let history = draw(&mut rt, None);
+    for dark in [false, true] {
+        for size in [domo::MIN_SIZE, (1100.0, 560.0)] {
+            let (mut rt, _) = runtime_themed(edge_chat, dark);
+            rt.set_viewport(size, SCALE);
+            let width = (size.0 * SCALE) as usize;
+            let height = (size.1 * SCALE) as u32;
+            let mut draw = common::frame_renderer((width as u32, height));
+            for case in ComposerCase::all() {
+                case.apply(&mut rt);
+                settle(&mut rt);
+                assert_eq!(rt.scroll_at_bottom("viewport"), Some(true), "composer resize lost the pinned end");
+                let resting_gap = |rt: &Runtime<Ui>| {
+                    // Arrived as a live event, the reply keeps the key of the bubble it opened in.
+                    let [_, y, _, height] = rt.presented(&rt.state.feed_item_key(8)).unwrap().0;
+                    rt.presented("composer-box").unwrap().0[1] - (y + height)
+                };
+                let pinned_gap = resting_gap(&rt);
+                assert_eq!(pinned_gap, space::XL, "pinned_message_gap");
+                let view = rt.presented("viewport").unwrap().0;
+                let pointer = (view[0] + 4.0, view[1] + view[3] / 2.0);
+                rt.wheel(pointer.0, pointer.1, 96.0);
+                settle(&mut rt);
+                assert_eq!(rt.scroll_at_bottom("viewport"), Some(false));
+                let history = draw(&mut rt, None);
 
-                    rt.wheel(pointer.0, pointer.1, -120.0);
-                    settle(&mut rt);
-                    assert_eq!(rt.scroll_at_bottom("viewport"), Some(true));
-                    assert_eq!(resting_gap(&rt), pinned_gap, "repinned_message_gap");
-                    let edge = rt.presented("composer-box").unwrap().0[1];
-                    let elements = rt.elements();
-                    let paragraph = elements.iter().find(|e| e.text.as_deref() == Some(EDGE_LINE)).expect("last paragraph");
-                    let line_height = elements.iter().find(|e| e.text.as_deref() == Some("区别主要在影响范围："))
-                        .expect("unwrapped line in the same paragraph style").rect[3];
-                    let [x, top, w, h] = paragraph.rect;
-                    let box_bottom = top + h;
-                    let gap = edge - box_bottom;
-                    assert!(!paragraph.scrolling && paragraph.visible == paragraph.rect, "last paragraph clipped or still moving");
-                    assert_eq!(gap, space::XL + space::SM, "{theme:?} dark={dark} {size:?} {case:?}");
+                rt.wheel(pointer.0, pointer.1, -120.0);
+                settle(&mut rt);
+                assert_eq!(rt.scroll_at_bottom("viewport"), Some(true));
+                assert_eq!(resting_gap(&rt), pinned_gap, "repinned_message_gap");
+                let edge = rt.presented("composer-box").unwrap().0[1];
+                let elements = rt.elements();
+                let paragraph = elements.iter().find(|e| e.text.as_deref() == Some(EDGE_LINE)).expect("last paragraph");
+                let line_height = elements.iter().find(|e| e.text.as_deref() == Some("区别主要在影响范围："))
+                    .expect("unwrapped line in the same paragraph style").rect[3];
+                let [x, top, w, h] = paragraph.rect;
+                let box_bottom = top + h;
+                let gap = edge - box_bottom;
+                assert!(!paragraph.scrolling && paragraph.visible == paragraph.rect, "last paragraph clipped or still moving");
+                assert_eq!(gap, space::XL + space::SM, "dark={dark} {size:?} {case:?}");
 
-                    let pinned = draw(&mut rt, None);
-                    let edge_row = (edge * SCALE).ceil() as usize;
-                    let boundary = edge_row * width * 4;
-                    assert!(history[..boundary] != pinned[..boundary], "the feed must actually move");
-                    let middle = edge + rt.presented("composer-box").unwrap().0[3] / 2.0;
-                    let below = (middle * SCALE).ceil() as usize * width * 4;
-                    assert!(history[below..] == pinned[below..], "history leaked below the composer midpoint");
+                let pinned = draw(&mut rt, None);
+                let edge_row = (edge * SCALE).ceil() as usize;
+                let boundary = edge_row * width * 4;
+                assert!(history[..boundary] != pinned[..boundary], "the feed must actually move");
+                let middle = edge + rt.presented("composer-box").unwrap().0[3] / 2.0;
+                let below = (middle * SCALE).ceil() as usize * width * 4;
+                assert!(history[below..] == pinned[below..], "history leaked below the composer midpoint");
 
-                    // Render the same frame without glyphs to distinguish ink from shadows and dark surfaces.
-                    let without_glyphs: Vec<_> = rt.instances.iter().copied().filter(|i| i.params[1] != KIND_GLYPH).collect();
-                    let background = draw(&mut rt, Some(&without_glyphs));
-                    let (painted, _) = pinned.as_chunks::<4>();
-                    let (bare, _) = background.as_chunks::<4>();
-                    let scan = (edge_row - 1) * width;
-                    let chat = scan + (view[0] * SCALE).ceil() as usize..scan + ((view[0] + view[2]) * SCALE).floor() as usize;
-                    assert_eq!(glyph_pixels(painted, bare, chat.clone()), 0, "ink on scanline above composer");
-                    let left = (x * SCALE).floor() as usize;
-                    let right = ((x + w) * SCALE).ceil() as usize;
-                    let last_line = ((box_bottom - line_height) * SCALE).floor() as usize..(box_bottom * SCALE).ceil() as usize;
-                    let ink_row = last_line.rev().find(|&row| glyph_pixels(painted, bare, row * width + left..row * width + right) > 0)
-                        .expect("ink on the last line, including when the paragraph wraps");
+                // Render the same frame without glyphs to distinguish ink from shadows and dark surfaces.
+                let without_glyphs: Vec<_> = rt.instances.iter().copied().filter(|i| i.params[1] != KIND_GLYPH).collect();
+                let background = draw(&mut rt, Some(&without_glyphs));
+                let (painted, _) = pinned.as_chunks::<4>();
+                let (bare, _) = background.as_chunks::<4>();
+                let scan = (edge_row - 1) * width;
+                let chat = scan + (view[0] * SCALE).ceil() as usize..scan + ((view[0] + view[2]) * SCALE).floor() as usize;
+                assert_eq!(glyph_pixels(painted, bare, chat.clone()), 0, "ink on scanline above composer");
+                let left = (x * SCALE).floor() as usize;
+                let right = ((x + w) * SCALE).ceil() as usize;
+                let last_line = ((box_bottom - line_height) * SCALE).floor() as usize..(box_bottom * SCALE).ceil() as usize;
+                let ink_row = last_line.rev().find(|&row| glyph_pixels(painted, bare, row * width + left..row * width + right) > 0)
+                    .expect("ink on the last line, including when the paragraph wraps");
 
-                    if theme == Monochrome && !dark && size.0 == 1100.0 && !case.multiline && !case.attachment && !case.error {
-                        let dark_pixels = painted[chat].iter().filter(|p| p[..3].iter().all(|&c| c < 128)).count();
-                        assert_eq!(dark_pixels, 0);
-                        let ink_bottom = (ink_row + 1) as f32 / SCALE;
-                        write_png(&PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("chat-pinned.png"), width as u32, height, &pinned).unwrap();
-                        println!("ink bottom={ink_bottom}pt, line box bottom={box_bottom}pt, composer={edge}pt, scanline={}px, dark pixels={dark_pixels}", edge_row - 1);
-                    }
+                if !dark && size.0 == 1100.0 && !case.multiline && !case.attachment && !case.error {
+                    let dark_pixels = painted[chat].iter().filter(|p| p[..3].iter().all(|&c| c < 128)).count();
+                    assert_eq!(dark_pixels, 0);
+                    let ink_bottom = (ink_row + 1) as f32 / SCALE;
+                    write_png(&PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("chat-pinned.png"), width as u32, height, &pinned).unwrap();
+                    println!("ink bottom={ink_bottom}pt, line box bottom={box_bottom}pt, composer={edge}pt, scanline={}px, dark pixels={dark_pixels}", edge_row - 1);
                 }
             }
         }
@@ -448,13 +440,10 @@ fn a_notice_arriving_at_the_pinned_end_leaves_room_below_its_line() {
 
 #[test]
 fn feed_clip_tracks_the_midline_during_scroll_and_resize() {
-    use domo::design::ThemePreset::{Monochrome, WarmPaper};
-
     for size in [domo::MIN_SIZE, (1100.0, 560.0)] {
-        for (theme, dark) in [(Monochrome, true), (WarmPaper, true), (Monochrome, false), (WarmPaper, false)] {
+        for dark in [true, false] {
             let (mut rt, _) = runtime_themed(edge_chat, dark);
             rt.set_viewport(size, SCALE);
-            rt.update(move |s, _| s.theme = theme);
             settle(&mut rt);
             // Also shrink from the tallest composer back to a single empty line.
             for case in ComposerCase::all().chain(ComposerCase::all().take(1)) {
@@ -468,7 +457,7 @@ fn feed_clip_tracks_the_midline_during_scroll_and_resize() {
                     let viewport = rt.presented("viewport").unwrap().0;
                     let midline = top + height / 2.0;
                     let pixel = |y: f32| (y * SCALE).round();
-                    assert_eq!(pixel(clip), pixel(midline), "{theme:?} {size:?} {case:?} frame {frame}");
+                    assert_eq!(pixel(clip), pixel(midline), "{size:?} {case:?} frame {frame}");
                     if frame == 89 {
                         assert_eq!(viewport[1] + viewport[3], midline);
                     }
@@ -536,16 +525,14 @@ fn assert_composer_occlusion(frame: &[u8], control: &[u8], mask: &[u8], stride: 
 
 #[test]
 fn scrolling_bubbles_are_occluded_by_the_composer_and_clipped_at_its_midline() {
-    use domo::design::ThemePreset::{Monochrome, WarmPaper};
     use rune::render::{KIND_BACKDROP_BLUR, KIND_GRADIENT, KIND_RECT};
 
     for size in [domo::MIN_SIZE, (1100.0, 560.0)] {
         let pixels = ((size.0 * SCALE) as u32, (size.1 * SCALE) as u32);
-        for (theme, dark) in [(Monochrome, false), (WarmPaper, false), (Monochrome, true), (WarmPaper, true)] {
+        for dark in [false, true] {
             let (mut rt, _) = runtime_themed(conversation, dark);
             rt.set_titlebar_inset(domo::WINDOW_CHROME.titlebar_inset());
             rt.set_viewport(size, SCALE);
-            rt.update(move |s, _| s.theme = theme);
             let mut draw = common::frame_renderer(pixels);
             for case in ComposerCase::all() {
                 case.apply(&mut rt);
@@ -590,7 +577,7 @@ fn scrolling_bubbles_are_occluded_by_the_composer_and_clipped_at_its_midline() {
                     let frame = draw(&mut rt, None);
                     let corners = assert_composer_occlusion(&frame, &control, &mask, pixels.0 as usize, bar);
                     for side in 0..corners.len() { outside[side] += corners[side]; }
-                    if theme == Monochrome && !dark && key == "item:7" {
+                    if !dark && key == "item:7" {
                         println!("{size:?} {case:?} top={top} height={height} clip={} pt", viewport[1] + viewport[3]);
                         if size == domo::MIN_SIZE && !case.multiline && !case.attachment && !case.error {
                             assert!(corners.iter().all(|&count| count > 0), "both corners in the screenshot: {corners:?}");
@@ -599,7 +586,7 @@ fn scrolling_bubbles_are_occluded_by_the_composer_and_clipped_at_its_midline() {
                         }
                     }
                 }
-                assert!(outside[0] > 0 && outside[1] > 0, "both_corners_show_content: {outside:?} {theme:?} {dark} {size:?} {case:?}");
+                assert!(outside[0] > 0 && outside[1] > 0, "both_corners_show_content: {outside:?} {dark} {size:?} {case:?}");
             }
         }
     }

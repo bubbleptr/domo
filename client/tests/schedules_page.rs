@@ -5,7 +5,6 @@ mod common;
 use std::sync::Arc;
 
 use common::{Recorder, SCALE, assert_button, click, render, runtime_themed, runtime_with, settle, texts};
-use domo::design::ThemePreset;
 use domo::protocol::{ScheduleView, ServerEvent};
 use domo::ui::{Conn, Page, Ui};
 use rune::render::write_png;
@@ -82,16 +81,9 @@ fn cancel_shows_pending_recovers_on_error_and_removes_on_success() {
 }
 
 #[test]
-fn reactive_sse_updates_and_empty_states_render_in_both_themes() {
-    for (preset, dark) in [
-        (ThemePreset::Monochrome, true),
-        (ThemePreset::Monochrome, false),
-        (ThemePreset::WarmPaper, true),
-        (ThemePreset::WarmPaper, false),
-    ] {
+fn reactive_sse_updates_and_empty_states_render_in_dark_and_light() {
+    for dark in [true, false] {
         let (mut rt, _) = runtime_themed(domo::schedules_scene, dark);
-        rt.update(move |s, _| s.theme = preset);
-        settle(&mut rt);
         assert!(rt.find("schedule:sched:1a2b3c4d").is_some());
 
         // Clearing via SSE switches immediately to the empty state and drops the sidebar badge.

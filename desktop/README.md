@@ -32,7 +32,7 @@ nsh test --target linux --headless App.tsx <<'EOF'
 await app.waitFor("id:composer");
 await app.setViewport(1060, 760);
 await app.waitFor("id:reply-input:call:q1");
-for (const theme of ["warmPaper", "pixelGlow", "aqua", "monochrome"]) {
+for (const theme of ["pixelGlow", "aqua", "default"]) {
   await app.press("id:nav:settings");
   await app.press("id:theme:" + theme);
   await app.press("id:settings-close");
@@ -78,9 +78,9 @@ DOMO_HOME=/path/to/test-instance bun run desktop:live
 | Inbox、Tasks | 共享问题草稿和处理状态，支持四列看板、窄窗口列表、展开、验收、继续、停止和丢弃。 |
 | Schedules | 显示计划和下次运行时间，支持取消。 |
 | Agents、Settings | 首次设置打开 Agents。可编辑 Domo、分类器、队友、工作目录和 MCP，检查 Pi 与 Codex 状态。Vault 单独保存或移除密钥。保存配置前会检查外部改动，必要时提示重启服务。 |
-| 主题 | Monochrome 和 Warm Paper 跟随系统，Pixel Glow 固定深色，Aqua 固定浅色。首次连接会尝试只读导入 Rune 的外观、快捷键、侧栏、任务视图与已忽略提醒，后续使用 NSH Storage。 |
+| 主题 | 默认主题 Default 跟随系统，Pixel Glow 固定深色，Aqua 固定浅色。首次连接会尝试只读导入 Rune 的外观、快捷键、侧栏、任务视图与已忽略提醒，后续使用 NSH Storage。 |
 
-主题代码集中在 [src/design](src/design/)，视觉约束见 [DESIGN.md](DESIGN.md)。Pixel Glow 的按键响应使用原生动画近似原版，缺少着色器支持时保留基础配色。无头测试覆盖六种外观的对比度、切换主题时保留输入和窗口缩放。Web 截图用于检查布局。
+主题代码集中在 [src/design](src/design/)，视觉约束见 [DESIGN.md](DESIGN.md)。Pixel Glow 的按键响应使用原生动画近似原版，缺少着色器支持时保留基础配色。无头测试覆盖四种外观的对比度、切换主题时保留输入和窗口缩放。Web 截图用于检查布局。
 
 ### macOS 发布前验收
 

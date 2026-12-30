@@ -1,7 +1,7 @@
-// The six rendered appearances from client/src/design.rs. Keep colors in the
+// The four rendered appearances from client/src/design.rs. Keep colors in the
 // original color space so both NSH controls and custom views resolve the same values.
 export const palettes = {
-  monochromeLight: {
+  defaultLight: {
     dark: false, radius: 10, bubbleRadius: 12, bubbleJoin: 4,
     fontFamily: "system-ui",
     bgBase: "oklch(0.988 0 260)", bgDeep: "oklch(0.952 0 260)",
@@ -21,7 +21,7 @@ export const palettes = {
     active: { fg: "oklch(0.53 0.14 255.0)", bg: "oklch(0.955 0.028 255.0)" },
     danger: { fg: "oklch(0.545 0.18 25.0)", bg: "oklch(0.955 0.03 25.0)" },
   },
-  monochromeDark: {
+  defaultDark: {
     dark: true, radius: 10, bubbleRadius: 12, bubbleJoin: 4,
     fontFamily: "system-ui",
     bgBase: "oklch(0.182 0 260)", bgDeep: "oklch(0.145 0 260)",
@@ -40,46 +40,6 @@ export const palettes = {
     attention: { fg: "oklch(0.82 0.14 78.0)", bg: "oklch(0.25 0.04 78.0)" },
     active: { fg: "oklch(0.78 0.13 255.0)", bg: "oklch(0.24 0.04 255.0)" },
     danger: { fg: "oklch(0.76 0.17 25.0)", bg: "oklch(0.24 0.045 25.0)" },
-  },
-  warmPaperLight: {
-    dark: false, radius: 14, bubbleRadius: 18, bubbleJoin: 4,
-    fontFamily: "system-ui",
-    bgBase: "oklch(0.978 0.006 84.0)", bgDeep: "oklch(0.950 0.008 82)",
-    layer01: "oklch(0.991 0.004 85.0)", layer02: "oklch(0.948 0.009 80)",
-    cardBg: "oklch(0.996 0.003 86.0)", cardFooterBg: "oklch(0.964 0.007 82.0)",
-    codeBg: "oklch(0.962 0.007 82)", shadow: "oklch(0.25 0.015 60 / 0.06)",
-    textBase: "oklch(0.185 0.007 65.0)", textMuted: "oklch(0.455 0.009 70.0)",
-    textFaint: "oklch(0.570 0.009 72.0)", textAccent: "oklch(0.515 0.105 40)",
-    borderBase: "oklch(0.30 0.012 68 / 0.12)", borderMuted: "oklch(0.30 0.012 68 / 0.075)",
-    borderFocus: "oklch(0.515 0.105 40)",
-    accentBg: "oklch(0.515 0.105 40.0)", accentFg: "oklch(0.995 0.003 86.0)",
-    userBubble: "oklch(0.948 0.009 80.0)", userBubbleInk: "oklch(0.185 0.007 65.0)",
-    domoBubble: "oklch(0.991 0.004 85.0)",
-    userBubbleBorder: "oklch(0.30 0.012 68 / 0.1)", domoBubbleBorder: "oklch(0.30 0.012 68 / 0.08)",
-    pass: { fg: "oklch(0.525 0.11 152.0)", bg: "oklch(0.960 0.024 152.0)" },
-    attention: { fg: "oklch(0.54 0.12 58.0)", bg: "oklch(0.960 0.028 72.0)" },
-    active: { fg: "oklch(0.535 0.11 245.0)", bg: "oklch(0.960 0.020 245.0)" },
-    danger: { fg: "oklch(0.55 0.15 22.0)", bg: "oklch(0.960 0.024 22.0)" },
-  },
-  warmPaperDark: {
-    dark: true, radius: 14, bubbleRadius: 18, bubbleJoin: 4,
-    fontFamily: "system-ui",
-    bgBase: "oklch(0.198 0.005 72.0)", bgDeep: "oklch(0.165 0.004 70)",
-    layer01: "oklch(0.230 0.005 74.0)", layer02: "oklch(0.274 0.006 74)",
-    cardBg: "oklch(0.240 0.006 74.0)", cardFooterBg: "oklch(0.212 0.005 72.0)",
-    codeBg: "oklch(0.178 0.004 70)", shadow: "#00000047",
-    textBase: "oklch(0.952 0.006 82.0)", textMuted: "oklch(0.735 0.008 78.0)",
-    textFaint: "oklch(0.585 0.008 76.0)", textAccent: "oklch(0.75 0.095 42)",
-    borderBase: "oklch(0.952 0.006 82.0 / 0.125)", borderMuted: "oklch(0.952 0.006 82.0 / 0.08)",
-    borderFocus: "oklch(0.68 0.10 40)",
-    accentBg: "oklch(0.515 0.105 40.0)", accentFg: "oklch(0.995 0.003 86.0)",
-    userBubble: "oklch(0.282 0.008 74.0)", userBubbleInk: "oklch(0.952 0.006 82.0)",
-    domoBubble: "oklch(0.230 0.005 74.0)",
-    userBubbleBorder: "oklch(0.952 0.006 82.0 / 0.1)", domoBubbleBorder: "oklch(0.952 0.006 82.0 / 0.075)",
-    pass: { fg: "oklch(0.80 0.105 152.0)", bg: "oklch(0.245 0.026 152.0)" },
-    attention: { fg: "oklch(0.83 0.11 80.0)", bg: "oklch(0.255 0.028 78.0)" },
-    active: { fg: "oklch(0.80 0.095 245.0)", bg: "oklch(0.245 0.025 245.0)" },
-    danger: { fg: "oklch(0.78 0.135 22.0)", bg: "oklch(0.245 0.032 22.0)" },
   },
   pixelGlow: {
     dark: true, radius: 10, bubbleRadius: 12, bubbleJoin: 4,
