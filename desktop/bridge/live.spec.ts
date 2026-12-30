@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StateSnapshot } from "../../daemon/src/protocol.ts";
+import { bridgeCommand } from "./build.ts";
 
 const nsh = Bun.which("nsh");
 if (!nsh) console.warn("Skipping NSH integration tests. Put nsh 0.11.1 on PATH and run bun test desktop/bridge.");
@@ -20,11 +21,12 @@ async function run(cmd: string[], cwd: string, env: Record<string, string>) {
 beforeAll(async () => {
   if (!nsh) return;
   bin = mkdtempSync(join(tmpdir(), "dmb-bin-"));
-  await run([
-    process.execPath, "build", "--compile", "--no-compile-autoload-dotenv", "--no-compile-autoload-bunfig",
-    "--no-compile-autoload-package-json", "--no-compile-autoload-tsconfig",
-    join(import.meta.dir, "main.ts"), "--outfile", join(bin, "domo-desktop-bridge"),
-  ], bin, { HOME: bin, TMPDIR: bin, PATH: process.env.PATH ?? "" });
+  const output = join(bin, "domo-desktop-bridge");
+  await run(bridgeCommand(output), bin, { HOME: bin, TMPDIR: bin, PATH: process.env.PATH ?? "" });
+  // macOS can terminate an invalid Mach-O before the first pipe message.
+  if (process.platform === "darwin") {
+    await run(["/usr/bin/codesign", "--verify", "--strict", output], bin, { HOME: bin });
+  }
 }, 30_000);
 
 afterAll(() => {

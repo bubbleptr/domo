@@ -2,6 +2,7 @@
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { bridgeCommand } from "./build.ts";
 
 const app = resolve(import.meta.dir, "..");
 const root = resolve(app, "..");
@@ -31,16 +32,17 @@ try {
   copyFileSync(join(app, "Packaged.tsx"), join(directory, "Packaged.tsx"));
   symlinkSync(join(app, "src"), join(directory, "src"), "dir");
   mkdirSync(join(directory, "bridge/bin"), { recursive: true });
-  await run(process.execPath, "build", "--compile", "--no-compile-autoload-dotenv",
-    "--no-compile-autoload-bunfig", "--no-compile-autoload-package-json", "--no-compile-autoload-tsconfig",
-    "--define", "DOMO_INSTALL=" + JSON.stringify({ root, bun: process.execPath }),
-    join(app, "bridge/main.ts"), "--outfile", helper);
+  await run(...bridgeCommand(helper, { root, bun: process.execPath }));
   if (target === "macos") {
     // Preserve the entitlement required by Bun's embedded JavaScriptCore when
     // NSH signs the nested executable and then the outer app.
     await run("/usr/bin/codesign", "--force", "--options", "runtime", "--entitlements",
       join(app, "bridge/helper.entitlements"), "--sign", sign, helper);
   }
-  await run("nsh", "package", "Packaged.tsx", "--target", target, "--out", join(app, ".nsh/package"),
+  const output = join(app, ".nsh/package");
+  await run("nsh", "package", "Packaged.tsx", "--target", target, "--out", output,
     ...(target === "macos" ? ["--sign", sign] : []));
+  if (target === "macos") {
+    await run("/usr/bin/codesign", "--verify", "--deep", "--strict", join(output, manifest.name + ".app"));
+  }
 } finally { rmSync(directory, { recursive: true, force: true }); }
