@@ -5,6 +5,7 @@ export type Command =
   | { op: "request"; method: "GET" | "POST" | "PUT"; path: string; body?: unknown }
   | { op: "upload"; name: string; size: number; offset: number; data: string }
   | { op: "image" | "openImage"; uploadId: string }
+  | { op: "artifact" | "openArtifact"; path: string }
   | { op: "subscribe"; focused: boolean }
   | { op: "cancel" };
 

@@ -5,6 +5,7 @@ import type {
 import { mergeFeed, reconcile, reduce, snapshot } from "./state";
 import { createConfiguration } from "./configuration";
 import { createAttachments } from "./attachments";
+import { createReview } from "./review/controller";
 import type { Transport } from "./transport";
 
 export const pages = ["Chat", "Inbox", "Tasks", "Schedules", "Agents"] as const;
@@ -38,6 +39,7 @@ export function createModel(transport: Transport, demo: boolean) {
   let timer: number | undefined;
   let delay = 500;
   let disposed = false;
+  const review = createReview(transport, run);
 
   void Storage.getItem("tasksView").then(v => {
     if (v === "list") tasksView.set(v);
@@ -50,6 +52,7 @@ export function createModel(transport: Transport, demo: boolean) {
     if (Array.isArray(ids)) hidden.set(ids.filter(id => typeof id === "string"));
   }).catch(() => {});
   function receive(event: ServerEvent) {
+    if (event.type === "feed" && event.item.artifacts) review.incoming(event.item.artifacts);
     if (event.type === "feed" && event.item.kind === "user" && event.item.body === outgoing()) outgoing.set("");
     if (event.type === "resolved" && event.seq === targetSeq()) targetSeq.set(null);
     state.update(current => reduce(current, event));
@@ -131,7 +134,7 @@ export function createModel(transport: Transport, demo: boolean) {
 
   return {
     configuration, demo, state, connection, online, connect, page, show, settings, draft, error, busy, revealTask,
-    target, outgoing, showEarlier, run, tasksView, sendKey, attachments,
+    target, outgoing, showEarlier, run, tasksView, sendKey, attachments, review,
     request: transport.request.bind(transport),
     setFocused(value: boolean) {
       if (focused === value || disposed) return;

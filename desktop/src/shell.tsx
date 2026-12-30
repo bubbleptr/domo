@@ -6,6 +6,7 @@ import { SidebarBackdrop } from "./design/effects";
 import { Icon } from "./design/icons";
 import { setPreset, theme, tone } from "./design/theme";
 import { createModel, type Model, pages } from "./model";
+import { ReviewPane } from "./review/Stage";
 import { Chat } from "./pages/Chat";
 import { Inbox, Schedules, Tasks } from "./pages/Work";
 import { inboxEntries } from "./pages/workItems";
@@ -15,7 +16,7 @@ import type { Transport } from "./transport";
 function Sidebar(props: { model: Model }) {
   const { model } = props;
   const collapsed = signal(false);
-  const compact = () => collapsed() || windowSize().width < 730;
+  const compact = () => collapsed() || windowSize().width < 730 || (!!model.review.active() && windowSize().width < 1100);
   const count = (name: string) => {
     if (name === "Tasks") return model.state().tasks.filter(t => !["completed", "closed", "dead"].includes(t.status)).length;
     if (name === "Inbox") return inboxEntries(model.state(), model.dismissed).length;
@@ -76,6 +77,7 @@ function Shell(props: { model: Model }) {
         <If when={model.page() === "Schedules"}><Schedules model={model} /></If>
         <If when={model.page() === "Agents"}><Agents model={model} /></If>
       </View>
+      <ReviewPane model={model} />
       <If when={model.settings()}><Settings model={model} /></If>
     </View>
   );

@@ -1,6 +1,7 @@
 /** Standalone Bun helper. Only this process knows how to reach the local Unix socket. */
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { openSnapshot, readSnapshot } from "./artifacts.ts";
 import { createInterface } from "node:readline";
 import type { Command, Reply } from "./messages.ts";
 import { acceptChunk, cancelUpload, readImage, sendBinary } from "./binary.ts";
@@ -93,6 +94,15 @@ async function handle(id: number, command: Command) {
   const timer = setTimeout(() => controller.abort(), command.op === "subscribe" ? 24_000 : 30_000);
   try {
     let path: string | null = null;
+    if (command.op === "artifact") {
+      const preview = await readSnapshot(dirname(socket), command.path);
+      if (active.get(id) === controller) sendBinary(id, preview.bytes, preview.mime, send);
+      return;
+    }
+    if (command.op === "openArtifact") {
+      await openSnapshot(dirname(socket), command.path);
+      return send(id, { type: "response", value: null });
+    }
     let upload: Buffer<ArrayBuffer> | undefined;
     if (command.op === "subscribe" && typeof command.focused === "boolean") {
       path = command.focused ? "/events?focused=1" : "/events";
