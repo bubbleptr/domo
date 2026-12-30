@@ -76,7 +76,8 @@ export function AttachmentQueue(props: { model: Model }) {
   const queue = model.attachments;
   return (
     <If when={queue.staged().length}>
-      <Scroll testID="staged" horizontal style={{ height: 54, flexShrink: 0 }} contentStyle={{ gap: 6, alignItems: "center" }}>
+      <Scroll testID="staged" horizontal style={{ height: 54, flexShrink: 0 }}
+        contentStyle={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
         <Each of={queue.staged()} key={entry => entry.local}>{entry => (
           <View testID={"staged:" + entry().local} style={{ flexDirection: "row", alignItems: "center", gap: 4,
             borderRadius: 9, padding: 4, backgroundColor: theme().layer02, borderColor: theme().borderMuted, borderWidth: 0.5 }}>
