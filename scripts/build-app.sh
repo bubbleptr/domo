@@ -8,10 +8,17 @@ if [[ "$(uname -s)" != Darwin ]]; then
 fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
-bun run desktop:package
 bundle="$root/desktop/.nsh/package/Domo.app"
 target="$HOME/Applications/Domo.app"
 mkdir -p "$HOME/Applications"
+# Serialize the build as well as the swap. Installations from one checkout
+# would otherwise both write to the same .nsh/package directory.
+lock="$HOME/Applications/.domo-install.lock"
+if ! mkdir "$lock"; then
+  echo "Cannot acquire the Domo installation lock at $lock." >&2
+  exit 1
+fi
+trap 'rmdir "$lock"' EXIT
 if [[ -L "$target" || ( -e "$target" && ! -d "$target" ) ]]; then
   echo "Refusing to replace an unexpected install target." >&2
   exit 1
@@ -21,16 +28,10 @@ if [[ -d "$target" && "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' 
   exit 1
 fi
 
+bun run desktop:package
 # Stage on the same volume, verify all nested signatures, and only then quit
 # the installed copy. Keep the previous bundle if the new one cannot open.
 stage="$(mktemp -d "$HOME/Applications/.domo-install.XXXXXXXX")"
-lock="$HOME/Applications/.domo-install.lock"
-if ! mkdir "$lock"; then
-  rmdir "$stage"
-  echo "Another install is in progress." >&2
-  exit 1
-fi
-trap 'rmdir "$lock"' EXIT
 /usr/bin/ditto "$bundle" "$stage/Domo.app"
 test -x "$stage/Domo.app/Contents/Resources/nsh/assets/bridge/bin/domo-app-bridge"
 /usr/bin/codesign --verify --deep --strict "$stage/Domo.app"
