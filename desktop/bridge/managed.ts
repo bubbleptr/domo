@@ -2,7 +2,7 @@
 import { Database } from "bun:sqlite";
 import { closeSync, constants, lstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import type { StateSnapshot } from "../../daemon/src/protocol.ts";
+import { MANAGED_STOP_PATH, type StateSnapshot } from "../../daemon/src/protocol.ts";
 
 type Options = { root: string; bun: string; home: string; timeoutMs?: number };
 type Owner = { pid: number; marker: string; socket: string };
@@ -10,7 +10,7 @@ type Owner = { pid: number; marker: string; socket: string };
 export class ManagedError extends Error {
   constructor(readonly code: "busy" | "unmanaged" | "timeout" | "unavailable") {
     super({
-      busy: "Wait for active tasks to finish before restarting domod.",
+      busy: "Wait for tasks and background commands to finish before restarting domod.",
       unmanaged: "Could not verify that this app started domod.",
       timeout: "Timed out waiting for domod.",
       unavailable: "Could not start or contact domod. Check the daemon log.",
@@ -63,7 +63,7 @@ export function createManaged({ root, bun, home, timeoutMs = 5_000 }: Options) {
   }
 
   // Validate the actual leader of the detached process group and its full launch command.
-  // A stale pid file, a reused PID or an unrelated server at this path must never get a signal.
+  // A stale pid file, a reused PID or an unrelated server must not receive a stop request.
   function verify(owner: Owner | null) {
     if (!owner || !owner.socket || owner.socket !== socketID() || owner.pid !== pid() || owner.pid === process.pid ||
         !/^[a-f0-9-]{36}$/.test(owner.marker) || !alive(owner.pid)) throw new ManagedError("unmanaged");
@@ -74,7 +74,19 @@ export function createManaged({ root, bun, home, timeoutMs = 5_000 }: Options) {
     if (!ps.success || Number(row?.[1]) !== owner.pid || row?.[2] !== args(owner.marker).join(" ")) {
       throw new ManagedError("unmanaged");
     }
-    return owner.pid;
+    return owner;
+  }
+
+  async function stopIfIdle(owner: Owner) {
+    // A chat snapshot cannot see background shell jobs. Only the verified
+    // daemon can reserve an idle shutdown. Never fall back to signalling it.
+    const signal = AbortSignal.timeout(timeoutMs);
+    const response = await fetch("http://domod" + MANAGED_STOP_PATH, {
+      unix: socket, method: "POST", headers: { "x-domo-managed": owner.marker },
+      signal, redirect: "error", keepalive: false,
+    }).catch(() => { throw new ManagedError(signal.aborted ? "timeout" : "unavailable"); });
+    if (response.status === 409) throw new ManagedError("busy");
+    if (response.status !== 202) throw new ManagedError("unmanaged");
   }
 
   async function state() {
@@ -146,9 +158,9 @@ export function createManaged({ root, bun, home, timeoutMs = 5_000 }: Options) {
         if (!restart || previous !== socketID() || previousPID !== pid()) return;
         if (running(current)) throw new ManagedError("busy");
         const target = verify(owner);
-        process.kill(target, "SIGTERM");
+        await stopIfIdle(target);
         const until = performance.now() + timeoutMs;
-        while (alive(target)) {
+        while (alive(target.pid)) {
           if (performance.now() >= until) throw new ManagedError("timeout");
           await Bun.sleep(50);
         }

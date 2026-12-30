@@ -25,6 +25,7 @@ export function setupDomod(
     throw new Error(`${reason}. Choose the models on the Agents page; domod restarts with them.`);
   };
   return {
+    prepareRestart: () => true, // Setup has no agents or shell jobs.
     state: () => ({ feed: [], tasks: [], typing: "", setupRequired: reason }),
     history: () => ({ feed: [], more: false }),
     subscribe: () => () => {},

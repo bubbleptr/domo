@@ -58,7 +58,7 @@ export function createLiveTransport(cwd?: string, packaged = false): Transport {
       if (reply.type === "response" || reply.type === "error") pending.delete(reply.id);
       if (reply.type === "error") {
         const messages = {
-          busy: "Wait for running tasks to finish before restarting.",
+          busy: "Wait for tasks and background commands to finish before restarting.",
           timeout: "Timed out waiting for domod. Check the daemon log.",
           unmanaged: "This service is managed outside the app. Restart it from the service that started it.",
           unavailable: "Cannot reach domod. Check the daemon log.",

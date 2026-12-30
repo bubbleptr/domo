@@ -5,11 +5,12 @@ import { ScheduleNotFound } from "../app/schedules.ts";
 import { MAX_UPLOAD_BYTES, onWire, type Stored } from "../infra/uploads.ts";
 import type { AppendBody, ArtifactComment, ArtifactKind, ArtifactRef, Attachment, DecideBody, DispatchBody, SendBody, ServerEvent } from "../protocol.ts";
 import type { EditableConfig } from "../app/settings.ts";
+import { MANAGED_STOP_PATH } from "../protocol.ts";
 
 /** What the endpoints use of a domod; a first-run domod in setup mode (`setupDomod`) offers the same. */
-export type Served = Pick<Domod, "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "answer" | "inspectTasks" | "dispatchTask" | "appendTask" | "completeTask" | "discardTask" | "continueTask" | "cancelSchedule" | "settings" | "pi" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
+export type Served = Pick<Domod, "prepareRestart" | "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "answer" | "inspectTasks" | "dispatchTask" | "appendTask" | "completeTask" | "discardTask" | "continueTask" | "cancelSchedule" | "settings" | "pi" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
 
-export type ServeOptions = { unix: string } | { port: number; hostname?: string; token: string };
+export type ServeOptions = { unix: string; managed?: { marker: string; shutdown: () => void } } | { port: number; hostname?: string; token: string };
 
 const json = (body: unknown, status = 200) => Response.json(body, { status });
 const bad = (message: string, status = 400) => json({ error: message }, status);
@@ -103,10 +104,20 @@ const KEEPALIVE_MS = 8_000;
  * Closing every client leaves the kitchen running.
  */
 export function serve(d: Served, o: ServeOptions) {
+  let stopping = false;
   const handle = async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
     if ("token" in o && req.headers.get("authorization") !== `Bearer ${o.token}`) return bad("unauthorized", 401);
     try {
+      if (stopping) return bad("stopping", 409);
+      if ("unix" in o && o.managed && req.method === "POST" && url.pathname === MANAGED_STOP_PATH) {
+        if (req.headers.get("x-domo-managed") !== o.managed.marker) return bad("not found", 404);
+        if (!d.prepareRestart()) return bad("busy", 409);
+        stopping = true;
+        // Return the acknowledgement before closing the supervisor's socket.
+        setImmediate(o.managed.shutdown);
+        return new Response(null, { status: 202 });
+      }
       if (req.method === "GET" && url.pathname === "/state") return json(d.state());
       if (req.method === "GET" && url.pathname === "/feed") {
         const before = count(url.searchParams, "before");

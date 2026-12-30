@@ -99,6 +99,9 @@ export type ScheduleView = {
   createdAt: number;
 };
 
+/** Private Unix-socket operation for the packaged supervisor. No snapshot changes. */
+export const MANAGED_STOP_PATH = "/managed/stop-if-idle";
+
 export type StateSnapshot = {
   feed: FeedItem[];
   /** Unresolved decisions regardless of feed window age, for the Inbox view. */
