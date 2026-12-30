@@ -1,104 +1,153 @@
-import { effect, signal, Scroll, Storage, Text, View, windowSize } from "nsh";
+import { computed, Scroll, signal, Storage, Text, View, windowSize } from "nsh";
 import { Dialog } from "nsh/base";
 import { Button } from "../components";
-import { mono, preset, presets, setPreset, theme, tone } from "../design/theme";
+import { variableName, type Configuration } from "../configuration";
+import { preset, presets, setPreset, theme } from "../design/theme";
 import type { Model } from "../model";
+import { Choice, efforts, Feedback, loadSettings, row, RuntimeInfo, SaveActions, Section, Setting, small, thinking } from "./SettingsControls";
+export { Agents } from "./Agents";
 
-// Read-only projection of SettingsView. No daemon runtime or key values enter the NSH bundle.
-interface SettingsView {
-  config: {
-    workspacesDir?: string;
-    models?: { domo?: { provider: string; modelId: string } };
-    teammates?: { name: string; runtime: string; description?: string; pi?: { model?: string }; codex?: { model?: string } }[];
-  };
-  keys: Record<string, "saved" | "environment" | "missing">;
-}
-
-function configuration(model: Model) {
-  const view = signal<SettingsView | null>(null);
-  const message = signal("");
-  async function load() {
-    message.set("");
-    try { view.set(await model.request<SettingsView>("GET", "/settings")); }
-    catch { message.set("Could not load settings."); }
-  }
-  effect(() => { if (model.online()) void load(); });
-  return { view, load, message };
-}
-
-function Detail(props: { label: string; value: string; detail?: string }) {
-  return (
-    <View style={{ gap: 6, padding: 14, borderWidth: 0.5, borderRadius: theme().radius,
-      borderColor: theme().borderBase, backgroundColor: theme().layer01 }}>
-      <Text style={{ fontSize: 13, color: theme().textBase, fontWeight: "600" }}>{props.label}</Text>
-      <Text style={{ fontSize: 12, fontFamily: mono, color: theme().textMuted }}>{props.value}</Text>
-      <If when={props.detail}><Text style={{ fontSize: 12, color: theme().textMuted }}>{props.detail}</Text></If>
-    </View>
-  );
-}
-
-function Status(props: { model: Model; config: ReturnType<typeof configuration> }) {
-  return (
-    <If when={!props.config.view()}>
-      <Text style={{ fontSize: 13, color: theme().textMuted }}>
-        {props.config.message() || (props.model.online() ? "Loading settings…" : "Waiting for domod…")}
-      </Text>
-      <If when={props.config.message()}>
-        <Button label="Retry" onPress={props.config.load} />
-      </If>
-    </If>
-  );
-}
-
-export function Agents(props: { model: Model }) {
+function Computer(props: { model: Model }) {
   const { model } = props;
-  const config = configuration(model);
+  const c = model.configuration;
+  const pi = () => c.draft()?.pi;
+  const codex = () => c.draft()?.codex;
+  const mcp = () => !!c.draft()?.experimental?.mcp;
   return (
-    <View style={{ flex: 1 }}>
-      <Text role="header" style={{ lineHeight: 48, fontSize: 14, fontWeight: "600", color: theme().textBase, textAlign: "center" }}>Agents</Text>
-      <Scroll style={{ flex: 1 }} contentStyle={{ alignItems: "center", padding: 20 }}>
-        <View style={{ maxWidth: 720, width: "100%", gap: 12 }}>
-          <Status model={model} config={config} />
-          <If when={config.view()}>{data => (
-            <>
-              <Detail label="Domo" value={modelName(data())} />
-              <Text style={{ color: theme().textBase, fontSize: 14, fontWeight: "600", marginTop: 12 }}>Teammates</Text>
-              <Each of={data().config.teammates ?? []}>{mate => (
-                <Detail label={mate().name} value={[mate().runtime, mate().pi?.model ?? mate().codex?.model].filter(Boolean).join(" · ")}
-                  detail={mate().description} />
-              )}</Each>
-            </>
-          )}</If>
-        </View>
-      </Scroll>
-    </View>
+    <>
+      <Section id="domod" label="Connection">
+        <Text testID="domod-status" style={small()}>{model.demo ? "Demo · local fixture" : model.connection()}</Text>
+      </Section>
+      <If when={c.draft()}>
+        <Section id="workspaces" label="Workspaces">
+          <Setting id="workspacesDir" label="Folder" hint="Absolute path" value={c.draft()?.workspacesDir}
+            onChange={workspacesDir => c.edit({ workspacesDir })} />
+          <Text style={small()}>Moving to another folder requires a restart. Finish open tasks first.</Text>
+        </Section>
+        <Section id="experimental" label="Experimental">
+          <Text style={small()}>Allow local MCP clients to inspect, dispatch and follow up on tasks.</Text>
+          <Button id="mcp-switch" label={mcp() ? "Disable MCP" : "Enable MCP"} onPress={() => c.edit({ experimental: { mcp: !mcp() } })} />
+        </Section>
+        <Section id="pi-connection" label="Pi">
+          <RuntimeInfo config={c} runtime="pi" />
+          <Setting id="pi.bin" label="CLI path" value={pi()?.bin} hint="Use PATH" onChange={bin => c.edit({ pi: { ...pi(), bin } })} />
+          <View style={row}>
+            <Choice id="pi.model" label="Model" value={pi()?.model} items={c.statuses().pi?.models ?? []} fallback="Default"
+              onChange={value => c.edit({ pi: { ...pi(), model: value || undefined } })} />
+            <Choice id="pi.thinking" label="Thinking" value={pi()?.thinking} items={thinking} fallback="Default"
+              onChange={value => c.edit({ pi: { ...pi(), thinking: value || undefined } })} />
+          </View>
+        </Section>
+        <Section id="codex-connection" label="Codex">
+          <RuntimeInfo config={c} runtime="codex" />
+          <Setting id="codex.bin" label="CLI path" value={codex()?.bin} hint="Use PATH" onChange={bin => c.edit({ codex: { ...codex(), bin } })} />
+          <View style={row}>
+            <Choice id="codex.model" label="Model" value={codex()?.model} items={c.statuses().codex?.models ?? []} fallback="Default"
+              onChange={value => c.edit({ codex: { ...codex(), model: value || undefined } })} />
+            <Choice id="codex.effort" label="Reasoning effort" value={codex()?.effort || "high"} items={efforts}
+              onChange={effort => c.edit({ codex: { ...codex(), effort } })} />
+          </View>
+          <View style={row}>
+            <Text style={{ ...small(), flex: 1 }}>Authentication</Text>
+            <Button id="codex-auth" label={codex()?.auth === "apiKey" ? "Use ChatGPT" : "Use API key"} onPress={() => c.edit({
+              codex: { ...codex(), auth: codex()?.auth === "apiKey" ? "chatgpt" : "apiKey" },
+            })} />
+          </View>
+          <If when={codex()?.auth === "apiKey"}>
+            <Setting id="codex.apiKeyEnv" label="Key variable" value={codex()?.apiKeyEnv} hint="OPENAI_API_KEY"
+              onChange={value => c.edit({ codex: { ...codex(), apiKeyEnv: value || undefined } })} />
+            <Button id="codex-open-vault" label="Open Vault" onPress={() => c.tab.set("Vault")} />
+          </If>
+        </Section>
+      </If>
+    </>
   );
 }
 
-function modelName(settings: SettingsView) {
-  const domo = settings.config.models?.domo;
-  return domo?.provider && domo.modelId ? domo.provider + "/" + domo.modelId : "Not configured";
+function VaultKey(props: { config: Configuration; name: string; online: boolean }) {
+  const { config: c, name } = props;
+  const value = signal("");
+  const removing = signal(false);
+  const saved = () => c.keys()[name] === "saved";
+  const save = () => {
+    const secret = value().trim();
+    if (!secret || c.busy() || !props.online) return;
+    value.set("");
+    void c.saveKey(name, secret);
+  };
+  return (
+    <Section id={"vault:" + name} label={name}>
+      <Text testID={"vault-status:" + name} style={small()}>
+        {saved() ? "Saved" : c.keys()[name] === "environment" ? "From environment" : "Missing"}
+      </Text>
+      <Setting id={"vault-value:" + name} label="New value" masked disabled={c.busy()} value={value()}
+        onChange={text => { removing.set(false); value.set(text); }} onSubmit={save} />
+      <View style={row}>
+        <Button id={"vault-save:" + name} label={saved() ? "Replace" : "Save"} variant="primary"
+          disabled={c.busy() || !props.online || !value().trim()} onPress={save} />
+        <If when={saved()}>
+          <Button id={"vault-remove:" + name} label={removing() ? "Confirm removal" : "Remove"} variant="danger" disabled={c.busy() || !props.online}
+            onPress={() => {
+              if (!removing()) return removing.set(true);
+              value.set("");
+              removing.set(false);
+              void c.saveKey(name, "");
+            }} />
+          <If when={removing()}>
+            <Button label="Cancel" id={"vault-cancel:" + name} onPress={() => removing.set(false)} />
+          </If>
+        </If>
+      </View>
+    </Section>
+  );
+}
+
+function Vault(props: { config: Configuration; online: boolean }) {
+  const c = props.config;
+  const names = computed(() => {
+    const all = new Set(Object.keys(c.keys()));
+    const draft = c.draft();
+    for (const role of [draft?.models.domo, draft?.models.classifier]) {
+      if (!role) continue;
+      const name = role.apiKeyEnv || c.baseline()?.providers.find(item => item.id === role.provider)?.keyEnv;
+      if (name && variableName.test(name)) all.add(name);
+    }
+    if (draft?.codex?.auth === "apiKey") {
+      const name = draft.codex.apiKeyEnv || "OPENAI_API_KEY";
+      if (variableName.test(name)) all.add(name);
+    }
+    return [...all].sort();
+  });
+  return <>
+    <Text style={small()}>Keys save separately. Only the source of a key is shown.</Text>
+    <If when={!names().length}><Text style={small()}>Choose a provider on Agents to add its key.</Text></If>
+    <Each of={names()} key={name => name}>{name => <VaultKey config={c} name={name()} online={props.online} />}</Each>
+  </>;
 }
 
 export function Settings(props: { model: Model }) {
   const { model } = props;
-  const config = configuration(model);
+  const config = model.configuration;
+  loadSettings(model);
   const tabs = ["General", "Computer", "Vault"] as const;
-  const current = signal<typeof tabs[number]>("General");
+  const current = config.tab;
+  const close = () => { model.settings.set(false); current.set("General"); };
   const choose = (id: string) => {
     setPreset(id);
     void Storage.setItem("theme", id).catch(() => model.error.set("Cannot save appearance."));
   };
   return (
-    <Dialog testID="settings-dialog" animation="fade" accessibilityLabel="Settings" onOpenChange={e => model.settings.set(e.open)}
+    <Dialog testID="settings-dialog" animation="fade" accessibilityLabel="Settings" onOpenChange={e => { if (!e.open) close(); }}
       backdropStyle={{ backgroundColor: theme().textBase, opacity: 0.25 }}
-      style={{ width: Math.min(760, windowSize().width - 40), height: Math.min(600, windowSize().height - 44),
+      style={{ margin: "auto", width: Math.min(760, windowSize().width - 40), height: Math.min(600, windowSize().height - 44),
         borderRadius: theme().radius, borderWidth: 1, borderColor: theme().borderBase, backgroundColor: theme().bgBase }}>
-      <View style={{ paddingHorizontal: 16, height: 48, flexDirection: "row", alignItems: "center",
+      <View style={{ paddingHorizontal: 16, gap: 8, height: 48, flexDirection: "row", alignItems: "center",
         borderBottomWidth: 0.5, borderColor: theme().borderBase }}>
         <Text style={{ flex: 1, color: theme().textBase, fontSize: 15, fontWeight: "600" }}>Settings</Text>
-        <Button id="settings-close" label="Close" icon="Close" variant="ghost" onPress={() => model.settings.set(false)} />
+        <SaveActions model={model} scope="settings" />
+        <Button id="settings-close" label="Close" icon="Close" variant="ghost" onPress={close} />
       </View>
+      <View style={{ paddingHorizontal: 16 }}><Feedback model={model} /></View>
       <View style={{ flex: 1, flexDirection: "row" }}>
         <View style={{ width: windowSize().width < 650 ? 104 : 160, padding: 12, gap: 6 }}>
           <Each of={tabs}>{tab => (
@@ -107,7 +156,7 @@ export function Settings(props: { model: Model }) {
           )}</Each>
         </View>
         <Scroll style={{ flex: 1 }} contentStyle={{ padding: 20, gap: 12 }}>
-          <If when={current() === "General"} else={<Status model={model} config={config} />}>
+          <If when={current() === "General"}>
             <Text style={{ color: theme().textBase, fontWeight: "600", fontSize: 14 }}>Theme</Text>
             <View role="radiogroup" testID="theme-picker" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
               <Each of={presets}>{entry => (
@@ -129,19 +178,8 @@ export function Settings(props: { model: Model }) {
               {model.sendKey() === "enter" ? "Shift + Return starts a new line." : "Return starts a new line."}
             </Text>
           </If>
-          <If when={current() === "Computer"}>
-            <Detail label="Connection" value={model.demo ? "Demo · local fixture" : model.connection()} />
-            <If when={config.view()}>{data => <Detail label="Workspaces" value={data().config.workspacesDir ?? "Default"} />}</If>
-          </If>
-          <If when={current() === "Vault" ? config.view() : null}>{data => (
-            <Each of={Object.entries(data().keys)}>{entry => (
-              <Detail label={entry()[0]} value={entry()[1] === "saved" ? "Saved" : entry()[1] === "environment" ? "From environment" : "Missing"} />
-            )}</Each>
-          )}</If>
-          <If when={model.state().setupRequired}>
-            <Text style={{ fontSize: 13, color: tone("attention").fg }}>{model.state().setupRequired}</Text>
-            <Text style={{ fontSize: 13, color: theme().textMuted }}>Finish setup in the Rune client, then reconnect.</Text>
-          </If>
+          <If when={current() === "Computer"}><Computer model={model} /></If>
+          <If when={current() === "Vault" && config.draft()}><Vault config={config} online={model.online()} /></If>
         </Scroll>
       </View>
     </Dialog>

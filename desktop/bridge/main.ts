@@ -16,12 +16,29 @@ function send(id: number, reply: Reply) {
   process.stdout.write(line + "\n");
 }
 
-/** Never accept a host, arbitrary URL, path traversal, MCP action or executable from the UI. */
-function route(method: string, path: string): string | null {
+// Only forward protocol field paths, never validation messages containing user data.
+function settingPath(path: string) {
+  return typeof path === "string" && [
+    /^(?:workspacesDir|coders|coderRuntime|teammates)$/,
+    /^teammates\.[0-7](?:\.(?:name|description|workspace|runtime|pi|codex|model))?$/,
+    /^teammates\.[0-7]\.(?:pi|codex|model)\.(?:model|thinking|effort|apiKeyEnv|provider|modelId)$/,
+    /^models\.(?:domo|classifier|coder)(?:\.(?:provider|modelId|thinking|apiKeyEnv))?$/,
+    /^(?:pi|codex)\.(?:model|bin|thinking|effort|auth|apiKeyEnv)$/,
+  ].some(pattern => pattern.test(path));
+}
+
+/** Never accept a host, arbitrary URL, path traversal or MCP action from the UI. */
+function route(method: string, path: string, body?: unknown): string | null {
   if (typeof path !== "string") return null;
   if (method === "GET") {
-    if (path === "/state" || path === "/settings") return path;
+    if (path === "/state" || path === "/settings" || path === "/pi" || path === "/codex") return path;
     if (/^\/feed(?:\?(?:before|limit)=[1-9]\d*(?:&(?:before|limit)=[1-9]\d*)?)?$/.test(path)) return path;
+  }
+  if (method === "PUT" && body && typeof body === "object") {
+    if (path === "/settings" && "models" in body && body.models && typeof body.models === "object") return path;
+    if (path === "/settings/keys" && "name" in body && typeof body.name === "string" &&
+      /^[A-Za-z_][A-Za-z0-9_]*$/.test(body.name) && "value" in body && typeof body.value === "string" &&
+      !/[\r\n]/.test(body.value) && Object.keys(body).length === 2) return path;
   }
   if (method === "POST") {
     if (path === "/send") return path;
@@ -75,7 +92,7 @@ async function handle(id: number, command: Command) {
     if (command.op === "subscribe" && typeof command.focused === "boolean") {
       path = command.focused ? "/events?focused=1" : "/events";
     } else if (command.op === "request") {
-      path = route(command.method, command.path);
+      path = route(command.method, command.path, command.body);
     }
     if (!path) return send(id, { type: "error", status: 400 });
     const method = command.op === "request" ? command.method : "GET";
@@ -89,13 +106,18 @@ async function handle(id: number, command: Command) {
         : {}),
     });
     if (active.get(id) !== controller) return;
-    if (!response.ok) {
+    if (method === "PUT" && path === "/settings" && response.status === 400) {
+      const result = await response.json() as { errors?: { path: string }[] };
+      const fields = result.errors?.map(error => error.path).filter(settingPath);
+      if (active.get(id) === controller) send(id, { type: "response", value: { ok: false, fields } });
+    } else if (!response.ok) {
       // Never forward error bodies or exception strings. They can include user input.
       send(id, { type: "error", status: response.status });
     } else if (command.op === "subscribe") {
       await events(id, response, () => timer.refresh());
     } else {
-      const value = await response.json();
+      const result = await response.json() as { ok?: boolean; restartRequired?: boolean };
+      const value = method === "PUT" ? { ok: result.ok === true, restartRequired: result.restartRequired === true } : result;
       if (active.get(id) === controller) send(id, { type: "response", value });
     }
   } catch (error) {
