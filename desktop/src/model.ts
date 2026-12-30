@@ -51,7 +51,8 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
   }
 
   const resident = createResident(demo ? undefined : services, {
-    setFocused, openChat() { settings.set(false); show("Chat"); },
+    reviewing: () => !!review.active(),
+    setFocused, openChat() { settings.set(false); review.open(null); show("Chat"); },
     openSettings() { settings.set(true); }, error: message => error.set(message),
   });
 

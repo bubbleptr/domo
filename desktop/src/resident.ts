@@ -11,6 +11,7 @@ export interface DesktopServices {
 }
 
 interface Actions {
+  reviewing(): boolean;
   openChat(): void;
   openSettings(): void;
   setFocused(value: boolean): void;
@@ -28,7 +29,7 @@ export function createResident(services: DesktopServices | undefined, actions: A
   let prompting: Promise<string> | undefined;
   let registered = "";
   const sidebar = signal({ open: true, width: 192 });
-  const narrow = () => windowSize().width < 730;
+  const narrow = () => windowSize().width < (actions.reviewing() ? 1100 : 730);
   const compact = () => !sidebar().open || narrow();
   const summon = signal(defaultSummon);
   const recording = signal(false);

@@ -79,22 +79,22 @@ function Shell(props: { model: Model }) {
         </ResizablePanel>
         <ResizablePanel minSize={200}>
           <View style={{ flex: 1, flexDirection: "row" }}>
-          <View testID="main-pane" style={{ flex: 1, marginVertical: 8, marginRight: 8, minWidth: 0, overflow: "hidden",
-            backgroundColor: theme().bgBase, borderRadius: theme().radius, borderCurve: "continuous",
-            borderWidth: 1, borderColor: theme().borderBase }}>
-            <If when={!!model.error()}>
-              <View role="alert" style={{ backgroundColor: tone("danger").bg, flexDirection: "row", alignItems: "center", padding: 8 }}>
-                <Text style={{ flex: 1, color: tone("danger").fg, fontSize: 13 }}>{model.error()}</Text>
-                <Button label="Dismiss" id="error-close" variant="ghost" onPress={() => model.error.set("")} />
-              </View>
-            </If>
-            <If when={model.page() === "Chat"}><Chat model={model} /></If>
-            <If when={model.page() === "Inbox"}><Inbox model={model} /></If>
-            <If when={model.page() === "Tasks"}><Tasks model={model} /></If>
-            <If when={model.page() === "Schedules"}><Schedules model={model} /></If>
-            <If when={model.page() === "Agents"}><Agents model={model} /></If>
-          </View>
-          <ReviewPane model={model} />
+            <View testID="main-pane" style={{ flex: 1, marginVertical: 8, marginRight: 8, minWidth: 0, overflow: "hidden",
+              backgroundColor: theme().bgBase, borderRadius: theme().radius, borderCurve: "continuous",
+              borderWidth: 1, borderColor: theme().borderBase }}>
+              <If when={!!model.error()}>
+                <View role="alert" style={{ backgroundColor: tone("danger").bg, flexDirection: "row", alignItems: "center", padding: 8 }}>
+                  <Text style={{ flex: 1, color: tone("danger").fg, fontSize: 13 }}>{model.error()}</Text>
+                  <Button label="Dismiss" id="error-close" variant="ghost" onPress={() => model.error.set("")} />
+                </View>
+              </If>
+              <If when={model.page() === "Chat"}><Chat model={model} /></If>
+              <If when={model.page() === "Inbox"}><Inbox model={model} /></If>
+              <If when={model.page() === "Tasks"}><Tasks model={model} /></If>
+              <If when={model.page() === "Schedules"}><Schedules model={model} /></If>
+              <If when={model.page() === "Agents"}><Agents model={model} /></If>
+            </View>
+            <ReviewPane model={model} />
           </View>
         </ResizablePanel>
       </ResizablePanelGroup>
