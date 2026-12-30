@@ -22,7 +22,7 @@ function clock() {
 
 function Header(props: { title: string; children?: JSX.Element }) {
   return (
-    <View style={{ height: 48, alignItems: "center", justifyContent: "center" }}>
+    <View desktop={{ windowDrag: true }} style={{ height: 48, alignItems: "center", justifyContent: "center" }}>
       <Text role="header" style={{ fontSize: 14, fontWeight: "600", color: theme().textBase }}>{props.title}</Text>
       <View style={{ position: "absolute", right: space.md }}>{props.children}</View>
     </View>

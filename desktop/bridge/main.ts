@@ -1,4 +1,5 @@
 /** Standalone Bun helper. Only this process knows how to reach the local Unix socket. */
+import { legacyPreferences } from "./preferences.ts";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { openSnapshot, readSnapshot } from "./artifacts.ts";
@@ -93,6 +94,7 @@ async function handle(id: number, command: Command) {
   // domod sends a heartbeat every eight seconds on an idle event stream.
   const timer = setTimeout(() => controller.abort(), command.op === "subscribe" ? 24_000 : 30_000);
   try {
+    if (command.op === "preferences") return send(id, { type: "response", value: legacyPreferences() });
     let path: string | null = null;
     if (command.op === "artifact") {
       const preview = await readSnapshot(dirname(socket), command.path);

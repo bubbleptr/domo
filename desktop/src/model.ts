@@ -6,13 +6,15 @@ import { mergeFeed, reconcile, reduce, snapshot } from "./state";
 import { createConfiguration } from "./configuration";
 import { createAttachments } from "./attachments";
 import { createReview } from "./review/controller";
+import { decoded, loadPreferences, type Preferences } from "./preferences";
+import { createResident, type DesktopServices } from "./resident";
 import type { Transport } from "./transport";
 
 export const pages = ["Chat", "Inbox", "Tasks", "Schedules", "Agents"] as const;
 export type Page = typeof pages[number];
 export type Model = ReturnType<typeof createModel>;
 
-export function createModel(transport: Transport, demo: boolean) {
+export function createModel(transport: Transport, demo: boolean, services?: DesktopServices) {
   const state = signal(snapshot({ feed: [], typing: "", tasks: [] }));
   const connection = signal<"connecting" | "online" | "offline">("connecting");
   const page = signal<Page>("Chat");
@@ -41,18 +43,35 @@ export function createModel(transport: Transport, demo: boolean) {
   let disposed = false;
   const review = createReview(transport, run);
 
-  void Storage.getItem("tasksView").then(v => {
-    if (v === "list") tasksView.set(v);
-  }).catch(() => {});
-  void Storage.getItem("sendKey").then(v => {
-    if (v === "commandEnter") sendKey.set(v);
-  }).catch(() => {});
-  void Storage.getItem("dismissedTasks").then(v => {
-    const ids: unknown = v && JSON.parse(v);
+  function setFocused(value: boolean) {
+    if (focused === value || disposed) return;
+    focused = value;
+    resident.focusChanged(value);
+    void connect();
+  }
+
+  const resident = createResident(demo ? undefined : services, {
+    reviewing: () => !!review.active(),
+    setFocused, openChat() { settings.set(false); review.open(null); show("Chat"); },
+    openSettings() { settings.set(true); }, error: message => error.set(message),
+  });
+
+  const preferences = loadPreferences(demo ? undefined : transport.legacyPreferences).catch((): Preferences => {
+    error.set("Cannot load window preferences.");
+    return {};
+  });
+  void preferences.then(values => {
+    if (disposed) return;
+    if (values.tasksView === "list") tasksView.set("list");
+    if (values.sendKey === "commandEnter") sendKey.set("commandEnter");
+    const ids = decoded(values.dismissedTasks);
     if (Array.isArray(ids)) hidden.set(ids.filter(id => typeof id === "string"));
-  }).catch(() => {});
+    resident.restore(values);
+  });
+
   function receive(event: ServerEvent) {
     if (event.type === "feed" && event.item.artifacts) review.incoming(event.item.artifacts);
+    if (event.type === "notify") { void resident.notify(event); return; }
     if (event.type === "feed" && event.item.kind === "user" && event.item.body === outgoing()) outgoing.set("");
     if (event.type === "resolved" && event.seq === targetSeq()) targetSeq.set(null);
     state.update(current => reduce(current, event));
@@ -136,17 +155,14 @@ export function createModel(transport: Transport, demo: boolean) {
     configuration, demo, state, connection, online, connect, page, show, settings, draft, error, busy, revealTask,
     target, outgoing, showEarlier, run, tasksView, sendKey, attachments, review,
     request: transport.request.bind(transport),
-    setFocused(value: boolean) {
-      if (focused === value || disposed) return;
-      focused = value;
-      void connect();
-    },
+    setFocused, resident, preferences,
     dispose() {
       disposed = true;
       generation++;
       clearTimeout(timer);
       stop?.();
       attachments.dispose();
+      resident.dispose();
       transport.dispose();
     },
     setTasksView(value: "board" | "list") {

@@ -124,6 +124,9 @@ export function createLiveTransport(cwd?: string): Transport {
   }
 
   return {
+    legacyPreferences() {
+      return exchange<Record<string, string>>(nextId++, { op: "preferences" });
+    },
     async upload(file, signal) {
       signal.throwIfAborted();
       const id = nextId++;

@@ -2,6 +2,7 @@ import type { ServerEvent } from "../../daemon/src/protocol.ts";
 
 /** Newline-delimited JSON over one pair of private pipes. A stream keeps its id until cancelled. */
 export type Command =
+  | { op: "preferences" }
   | { op: "request"; method: "GET" | "POST" | "PUT"; path: string; body?: unknown }
   | { op: "upload"; name: string; size: number; offset: number; data: string }
   | { op: "image" | "openImage"; uploadId: string }
