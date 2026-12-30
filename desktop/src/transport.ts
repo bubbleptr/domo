@@ -1,7 +1,10 @@
-import type { ServerEvent } from "../../daemon/src/protocol.ts";
+import type { Attachment, ServerEvent } from "../../daemon/src/protocol.ts";
 
 /** One client per window. Subscribe opens the stream before the snapshot is requested. */
 export interface Transport {
+  upload(file: File, signal: AbortSignal): Promise<Attachment>;
+  image(id: string, signal: AbortSignal): Promise<Blob>;
+  openImage?(id: string): Promise<void>;
   request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<T>;
   subscribe(
     focused: boolean,

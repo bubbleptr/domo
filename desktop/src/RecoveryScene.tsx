@@ -7,10 +7,17 @@ import type { Transport } from "./transport";
 const fixture = fixtureTransport();
 let subscriptions = 0;
 let posts = 0;
+let uploads = 0;
 const marker: FeedItem = {
   seq: 7, body: "Buffered message", kind: "domo", data: null, at: 0, origin: null, resolved: false,
 };
 const unreliable: Transport = {
+  ...fixture,
+  async upload(file, signal) {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    if (++uploads === 1) throw Error("Failed upload");
+    return fixture.upload(file, signal);
+  },
   async subscribe(focused, receive, lost) {
     const close = await fixture.subscribe(focused, receive, lost);
     const initial = ++subscriptions === 1;

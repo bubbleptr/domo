@@ -3,6 +3,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Command, Reply } from "./messages.ts";
+import { acceptChunk, cancelUpload, readImage, sendBinary } from "./binary.ts";
+import { isRasterImage } from "../src/fileLimits.ts";
+import { openImage } from "./preview.ts";
 
 const socket = join(process.env.DOMO_HOME || join(homedir(), ".domo"), "domo.sock");
 const active = new Map<number, AbortController>();
@@ -78,6 +81,7 @@ async function events(id: number, response: Response, heartbeat: () => void) {
 
 async function handle(id: number, command: Command) {
   if (command.op === "cancel") {
+    cancelUpload(id);
     active.get(id)?.abort();
     active.delete(id);
     return;
@@ -89,19 +93,33 @@ async function handle(id: number, command: Command) {
   const timer = setTimeout(() => controller.abort(), command.op === "subscribe" ? 24_000 : 30_000);
   try {
     let path: string | null = null;
+    let upload: Buffer<ArrayBuffer> | undefined;
     if (command.op === "subscribe" && typeof command.focused === "boolean") {
       path = command.focused ? "/events?focused=1" : "/events";
     } else if (command.op === "request") {
       path = route(command.method, command.path, command.body);
+    } else if (command.op === "upload") {
+      const result = acceptChunk(id, command);
+      if (typeof result === "number") {
+        cancelUpload(id);
+        return send(id, { type: "error", status: result });
+      }
+      if (result === null) return send(id, { type: "response", value: null });
+      upload = result;
+      path = "/uploads?name=" + encodeURIComponent(command.name);
+    } else if ((command.op === "image" || command.op === "openImage") &&
+      typeof command.uploadId === "string" && /^[0-9a-f]{16}$/.test(command.uploadId)) {
+      path = "/uploads/" + command.uploadId;
     }
     if (!path) return send(id, { type: "error", status: 400 });
-    const method = command.op === "request" ? command.method : "GET";
+    const method = command.op === "request" ? command.method : upload ? "POST" : "GET";
     const response = await fetch("http://domod" + path, {
       unix: socket,
       redirect: "error",
       method,
       signal: controller.signal,
-      ...(command.op === "request" && method !== "GET"
+      ...(upload ? { headers: { "Content-Type": "application/octet-stream" }, body: upload }
+        : command.op === "request" && method !== "GET"
         ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(command.body ?? {}) }
         : {}),
     });
@@ -115,6 +133,16 @@ async function handle(id: number, command: Command) {
       send(id, { type: "error", status: response.status });
     } else if (command.op === "subscribe") {
       await events(id, response, () => timer.refresh());
+    } else if (command.op === "image" || command.op === "openImage") {
+      const mime = response.headers.get("content-type")?.split(";")[0] ?? "";
+      if (!isRasterImage(mime)) return send(id, { type: "error", status: 415 });
+      const bytes = await readImage(response);
+      if (active.get(id) !== controller) return;
+      if (!bytes) return send(id, { type: "error", status: 413 });
+      if (command.op === "openImage") {
+        await openImage(bytes, mime);
+        send(id, { type: "response", value: null });
+      } else sendBinary(id, bytes, mime, send);
     } else {
       const result = await response.json() as { ok?: boolean; restartRequired?: boolean };
       const value = method === "PUT" ? { ok: result.ok === true, restartRequired: result.restartRequired === true } : result;
@@ -139,5 +167,6 @@ for await (const line of input) {
   }
   if (Number.isSafeInteger(command?.id) && command.id > 0) void handle(command.id, command);
 }
+cancelUpload();
 for (const controller of active.values()) controller.abort();
 active.clear();

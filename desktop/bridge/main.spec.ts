@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Command, Reply } from "./messages.ts";
+import { FILE_CHUNK_BYTES, MAX_UPLOAD_BYTES } from "../src/fileLimits.ts";
 
 async function* replies(output: ReadableStream<Uint8Array>) {
   const decoder = new TextDecoder();
@@ -171,3 +172,71 @@ test("settings writes and runtime checks are scoped and key material never retur
   }
   expect(calls).toEqual(["GET /pi", "GET /codex", "PUT /settings", "PUT /settings/keys", "PUT /settings/keys", "PUT /settings/keys"]);
 });
+
+test("partial, oversize, malformed and cancelled uploads never reach the socket", async () => {
+  const paths: string[] = [];
+  await using client = bridge(req => {
+    paths.push(new URL(req.url).pathname);
+    return new Response("not an image", { headers: { "content-type": "image/svg+xml" } });
+  });
+  const start = {
+    op: "upload", name: "photo.png", size: FILE_CHUNK_BYTES + 1, offset: 0,
+    data: Buffer.alloc(FILE_CHUNK_BYTES, 255).toString("base64"),
+  } as const;
+  client.send(1, start);
+  expect(await client.next()).toEqual({ id: 1, type: "response", value: null });
+  client.send(1, { op: "cancel" });
+  for (const command of [
+    { ...start, offset: FILE_CHUNK_BYTES, data: "AQ==" },
+    { ...start, size: 0, data: "" },
+    { ...start, size: 1, name: "../secret", data: "AQ==" },
+    { ...start, size: 1, data: "A?==" },
+    { op: "request", method: "GET", path: "/uploads/1234567890abcdef" },
+    { op: "openImage", uploadId: "../file" },
+    { op: "image", uploadId: "file:///etc/passwd" },
+  ] as const) {
+    client.send(1, command);
+    expect(await client.next()).toEqual({ id: 1, type: "error", status: 400 });
+  }
+  client.send(2, { ...start, size: MAX_UPLOAD_BYTES + 1 });
+  expect(await client.next()).toEqual({ id: 2, type: "error", status: 413 });
+  client.send(3, { op: "image", uploadId: "1234567890abcdef" });
+  expect(await client.next()).toEqual({ id: 3, type: "error", status: 415 });
+  expect(paths).toEqual(["/uploads/1234567890abcdef"]);
+});
+
+test("a full 20 MiB file round trips as bytes and keeps its original filename", async () => {
+  const name = "图 + #&?.png";
+  const bytes = Buffer.alloc(MAX_UPLOAD_BYTES);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+  const meta = { id: "1234567890abcdef", mime: "image/png", size: bytes.length, name };
+  let received: Uint8Array | undefined;
+  let serverName = "";
+  await using client = bridge(async req => {
+    const url = new URL(req.url);
+    if (url.pathname === "/uploads" && req.method === "POST") {
+      serverName = url.searchParams.get("name") ?? "";
+      received = await req.bytes();
+      return Response.json(meta, { status: 201 });
+    }
+    return new Response(bytes, { headers: { "content-type": "image/png" } });
+  });
+  for (let offset = 0; offset < bytes.length; offset += FILE_CHUNK_BYTES) {
+    const data = bytes.subarray(offset, offset + FILE_CHUNK_BYTES).toString("base64");
+    client.send(1, { op: "upload", name, size: bytes.length, offset, data });
+    expect(await client.next()).toEqual({ id: 1, type: "response", value: offset + FILE_CHUNK_BYTES >= bytes.length ? meta : null });
+  }
+  expect(serverName).toBe(name);
+  expect(received && bytes.equals(received)).toBe(true);
+  client.send(2, { op: "image", uploadId: meta.id });
+  const parts: Buffer[] = [];
+  while (true) {
+    const reply = await client.next();
+    if (reply.type === "bytes") parts.push(Buffer.from(reply.data, "base64"));
+    else {
+      expect(reply).toEqual({ id: 2, type: "response", value: { size: bytes.length, mime: meta.mime } });
+      break;
+    }
+  }
+  expect(Buffer.concat(parts).equals(bytes)).toBe(true);
+}, 20_000);
