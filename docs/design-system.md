@@ -1,8 +1,53 @@
-# Domo 设计系统规范（Monochrome Ink）
+# Domo 设计系统规范
 
-本文档约束 `client/` 原生客户端（Rust + `rune` / `rune-kit`）的视觉体系、组件用法与无头验收规范。唯一代码真源在 [client/src/design.rs](../client/src/design.rs)。
+默认客户端使用 [NSH 0.11.1 + TSX](../desktop/README.md)。界面设计围绕单流对话、任务状态和交付物，范围见 [spec.md §1.2](spec.md)。现行主题与组件分别维护在 [desktop/src/design/](../desktop/src/design/) 和 [desktop/src/components.tsx](../desktop/src/components.tsx)。文末保留旧版 Rune 的设计参数和测试方法，用于视觉对照与回退。
+
+## 主题与材质
+
+`Settings → General → Theme` 中的选择经 [setPreset](../desktop/src/design/theme.ts) 同时更新 NSH 内置控件和自绘表面。`theme()` 返回当前配色，`tone()` 返回状态前景和背景。页面应读取这些值，禁止硬编码色值。NSH Storage 保留原预设 ID，未知值回落到 `monochrome`。切换主题需保留输入内容。
+
+| 预设 | 存储 ID | 外观 | 主要材质 |
+| --- | --- | --- | --- |
+| Monochrome（默认） | `monochrome` | 跟随系统 | 中性墨色阶梯，彩色提示状态 |
+| Warm Paper | `warmPaper` | 跟随系统 | 棉纸表面、赤陶色操作按钮与 [SVG 插图](../desktop/src/design/illustrations.ts) |
+| Pixel Glow | `pixelGlow` | 固定深色 | 深色表面，[WGSL 光效](../desktop/src/design/glow.tsx) 覆盖侧栏、输入框、背景和卡片 |
+| Aqua | `aqua` | 固定浅色 | [条纹与气泡](../desktop/src/design/aqua.tsx)，可按下的按钮使用 `gel()` 渐变表面 |
+
+四套预设共[六种配色](../desktop/src/design/palettes.ts)。[effects.tsx](../desktop/src/design/effects.tsx) 统一提供 `Bubble`、`ThinkingMatrix`、`ComposerSurface` 等组件。仅挂载所选主题需要的材质。开启系统“减少动态效果”后，思考点阵与 Pixel Glow 光效保持静止。着色器不可用时仍须显示文字、状态和操作。详见[动效与降级约定](../desktop/DESIGN.md)。
+
+### 语义色与对比度
+
+- 侧栏用 `bgDeep`，主面板用 `bgBase`，嵌套表面依次用 `layer01`、`layer02`。在 `bgBase`、`layer01`、`cardBg`、`cardFooterBg` 上，正文 `textBase`、次要文字 `textMuted`、弱提示 `textFaint` 的对比度分别至少为 12:1、4.5:1、3:1。
+- 主按钮 `accentFg` 对 `accentBg` 的对比度在 Monochrome 下至少为 10:1，其余主题至少为 4.5:1。用户气泡 `userBubbleInk` 对 `userBubble` 至少为 7:1。
+- `tone("pass")` 表示完成，`attention` 表示待处理，`active` 表示运行或交互，`danger` 表示失败或拒绝。这四种状态的前景对背景至少为 4.5:1。`muted` 表示排队、关闭或空闲，使用 `textMuted` 和 `layer02`。状态需同时显示文字。
+
+## 页面和控件
+
+- [theme.ts](../desktop/src/design/theme.ts) 中的 `space` 从 `xxs` 到 `xxl` 依次为 2、4、8、12、16、20、24 点。正文跟随主题的 `fontFamily`，路径和文件标签等机器信息用 `mono`。图标统一由 [Icon](../desktop/src/design/icons.tsx) 渲染。
+- [Chat](../desktop/src/pages/Chat.tsx) 内容列最宽 720 点，用户气泡居右，Domo 气泡和提问卡居左，气泡最宽 540 点。Chat、Inbox、Tasks 共用 `DecisionCard` 和 `Artifacts`，提问草稿和提交状态随页面切换保留。交付物在[审阅区](../desktop/src/review/Stage.tsx)预览，窄窗口使用弹窗。
+- [Tasks](../desktop/src/pages/Work.tsx) 看板最宽 1280 点，固定为 `Queued · In progress · In review · Done` 四列。空间不足时切换到最宽 720 点的列表。看板与列表分别记住卡片的折叠状态。
+- 复用 `Button`、`Field` 和[设置控件](../desktop/src/pages/SettingsControls.tsx)。主操作使用 `primary`，普通操作使用 `neutral`，低强调操作使用 `ghost`，危险操作使用 `danger`。可交互元素保留稳定的 `testID` 与可访问的 `accessibilityLabel`。共享按钮通过 `id`、`label` 传入这两个值。
+
+## NSH 无头验收
+
+在仓库根目录安装依赖后运行以下检查。
+
+```bash
+bun run desktop:check
+bun run desktop:test
+bun run desktop:build
+```
+
+[设计测试](../desktop/src/design/design.test.tsx) 用 `nsh/test` 检查六种外观、对比度、材质挂载和切换时的输入。修改交互后补充对应页面的回归测试。核对常规与窄窗口、侧栏缩放、键盘焦点和减少动态效果。使用 [Web 测试目标](../desktop/README.md) 可在云端生成布局截图。有图形环境时可运行 `bun run desktop:demo` 查看内存夹具。截图只用于检查，禁止提交临时产物或覆盖 `client/fixtures/shot.png`。
+
+macOS 实机需单独核验文字排版、输入法、VoiceOver、全局快捷键、系统通知和 Metal 动效。
 
 ---
+
+<details>
+<summary>旧版 Rune 设计与回退检查（仅适用于 client/）</summary>
+
+以下章节记录旧版 Rust + `rune` / `rune-kit` 的组件与渲染参数，源码见 [client/src/design.rs](../client/src/design.rs)。
 
 ## 1. 核心理念：总管与凭据（Majordomo & Ledger）
 
@@ -153,10 +198,12 @@ rune-kit 控件只会画扁平色、`Elevation` 阴影和两段渐变。主题�
    cargo run -- --snap /tmp/design-dark.png --scene design-system --theme dark
    cargo run -- --snap /tmp/design-light.png --scene design-system --theme light
    ```
-   如需核对主对话、内联产物、Tasks 三列看板或 Settings 弹窗，可使用 `--scene fixture`、`task-artifacts`、`tasks-board`、`inbox`、`agents`、`settings-computer`、`settings-vault` 检查；针对 `WarmPaper` 预设可使用 `--scene paper-gallery`、`paper-chat`、`paper-welcome`、`paper-offline`、`paper-setup`、`paper-tasks`、`paper-tasks-empty`、`paper-schedules-empty`、`paper-agents`、`paper-inbox`、`paper-inbox-empty`；针对 `PixelGlow` 预设可使用 `--scene pixel-chat`、`pixel-busy`、`pixel-tasks`、`pixel-gallery`；针对 `Aqua` 可使用 `aqua-chat`、`aqua-busy`（输入框有字，发送为蓝色凝胶）、`aqua-browsing`、`aqua-gallery`，`aqua-reply`（回复展开逐帧）与 `aqua-cjk`（中文用户消息与带 Markdown 的中文回复）。动效可用 `--scene motion-reply`（在夹具上按时间注入 `Activity` → 三段 `Typing` → `domo` 记录）配合 `--out DIR --frames N --fps F --start S` 逐帧导出回复展开；发送动效用 `--script` 回放点按输入框、键入与回车。**禁止将临时 `.png` 提交或覆盖 `client/fixtures/shot.png`**（`a9.rs` 依赖该夹具的 `800×520` 尺寸）。
+   如需核对主对话、内联产物、Tasks 四列看板或 Settings 弹窗，可使用 `--scene fixture`、`task-artifacts`、`tasks-board`、`inbox`、`agents`、`settings-computer`、`settings-vault` 检查；针对 `WarmPaper` 预设可使用 `--scene paper-gallery`、`paper-chat`、`paper-welcome`、`paper-offline`、`paper-setup`、`paper-tasks`、`paper-tasks-empty`、`paper-schedules-empty`、`paper-agents`、`paper-inbox`、`paper-inbox-empty`；针对 `PixelGlow` 预设可使用 `--scene pixel-chat`、`pixel-busy`、`pixel-tasks`、`pixel-gallery`；针对 `Aqua` 可使用 `aqua-chat`、`aqua-busy`（输入框有字，发送为蓝色凝胶）、`aqua-browsing`、`aqua-gallery`，`aqua-reply`（回复展开逐帧）与 `aqua-cjk`（中文用户消息与带 Markdown 的中文回复）。动效可用 `--scene motion-reply`（在夹具上按时间注入 `Activity` → 三段 `Typing` → `domo` 记录）配合 `--out DIR --frames N --fps F --start S` 逐帧导出回复展开；发送动效用 `--script` 回放点按输入框、键入与回车。**禁止将临时 `.png` 提交或覆盖 `client/fixtures/shot.png`**（`a9.rs` 依赖该夹具的 `800×520` 尺寸）。
 2. **禁止双轨 Token**：`client/` 业务代码不得引入 `rune::tok` 或散落的硬编码 `oklch(...)`、魔法字号和魔法间距；新元素颜色、圆角、间距必须从 `design::{Theme, space, layout}` 与 `t.kit` 读取。
 3. **无头测试契约**：所有可交互控件必须保留稳定的 `.key(...)` 与可访问 `.label(...)`（例如 `reply:<decisionId>`、`stop:<taskId>`、`continue:<taskId>`、`artifact:<scopeId>:<index>`、`vault-status:<name>`），且主夹具的关键按钮必须在 `900×720` 默认窗口首屏可点击。
 4. **运行完整测试与静态检查**：
    ```bash
    cd client && cargo test && cargo clippy --all-targets -- -D warnings
    ```
+
+</details>

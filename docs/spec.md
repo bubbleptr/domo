@@ -1,6 +1,6 @@
 # Domo 设计规范
 
-- **名字**：**Domo**（取自 *Majordomo*，统管前厅与后厨的首席总管）。守护进程为 `domod`（Bun + TypeScript），桌面原生客户端为 `domo`（Rust + `Rune`），数据目录默认 `~/.domo`。
+- **名字**：**Domo**（取自 *Majordomo*，统管前厅与后厨的首席总管）。守护进程为 `domod`（Bun + TypeScript），桌面原生客户端为 `Domo.app`（NSH 0.11.1 + TSX），数据目录默认 `~/.domo`。
 - **定位**：在独立仓库中构建、作为纯外部消费者依赖 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite` 的**本地个人常驻云电脑（Personal Cloud Computer）**与编码、事务参谋应用。
 - **核心主张**：
   1. **抹掉 Session**：把会话留在内核做物理隔离，用户面对的永远只有一条异步、简短、永不关闭的单聊流。
@@ -16,7 +16,7 @@
 2. **自然吸收碎片化表达与完成后续追**：支持连发短句、隔几分钟追补约束、中途打断改向，也支持针对已完成的任务（`completed`）或失败停下的任务（`dead`）在原会话和原持久化工作区里直接追单续跑（`append_task`）。
 3. **本地个人云电脑与多队友并行**：一份 `domod` 实例统管 1–8 位命名后厨队友（`teammates`，各自独立运行在 `pi` 或 `codex` harness 上）。任务不必绑定预设仓库配置，目标仓库、本机路径、克隆约定或产出要求均在 `instruction` 中自然描述；每位队友在自己的持久化工作区中保留克隆仓库、构建缓存与依赖环境，不污染用户本地检出。
 4. **一等产物直达对话**：结果截图、报告与日志通过 `submit_for_review` 快照归档到 `~/.domo/artifacts/<taskHex>/`，直接附着在 `domo` 回复气泡、Inbox 待验收卡与 `Tasks` 卡片上内联展示、点击即开。
-5. **纯原生轻量客户端**：桌面端 `domo` 采用**零 WebView、零前端打包链**的 **Rune**（Rust + `wgpu`）原生 GPU 自绘窗口直连 `domod`。
+5. **纯原生轻量客户端**：`desktop/` 使用 NSH 原生组件渲染 TSX，零 WebView。受限通信助手经 Unix socket 连接 `domod`。
 
 ### 1.2 不做
 - **不在客户端里造代码编辑器或重型 Diff 对比器**：砍掉复杂代码排版负担，保持 `domo` 客户端极薄极快。
@@ -28,12 +28,14 @@
 
 ## 2. 总体拓扑
 
-应用拆为两个独立进程：**常驻守护进程 `domod`（Bun + TypeScript，持有 `@aoa-dev/sdk` `Host`）** 与 **随时开关的原生瘦客户端 `domo`（Rust + `Rune`）**。`domod` 内登记唯一对外的 **`domo`（前厅总管）**，以及 1–8 位对内隔离的命名 **`teammates`（后厨执行队友）**。
+应用分为**常驻守护进程 `domod`（Bun + TypeScript，持有 `@aoa-dev/sdk` `Host`）** 与 **原生薄客户端 `Domo.app`（NSH + TSX，附带 Bun 编译的通信助手）**。`domod` 内登记唯一对外的 **`domo`（前厅总管）**，以及 1–8 位对内隔离的命名 **`teammates`（后厨执行队友）**。
 
 ```mermaid
 flowchart LR
-  subgraph Client["用户端（零前端栈原生客户端）"]
-    Desktop["domo 原生窗（Rune: Rust + wgpu）"]
+  subgraph Client["桌面客户端（desktop/）"]
+    Desktop["Domo 原生窗口（NSH + TSX）"]
+    Bridge["受限通信助手（Bun）"]
+    Desktop <-->|"标准输入输出 · JSON"| Bridge
   end
 
   subgraph Daemon["domod（Bun 常驻进程 · @aoa-dev/sdk Host）"]
@@ -45,7 +47,7 @@ flowchart LR
     Teammates["后厨 teammates（HarnessRuntime：本机 pi / codex · 持久化 agents/<workspace>/）"]
   end
 
-  Desktop <-->|"JSON + SSE"| API
+  Bridge <-->|"Unix socket · HTTP + SSE"| API
   API -->|"append user_message (canvas:k)"| Domo
   Domo <--> Mem
   Domo -->|"dispatch_task / append_task / complete_task / discard_task"| Ledger
@@ -133,7 +135,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 ### 3.3 桌面投递与产物回传（`RouterChannel` & `DesktopAdapter`）
 
 - **产物随消息上屏**：当后厨调用 `submit_for_review({ summary, artifacts })` 后，任务进入 `in_review`（待人工验收对齐），`task_report` 事件进入 `domo` 画布（`via: "mcp"` 的任务除外，见 §4.2）；当 `domo` 在该批次内调用 `notify`（或 `replyFallback` 为静默输出自动补发 `notify`）时，`RouterChannel.deliver` 通过 KV 记录（`msg_artifacts:<msgKey>`）将报告里的 `Artifact[]` 关联到该条 `domo` `FeedItem.artifacts`，直接推往前端内联渲染。
-- **系统通知**：`DesktopAdapter` 在没有聚焦窗口（`?focused=1`）连接时，通过 SSE 推送 `notify` 事件，由 `Domo.app` 以自身身份调用 `UNUserNotificationCenter` 弹出系统通知（覆盖 `domo` 消息、`Question` 决策卡及连续失败三次的任务停机提醒）。
+- **系统通知**：没有聚焦窗口（`?focused=1`）连接时，`DesktopAdapter` 通过 SSE 推送 `notify` 事件，覆盖 `domo` 消息、`Question` 决策卡及连续失败三次的任务停机提醒。客户端再次检查窗口焦点与通知权限，由 NSH 发送通知，点击后切回 Chat。演示与无头测试不发送系统通知。
 
 ---
 
@@ -189,13 +191,15 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 
 ---
 
-## 5. 本地守护协议与 Rune 原生 GPU 客户端
+## 5. 本地守护协议与 NSH 原生客户端
 
-桌面端继续保持零 WebView / HTML / JS 前端栈，由 **Bun 常驻守护进程 `domod` + `Rune`（Rust + `wgpu`）原生客户端 `domo`** 组成。
+[默认客户端](../desktop/README.md) 使用 NSH 0.11.1 和 TSX。`desktop/Live.tsx` 使用 [nsh.json](../desktop/nsh.json) 允许的 `domo-desktop-bridge`。应用包的 `desktop/Packaged.tsx` 只启动随包提供的 `domo-app-bridge`。两种助手共用请求与事件订阅逻辑，校验请求路径和参数。`desktop/App.tsx` 使用内存夹具，与正式入口共享页面和状态逻辑。`client/` 保留旧版 Rust + Rune 实现供对照、回退。
 
-### 5.1 本地守护协议（`domod` ↔ `domo`）
+开发时 `bun run desktop:live` 连接已有的 `domod`。macOS 14+ 上的应用包在未检测到服务时可以启动 `domod`，只对能够确认由应用启动且空闲的服务执行重启。手动启动和 `launchd` 托管的服务沿用原方式管理。
 
-`domod` 监听 `~/.domo/domo.sock`（权限 `0600`；设置 `DOMO_PORT` 时改为 `127.0.0.1:<port>` + Bearer Token），详情见 [docs/protocol.md](protocol.md)：
+### 5.1 本地守护协议（`domod` ↔ 通信助手）
+
+`domod` 监听 `$DOMO_HOME/domo.sock`（默认 `~/.domo/domo.sock`），权限 `0600`。桌面助手使用 Unix socket。服务端也支持设置 `DOMO_PORT` 切换为 `127.0.0.1:<port>` + Bearer Token，详情见 [docs/protocol.md](protocol.md)。
 
 | 端点 | 用途 |
 | :--- | :--- |
@@ -211,26 +215,28 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 | `POST /schedules/:id/cancel` | 取消一条活跃中的定时提醒或周期日程（`sched:xxxxxxxx`） |
 | `GET /settings` / `PUT /settings` / `PUT /settings/keys` / `GET /codex` | 读写 `teammates`、`models`、`workspacesDir`、`codex` 配置、管理 `~/.domo/env` 密钥与探测 Codex 状态 |
 
-### 5.2 Rune 客户端页面布局与交互
+### 5.2 NSH 客户端页面布局与交互
 
 窗口左侧导航栏固定为 **`Chat · Inbox · Tasks · Schedules · Agents`**，底部为 **`Settings`**（或 `⌘,`）：
 
-- **Chat**：无限单流对话。用户气泡居右、`domo` 气泡居左；`domo` 气泡内紧随 Markdown 正文内联渲染 `FeedItem.artifacts`（结果图片以缩略图展示、点击调用系统默认程序打开；非图片文件展示文件名/标签并支持点击打开）；汇报交付的气泡对 `FeedItem.tasks` 中仍在 `in_review` 的任务给出 `Complete`，任务离开 `in_review` 后按钮消失。未决 `Question` 卡片落在左侧泳道，支持原地输入作答。
+- **Chat**：无限单流对话。用户气泡居右、`domo` 气泡居左；`domo` 气泡内紧随 Markdown 正文内联渲染 `FeedItem.artifacts`（结果图片显示缩略图，文件显示标签，点击进入审阅视图）；汇报交付的气泡对 `FeedItem.tasks` 中仍在 `in_review` 的任务给出 `Complete`，任务离开 `in_review` 后按钮消失。未决 `Question` 卡片落在左侧泳道，支持原地输入作答。
 - **Inbox**：统一收拢待回答的 `Question` 提问卡（及任何未决/历史卡片）、所有 `in_review` 任务卡（即 `domo` 升级给用户验收的任务；带摘要、产物与 `Complete` / `Reply` / `Show in Tasks`；作为聊天的补漏清单，没有已读状态，任务离开 `in_review`——无论在哪个界面验收或返工——卡片才消失）和连续失败的任务告警（`dead`），处理或忽略后清零。
 - **Tasks**：按生命周期分为 **4 列看板 `Queued · In progress · In review · Done`**（`queued` 落 `Queued`，显示 `Queued` 或 `Queued for <worker>`；`active` / `awaiting_user` 落 `In progress`，其中已有工作区上下文等待原队友腾出槽位时显示 `Waiting for <worker>` 以区别于未开跑的 `Queued`；`in_review` 落 `In review`；`completed` / `closed` / `dead` 落 `Done`；窗口过窄时自动退回列表视图）。折叠卡片展示标题、两行摘要（实时 `doing…`、未决提问、`summary`、`lastError` 或搁浅提示）与状态；展开卡片展示 `worker`、运行次数（`1 run` / `{n} runs`）、完整 `summary`、产物列表与截图以及 `Answer in Chat` / `Complete` / `Stop` / `Discard` / `Continue` 按钮。看板卡片默认折叠；列表视图卡片默认展开，也可点标题收起。
 - **Schedules**：按即将到期与周期日程分组展示活跃中的定时提醒、间隔日程与 cron 日程，支持一键取消。
 - **Agents**：配置前厅 `Domo` 模型与 1–8 位命名 `Teammates`（名称支持中文与空格、保存后锁定仅可新增或移除，支持 `Open folder` 直达 `agents/<workspace>/`，可选 `description`、`Pi` / `Codex` runtime 与对应模型/推理强度，有 Codex 队友时显示共享 `Codex connection` 状态），实时展示每位队友的 `running` / `queued` / `idle` 状态条。**无 `Verifier` 卡片。**
 - **Settings 对话框**：固定分为 **`General · Computer · Vault`** 三栏（无 `Repositories` 与 `Permissions`）：
-  - `General`：全局唤起快捷键（默认 `⌃⌥⌘D`）、发送键（`Return` / `⌘ Return`）、主题预设（`Monochrome` / `Warm Paper`）。
-  - `Computer`：`workspacesDir` 配置与「Open in Finder」（说明内部 `domo/` 与 `agents/<slug>-<hash>/` 持久化工作区），以及 `domod` 运行状态与日志。由客户端管理时，首个按钮为「Restart」：空闲时立即重启；有排队、执行中或等待用户答复的任务时，卡片和右上通知提示待重启，两处均可点「Cancel restart」取消；只关闭通知会保留预约。客户端在这些任务结束后自动重启。任务进入审阅后，若队友还在收尾，也会等本轮执行结束。
+  - `General` 提供全局唤起快捷键（默认 `⌃⌥⌘D`）、发送键（`Return` / `⌘ Return`）与四种主题。`Monochrome`、`Warm Paper` 跟随系统明暗，`Pixel Glow` 固定深色，`Aqua` 固定浅色。
+  - `Computer` 提供 `workspacesDir`、Pi 与 Codex 运行时设置、MCP 开关、服务连接状态及 `Open log`。应用包的 `Restart domod` 在有排队、执行中、等待用户答复或尚未收尾的任务时拒绝重启，待空闲后手动重试。
   - `Vault`：管理 `~/.domo/env`（`0600`）中的 API Key（仅展示 `Saved` / `From environment` / `Missing`，不回显值）。
-- **Headless 无头视觉自验闭环**：保留 Rune Headless 模式，后厨修改客户端界面时可在无头测试中验证元素树并导出截图 PNG，通过 `complete_task` 的 `artifacts` 直接呈交在 Chat 气泡中查验。
+- **交付物审阅**：Chat、Inbox 与 Tasks 共用预览和批注。窗口宽度达到 860 点时并排查看，窄窗口使用弹窗。支持文档、表格和图片，反馈关联到产物版本，预览助手只读取允许范围内的快照。
+- **驻留与偏好**：macOS 下关闭正式客户端窗口会隐藏并保持驻留，快捷键唤起 Chat 并聚焦输入框，再按一次隐藏。窗口恢复位置和大小。NSH Storage 保存主题、快捷键、发送键、Tasks 视图、已忽略告警和侧栏布局。macOS 首次迁移时只读访问旧版偏好，仅补齐 NSH 中缺失的设置。
+- **无头验收**：`bun run desktop:test` 使用 `nsh/test` 检查控件、布局与交互，并通过临时 socket 对接脚本模型服务。按[桌面开发指南](../desktop/README.md)导出夹具截图，用 `submit_for_review` 的 `artifacts` 在 Chat 中交付。macOS 的窗口、系统通知、全局快捷键、输入法、VoiceOver 和 Metal 效果单独实机验收。
 
 ---
 
 ## 6. 应用层验收清单（A1–A9）
 
-除底座自带的 C1–C20 外，Domo 用脚本模型 + `FakeClock`（及真实临时目录 / Rune Headless 模式）验收以下 9 条性质：
+除底座自带的 C1–C20 外，Domo 使用脚本模型、`FakeClock`、临时目录与 socket、NSH 无头测试验收以下 9 条性质。
 
 | 编号 | 断言 | 注入场景 | 期望观察 |
 | :--- | :--- | :--- | :--- |
@@ -242,7 +248,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 | **A6** | 一等产物直达对话与持久化快照 | 后厨调用 `submit_for_review({ summary, artifacts })` 提交截图与日志文件，随后同一工作区再跑新任务修改同名源路径 | 产物快照保存在 `~/.domo/artifacts/<taskHex>/` 不被后续任务覆盖；`TaskView.artifacts` 与 `domo` 回复的 `FeedItem.artifacts` 均完整携带该快照列表 |
 | **A7** | 持久化工作区、已完工续跑与安全丢弃 | 多任务在持久化工作区运行；对 `completed`（或 `in_review`/`dead`）任务调用 `append_task` 续跑；对运行中任务调用 `discard_task` | 工作区和主检出跨任务保留，空闲时按[后厨仓库与构建缓存](agents/workspace.md)回收已结单的临时工作树和旧构建缓存；`append_task` 能在原 Session 与原工作区续跑完成二次修改；丢弃操作中断在途 run、标为 `closed` 并清掉未决卡片 |
 | **A8** | 连续 3 次改口打断不进死信 | 后厨在途运行中，连续 3 次触发 `append_task(..., interrupt: true)` | 在途运行收到 `AbortSignal` 停下，新指令在同一 `Session` 接续执行并最终提交审阅，事件不进入 `dead` |
-| **A9** | 客户端无头可验证 | 向 Rune Headless 实例灌入包含气泡内联 `artifacts`、4 列 Tasks 看板、Inbox 待验收卡、未决 `Question` 卡片、无 Verifier 的 Agents 页与 `General · Computer · Vault` 设置页的快照 | 元素树包含对应控件 `key` 与内联产物节点，输出非空渲染 PNG，脚本点击触发预期请求 |
+| **A9** | 客户端无头可验证 | 以共享夹具驱动 NSH 窗口，覆盖气泡内联 `artifacts`、四列 Tasks 看板、Inbox 待验收卡、未决 `Question`、无 Verifier 的 Agents 页与 `General · Computer · Vault` 设置页 | 能通过稳定的 `testID` 与可访问名称定位控件和内联产物。脚本交互触发预期请求，六种外观通过对比度测试。使用 NSH Web 测试目标另行导出非空布局截图 |
 
 ---
 
