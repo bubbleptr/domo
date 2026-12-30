@@ -51,6 +51,8 @@ start(transport, false, {
     async permission() { return "default"; },
     async requestPermission() {
       await Storage.setItem("prompted", "1");
+      // Resolve in the same turn as the summon, before AppKit reports focus.
+      if (scenario === "summonDuringPrompt") shortcuts.values().next().value?.();
       if (scenario === "toggle") await new Promise(resolve => setTimeout(resolve, 500));
       return scenario === "denied" ? "denied" : "granted";
     },

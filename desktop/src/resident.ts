@@ -1,4 +1,4 @@
-import { type InputRef, type NotificationsModule, platform, signal, Storage, windowSize } from "nsh";
+import { effect, type InputRef, type NotificationsModule, platform, signal, Storage, windowSize } from "nsh";
 import { Application, type GlobalShortcutModule, Menu, type WindowRef } from "nsh/desktop";
 import type { ServerEvent } from "../../daemon/src/protocol.ts";
 import { decoded, defaultSummon, type Preferences, readSummon, validShortcut } from "./preferences";
@@ -61,6 +61,8 @@ export function createResident(services: DesktopServices | undefined, actions: A
 
   function revealChat() {
     if (disposed) return;
+    // A pending permission prompt can resolve before AppKit confirms focus.
+    focusEpoch++;
     actions.openChat();
     window?.focus();
     requestAnimationFrame(() => { if (!disposed) composer?.focus(); });
@@ -147,6 +149,15 @@ export function createResident(services: DesktopServices | undefined, actions: A
 
   function attach(win: WindowRef) {
     window = win;
+    // A background launch has no initial blur event. Ignore AppKit's hidden
+    // placeholder before the first presentation so it cannot trigger alerts.
+    let shown = false;
+    effect(() => {
+      const state = win.state();
+      if (!state || (!shown && !state.visible)) return;
+      shown = true;
+      actions.setFocused(state.focused);
+    });
     if (!services) return;
     try { stopPress = services.notifications.on("press", revealChat); }
     catch { /* Notification support is optional on development hosts. */ }

@@ -72,6 +72,15 @@ test("close hides, unfocused events notify once and a simulated click restores C
   expect(app.value("id:composer")).toBe("Draft");
 });
 
+test("summoning while permission resolves does not display a stale notification", async () => {
+  const app = await open("./ResidentScene.tsx", { ...desktop, host: { params: { scenario: "summonDuringPrompt" } } });
+  await app.press("id:nav:tasks");
+  await app.window("main").pressClose();
+  await app.waitFor("id:composer");
+  expect(app.storage().prompted).toBe("1");
+  expect(app.storage().shown).toBe(undefined);
+});
+
 test("summoning twice returns to the composer and cancels a late notification", async () => {
   const app = await open("./ResidentScene.tsx", { ...desktop, host: { params: { scenario: "toggle" } } });
   await app.press("id:nav:inbox");

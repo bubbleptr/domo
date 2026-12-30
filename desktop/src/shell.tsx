@@ -115,8 +115,7 @@ export function start(transport: Transport, demo: boolean, services?: DesktopSer
       <Window id="main" title={demo ? "Domo · Demo" : "Domo"} defaultSize={{ width: 1060, height: 760 }}
         titleBar={model.resident.stayOpen ? { style: "hidden", height: 50 } : undefined}
         ref={model.resident.attach} restoreBounds={!demo} minSize={demo ? null : { width: 640, height: 480 }}
-        closeOnPress={!model.resident.stayOpen} onClosePress={() => { if (model.resident.stayOpen) model.resident.hide(); }}
-        onFocusChange={e => model.setFocused(e.focused)}>
+        closeOnPress={!model.resident.stayOpen} onClosePress={() => { if (model.resident.stayOpen) model.resident.hide(); }}>
         <Shell model={model} />
       </Window>
     );
