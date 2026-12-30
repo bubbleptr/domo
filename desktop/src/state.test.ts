@@ -1,6 +1,7 @@
 import { expect, test } from "nsh/test";
-import type { FeedItem } from "../../daemon/src/protocol.ts";
-import { reconcile, reduce, snapshot } from "./state";
+import { noticeText } from "./notice";
+import type { FeedItem, ServerEvent, TaskView } from "../../daemon/src/protocol.ts";
+import { composerEcho, mergeFeed, replay, reconcile, reduce, snapshot } from "./state";
 
 const item = (seq: number): FeedItem => ({
   kind: "domo", seq, at: seq, data: null, body: "Message " + seq, resolved: false, origin: null,
@@ -35,4 +36,58 @@ test("a duplicate SSE frame cannot reopen a resolved decision, and a final reply
   const typing = reduce(working, { type: "typing", delta: "draft" });
   expect(typing.activity).toBe(undefined);
   expect(reduce(typing, { type: "feed", item: item(4) }).typing).toBe("");
+});
+
+test("only a complete desktop echo with upload ids in order matches the composer", () => {
+  const file = (id: string) => ({ id, name: "same", size: 1, mime: "text/plain" });
+  const echo: FeedItem = { ...item(2), kind: "user", attachments: [file("a"), file("b")] };
+  const body = { text: echo.body, attachments: ["a", "b"] };
+  expect(composerEcho(body, echo)).toBe(true);
+  expect(composerEcho({ ...body, attachments: ["b", "a"] }, echo)).toBe(false);
+  expect(composerEcho({ text: echo.body }, echo)).toBe(false);
+  expect(composerEcho(body, { ...echo, artifactRef: { label: "text", path: "file" } })).toBe(false);
+  expect(composerEcho(body, { ...echo, origin: { channel: "telegram" } })).toBe(false);
+});
+
+test("typing replay skips complete deltas in the snapshot, retaining later words and unrelated events", () => {
+  const state = snapshot({ ...seed, typing: "Handling 项目" });
+  const queue: ServerEvent[] = [
+    { type: "typing", delta: "项" }, { type: "resolved", seq: 1 },
+    { type: "typing", delta: "目" }, { type: "typing", delta: " now" },
+  ];
+  const next = replay(state, queue).reduce(reduce, state);
+  expect(next.typing).toBe("Handling 项目 now");
+  expect(next.openDecisions).toEqual([]);
+  const partial: ServerEvent[] = [{ type: "typing", delta: "目次" }];
+  expect(replay(state, partial)).toEqual(partial);
+  const reset: ServerEvent[] = [{ type: "typing_end" }, { type: "typing", delta: "项目" }];
+  expect(replay(state, reset).reduce(reduce, state).typing).toBe("项目");
+  const closed: ServerEvent[] = [{ type: "typing", delta: "old" }, { type: "feed", item: item(3) }];
+  expect(replay(seed, closed).reduce(reduce, snapshot(seed)).typing).toBe("");
+});
+
+test("legacy approvals and task statuses normalize in snapshots, history and live events", () => {
+  const legacy = (kind: string) => ({
+    ...item(9), kind: "approval", data: { kind, callId: "a1", agent: "coder", tool: "write", args: { path: "log" } },
+  } as unknown as FeedItem);
+  const state = snapshot({ ...seed, feed: [legacy("approval")], tasks: [{ status: "verifying" } as unknown as TaskView] });
+  expect(state.openDecisions[0]?.data?.id).toBe("call:a1");
+  expect(state.openDecisions[0]?.data?.chatSettles).toBe(false);
+  expect(state.openDecisions[0]?.data?.offers.reply).toBe(undefined);
+  expect(state.tasks[0]?.status).toBe("active");
+  expect(mergeFeed([legacy("harness")], [])[0]?.data?.offers.deny?.label).toBe("Deny");
+  const ask = reduce(snapshot({ ...seed, feed: [] }), { type: "feed", item: legacy("question") });
+  expect(ask.openDecisions[0]?.data?.offers).toEqual({ reply: { label: "Send" } });
+  expect(snapshot({ ...seed, feed: [legacy("unknown")] }).openDecisions).toEqual([]);
+  const tasks = ["ready_to_merge", "merged"].map(status => ({ status } as unknown as TaskView));
+  expect(reduce(ask, { type: "tasks", tasks }).tasks.map(task => task.status)).toEqual(["completed", "completed"]);
+});
+
+test("notice text stays literal around balanced web addresses and Chinese punctuation", () => {
+  const body = '详情：https://a.test/(路径)，见下文。\n[http://[::1].] "https://a.test/b". javascript:a file:///tmp/a';
+  const parts = noticeText(body);
+  expect(parts.flatMap(part => part.type === "link" ? [part.url] : [])).toEqual([
+    "https://a.test/(路径)", "http://[::1]", "https://a.test/b",
+  ]);
+  expect(parts.map(part => part.type === "text" ? part.text : part.type === "link" ? part.url : "").join("")).toBe(body);
 });

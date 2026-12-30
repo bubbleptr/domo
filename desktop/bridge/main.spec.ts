@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Command, Reply } from "./messages.ts";
+import { linkTarget } from "./links.ts";
 import { FILE_CHUNK_BYTES, MAX_UPLOAD_BYTES } from "../src/fileLimits.ts";
 
 async function* replies(output: ReadableStream<Uint8Array>) {
@@ -240,3 +241,27 @@ test("a full 20 MiB file round trips as bytes and keeps its original filename", 
   }
   expect(Buffer.concat(parts).equals(bytes)).toBe(true);
 }, 20_000);
+
+test("link routing permits explicit web and mail links and only reveals local files", () => {
+  const home = "/Users/demo";
+  expect(linkTarget("https://example.com/a?q=1", home)).toEqual({ kind: "external", value: "https://example.com/a?q=1" });
+  expect(linkTarget("HTTP://[::1]", home)).toEqual({ kind: "external", value: "http://[::1]/" });
+  expect(linkTarget("mailto:me@example.org", home)).toEqual({ kind: "external", value: "mailto:me@example.org" });
+  for (const input of ["~/My%20Notes/run.command", "/Users/demo/My Notes/run.command", "file:///Users/demo/My%20Notes/run.command"]) {
+    expect(linkTarget(input, home)).toEqual({ kind: "reveal", value: "/Users/demo/My Notes/run.command" });
+  }
+});
+
+test("unsafe link types and paths are rejected by the helper without a socket request", async () => {
+  const requests: string[] = [];
+  await using client = bridge(req => { requests.push(req.url); return Response.json({}); });
+  const unsafe = ["javascript:alert(1)", "file://host/share", "//host", "/%2Fhost", "/tmp/%2e.%2Fpasswd", "~/../etc",
+    "file:///a/%00b", "http://", "https://a@b/path", "http:///path", "mailto:user@x.test?attach=a", "data:text/html,test",
+    "-a Preview", "xcode://open", "relative/path", "/tmp/\n-b"];
+  for (const [index, url] of unsafe.entries()) {
+    expect(linkTarget(url, "/Users/demo")).toBeNull();
+    client.send(index + 1, { op: "openLink", url });
+    expect(await client.next()).toEqual({ id: index + 1, type: "error" });
+  }
+  expect(requests).toEqual([]);
+});

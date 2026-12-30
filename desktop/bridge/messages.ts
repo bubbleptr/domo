@@ -9,6 +9,7 @@ export type Command =
   | { op: "upload"; name: string; size: number; offset: number; data: string }
   | { op: "image" | "openImage"; uploadId: string }
   | { op: "artifact" | "openArtifact"; path: string }
+  | { op: "openLink"; url: string }
   | { op: "subscribe"; focused: boolean }
   | { op: "cancel" };
 

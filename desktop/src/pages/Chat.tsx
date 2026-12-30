@@ -1,4 +1,4 @@
-import { cleanup, effect, keymap, type ScrollRef, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, keymap, type ScrollRef, Scroll, signal, Text, View, type ViewRef } from "nsh";
 import { Input, TextView } from "nsh/base";
 import type { FeedItem } from "../../../daemon/src/protocol.ts";
 import { Artifacts, Button, DecisionCard } from "../components";
@@ -7,14 +7,16 @@ import { Icon } from "../design/icons";
 import { mono, theme, tone } from "../design/theme";
 import type { Model } from "../model";
 import { MAX_UPLOAD_BYTES } from "../fileLimits";
+import { noticeText } from "../notice";
 import { AttachmentQueue, AttachmentView } from "./Attachments";
 
 const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
 const column = { alignSelf: "center", width: "100%", maxWidth: 720, paddingHorizontal: 12 } as const;
 const text = () => ({ color: theme().textBase, fontFamily: theme().fontFamily, fontSize: 14, lineHeight: 20 });
 
-function Reply(props: { body: string; streaming?: boolean }) {
+function Reply(props: { body: string; model: Model; streaming?: boolean }) {
   return <TextView selectable markdown={props.body} options={{ streaming: !!props.streaming }}
+    links="report" onLinkPress={event => props.model.openLink(event.url)}
     styles={{ root: text(), paragraph: text(), codeBlock: { backgroundColor: theme().codeBg, borderRadius: 6 },
       link: { color: theme().textAccent }, code: { fontFamily: mono, backgroundColor: theme().codeBg } }}
     renderImage={image => <Text style={{ ...text(), color: theme().textMuted }}>{image.alt || "Image"}</Text>} />;
@@ -24,15 +26,26 @@ function Message(props: { item: FeedItem; model: Model; index: number }) {
   const { model } = props;
   const item = () => props.item;
   const mine = () => item().kind === "user";
-  const joined = (offset: number) => model.state().feed[props.index + offset]?.kind === item().kind;
+  const joined = (offset: number) => model.visibleFeed()[props.index + offset]?.kind === item().kind;
+  let card: ViewRef | undefined;
+  let revealed = false;
+  function reveal() {
+    if (!revealed && item().seq === model.target()?.seq) {
+      revealed = true;
+      card?.reveal({ animated: false });
+    }
+  }
   const inReview = () => (item().tasks ?? []).filter(task =>
     model.state().tasks.some(t => t.id === task.id && t.status === "in_review"));
   return (
     <If when={item().kind === "user" || item().kind === "domo"} else={
-      <If when={item().kind === "decision" && item().seq !== model.target()?.seq} else={
-        <Text style={{ color: theme().textMuted, fontSize: 11, lineHeight: 16, textAlign: "center" }}>{item().body}</Text>
+      <If when={item().kind === "decision"} else={
+        <TextView selectable links="report" onLinkPress={event => model.openLink(event.url)}
+          document={{ blocks: [{ type: "paragraph", align: "center", content: noticeText(item().body) }] }}
+          styles={{ paragraph: { color: theme().textMuted, fontSize: 11, lineHeight: 16 }, link: { color: theme().textAccent } }} />
       }>
-        <View style={{ width: "100%", maxWidth: 450, alignSelf: "flex-start" }}>
+        <View ref={node => card = node} testID={"item:" + item().seq} onLayout={reveal}
+          style={{ width: "100%", maxWidth: 450, alignSelf: "flex-start" }}>
           <DecisionCard model={model} item={item()} />
         </View>
       </If>
@@ -43,7 +56,7 @@ function Message(props: { item: FeedItem; model: Model; index: number }) {
             <Button label={ref().label + (ref().anchor ? " · " + ref().anchor : "")}
               id={"reference:" + item().seq} onPress={() => model.review.open(ref())} />
           }</If>
-          <If when={mine()} else={<Reply body={item().body} />}>
+          <If when={mine()} else={<Reply model={model} body={item().body} />}>
             <If when={item().body}>
               <Text style={{ ...text(), color: theme().userBubbleInk, userSelect: "text" }}>{item().body}</Text>
             </If>
@@ -68,11 +81,12 @@ export function Chat(props: { model: Model }) {
   const { model } = props;
   cleanup(() => model.resident.setComposer());
   let viewport: ScrollRef | undefined;
-  let following = true;
+  let following = !model.target() || !model.visibleFeed().some(item => item.seq === model.target()?.seq);
   let height = 0;
   let previousY = 0;
   let firstSeq: number | undefined;
   const inputHeight = signal(28);
+  const expanded = signal(false);
   const focused = signal(false);
   const dragging = signal(false);
   const submit = () => {
@@ -83,7 +97,12 @@ export function Chat(props: { model: Model }) {
   effect(() => {
     if (focused() && !model.settings()) keymap.bind("mod+enter", submit, { when: "always" });
   });
-  const empty = () => !model.state().feed.length && !model.state().typing;
+  effect(() => {
+    if (!model.draft()) expanded.set(false);
+    else if (inputHeight() > 36 || model.draft().includes("\n")) expanded.set(true);
+  });
+  const empty = () => !model.state().feed.length && !model.state().typing && !model.outgoing().length;
+  const activity = () => model.state().activity || (model.thinking() ? "Thinking" : "");
   const status = () => model.demo ? "Demo" : model.online() ? "Online" : model.connection() === "offline" ? "Offline" : "Connecting";
   return (
     <View style={{ flex: 1 }} onFileDragEnter={() => dragging.set(true)} onFileDragLeave={() => dragging.set(false)}
@@ -105,7 +124,7 @@ export function Chat(props: { model: Model }) {
         }}>
         <View style={{ ...column, gap: 11, paddingVertical: 12 }} onLayout={e => {
           const next = e.bounds.size.height;
-          const first = model.state().feed[0]?.seq;
+          const first = model.visibleFeed()[0]?.seq;
           if (height && first != null && firstSeq != null && first < firstSeq) {
             viewport?.scrollTo({ y: Math.max(0, previousY + next - height), animated: false });
           } else if (following) viewport?.scrollToEnd({ animated: false });
@@ -125,42 +144,49 @@ export function Chat(props: { model: Model }) {
               </Text>
             </View>
           </If>
-          <Each of={model.state().feed} key={item => item.seq}>
+          <Each of={model.visibleFeed()} key={item => item.seq}>
             {(item, index) => <Message model={model} item={item()} index={index()} />}
           </Each>
-          <If when={model.outgoing()}>
-            <View style={{ alignItems: "flex-end", opacity: 0.7 }}>
-              <Bubble mine><Text style={{ ...text(), color: theme().userBubbleInk }}>{model.outgoing()}</Text></Bubble>
+          <Each of={model.outgoing()} key={entry => entry.id}>{entry =>
+            <View testID={"pending-send:" + entry().id} style={{ alignItems: "flex-end", opacity: 0.7 }}>
+              <Bubble mine><Text style={{ ...text(), color: theme().userBubbleInk }}>{entry().label}</Text></Bubble>
             </View>
-          </If>
-          <If when={model.state().activity && !model.state().typing}>
+          }</Each>
+          <If when={activity() && !model.state().typing}>
             <View style={row}>
               <ThinkingMatrix />
-              <Text style={{ color: theme().textMuted, fontSize: 13 }}>{model.state().activity}</Text>
+              <Text style={{ color: theme().textMuted, fontSize: 13 }}>{activity()}</Text>
             </View>
           </If>
           <If when={!!model.state().typing}>
             <View style={{ alignItems: "flex-start" }}>
-              <Bubble mine={false}><Reply body={model.state().typing} streaming /></Bubble>
+              <Bubble mine={false}><Reply model={model} body={model.state().typing} streaming /></Bubble>
             </View>
           </If>
-          <If when={model.target()}>{item => <DecisionCard item={item()} model={model} />}</If>
+          <If when={model.target() && !model.visibleFeed().some(item => item.seq === model.target()?.seq)}>
+            <DecisionCard item={model.target()!} model={model} />
+          </If>
         </View>
       </Scroll>
       <View style={{ ...column, paddingTop: 8, paddingBottom: 16, gap: 8 }}>
         <AttachmentQueue model={model} />
-        <ComposerSurface testID="composer-box" text={model.draft()} busy={model.busy("send") || !!model.state().typing}
+        <ComposerSurface testID="composer-box" text={model.draft()} busy={model.busy("send") || !!activity() || !!model.state().typing}
           style={{ ...row, padding: 7 }}>
-          <Button id="attach" label="Attach files" icon="Add" onPress={model.attachments.pick} disabled={!model.online()} />
+          <View style={{ position: "absolute", left: 7, bottom: 7 }}>
+            <Button id="attach" label="Attach files" icon="Add" onPress={model.attachments.pick} disabled={!model.online()} />
+          </View>
           <Input ref={model.resident.setComposer} testID="composer" accessibilityLabel="Message domo" placeholder="Message domo" multiline
             pasteMaxSize={MAX_UPLOAD_BYTES} onPaste={model.attachments.paste}
             submitBehavior={model.sendKey() === "enter" ? "submit" : "newline"} value={model.draft()}
             onFocus={() => focused.set(true)} onBlur={() => focused.set(false)} onChange={e => model.draft.set(e.value)}
             onSubmit={submit} onContentSizeChange={e => inputHeight.set(Math.min(140, Math.max(28, e.size.height)))}
-            style={{ ...text(), flex: 1, minWidth: 0, height: inputHeight(), placeholderColor: theme().textFaint }} />
-          <Button label="Send" id="send" icon="Send" variant="primary" onPress={submit}
-            disabled={(!model.draft().trim() && !model.attachments.staged().length) || !model.attachments.ready()
-              || model.busy("send") || !model.online()} />
+            style={{ ...text(), flex: 1, minWidth: 0, height: inputHeight(), placeholderColor: theme().textFaint,
+              marginHorizontal: expanded() ? 10 : 40, marginBottom: expanded() ? 40 : 0 }} />
+          <View style={{ position: "absolute", right: 7, bottom: 7 }}>
+            <Button label="Send" id="send" icon="Send" variant="primary" onPress={submit}
+              disabled={(!model.draft().trim() && !model.attachments.staged().length) || !model.attachments.ready()
+                || model.busy("send") || !model.online()} />
+          </View>
         </ComposerSurface>
       </View>
       <If when={dragging()}>
