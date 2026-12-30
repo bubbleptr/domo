@@ -1,13 +1,13 @@
 # Domo 开发与自举指南（AGENTS.md）
 
-Domo 是一个常驻的本地个人云电脑与编码/事务参谋：`daemon/`（`domod`，Bun `>= 1.3` + TypeScript，建在 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite` 上）加 `client/`（Rust + `rune` / `rune-kit` 原生桌面客户端，零 WebView）。
+Domo 是一个常驻的本地个人云电脑与编码/事务参谋。`daemon/` 是守护进程 `domod`（Bun `>= 1.3` + TypeScript，建在 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite` 上）。`desktop/` 是默认原生桌面客户端（NSH 0.11.1 + TSX，零 WebView），通过 `desktop/bridge/` 的受限助手连接 `domod`。`client/` 保留旧版 Rust + Rune 实现，供对照和回退。
 
 ## 1. 动工前先读
 
-- `README.md`（尤其是「设计要点与实现补充」与「Codex teammate」）
+- `README.md` 或 `README.zh-CN.md`（尤其是中文版的「设计要点与实现补充」与「Codex teammate」）
 - `docs/spec.md`（架构拓扑、角色分工、不变量与 A1–A9 验收项）
 - 改接口/状态/卡片时必读 `docs/protocol.md`
-- 改 `client/` 界面时必读 `docs/design-system.md`
+- 改桌面界面时必读 `desktop/README.md` 与 `docs/design-system.md`，动效约定见 `desktop/DESIGN.md`
 
 ## 2. 自举与宿主安全禁区（必须遵守）
 
@@ -19,11 +19,12 @@ Domo 是一个常驻的本地个人云电脑与编码/事务参谋：`daemon/`�
 
 ## 3. 构建、测试与自检
 
-- **本地命令行运行**：
-  - Daemon 测试与类型检查：`bun test daemon`、`bun run typecheck`
-  - Client 测试（含 A9 无头测试）：`cd client && cargo test`
-  - UI 渲染快照：`cd client && cargo run --release -- --snap shot.png --scene fixture`
-  - 客户端对接脚本模型真 `domod`：`scripts/client-live-test.sh`
+在仓库根目录运行 `bun install --frozen-lockfile`，将 NSH CLI `0.11.1` 放入 `PATH`。
+
+- 守护进程的测试和类型检查使用 `bun test daemon`、`bun run typecheck`。
+- 桌面客户端按顺序运行 `bun run desktop:check`（生成类型并检查 TSX 与通信助手）、`bun run desktop:test`（含 A9、主题和临时 socket 端到端测试）、`bun run desktop:build`（构建 App.tsx 与 Live.tsx 的发布版字节码）。
+- 有图形环境时，`bun run desktop:demo` 打开内存夹具窗口。云端无头截图见 [desktop/README.md](desktop/README.md)。`desktop:live` 会操作实际连接的服务，测试只用临时实例，遵守第 2 节。
+- 只在维护旧版或改动共享协议时验证 Rune 回退，运行 `(cd client && cargo test)`。旧版的脚本模型联调见 `scripts/client-live-test.sh`。
 - 后厨从自己的工作区根目录定位 Domo：`repos/github.com/bubbleptr/domo/checkout/`。每个任务使用自己的分支，顺序任务复用同一检出、`node_modules` 与相邻的 `target/`。首次准备、追单和并行检出见[后厨仓库与构建缓存](docs/agents/workspace.md)。
 
 ## 4. 必须守住的核心不变量
@@ -43,22 +44,22 @@ Domo 是一个常驻的本地个人云电脑与编码/事务参谋：`daemon/`�
 
 ## 5. 协议与 Fixture 同步
 
-- 凡修改本地协议，必须保持三处一致：`daemon/src/protocol.ts`、`docs/protocol.md`、`client/src/protocol.rs`。
+- 修改本地协议必须同步 `daemon/src/protocol.ts`、`docs/protocol.md` 和旧版 `client/src/protocol.rs`。`desktop/` 使用 `import type` 引用 daemon 协议类型，需同时核对 `desktop/src/state.ts`、`desktop/src/live.ts` 和 `desktop/bridge/` 的映射与请求白名单。
 - 保持向后兼容：**字段只增不删**，客户端遇到未知字段、未知状态或历史卡片形态（如旧版 `receipt` / `call` / `approval`）必须安全忽略或宽容降级，不得解码失败。
-- 协议快照形状变化后，必须运行 `UPDATE_FIXTURES=1 bun test daemon/test/server.test.ts` 重新生成 `client/fixtures/state.json`，再跑 `client` 测试验证。
+- 协议快照形状变化后，必须运行 `UPDATE_FIXTURES=1 bun test daemon/test/server.test.ts` 重新生成共享的 `client/fixtures/state.json`，再跑 `bun run desktop:test` 与 `(cd client && cargo test)` 验证。
 
-## 6. 客户端与设计系统约束（`client/`）
+## 6. 客户端与设计系统约束
 
 - 保持薄客户端定位，不做代码编辑器或逐行 Diff 对比器（`docs/spec.md` §1.2）。
-- UI 改动必须复用 `client/src/design.rs` 的 `Theme`、`Tone`、`space`、`layout`、`icons` 及原语组件（见 `docs/design-system.md`），**不得**重新引入 `rune::tok` 或在页面层散落裸色值（`oklch(...)` / `Color::...`）。
-- 兼顾 `Monochrome` 与 `WarmPaper` 两套预设的暗色/亮色对比度（由 `design::tests` 校验）。
+- `desktop/` 界面复用 `desktop/src/design/` 的 `theme()`、`tone()`、`space`、图标和材质，以及 `desktop/src/components.tsx` 中的共享组件。页面层禁止散落裸色值。旧版 `client/` 继续复用 `client/src/design.rs` 的 `Theme`、`Tone`、`space`、`layout`、`icons` 及原语组件，**不得**重新引入 `rune::tok` 或在页面层散落 `oklch(...)` / `Color::...`。
+- 四套预设共六种外观。`Monochrome` 与 `Warm Paper` 跟随系统明暗，`Pixel Glow` 固定深色，`Aqua` 固定浅色。对比度与主题切换见 `desktop/src/design/design.test.tsx`，旧版对比度继续由 `design::tests` 校验。
 - 界面结构约束：左栏为 `Chat · Inbox · Tasks · Schedules · Agents`，`Tasks` 看板固定为 4 列（`Queued · In progress · In review · Done`），`Settings` 对话框固定为 `General · Computer · Vault` 三栏，`Agents` 页配置 `Domo` 与 `Teammates`（无 `Verifier`）；`domo` 气泡、Inbox 审阅卡与任务卡内联渲染 `artifacts`。
-- 可交互控件必须保持稳定的无头测试 `key` 与可访问 `label`；新增交互或视觉回归尽量在 `client/tests/` 补无头测试。
+- 可交互控件必须保持稳定的 `testID` 与可访问的 `accessibilityLabel`。新增交互或视觉回归在 `desktop/` 补 `nsh/test` 测试。旧版保留 `key` 与 `label`，测试放在 `client/tests/`。
 
 ## 7. 改动与提交习惯
 
-- 尽量补齐针对性回归测试（daemon 用脚本模型 + 临时目录，client 用 Rune 无头测试）。
-- 若改动涉及对外行为或与 `docs/spec.md` 存在刻意差异，同步更新 `README.md`（「设计要点与实现补充」）或对应 `docs/*.md`。
+- 尽量补齐针对性回归测试（daemon 用脚本模型 + 临时目录，desktop 用 NSH 无头测试与 Bun 助手测试）。
+- 若改动涉及对外行为或与 `docs/spec.md` 存在刻意差异，同步更新 `README.md`、`README.zh-CN.md` 或对应 `docs/*.md`。
 - 提交信息遵循仓库现有的 `<type>(<scope>): <summary>` 风格（如 `feat(daemon): ...`、`fix(client): ...`、`docs: ...`）。
 
 ## Agent skills

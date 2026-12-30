@@ -2,8 +2,8 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Bun](https://img.shields.io/badge/Bun-%3E%3D1.3-14151a?logo=bun&logoColor=white)
-![Rust](https://img.shields.io/badge/Rust-1.99%2B-dea584?logo=rust&logoColor=white)
-![Platform](https://img.shields.io/badge/platform-macOS-lightgrey)
+![NSH](https://img.shields.io/badge/NSH-0.11.1-22334e)
+![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-lightgrey)
 
 English · [简体中文](README.zh-CN.md)
 
@@ -14,19 +14,20 @@ An always-on local personal cloud computer and coding advisor. You talk in a sin
   <img src="docs/screenshots/tasks.png" alt="Domo Tasks board view" width="49%" />
 </p>
 
+*Chat and Tasks in the legacy Rune client.*
+
 ## Architecture
 
 - `daemon/` (`domod`): Bun + TypeScript daemon built on [`@aoa-dev/sdk`](https://www.npmjs.com/package/@aoa-dev/sdk) and SQLite.
-- `client/` (`domo`): Native Rust desktop window built on [Rune](https://github.com/anomalyco/rune) with zero WebView.
-- [`desktop/`](desktop/README.md) contains the experimental [NSH](https://nsh.dev) TSX client. Run `bun run desktop:test` for isolated checks or `bun run desktop:demo` for a fixture window. Rune remains the packaged client.
+- [`desktop/`](desktop/README.md) is the default desktop client. [NSH](https://nsh.dev) renders TSX as native views without a WebView. A local helper connects the UI to `domod` over a Unix socket.
+- [`client/`](client/) keeps the previous Rust + Rune implementation for reference and rollback. Only this client requires the [pinned Rust toolchain](client/rust-toolchain.toml).
 
 Design docs (written in Chinese) live under `docs/`: [spec](docs/spec.md), [local protocol](docs/protocol.md), [design system](docs/design-system.md), and [ADRs](docs/adr/).
 
 ## Prerequisites
 
-- **OS**: macOS (used for Seatbelt sandboxing, `Domo.app` bundling, and `launchd` background service)
-- **Bun**: `>= 1.3`
-- **Rust**: toolchain pinned in [`client/rust-toolchain.toml`](client/rust-toolchain.toml) (`1.99.1`)
+- macOS 14 or later for `Domo.app`, Seatbelt sandboxing and LaunchAgent. Linux supports headless checks and GTK 4 desktop builds.
+- [Bun](https://bun.sh) `>= 1.3` and [NSH CLI](https://nsh.dev) `0.11.1` on your `PATH`
 - **Kitchen runtimes (optional, as configured)**: local `pi` CLI and/or `codex` CLI (`>= 0.154`)
 
 ## Quick Start
@@ -34,33 +35,31 @@ Design docs (written in Chinese) live under `docs/`: [spec](docs/spec.md), [loca
 ```bash
 git clone https://github.com/bubbleptr/domo.git
 cd domo
-bun install
+bun install --frozen-lockfile
 bun run domod
 ```
 
-In a second terminal, launch the native client:
+From the repository root in a second terminal, connect to the running service.
 
 ```bash
-cd client && cargo run
+bun run desktop:live
 ```
 
-The client connects to `$DOMO_HOME/domo.sock` (`~/.domo/domo.sock` by default). On first run without a config, the client opens **Settings** so you can configure models, keys, and teammates.
+Both commands use `$DOMO_HOME/domo.sock` (default `~/.domo/domo.sock`). If you set `DOMO_HOME`, use the same directory in both terminals. On first launch, configure models and teammates in **Agents** and save keys in **Settings → Vault**.
 
-To render fixture snapshots headlessly without starting `domod`:
-
-```bash
-cd client && cargo run -- --snap out.png --scene fixture
-```
+To explore the UI without starting `domod`, run `bun run desktop:demo` after installing dependencies. The demo window uses in-memory sample data, registers no global shortcuts and sends no notifications.
 
 ### macOS App Bundle & LaunchAgent
 
-Build and install `~/Applications/Domo.app` (which automatically starts `domod` on launch):
+Use `bun run desktop:package` to build a bundle for the current platform in `desktop/.nsh/package/`. To build and install `~/Applications/Domo.app`, run the following from the repository root.
 
 ```bash
 scripts/build-app.sh
 ```
 
-Keep `domod` running at login via `launchd` (logs go to `~/.domo/domod.log`):
+The installed app reuses an existing `domod` or starts one using the checkout and Bun executable from the build. Keep both in place. In **Settings → Computer**, use **Open log** to inspect the log or **Restart domod** to restart an idle service started by the app. For a manually started or `launchd` service, restart it the same way you started it.
+
+Keep `domod` running at login via `launchd` (logs go to `~/.domo/domod.log`).
 
 ```bash
 scripts/launchd.sh save-keys   # Save API keys referenced in config.json into ~/.domo/env (0600)
@@ -71,13 +70,14 @@ scripts/launchd.sh status      # Also supports: restart, uninstall, install --dr
 ## Interface
 
 - **Sidebar**: `Chat · Inbox · Tasks · Schedules · Agents`, with `Settings` (`⌘,`) at the bottom.
-- **Chat**: Single continuous timeline (`Enter` sends, `Shift+Enter` inserts a newline; configurable to `⌘↵` in `Settings → General`), paged 50 items at a time. Supports pasting screenshots and dragging files (up to 20 MB per file, stored under `~/.domo/uploads/`). Completed deliveries inline result screenshots and clickable artifact chips directly inside `domo`'s message bubble.
+- **Chat**: Single continuous timeline (`Enter` sends, `Shift+Enter` inserts a newline; configurable to `⌘↵` in `Settings → General`), paged 50 items at a time. Supports picking, dropping or pasting files (up to 20 MB per file, stored under `~/.domo/uploads/`). Open a delivery in the `domo` message to preview images, documents or tables and send feedback.
 - **Inbox**: Collects pending `Question` decision cards, `in_review` deliveries escalated to you for sign-off, and consecutive-failure alerts. Review cards stay open until handled (`Complete`, `Reply` into Chat with a task reference, or `Show in Tasks`).
 - **Tasks**: 4-column board (`Queued · In progress · In review · Done`) that collapses to a list view on narrow windows. Distinguishes unstarted `Queued` / `Queued for <worker>` from workspace-bound `Waiting for <worker>`, and exposes `Answer in Chat`, `Complete`, `Stop`, `Discard`, `Continue`, and inline artifacts.
 - **Schedules**: Lists active one-shot reminders and recurring cron schedules with one-click cancellation.
 - **Agents**: Configure `domo` (model, thinking level, optional safety classifier model) and 1–8 named `teammates` (`Pi` or `Codex` runtime, model/effort, specialty description, and `Open folder` into `agents/<workspace>/`), with live running/queued task indicators.
-- **Settings**: Modal with `General` (global summon hotkey, send key, `Monochrome` / `Warm Paper` themes), `Computer` (`workspacesDir`, `domod` status/logs/restart, `Experimental` switches), and `Vault` (API keys stored in `~/.domo/env` at `0600`; Vault displays `Saved` / `From environment` / `Missing` and never echoes secret values).
-- **Global Hotkey**: `⌃⌥⌘D` summons and focuses Domo from any app (press again inside Domo to hide). Local UI preferences are stored in `~/Library/Application Support/dev.domo.app/prefs.json`.
+- **Settings**: Modal with `General` (global summon hotkey, send key, `Monochrome` / `Warm Paper` / `Pixel Glow` / `Aqua` themes), `Computer` (`workspacesDir`, `domod` status, logs and managed restart, `Experimental` switches), and `Vault` (API keys stored in `~/.domo/env` at `0600`; Vault displays `Saved` / `From environment` / `Missing` and never echoes secret values).
+- **Window and notifications** — `⌃⌥⌘D` shows Chat and focuses the input. Press it again to hide the window. On macOS, closing the window keeps Domo running. Grant notification permission to receive alerts while the window is out of focus. Clicking an alert returns to Chat.
+- **Preferences** — NSH Storage keeps your shortcut, send key, theme, task view, dismissed alerts and sidebar layout locally. On macOS the live client imports missing preferences once from `~/Library/Application Support/dev.domo.app/prefs.json`, leaving the original file intact.
 
 ## Configuration & Security Model
 
@@ -117,7 +117,7 @@ Daemon configuration lives in `~/.domo/config.json` (override directory with `DO
 
 ## Using Domo from Claude Code (MCP)
 
-MCP access is an experimental feature (off by default). Enable `MCP access` under `Settings → Computer → Experimental` (takes effect immediately without restarting), then register the stdio MCP server with Claude Code or any compatible MCP client:
+MCP access is an experimental feature (off by default). Select `Enable MCP` under `Settings → Computer → Experimental` and save the change, then register the stdio MCP server with Claude Code or any compatible MCP client:
 
 ```bash
 claude mcp add --scope user domo -- bun /path/to/domo/daemon/src/main.ts mcp
@@ -146,12 +146,13 @@ claude mcp add --scope user domo -- bun /path/to/domo/daemon/src/main.ts mcp
 bun run typecheck
 bun test daemon
 
-# Rust client tests (includes headless Rune UI tests)
-cd client && cargo test
-
-# Client HTTP/SSE & Settings integration against a scripted domod
-scripts/client-live-test.sh
+# NSH types, headless UI and isolated bridge tests, then release builds of App.tsx and Live.tsx
+bun run desktop:check
+bun run desktop:test
+bun run desktop:build
 ```
+
+The desktop tests use fixtures and a scripted service on a temporary socket. See the [desktop guide](desktop/README.md) for layout snapshots and platform checks. For the legacy fallback, run `(cd client && cargo test)`.
 
 ## Roadmap
 
@@ -161,7 +162,8 @@ scripts/client-live-test.sh
 ## Acknowledgments
 
 - [`@aoa-dev/sdk`](https://github.com/bubbleptr/aoa) for the Inbox + Worker durable runtime foundation.
-- [Rune](https://github.com/anomalyco/rune) for the native Rust desktop UI engine.
+- [NSH](https://nsh.dev) for the native TSX desktop runtime.
+- [Rune](https://github.com/anomalyco/rune) for the original Rust client.
 - UI icons from [Lucide](https://lucide.dev) (ISC, with Feather derivatives under MIT; see [`client/LICENSES/lucide.txt`](client/LICENSES/lucide.txt)).
 
 ## License

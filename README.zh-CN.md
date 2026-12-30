@@ -2,27 +2,28 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Bun](https://img.shields.io/badge/Bun-%3E%3D1.3-14151a?logo=bun&logoColor=white)
-![Rust](https://img.shields.io/badge/Rust-1.99%2B-dea584?logo=rust&logoColor=white)
-![Platform](https://img.shields.io/badge/platform-macOS-lightgrey)
+![NSH](https://img.shields.io/badge/NSH-0.11.1-22334e)
+![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-lightgrey)
 
 [English](README.md) · 简体中文
 
 一个常驻的本地个人云电脑与编码、事务参谋：你只在一条永不关闭的聊天里说话，`domo`（前厅）可以直接跑安全分类器把关的轻量本机 `bash`，也能把复杂编码/长任务交给后厨的命名 `teammates`（`pi` 或 `codex`）；每位 teammate 严格在跨任务持久化的独立工作区内工作（含默认联网），干完一轮活后通过 `submit_for_review` 直接把结果摘要、截图与输出文件内联交回聊天、Inbox 与任务板对齐审阅，由 `domo` 对照派单目标验收结单，需要你判断的才留给你拍板（`complete_task` / `Complete`）。设计见 [docs/spec.md](docs/spec.md)，本地协议见 [docs/protocol.md](docs/protocol.md)。
 
 - `daemon/`：`domod`，Bun + TypeScript，建在 [`@aoa-dev/sdk`](https://www.npmjs.com/package/@aoa-dev/sdk) 上。
-- `client/`：`domo` 桌面客户端，Rust + [Rune](https://github.com/anomalyco/rune)（零 WebView）。
-- [`desktop/`](desktop/README.md) 是使用 [NSH](https://nsh.dev) 和 TSX 开发的新客户端。用 `bun run desktop:test` 做隔离测试，或用 `bun run desktop:demo` 打开示例窗口。目前正式打包仍使用 Rune。
+- [`desktop/`](desktop/README.md) 是默认桌面客户端，使用 [NSH](https://nsh.dev) 原生组件与 TSX 开发，零 WebView。界面通过本机通信助手连接 `domod` 的 Unix socket。
+- [`client/`](client/) 保留旧版 Rust + Rune 实现，供对照和回退。只有构建旧版时才需要[指定的 Rust 工具链](client/rust-toolchain.toml)。
 
 <p align="center">
   <img src="docs/screenshots/chat.png" alt="Domo Chat 视图" width="49%" />
   <img src="docs/screenshots/tasks.png" alt="Domo Tasks 看板视图" width="49%" />
 </p>
 
+*上图为旧版 Rune 客户端的 Chat 与 Tasks 页面。*
+
 ## 环境要求
 
-- **操作系统**：macOS（用于内核 Seatbelt 沙箱、`Domo.app` 打包与 LaunchAgent 常驻）
-- **Bun**：`>= 1.3`
-- **Rust**：版本见 [`client/rust-toolchain.toml`](client/rust-toolchain.toml)（当前为 `1.99.1`）
+- macOS 14 或更高版本，用于 `Domo.app`、内核 Seatbelt 沙箱与 LaunchAgent 常驻。Linux 可做无头检查并构建 GTK 4 客户端。
+- [Bun](https://bun.sh) `>= 1.3` 和 [NSH CLI](https://nsh.dev) `0.11.1`，均需加入 `PATH`
 - **后厨运行时（按需）**：本机 `pi` CLI 和/或 `codex` CLI（`>= 0.154`）
 
 ## 运行
@@ -30,25 +31,36 @@
 ```bash
 git clone https://github.com/bubbleptr/domo.git
 cd domo
-bun install
+bun install --frozen-lockfile
 bun run domod
-cd client && cargo run   # 桌面窗口 domo，连 $DOMO_HOME/domo.sock；`cargo test` 含 A9，`-- --snap out.png --scene fixture` 不连 domod 渲染夹具
 ```
 
-`scripts/build-app.sh` 打包成 `~/Applications/Domo.app`，打开时自己拉起 `domod`。
+在另一个终端进入同一仓库根目录，连接运行中的 `domod`。
+
+```bash
+bun run desktop:live
+```
+
+两个终端使用同一个 `$DOMO_HOME/domo.sock`（默认 `~/.domo/domo.sock`）。首次启动时，在 **Agents** 配置模型与队友，在 **Settings → Vault** 保存密钥。
+
+只想查看界面时，安装依赖后直接运行 `bun run desktop:demo`。示例窗口使用内存中的样例数据，无需启动 `domod`，也不会注册全局快捷键或发送系统通知。
+
+运行 `bun run desktop:package` 可在 `desktop/.nsh/package/` 生成当前平台的应用包。要直接构建并安装到 `~/Applications/Domo.app`，运行 `scripts/build-app.sh`。应用启动时优先连接现有服务，找不到时使用构建时的仓库和 Bun 路径启动 `domod`，请保留这两个路径。**Settings → Computer** 中的 **Open log** 可查看日志，**Restart domod** 可重启由应用启动且当前空闲的服务。手动或 `launchd` 启动的服务仍通过原方式重启。
+
+## 界面
 
 - **左栏页面**：`Chat · Inbox · Tasks · Schedules · Agents`，底部 `Settings`（或 `⌘,`）在当前页上打开设置对话框。
-- **Chat**：`Enter` 发送、`Shift+Enter` 换行（`Settings → General` 可改成 `⌘↵` 发送、`Enter` 换行），往上翻一页 50 条地拉更早的记录；截图可以直接粘贴，文件可以拖进窗口（单个最大 20 MB，存在 `~/.domo/uploads/`）。任务完成时，`domo` 的回复气泡内直接内联显示结果截图和产出文件芯片，点开即可用系统默认程序查看。
+- **Chat**：`Enter` 发送、`Shift+Enter` 换行（`Settings → General` 可改成 `⌘↵` 发送、`Enter` 换行），往上翻一页 50 条地拉更早的记录；可通过文件选择器、拖放或粘贴添加附件（单个最大 20 MB，存在 `~/.domo/uploads/`）。任务完成时，`domo` 的回复气泡内直接内联显示结果截图和产出文件芯片，点开可预览图片、文档或表格并发送批注。
 - **Inbox**：统一收拢待回答的 `Question` 提问卡（以及历史/自定义决策卡）、`domo` 升级给你验收的 `in_review` 任务卡和连续失败的任务告警。Inbox 是聊天的补漏清单：`in_review` 卡一直留到任务真正被处理（在 Inbox、Tasks 页或聊天里 `Complete`，或回复返工让任务回到进行中）才消失，卡上提供 `Complete`、`Reply`（切回聊天并在输入框带上任务引用）与 `Show in Tasks`，没有「标为已读」。
 - **Tasks**：按生命周期分 `Queued · In progress · In review · Done` 四列看板（窗口较窄时自动退回列表视图，列表卡片默认展开、可点标题收起）；明确区分未开跑的 `Queued` / `Queued for <worker>` 与已绑定工作区等待原队友槽位的 `Waiting for <worker>`；展开卡片可查看所属 `worker`、运行次数、完整摘要、`artifacts` 截图与文件，以及 `Answer in Chat` / `Complete` / `Stop` / `Discard` / `Continue` 操作。
 - **Schedules**：展示活跃的一次性提醒与周期日程，支持一键取消。
 - **Agents**：配置 `domo` 与 1–8 位命名 `teammates`（名称支持中文与空格、保存后锁定不可改名、可选 `Open folder` 直达持久工作区 `agents/<workspace>/`、专长描述、`Pi` / `Codex` runtime 与对应模型/推理强度），并实时显示每个 teammate 正在运行或排队的任务。
-- **Settings**：分 `General`（唤起快捷键、发送键、主题 `Monochrome` / `Warm Paper`）、`Computer`（`workspacesDir`、`domod` 状态、日志、重启与 `Experimental` 开关）和 `Vault`（所有 API Key）。两处编辑同一份草稿，多数改动保存即生效，不打断正在跑的任务；增删 teammate（删除保留磁盘工作区目录）、切换 runtime 或移动 `workspacesDir` 等拓扑改动需要重启 `domod`。key 写进 `~/.domo/env`（`0600`），Vault 只显示「`Saved` / `From environment` / `Missing`」，不回显值。
-- **快捷键与本机偏好**：`⌃⌥⌘D` 从任意应用唤起窗口并聚焦输入框，在 Domo 里再按一次隐藏窗口（`General` 里可改键或关掉）。唤起快捷键、发送键、主题、Tasks 视图、已忽略告警和侧栏收起与宽度存在本机 `~/Library/Application Support/dev.domo.app/prefs.json`，不进 `domod` 的配置。
+- **Settings**：分 `General`（唤起快捷键、发送键、主题 `Monochrome` / `Warm Paper` / `Pixel Glow` / `Aqua`）、`Computer`（`workspacesDir`、`domod` 状态、日志、重启与 `Experimental` 开关）和 `Vault`（所有 API Key）。Agents 和 Settings 编辑同一份草稿，多数改动保存即生效，不打断正在跑的任务。增删 teammate（删除保留磁盘工作区目录）、切换 runtime 或移动 `workspacesDir` 等拓扑改动需要重启 `domod`。key 写进 `~/.domo/env`（`0600`），Vault 只显示「`Saved` / `From environment` / `Missing`」，不回显值。
+- **快捷键与本机偏好**：`⌃⌥⌘D` 从任意应用唤起 Chat 并聚焦输入框，在 Domo 里再按一次隐藏窗口（`General` 里可改键或关掉）。macOS 下关闭窗口后应用继续驻留。NSH Storage 在本机保存唤起快捷键、发送键、主题、Tasks 视图、已忽略告警与侧栏布局。macOS 正式客户端首次从 `~/Library/Application Support/dev.domo.app/prefs.json` 导入缺失的偏好，保留原文件。
 
 ### 在 Claude Code 里用 Domo（MCP）
 
-这是实验性功能，默认关闭：先在 `Settings → Computer → Experimental` 打开 `MCP access`（即时生效，不用重启；关闭后工具一律报错）。之后只要 `domod` 跑着，就可以把 Domo 接进 Claude Code（或任何 stdio MCP 客户端），在那里派单、等交付、回答队友的提问：
+这是实验性功能，默认关闭：先在 `Settings → Computer → Experimental` 点击 `Enable MCP` 并保存（即时生效，不用重启；关闭后工具一律报错）。之后只要 `domod` 跑着，就可以把 Domo 接进 Claude Code（或任何 stdio MCP 客户端），在那里派单、等交付、回答队友的提问：
 
 ```bash
 claude mcp add --scope user domo -- bun <仓库路径>/daemon/src/main.ts mcp
@@ -120,12 +132,15 @@ bun test daemon
 bun run typecheck
 ```
 
-`daemon/test/acceptance.test.ts` 是规范 §6 的 A1–A8，用脚本模型、假时钟与临时目录；`daemon/test/live.test.ts` 让循环真正跑起来。客户端：
+`daemon/test/acceptance.test.ts` 覆盖[规范第 6 节](docs/spec.md)的 A1–A8，使用脚本模型、假时钟与临时目录。`daemon/test/live.test.ts` 让循环真正跑起来。桌面端的无头交互与通信测试使用夹具和临时 socket 上的脚本模型服务，详见[桌面开发指南](desktop/README.md)。
 
 ```bash
-cd client && cargo test          # 含 A9（Rune 无头）
-scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页对接一个脚本模型的真 domod
+bun run desktop:check   # 检查 TSX 与通信助手的类型
+bun run desktop:test    # A9 无头交互、主题、通信与端到端测试
+bun run desktop:build   # 构建 App.tsx 与 Live.tsx 的发布版字节码
 ```
+
+如需验证旧版回退，运行 `(cd client && cargo test)`。
 
 ## 设计要点与实现补充
 
@@ -138,7 +153,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - **打断与丢弃**：`agent.abort(sessionId)` 用于在途打断（A8）与丢弃。丢弃（Tasks 页的 `Stop` / `Discard` 或 `discard_task`）会中止在途 run、清空排队事件、resolve 关联 `call` 决策并标为 `closed`；SDK 中断后重新放回 inbox 的事件由后厨的 `whileOpen` 包装层空跑消化，待无在途 run 时干净关闭 Session，**并保留持久化工作区**。
 - **附件副本**：转给后厨的附件在每次 run 前复制进 `<agentWorkspace>/.domo-attachments/<id>/<name>`（若目录在 Git 仓库内，自动写入 `.gitignore` 为 `*` 防提交）：后厨碰不到 `~/.domo` 的任何路径。
 - **MCP 入口**：`main.ts mcp`（见「在 Claude Code 里用 Domo」）经 `GET /tasks`、`POST /tasks`、`POST /tasks/:id/append` 与 `POST /decisions/:id/answer` 四个端点，让用户驱动的 MCP 客户端（如 Claude Code）派单、追话、查进度和回答后厨 `Question` 卡，见 `docs/protocol.md`。这类任务记 `via: "mcp"`，交付时不往前厅画布投 `task_report`（不唤醒 `domo`、不重复汇报），改为一条 feed notice 加系统通知；结单、丢弃、审批卡与日程仍只在客户端由用户本人操作。
-- **系统通知**：由 `Domo.app` 自己通过 Rune 的 `rune_mac::notify`（`UNUserNotificationCenter`，带 Domo 名字和图标）发送：`domod` 只在没有聚焦窗口连着时往 SSE 推 `notify` 事件。未打包时从 `cargo run` 启动的客户端不弹系统通知，消息均留在 feed 里。
+- **系统通知**：没有聚焦窗口连接时，`domod` 通过 SSE 推送 `notify` 事件。`Domo.app` 获得系统授权后通过 NSH 发送通知，点击通知可回到 Chat。系统未授权时，聊天记录仍保留在 feed 中。
 
 ## Pi teammate
 
@@ -154,7 +169,7 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 - **权限与网络**：`codex` 在 `domod` 通过 `-c` 钉死的 `domo` 权限配置中运行：`default_permissions="domo"`、`permissions.domo.filesystem={":root"="read", ":workspace_roots"="write", ":tmpdir"="write", ...denyList="deny"}`、`permissions.domo.network={enabled=true}`、`approval_policy="never"`，可在本机其他位置只读、在自身持久化工作区（及 `tmpdir`）内读写与执行命令并默认联网，无审批弹窗；硬性拒绝读写 `~/.domo`、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home`、用户本机 `~/.codex`（及 `userCodexHome()`），并阻断工作区外写。禁用 `mcp_servers={}`、`web_search="disabled"`、`apps` 与 `plugins`。
 - **登录隔离**：worker 使用 `<workspacesDir>/.codex-home`（`0700`，不读用户的 `~/.codex/config.toml` 与全局 `AGENTS.md`）。ChatGPT 登录时，`domod` 另起一个运行在用户 `~/.codex` 上的 token broker，worker 仅拿到 access token；API Key 登录时 key 从 Settings → Vault 或启动环境读取并写入 `.codex-home/auth.json`（`0600`），且该目录同样在沙箱拒绝清单内。
 - **工具**：Codex 仅挂载 `submit_for_review` 与 `ask_user`；代码读写、命令执行与 git 操作均由 Codex 在持久化工作区内直接完成。若触发残余审批 RPC，由 `denyGuard` 与 `outsideWorkspaceGuard` 拒绝禁区路径及工作区外写，并放行其余安全请求；`ask_user`（`item/tool/requestUserInput`）照常生成 `Question` 卡片等用户回答。
-- **找不到 codex**：app 启动 `domod` 时 PATH 是 `<bun 目录>:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`。bun 或 npm 装的 `codex` 是 `#!/usr/bin/env node` 脚本，node 也得在这个 PATH 上，不然在 Settings / Config 里把 `codex.bin` 指到别的 `codex`。`GET /codex` 会报告具体原因。
+- **找不到 codex**：app 启动 `domod` 时 PATH 是 `<bun 目录>:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`。bun 或 npm 装的 `codex` 是 `#!/usr/bin/env node` 脚本，node 也得在这个 PATH 上，不然在 Settings → Computer 里把 `codex.bin` 指到别的 `codex`。`GET /codex` 会报告具体原因。
 - **首个 run 被中断**：session 的第一个 run 就被中断（追加指令时打断或停止）时，codex 的 thread 还没记到 session 上（SDK 只在 run 正常结束时记），下一次 run 会检测到 `no rollout found` 并干净新开 thread；事件与持久化工作区均完整保留。
 
 ## 还没做
@@ -165,7 +180,8 @@ scripts/client-live-test.sh      # 客户端的 HTTP/SSE 代码和 Settings 页�
 ## 致谢
 
 - [`@aoa-dev/sdk`](https://github.com/bubbleptr/aoa) —— 为 `domod` 提供 Inbox / Session 持久化调度底座。
-- [Rune](https://github.com/anomalyco/rune) —— 驱动原生桌面客户端。
+- [NSH](https://nsh.dev) —— 提供原生 TSX 桌面运行时。
+- [Rune](https://github.com/anomalyco/rune) —— 驱动旧版 Rust 客户端。
 - 客户端界面图标来自 [Lucide](https://lucide.dev)（ISC，部分图标源自 Feather，MIT），许可声明见 [`client/LICENSES/lucide.txt`](client/LICENSES/lucide.txt)。
 
 ## 许可
