@@ -12,6 +12,7 @@ export interface Transport {
   openArtifact?(path: string): Promise<void>;
   /** One-time import of allowlisted Rune window preferences. No file or path argument. */
   legacyPreferences?(): Promise<Record<string, string>>;
+  openLink?(url: string): Promise<void>;
   request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<T>;
   subscribe(
     focused: boolean,

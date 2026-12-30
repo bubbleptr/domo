@@ -10,6 +10,7 @@ import { isRasterImage } from "../src/fileLimits.ts";
 import { openImage } from "./preview.ts";
 import { openLocation } from "./locations.ts";
 import { createManaged, ManagedError } from "./managed.ts";
+import { openLink } from "./links.ts";
 
 const socket = join(process.env.DOMO_HOME || join(homedir(), ".domo"), "domo.sock");
 // Only the release builder sets this compile-time constant. The development
@@ -109,6 +110,10 @@ async function handle(id: number, command: Command) {
     if (command.op === "restart") {
       if (!manager) return send(id, { type: "error", reason: "unmanaged" });
       await manager.restart();
+      return send(id, { type: "response", value: null });
+    }
+    if (command.op === "openLink") {
+      await openLink(command.url);
       return send(id, { type: "response", value: null });
     }
     let path: string | null = null;

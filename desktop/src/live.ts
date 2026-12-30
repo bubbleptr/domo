@@ -172,6 +172,9 @@ export function createLiveTransport(cwd?: string, packaged = false): Transport {
     openArtifact(path) {
       return exchange<void>(nextId++, { op: "openArtifact", path });
     },
+    openLink(url) {
+      return exchange<void>(nextId++, { op: "openLink", url });
+    },
     request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown) {
       return exchange<T>(nextId++, { op: "request", method, path, body });
     },

@@ -97,6 +97,8 @@ export function DecisionCard(props: { item: FeedItem; model: Model }) {
   const offers = () => card().offers;
   const busy = () => model.busy(id());
   const reply = () => model.reply(id());
+  const writing = signal(false);
+  const alternatives = () => !!(offers()?.approve || offers()?.deny);
   const submit = () => model.decide(props.item, "reply", reply());
   const evidence = () => card().evidence;
   const generic = () => {
@@ -128,17 +130,24 @@ export function DecisionCard(props: { item: FeedItem; model: Model }) {
         </View>
         <View style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8, backgroundColor: theme().cardFooterBg,
           borderTopWidth: 0.5, borderColor: theme().borderBase }}>
-          <If when={offers()?.reply}>
+          <If when={offers()?.reply && (!alternatives() || writing())}>
             <View style={row}>
               <Field id={"reply-input:" + id()} label="Reply" disabled={busy()} value={reply()}
                 placeholder={card().chatSettles ? "What should change? Or just tell domo." : "What should change?"}
                 onChange={text => model.setReply(id(), text)} onSubmit={submit} />
+              <If when={alternatives()}>
+                <Button id={"cancel-reply:" + id()} label="Cancel" variant="ghost" disabled={busy()}
+                  onPress={() => writing.set(false)} />
+              </If>
               <Button id={"send-reply:" + id()} variant="primary" label={busy() ? "Working…" : offers().reply!.submitLabel || offers().reply!.label}
                 onPress={submit} disabled={busy() || (!offers().reply?.optional && !reply().trim())} />
             </View>
           </If>
-          <If when={offers()?.approve || offers()?.deny}>
+          <If when={alternatives() && !writing()}>
             <View style={{ ...row, justifyContent: "flex-end", flexWrap: "wrap" }}>
+              <If when={offers().reply}>{offer =>
+                <Button id={"reply:" + id()} label={offer().label} disabled={busy()} onPress={() => writing.set(true)} />
+              }</If>
               <If when={offers().deny}>{offer =>
                 <Button id={"deny:" + id()} label={offer().label} disabled={busy()} onPress={() => model.decide(props.item, "deny")} />
               }</If>

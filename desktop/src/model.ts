@@ -1,8 +1,8 @@
-import { batch, signal, Storage } from "nsh";
+import { batch, computed, signal, Storage } from "nsh";
 import type {
   DecisionOutcome, FeedItem, FeedPage, SendBody, ServerEvent, StateSnapshot, TaskView,
 } from "../../daemon/src/protocol.ts";
-import { mergeFeed, reconcile, reduce, snapshot } from "./state";
+import { composerEcho, mergeFeed, reconcile, reduce, replay, snapshot } from "./state";
 import { createConfiguration } from "./configuration";
 import { createAttachments } from "./attachments";
 import { createReview } from "./review/controller";
@@ -13,6 +13,9 @@ import type { Transport } from "./transport";
 export const pages = ["Chat", "Inbox", "Tasks", "Schedules", "Agents"] as const;
 export type Page = typeof pages[number];
 export type Model = ReturnType<typeof createModel>;
+const WINDOW_SIZE = 200;
+const PAGE_SIZE = 50;
+type Outgoing = { id: number; after: number; body: SendBody; label: string };
 
 export function createModel(transport: Transport, demo: boolean, services?: DesktopServices) {
   const state = signal(snapshot({ feed: [], typing: "", tasks: [] }));
@@ -31,8 +34,21 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
   const targetSeq = signal<number | null>(null);
   const target = () => state().openDecisions.find(item => item.seq === targetSeq());
   const sendKey = signal<"enter" | "commandEnter">("enter");
-  const showEarlier = signal(false);
-  const outgoing = signal("");
+  const more = signal(false);
+  const floor = signal<number | null>(null);
+  const history = computed(() => state().feed);
+  const firstVisible = computed(() => {
+    const feed = history();
+    const seq = floor();
+    return seq === null ? Math.max(0, feed.length - WINDOW_SIZE) : Math.max(0, feed.findIndex(item => item.seq >= seq));
+  });
+  const visibleFeed = computed(() => history().slice(firstVisible()));
+  const showEarlier = () => more() || firstVisible() > 0;
+  let outgoingId = 0;
+  const outgoing = signal<Outgoing[]>([]);
+  const thinking = signal(false);
+  let waitTimer: number | undefined;
+  let replyVersion = 0;
   const busy = (id: string) => pending().has(id);
   const online = () => connection() === "online";
   let focused = true;
@@ -92,12 +108,31 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
     resident.restore(values);
   });
 
+  function stopWaiting() {
+    replyVersion++;
+    clearTimeout(waitTimer);
+    thinking.set(false);
+  }
+  function acknowledge(item: FeedItem) {
+    if (item.kind !== "user") return;
+    const match = outgoing().find(entry => item.seq > entry.after && composerEcho(entry.body, item));
+    if (match) outgoing.update(all => all.filter(entry => entry !== match));
+  }
+  function pruneReplies() {
+    const open = new Set(state().openDecisions.map(item => item.data?.id));
+    replies.update(all => Object.fromEntries(Object.entries(all).filter(([id]) => open.has(id))));
+    if (!target()) targetSeq.set(null);
+  }
   function receive(event: ServerEvent) {
     if (event.type === "feed" && event.item.artifacts) review.incoming(event.item.artifacts);
     if (event.type === "notify") { void resident.notify(event); return; }
-    if (event.type === "feed" && event.item.kind === "user" && event.item.body === outgoing()) outgoing.set("");
-    if (event.type === "resolved" && event.seq === targetSeq()) targetSeq.set(null);
-    state.update(current => reduce(current, event));
+    const next = reduce(state(), event);
+    if (next === state()) return;
+    if (event.type === "feed") acknowledge(event.item);
+    if (event.type === "typing" || event.type === "typing_end" || (event.type === "activity" && !event.label)
+      || (event.type === "feed" && event.item.kind === "domo")) stopWaiting();
+    state.set(next);
+    if (event.type === "resolved") pruneReplies();
   }
 
   // A focus change or reconnect invalidates both the old subscription and in-flight snapshot.
@@ -115,7 +150,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       stop?.();
       stop = undefined;
       connection.set("offline");
-      outgoing.set("");
+      stopWaiting();
       timer = setTimeout(connect, delay);
       delay = Math.min(5000, delay * 2);
     };
@@ -132,10 +167,17 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       batch(() => {
         const inSetup = !!state().setupRequired;
         const next = reconcile(state(), data);
+        const previous = state().feed.at(-1)?.seq ?? 0;
+        for (const item of data.feed) if (item.seq > previous) acknowledge(item);
+        stopWaiting();
         state.set(next);
-        if (next.feed.length === data.feed.length) showEarlier.set(data.feed.length >= 200);
+        if (next.feed.length === data.feed.length) {
+          more.set(data.feed.length >= WINDOW_SIZE);
+          if (floor() !== null && !next.feed.some(item => item.seq === floor())) floor.set(null);
+        }
         buffering = false;
-        for (const event of queue) receive(event);
+        for (const event of replay(data, queue)) receive(event);
+        pruneReplies();
         if (data.setupRequired && !inSetup) show("Agents");
         if (!data.setupRequired && inSetup) {
           configuration.restartRequired.set(false);
@@ -177,13 +219,19 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
   return {
     serviceBusy, serviceMessage, restart, openLog, openWorkspace,
     configuration, demo, state, connection, online, connect, page, show, settings, draft, error, busy, revealTask,
-    target, outgoing, showEarlier, run, tasksView, sendKey, attachments, review,
+    target, outgoing, visibleFeed, showEarlier, run, tasksView, sendKey, attachments, review, thinking,
     request: transport.request.bind(transport),
+    openLink(url: string) {
+      if (url.startsWith("#")) return;
+      if (!transport.openLink) return error.set("Opening links is unavailable in the demo.");
+      void transport.openLink(url).catch(() => error.set("Cannot open this link."));
+    },
     setFocused, resident, preferences,
     dispose() {
       disposed = true;
       generation++;
       clearTimeout(timer);
+      stopWaiting();
       stop?.();
       attachments.dispose();
       resident.dispose();
@@ -205,7 +253,10 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
     complete: (id: string) => task(id, "complete"),
     resume: (id: string) => task(id, "continue"),
     discard: (id: string) => task(id, "discard"),
-    cancelSchedule: (id: string) => post(id, "/schedules/" + encodeURIComponent(id) + "/cancel"),
+    cancelSchedule: (id: string) => run(id, async () => {
+      const response = await transport.request<{ cancelled: boolean }>("POST", "/schedules/" + encodeURIComponent(id) + "/cancel", {});
+      if (response.cancelled) state.update(current => ({ ...current, schedules: current.schedules.filter(sc => sc.id !== id) }));
+    }),
     replyTask(task: TaskView) {
       show("Chat");
       draft.update(text => task.title + " (" + task.id + ")\n" + text);
@@ -215,8 +266,11 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       revealTask.set(id);
     },
     answerInChat(item: FeedItem) {
-      show("Chat");
-      targetSeq.set(item.seq);
+      batch(() => {
+        if (item.seq < (visibleFeed()[0]?.seq ?? 0) && state().feed.some(entry => entry.seq === item.seq)) floor.set(item.seq);
+        show("Chat");
+        targetSeq.set(item.seq);
+      });
     },
     reply: (id: string) => replies()[id] ?? "",
     setReply(id: string, text: string) {
@@ -229,40 +283,56 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       if (outcome === "reply" && !card.offers.reply?.optional && !text?.trim()) return;
       // Approval is a direct user action. Never turn an ordinary chat message into approval.
       return run(card.id, async () => {
-        await transport.request("POST", "/decisions/" + encodeURIComponent(card.id),
-          { outcome, ...(outcome === "reply" ? { text: text?.trim() ?? "" } : {}) });
+        try {
+          await transport.request("POST", "/decisions/" + encodeURIComponent(card.id),
+            { outcome, ...(outcome === "reply" ? { text: text?.trim() ?? "" } : {}) });
+        } catch (error) {
+          if (state().openDecisions.some(open => open.seq === item.seq)) throw error;
+          return; // An SSE resolution won the race against the failed HTTP response.
+        }
         receive({ type: "resolved", seq: item.seq });
-        replies.update(all => ({ ...all, [card.id]: "" }));
       });
     },
     send() {
       const original = draft();
-      const text = original.trim();
+      const text = original.trimEnd().replace(/^[\n\r]+/, "");
       const staged = attachments.staged();
       if (!attachments.ready() || (!text && !staged.length)) return;
       const body: SendBody = { text, ...(staged.length ? { attachments: staged.map(item => item.uploaded!.id) } : {}) };
       return run("send", async () => {
         draft.set("");
         attachments.staged.set([]);
-        outgoing.set(text || staged.map(item => item.name).join(", "));
+        const version = replyVersion;
+        const entry = { id: ++outgoingId, after: state().feed.at(-1)?.seq ?? 0, body,
+          label: text || staged.map(item => item.name).join(", ") };
+        outgoing.update(all => [...all, entry]);
         try {
           await transport.request("POST", "/send", body);
+          if (version === replyVersion && !state().typing) {
+            thinking.set(true);
+            clearTimeout(waitTimer);
+            waitTimer = setTimeout(() => thinking.set(false), 60_000);
+          }
         } catch (e) {
+          if (!outgoing().includes(entry)) return; // The server already echoed this message.
+          outgoing.update(all => all.filter(other => other !== entry));
           if (original) draft.update(next => next ? original + "\n" + next : original);
           attachments.staged.update(next => [...staged, ...next]);
           throw e;
-        } finally { outgoing.set(""); }
+        }
       });
     },
     loadEarlier() {
       const before = state().feed[0]?.seq;
       const currentGeneration = generation;
       if (!before || !showEarlier()) return;
+      if (firstVisible() > 0) return floor.set(state().feed[Math.max(0, firstVisible() - PAGE_SIZE)]!.seq);
       return run("earlier", async () => {
-        const data = await transport.request<FeedPage>("GET", "/feed?before=" + before + "&limit=50");
+        const data = await transport.request<FeedPage>("GET", "/feed?before=" + before + "&limit=" + PAGE_SIZE);
         if (currentGeneration !== generation) return;
         state.update(current => ({ ...current, feed: mergeFeed(data.feed, current.feed) }));
-        showEarlier.set(data.more);
+        floor.set(state().feed[0]?.seq ?? null);
+        more.set(data.more);
       });
     },
   };

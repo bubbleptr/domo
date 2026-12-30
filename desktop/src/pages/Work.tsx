@@ -159,7 +159,15 @@ export function Inbox(props: PageProps) {
           </If>
           <Each of={entries()} key={(e) => e.key}>{(entry) =>
             <If when={entry().item} else={<InboxTask task={entry().task!} now={now()} model={props.model} />}>{(item) =>
-              <View testID={`inbox-decision:${item().data?.id}`}><DecisionCard item={item()} model={props.model} /></View>
+              <View testID={`inbox-decision:${item().data?.id}`} style={{ gap: space.xs }}>
+                <DecisionCard item={item()} model={props.model} />
+                <If when={props.model.state().feed.some(row => row.seq === item().seq)}>
+                  <View style={{ alignSelf: "flex-end" }}>
+                    <Button label="Show in Chat" variant="ghost" id={"inbox-chat:" + item().data?.id}
+                      onPress={() => props.model.answerInChat(item())} />
+                  </View>
+                </If>
+              </View>
             }</If>
           }</Each>
         </View>
