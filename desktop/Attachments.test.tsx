@@ -11,6 +11,7 @@ test("pick files, remove one and send an attachment without any text", async () 
   await app.press("id:attach");
   expect(app.picks()[0]?.multiple).toBe(true);
   await app.waitFor("id:uploaded:2");
+  expect(app.layout("id:unstage:2")?.clipped).toBe(false);
   await app.press("id:unstage:1");
   await app.press("id:send");
   await app.waitFor("id:attachment:7:0");
