@@ -18,6 +18,18 @@ function Computer(props: { model: Model }) {
     <>
       <Section id="domod" label="Connection">
         <Text testID="domod-status" style={small()}>{model.demo ? "Demo · local fixture" : model.connection()}</Text>
+        <If when={model.openLog || model.restart}>
+          <View style={row}>
+            <If when={model.openLog}>
+              <Button id="domod-log" label="Open log" onPress={() => model.openLog?.()} disabled={model.serviceBusy()} />
+            </If>
+            <If when={model.restart}>
+              <Button id="domod-restart" label="Restart domod" onPress={() => model.restart?.()}
+                disabled={model.serviceBusy() || c.busy()} />
+            </If>
+          </View>
+          <If when={model.serviceMessage()}><Text role="status" style={small()}>{model.serviceMessage()}</Text></If>
+        </If>
       </Section>
       <If when={c.draft()}>
         <Section id="workspaces" label="Workspaces">

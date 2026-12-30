@@ -1,17 +1,66 @@
 #!/usr/bin/env bash
-# Builds the client in release and installs it as ~/Applications/Domo.app with Rune's scripts/mac-app.
-# Where domod lives (DOMO_ROOT, DOMO_BUN) is baked into the binary, so the app starts domod when none is running,
-# however it is opened (Finder and the Dock pass no arguments).
-# --only-relaunch: a Domo.app that is running is swapped and relaunched; one that isn't stays closed.
+# Install the local NSH build, preserving whether the desktop app was running.
+# No daemon or launchd operation is part of installation.
 set -euo pipefail
+if [[ "$(uname -s)" != Darwin ]]; then
+  echo "Installing Domo.app requires macOS 14 or later." >&2
+  exit 1
+fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
-bun="$(command -v bun)"
+cd "$root"
+bun run desktop:package
+bundle="$root/desktop/.nsh/package/Domo.app"
+target="$HOME/Applications/Domo.app"
+mkdir -p "$HOME/Applications"
+if [[ -L "$target" || ( -e "$target" && ! -d "$target" ) ]]; then
+  echo "Refusing to replace an unexpected install target." >&2
+  exit 1
+fi
+if [[ -d "$target" && "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$target/Contents/Info.plist")" != dev.domo.app ]]; then
+  echo "A different application is installed at $target." >&2
+  exit 1
+fi
 
-(cd "$root/client" && DOMO_ROOT="$root" DOMO_BUN="$bun" cargo build --release)
-
-# The Rune checkout cargo resolved for the client, whose scripts/mac-app builds the bundle.
-rune_manifest="$(cd "$root/client" && cargo metadata --format-version 1 \
-  | python3 -c 'import json, sys; print(next(p["manifest_path"] for p in json.load(sys.stdin)["packages"] if p["name"] == "rune"))')"
-rune_root="$(cd "$(dirname "$rune_manifest")/../.." && pwd)"
-
-"$rune_root/scripts/mac-app" --name Domo --id dev.domo.app --exe domo --bin "$root/client/target/release/domo" --only-relaunch
+# Stage on the same volume, verify all nested signatures, and only then quit
+# the installed copy. Keep the previous bundle if the new one cannot open.
+stage="$(mktemp -d "$HOME/Applications/.domo-install.XXXXXXXX")"
+lock="$HOME/Applications/.domo-install.lock"
+if ! mkdir "$lock"; then
+  rmdir "$stage"
+  echo "Another install is in progress." >&2
+  exit 1
+fi
+trap 'rmdir "$lock"' EXIT
+/usr/bin/ditto "$bundle" "$stage/Domo.app"
+test -x "$stage/Domo.app/Contents/Resources/nsh/assets/bridge/bin/domo-app-bridge"
+/usr/bin/codesign --verify --deep --strict "$stage/Domo.app"
+running="$(/usr/bin/osascript -l JavaScript - "$target" <<'JXA'
+ObjC.import("AppKit")
+function run(argv) {
+  const installed = () => $.NSWorkspace.sharedWorkspace.runningApplications.js.filter(app =>
+    ObjC.unwrap(app.bundleIdentifier) === "dev.domo.app" &&
+    ObjC.unwrap(app.bundleURL.path) === argv[0])
+  const apps = installed()
+  if (!apps.length) return "no"
+  for (const app of apps) app.terminate
+  for (let i = 0; i < 100 && installed().length; ++i) delay(0.1)
+  if (installed().length) throw Error("Domo is still open. Close it and retry.")
+  return "yes"
+}
+JXA
+)"
+if [[ -d "$target" ]]; then mv "$target" "$stage/previous.app"; fi
+if ! mv "$stage/Domo.app" "$target" || { [[ "$running" == yes ]] && ! /usr/bin/open "$target"; }; then
+  if [[ -d "$target" ]]; then mv "$target" "$stage/failed.app"; fi
+  if [[ -d "$stage/previous.app" ]]; then
+    mv "$stage/previous.app" "$target"
+    if [[ "$running" == yes ]]; then /usr/bin/open "$target"; fi
+  fi
+  echo "Domo installation failed. Inspect $stage." >&2
+  exit 1
+fi
+if [[ -d "$stage/previous.app" ]]; then
+  mv "$stage/previous.app" "$HOME/.Trash/Domo-previous-$(basename "$stage").app" || echo "Previous version kept in $stage"
+fi
+rmdir "$stage" 2>/dev/null || true
+echo "Installed $target"

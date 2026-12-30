@@ -39,7 +39,7 @@ function FrontModel(props: { config: Configuration; role: "domo" | "classifier" 
   );
 }
 
-function Member(props: { config: Configuration; item: RosterEntry }) {
+function Member(props: { model: Model; config: Configuration; item: RosterEntry }) {
   const c = props.config;
   const item = () => props.item;
   const id = item().id;
@@ -67,7 +67,13 @@ function Member(props: { config: Configuration; item: RosterEntry }) {
       </View>
       <If when={open()}>
         <If when={!item().locked} else={
-          <Text style={small()} testID={"teammate:" + id + ":workspace"}>{"Workspace · " + (item().workspace || item().name)}</Text>
+          <View style={row}>
+            <Text style={{ ...small(), flex: 1 }} testID={"teammate:" + id + ":workspace"}>{"Workspace · " + (item().workspace || item().name)}</Text>
+            <If when={props.model.openWorkspace}>
+              <Button id={"workspace-open:" + id} label="Open folder" disabled={props.model.serviceBusy()}
+                onPress={() => props.model.openWorkspace?.(item().name)} />
+            </If>
+          </View>
         }>
           <Setting id={"teammate:" + id + ":name"} label="Name" value={item().name}
             onChange={name => c.member(id, { name })} hint="Locked after saving" />
@@ -164,7 +170,7 @@ export function Agents(props: { model: Model }) {
             </Section>
             <Section id="role:teammates" label="Teammates">
               <Each of={c.draft()?.teammates ?? []} key={member => member.id}>{member => (
-                <Member config={c} item={member()} />
+                <Member model={model} config={c} item={member()} />
               )}</Each>
               <Button id="add-teammate" label="Add teammate" onPress={c.add} disabled={(c.draft()?.teammates.length ?? 0) >= 8} />
             </Section>

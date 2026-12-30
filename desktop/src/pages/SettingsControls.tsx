@@ -124,6 +124,9 @@ export function Feedback(props: { model: Model }) {
         <Text role="status" testID="restart-required" style={{ ...small(), color: tone("attention").fg }}>
           Saved. Restart domod when tasks are idle to apply all changes.
         </Text>
+        <If when={model.restart && !model.settings()}>
+          <Button id="apply-restart" label="Restart domod" onPress={() => model.restart?.()} disabled={model.serviceBusy() || c.busy()} />
+        </If>
       </If>
     </>
   );

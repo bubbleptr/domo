@@ -12,4 +12,4 @@ Follow [the Domo design system](../docs/design-system.md). The TSX entry uses na
 | Aqua | Stripes and joined bubble tails | Static |
 | Settings | Modal with click-away and Escape | No required motion |
 
-Check the 900 × 720 fixture, narrow task list, both adaptive palettes and the two fixed appearances. Compare macOS text layout, effects and keyboard behavior against Rune before replacing the existing app.
+Check the 900 × 720 fixture, narrow task list, both adaptive palettes and the two fixed appearances. Compare macOS text layout, effects and keyboard behavior against the Rune reference on macOS before release.

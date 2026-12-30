@@ -42,6 +42,28 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
   let delay = 500;
   let disposed = false;
   const review = createReview(transport, run);
+  const serviceBusy = signal(false);
+  const serviceMessage = signal("");
+  async function service(action: () => Promise<void>, restarted = false) {
+    if (serviceBusy() || disposed) return;
+    serviceBusy.set(true);
+    serviceMessage.set("");
+    try {
+      await action();
+      if (restarted && !disposed) {
+        configuration.restartRequired.set(false);
+        await connect();
+        serviceMessage.set("domod restarted.");
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Could not complete the desktop operation.";
+      if (settings()) serviceMessage.set(message);
+      else error.set(message);
+    } finally { serviceBusy.set(false); }
+  }
+  const restart = transport.restart ? () => service(() => transport.restart!(), true) : undefined;
+  const openLog = transport.openLog ? () => service(() => transport.openLog!()) : undefined;
+  const openWorkspace = transport.openWorkspace ? (name: string) => service(() => transport.openWorkspace!(name)) : undefined;
 
   function setFocused(value: boolean) {
     if (focused === value || disposed) return;
@@ -51,6 +73,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
   }
 
   const resident = createResident(demo ? undefined : services, {
+    restart, openLog,
     reviewing: () => !!review.active(),
     setFocused, openChat() { settings.set(false); review.open(null); show("Chat"); },
     openSettings() { settings.set(true); }, error: message => error.set(message),
@@ -152,6 +175,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
   const task = (id: string, action: string) => post(id, "/tasks/" + encodeURIComponent(id) + "/" + action);
 
   return {
+    serviceBusy, serviceMessage, restart, openLog, openWorkspace,
     configuration, demo, state, connection, online, connect, page, show, settings, draft, error, busy, revealTask,
     target, outgoing, showEarlier, run, tasksView, sendKey, attachments, review,
     request: transport.request.bind(transport),

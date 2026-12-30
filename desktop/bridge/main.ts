@@ -8,8 +8,15 @@ import type { Command, Reply } from "./messages.ts";
 import { acceptChunk, cancelUpload, readImage, sendBinary } from "./binary.ts";
 import { isRasterImage } from "../src/fileLimits.ts";
 import { openImage } from "./preview.ts";
+import { openLocation } from "./locations.ts";
+import { createManaged, ManagedError } from "./managed.ts";
 
 const socket = join(process.env.DOMO_HOME || join(homedir(), ".domo"), "domo.sock");
+// Only the release builder sets this compile-time constant. The development
+// transport and the test suite cannot enable service management over stdin.
+declare const DOMO_INSTALL: { root: string; bun: string } | undefined;
+const manager = typeof DOMO_INSTALL !== "undefined"
+  ? createManaged({ ...DOMO_INSTALL, home: dirname(socket) }) : undefined;
 const active = new Map<number, AbortController>();
 
 // NSH's lines mode caps a line at 8 MiB. Avoid killing every subscription for one oversized reply.
@@ -95,6 +102,15 @@ async function handle(id: number, command: Command) {
   const timer = setTimeout(() => controller.abort(), command.op === "subscribe" ? 24_000 : 30_000);
   try {
     if (command.op === "preferences") return send(id, { type: "response", value: legacyPreferences() });
+    if (command.op === "log" || command.op === "workspace") {
+      await openLocation(dirname(socket), command.op, command.op === "workspace" ? command.name : undefined);
+      return send(id, { type: "response", value: null });
+    }
+    if (command.op === "restart") {
+      if (!manager) return send(id, { type: "error", reason: "unmanaged" });
+      await manager.restart();
+      return send(id, { type: "response", value: null });
+    }
     let path: string | null = null;
     if (command.op === "artifact") {
       const preview = await readSnapshot(dirname(socket), command.path);
@@ -124,6 +140,10 @@ async function handle(id: number, command: Command) {
       path = "/uploads/" + command.uploadId;
     }
     if (!path) return send(id, { type: "error", status: 400 });
+    if (manager && command.op === "subscribe") {
+      await manager.ensure();
+      if (active.get(id) !== controller) return;
+    }
     const method = command.op === "request" ? command.method : upload ? "POST" : "GET";
     const response = await fetch("http://domod" + path, {
       unix: socket,
@@ -161,7 +181,11 @@ async function handle(id: number, command: Command) {
       if (active.get(id) === controller) send(id, { type: "response", value });
     }
   } catch (error) {
-    if (active.get(id) === controller) send(id, { type: "error", status: error instanceof ReplyTooLarge ? 413 : undefined });
+    if (active.get(id) === controller) {
+      const reason = error instanceof ManagedError ? error.code :
+        command.op === "log" || command.op === "workspace" || command.op === "openArtifact" ? "open" : undefined;
+      send(id, { type: "error", status: error instanceof ReplyTooLarge ? 413 : undefined, reason });
+    }
   } finally {
     clearTimeout(timer);
     controller.abort();
