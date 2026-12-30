@@ -223,16 +223,19 @@ function token(home: string): string {
 /** Serves `d` on the socket (or `DOMO_PORT`), writes the pid file the app restarts by, and stops cleanly on a signal. */
 function run(home: string, d: Served, stop: () => Promise<void>) {
   const port = process.env.DOMO_PORT ? Number(process.env.DOMO_PORT) : null;
-  const server = port === null ? serve(d, { unix: join(home, "domo.sock") }) : serve(d, { port, token: token(home) });
+  const marker = /^--domo-managed=([a-f0-9-]{36})$/.exec(process.argv[2] ?? "")?.[1];
+  const server = port === null
+    ? serve(d, { unix: join(home, "domo.sock"), ...(marker ? { managed: { marker, shutdown } } : {}) })
+    : serve(d, { port, token: token(home) });
   console.error(`domod: serving on ${port === null ? join(home, "domo.sock") : `127.0.0.1:${port}`}`);
   const pidFile = join(home, "domod.pid");
   writeFileSync(pidFile, `${process.pid}\n`);
-  const shutdown = async () => {
+  async function shutdown() {
     server.stop(true);
     await stop();
     if (existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() === String(process.pid)) rmSync(pidFile);
     process.exit(0);
-  };
+  }
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 }

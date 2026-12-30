@@ -129,6 +129,74 @@ test.skipIf(!nsh)("NSH live transport subscribes, reads, writes and disposes aga
   }
 }, 30_000);
 
+test.skipIf(!nsh)("NSH goes online and reconnects with a snapshot larger than 8 MiB", async () => {
+  using probe = await project();
+  const { dir, socket } = probe;
+  const body = '你好🗂\n"\\'.repeat(2800);
+  const feed: StateSnapshot["feed"] = Array.from({ length: 200 }, (_, i) => ({
+    seq: i + 1, at: i, body: body + i, kind: "user", data: null, origin: null, resolved: false,
+  }));
+  expect(Buffer.byteLength(JSON.stringify(feed))).toBeGreaterThan(8 * 1024 * 1024);
+  const calls: string[] = [];
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  let snapshots = 0;
+  const server = Bun.serve({
+    unix: socket,
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      calls.push(path);
+      if (path === "/events") return new Response(new ReadableStream({
+        start(controller) {
+          stream = controller;
+          controller.enqueue(new TextEncoder().encode(
+            'data: {"type":"typing","delta":"你"}\n\ndata: {"type":"typing","delta":"好"}\n\n',
+          ));
+        },
+      }), { headers: { "Content-Type": "text/event-stream" } });
+      if (path === "/state") return Response.json({ feed, tasks: [], typing: String(++snapshots) });
+      if (path === "/send") {
+        stream.close();
+        return Response.json({ ok: true });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
+    writeFileSync(join(dir, "App.tsx"), `
+      import { cleanup, mount, Text, View } from "nsh";
+      import { createLiveTransport } from "./src/live";
+      import { createModel } from "./src/model";
+      mount(() => {
+        const model = createModel(createLiveTransport(${JSON.stringify(dir)}), false);
+        cleanup(model.dispose);
+        void model.connect();
+        const body = ${JSON.stringify(body)};
+        const status = () => {
+          const { feed, typing } = model.state();
+          if (!model.online()) return model.connection();
+          if (feed.length !== 200 || !feed.every((item, i) => item.body === body + i)) return "corrupt";
+          return "online " + typing;
+        };
+        return <View>
+          <Text>{status()}</Text>
+          <View testID="drop" onPress={() => model.request("POST", "/send", { text: "disconnect" })}><Text>Drop</Text></View>
+        </View>;
+      });
+    `);
+    writeFileSync(join(dir, "Probe.test.tsx"), `
+      import { open, test } from "nsh/test";
+      test("large snapshot", async () => {
+        const app = await open("./App.tsx", { platform: "macos" });
+        await app.waitFor("text:online 1你好", { timeout: 7000 });
+        await app.press("id:drop");
+        await app.waitFor("text:online 2你好", { timeout: 7000 });
+      });
+    `);
+    await probe.test();
+    expect(calls).toEqual(["/events", "/state", "/send", "/events", "/state"]);
+  } finally { await server.stop(true); }
+}, 30_000);
+
 test.skipIf(!nsh)("live Chat sends a message and resolves one of two scripted teammate questions", async () => {
   using app = await project();
   const { dir, env, socket } = app;

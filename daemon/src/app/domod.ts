@@ -15,7 +15,7 @@ import { Canvas } from "./canvas.ts";
 import { Decisions } from "./decisions.ts";
 import { replyFallback } from "./reply.ts";
 import { settings } from "./settings.ts";
-import { DOMO_INBOX, DEFAULT_STALL_NUDGE_MS, type Ctx } from "./context.ts";
+import { coderBusy, DOMO_INBOX, DEFAULT_STALL_NUDGE_MS, type Ctx } from "./context.ts";
 import { DomoBashManager, domoBashTools, type DomoBashClassifier, type DomoBashOptions } from "./domo-bash.ts";
 import { domoTools } from "./domo-tools.ts";
 import { coderSpecs, legacyDrainWorkers } from "./kitchen.ts";
@@ -384,6 +384,14 @@ export function createDomod(o: DomodOptions) {
         timer = clock.setTimer(SYNC_EVERY_MS, tick);
       };
       tick();
+    },
+
+    /** Only a managed restart needs an idle reservation. Explicit shutdown
+     * still terminates child processes even if they are busy. */
+    prepareRestart(): boolean {
+      if (typing || sync.activity || agents().some(coderBusy)) return false;
+      if (ledger.list().some(t => t.status !== "in_review") || kv.prefix("close_pending:").length) return false;
+      return bash.prepareRestart();
     },
 
     async stop(): Promise<void> {

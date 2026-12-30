@@ -5,6 +5,7 @@
 | 端点 | 请求 | 响应 |
 | --- | --- | --- |
 | `GET /state` | | `StateSnapshot`；`feed` 是最新的 200 条 |
+| `POST /managed/stop-if-idle` | 仅应用托管的 Unix socket，`X-Domo-Managed` 须匹配启动标记，无正文 | `202` 表示已锁定空闲状态并即将退出。后台命令、任务或会话仍在运行或收尾时返回 `409`。未托管或标记不符返回 `404`。助手只在已确认进程归属且收到 `202` 后等待退出和重新启动，拒绝时不会强制终止。 |
 | `GET /feed?before=<seq>&limit=<n>` | | `FeedPage`：`seq < before` 的最近 `limit` 条，旧的在前；不带 `before` 是最新的。`limit` 默认 50，超过 200 按 200；参数不是正整数是 `400` |
 | `GET /events?focused=1` | | SSE，每帧 `data: <ServerEvent JSON>`；`: keepalive` 注释帧每 8 秒一次 |
 | `POST /uploads?name=<文件名>` | 文件原始字节 | `201 Attachment`；存进 `~/.domo/uploads/<id>/<name>`，名字只留最后一段、去掉控制字符。超过 20 MB 是 `413`，空文件或没给 `name` 是 `400` |

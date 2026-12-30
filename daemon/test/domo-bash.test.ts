@@ -6,6 +6,8 @@ import type { RunInput } from "@aoa-dev/sdk";
 import { codexHomeOf, configKeyNames, loadConfig } from "../src/config.ts";
 import { nonLoginShell, sanitizedEnv } from "../src/app/sandbox.ts";
 import { settings } from "../src/app/settings.ts";
+import { serve } from "../src/transport/server.ts";
+import { MANAGED_STOP_PATH } from "../src/protocol.ts";
 import { cleanup, RecordingAdapter, world } from "./support.ts";
 
 afterEach(cleanup);
@@ -103,6 +105,45 @@ test("slow bash auto-backgrounds without blocking chat, survives canvas rollover
   });
   expect(slack.sent.map((m) => m.text)).toEqual(["running in background", "background command finished"]);
   await w.d.stop();
+});
+
+test("a managed stop refuses an approved background command even after chat is idle", async () => {
+  const w = await world({
+    classify: async () => "unsure",
+    domo: [
+      { calls: [{ tool: "bash", callId: "b1", args: { command: "while [ ! -f finish ]; do sleep 0.05; done" } }] },
+      { calls: [{ tool: "notify", callId: "n1", args: { body: "Done" } }] },
+    ],
+  });
+  const unix = join(w.home, "test.sock");
+  const marker = crypto.randomUUID();
+  let stopping = false;
+  const server = serve(w.d, { unix, managed: { marker, shutdown: () => { stopping = true; } } });
+  const stop = (key = marker) => fetch("http://d" + MANAGED_STOP_PATH, {
+    unix, method: "POST", headers: { "x-domo-managed": key },
+  });
+  try {
+    expect((await stop(crypto.randomUUID())).status).toBe(404);
+    w.d.send("Run an approved job");
+    await w.settle();
+    const card = w.d.ctx.decisions.open()[0]!;
+    await w.d.decide(card.data.id, { outcome: "approve" });
+    expect(w.d.state()).toMatchObject({ tasks: [], typing: "" });
+    expect(w.d.state().activity).toBeUndefined();
+    expect(w.d.domo.read.events({ status: "pending" })).toHaveLength(0);
+    expect((await stop()).status).toBe(409);
+    expect(stopping).toBe(false);
+
+    writeFileSync(join(w.config.workspacesDir, "domo", "finish"), "");
+    await waitUntil(() => w.d.domo.read.events({ status: "pending" }).length > 0);
+    await w.settle();
+    expect(w.runtimes.domo.runs.at(-1)!.input.events[0]!.payload).toMatchObject({ type: "bash_done", exitCode: 0 });
+    expect((await stop()).status).toBe(202);
+    await waitUntil(() => stopping);
+  } finally {
+    server.stop(true);
+    await w.d.stop();
+  }
 });
 
 test("bash_status inspects background jobs and bash_kill / stop terminate processes cleanly without bash_done", async () => {

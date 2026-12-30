@@ -1,5 +1,6 @@
 //! The wire types of `daemon/src/protocol.ts` (documented in `docs/protocol.md`). Decoding is lenient:
 //! an unknown kind or status is kept as `Other`, and card `data` stays untyped JSON until it is read by `kind`.
+//! `POST /managed/stop-if-idle` is private to the NSH supervisor and has no Rune payload.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

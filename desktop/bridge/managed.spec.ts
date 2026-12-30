@@ -34,6 +34,17 @@ const service = `
         return new Response("bye");
       }
       const options = mode();
+      if (new URL(request.url).pathname === "/managed/stop-if-idle" && !options.legacy) {
+        if (request.method !== "POST" || "--domo-managed=" + request.headers.get("x-domo-managed") !== process.argv[2])
+          return new Response(null, { status: 404 });
+        if (options.backgroundJob) return new Response(null, { status: 409 });
+        record("stop");
+        if (!options.ignore) setImmediate(() => {
+          server.stop(true);
+          setTimeout(shutdown, 100);
+        });
+        return new Response(null, { status: 202 });
+      }
       if (options.hang) return new Promise(() => {});
       if (options.invalid) return Response.json({});
       return Response.json({ feed: [], tasks: options.tasks || [], typing: options.typing || "" });
@@ -87,7 +98,7 @@ test("concurrent windows launch one detached daemon and coordinate one restart e
   await Promise.all([manager.restart(), first.restart(), second.ensure()]);
   const next = f.pid();
   expect(next).not.toBe(initial);
-  expect(f.events()).toEqual(["spawn " + initial, "term " + initial, "exit " + initial, "spawn " + next]);
+  expect(f.events()).toEqual(["spawn " + initial, "stop " + initial, "exit " + initial, "spawn " + next]);
   const log = f.read("domod.log");
   expect(log).toContain("started " + initial);
   expect(log).toContain("started " + next);
@@ -108,6 +119,11 @@ test("an active task, draining run, queued turn or front-end stream prevents a r
   }
   f.mode({ typing: "working" });
   await expect(manager.restart()).rejects.toMatchObject({ code: "busy" });
+  // Both cases serve an idle-looking /state. Neither allows a fallback SIGTERM.
+  f.mode({ backgroundJob: true });
+  await expect(manager.restart()).rejects.toMatchObject({ code: "busy" });
+  f.mode({ legacy: true });
+  await expect(manager.restart()).rejects.toMatchObject({ code: "unmanaged" });
   expect(f.events()).toEqual(["spawn " + f.pid()]);
 });
 
@@ -159,7 +175,7 @@ test("an invalid or unresponsive service is never replaced, and shutdown has a d
   await expect(manager.ensure()).rejects.toMatchObject({ code: "timeout" });
   f.mode({ ignore: true });
   await expect(manager.restart()).rejects.toMatchObject({ code: "timeout" });
-  expect(f.events()).toEqual(["spawn " + initial, "term " + initial]);
+  expect(f.events()).toEqual(["spawn " + initial, "stop " + initial]);
 });
 
 test("a slow launch never starts a second daemon when the first call times out", async () => {

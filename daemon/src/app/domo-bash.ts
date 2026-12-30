@@ -210,6 +210,14 @@ export class DomoBashManager {
     return count;
   }
 
+  /** An approved command can outlive its chat turn. Reserve the idle state
+   * synchronously so a late approval cannot start a job during shutdown. */
+  prepareRestart(): boolean {
+    if (this.stopped || this.runningCount() || this.terminatingGroups.size) return false;
+    this.stopped = true;
+    return true;
+  }
+
   private pruneHistory(): void {
     const finished: BashJob[] = [];
     for (const job of this.jobs.values()) {
