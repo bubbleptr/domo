@@ -3,10 +3,12 @@ import settings from "../../client/fixtures/settings.json";
 import type { FeedItem, SendBody, ServerEvent, StateSnapshot } from "../../daemon/src/protocol.ts";
 import { reduce, snapshot } from "./state";
 import type { Transport } from "./transport";
+import type { Config, SettingsView } from "./configuration";
 
 // Deliberately in-memory, with no live transport import. The same data drives Rune A9.
-export function fixtureTransport(seed: StateSnapshot = initial as StateSnapshot): Transport {
+export function fixtureTransport(seed: StateSnapshot = initial as StateSnapshot, configuration = settings as SettingsView): Transport {
   let state = snapshot(seed);
+  let view = configuration;
   let listener: ((event: ServerEvent) => void) | undefined;
   const emit = (event: ServerEvent) => {
     state = reduce(state, event);
@@ -16,10 +18,26 @@ export function fixtureTransport(seed: StateSnapshot = initial as StateSnapshot)
   function handle(method: string, path: string, body: unknown) {
     if (method === "GET") {
       if (path === "/state") return state;
-      if (path === "/settings") return settings;
+      if (path === "/settings") return view;
+      if (path === "/pi" || path === "/codex") {
+        const models = view.providers.flatMap(provider => path === "/pi" ? provider.models.map(id => provider.id + "/" + id)
+          : provider.id === "openai" ? provider.models : []);
+        return { status: "ready", models, defaultModel: models[0] ?? null };
+      }
       if (path.startsWith("/feed?")) return { feed: [], more: false };
     }
-    if (method !== "POST") throw Error("Configuration is read-only in the demo.");
+    if (method === "PUT" && path === "/settings") {
+      const config = body as Config;
+      const teammates = config.teammates?.map((member, i) => ({ ...member, workspace: member.workspace || "demo-" + (i + 1) }));
+      view = { ...view, config: { ...config, teammates } };
+      return { ok: true, restartRequired: false };
+    }
+    if (method === "PUT" && path === "/settings/keys") {
+      const { name, value } = body as { name: string; value: string };
+      view = { ...view, keys: { ...view.keys, [name]: value ? "saved" : "missing" } };
+      return { ok: true, restartRequired: false };
+    }
+    if (method !== "POST") throw Error("Unsupported demo action.");
     const [, group, encoded, action] = path.split("/");
     const id = decodeURIComponent(encoded ?? "");
     if (group === "send") {

@@ -3,6 +3,7 @@ import type {
   DecisionOutcome, FeedItem, FeedPage, ServerEvent, StateSnapshot, TaskView,
 } from "../../daemon/src/protocol.ts";
 import { mergeFeed, reconcile, reduce, snapshot } from "./state";
+import { createConfiguration } from "./configuration";
 import type { Transport } from "./transport";
 
 export const pages = ["Chat", "Inbox", "Tasks", "Schedules", "Agents"] as const;
@@ -14,6 +15,7 @@ export function createModel(transport: Transport, demo: boolean) {
   const connection = signal<"connecting" | "online" | "offline">("connecting");
   const page = signal<Page>("Chat");
   const settings = signal(false);
+  const configuration = createConfiguration(transport);
   const error = signal("");
   const draft = signal("");
   const replies = signal<Record<string, string>>({});
@@ -81,12 +83,18 @@ export function createModel(transport: Transport, demo: boolean) {
       const data = await transport.request<StateSnapshot>("GET", "/state");
       if (current !== generation) return;
       batch(() => {
+        const inSetup = !!state().setupRequired;
         const next = reconcile(state(), data);
         state.set(next);
         if (next.feed.length === data.feed.length) showEarlier.set(data.feed.length >= 200);
         buffering = false;
         for (const event of queue) receive(event);
-        if (data.setupRequired) settings.set(true);
+        if (data.setupRequired && !inSetup) show("Agents");
+        if (!data.setupRequired && inSetup) {
+          configuration.restartRequired.set(false);
+          settings.set(false);
+          show("Chat");
+        }
         connection.set("online");
         delay = 500;
       });
@@ -120,7 +128,7 @@ export function createModel(transport: Transport, demo: boolean) {
   const task = (id: string, action: string) => post(id, "/tasks/" + encodeURIComponent(id) + "/" + action);
 
   return {
-    demo, state, connection, online, connect, page, show, settings, draft, error, busy, revealTask,
+    configuration, demo, state, connection, online, connect, page, show, settings, draft, error, busy, revealTask,
     target, outgoing, showEarlier, run, tasksView, sendKey,
     request: transport.request.bind(transport),
     setFocused(value: boolean) {

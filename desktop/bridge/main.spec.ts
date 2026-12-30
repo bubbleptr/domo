@@ -136,3 +136,38 @@ test("without domod the bridge stays available for another attempt and hides the
   client.send(2, { op: "request", method: "GET", path: "/state" });
   expect(await client.next()).toEqual({ id: 2, type: "error" });
 });
+
+test("settings writes and runtime checks are scoped and key material never returns over stdout", async () => {
+  const calls: string[] = [];
+  await using client = bridge(async req => {
+    const path = new URL(req.url).pathname;
+    calls.push(req.method + " " + path);
+    if (path === "/pi" || path === "/codex") return Response.json({ status: "ready", models: [] });
+    if (path === "/settings") {
+      return Response.json({ errors: [
+        { path: "teammates.0.runtime", message: "private diagnostic" },
+        { path: "private input", message: "private diagnostic" },
+      ] }, { status: 400 });
+    }
+    const body = await req.json() as { name: string; value: string };
+    if (body.name !== "DEMO_KEY") return Response.json(body, { status: 400 });
+    return Response.json({ ok: true, restartRequired: true, echoed: body.value });
+  });
+  for (const path of ["/pi", "/codex"]) {
+    client.send(1, { op: "request", method: "GET", path });
+    expect(await client.next()).toEqual({ id: 1, type: "response", value: { status: "ready", models: [] } });
+  }
+  client.send(2, { op: "request", method: "PUT", path: "/settings", body: { models: {} } });
+  expect(await client.next()).toEqual({ id: 2, type: "response", value: { ok: false, fields: ["teammates.0.runtime"] } });
+  for (const value of ["dummy-value", ""]) {
+    client.send(3, { op: "request", method: "PUT", path: "/settings/keys", body: { name: "DEMO_KEY", value } });
+    expect(await client.next()).toEqual({ id: 3, type: "response", value: { ok: true, restartRequired: true } });
+  }
+  client.send(4, { op: "request", method: "PUT", path: "/settings/keys", body: { name: "REFUSED", value: "dummy" } });
+  expect(await client.next()).toEqual({ id: 4, type: "error", status: 400 });
+  for (const body of [{ name: "DEMO_KEY", value: "a\nb" }, { name: "invalid/", value: "x" }]) {
+    client.send(5, { op: "request", method: "PUT", path: "/settings/keys", body });
+    expect(await client.next()).toEqual({ id: 5, type: "error", status: 400 });
+  }
+  expect(calls).toEqual(["GET /pi", "GET /codex", "PUT /settings", "PUT /settings/keys", "PUT /settings/keys", "PUT /settings/keys"]);
+});
