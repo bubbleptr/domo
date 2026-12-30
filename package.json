@@ -15,6 +15,12 @@
   "scripts": {
     "test": "bun test daemon",
     "typecheck": "tsc -p daemon",
+    "desktop:check": "cd desktop && nsh check --tsc ../node_modules/.bin/tsc && tsc -p bridge",
+    "desktop:test": "cd desktop && nsh test && bun test ./bridge",
+    "desktop:build": "cd desktop && export NSH_TSC=\"$PWD/../node_modules/.bin/tsc\" && nsh build --release App.tsx -o .nsh/out/demo && nsh build --release Live.tsx -o .nsh/out/live",
+    "desktop:demo": "cd desktop && NSH_TSC=\"$PWD/../node_modules/.bin/tsc\" nsh run App.tsx",
+    "desktop:bridge": "cd desktop && bun build --compile --no-compile-autoload-dotenv --no-compile-autoload-bunfig --no-compile-autoload-package-json --no-compile-autoload-tsconfig ./bridge/main.ts --outfile ./bridge/bin/domo-desktop-bridge",
+    "desktop:live": "bun run desktop:bridge && cd desktop && NSH_TSC=\"$PWD/../node_modules/.bin/tsc\" PATH=\"$PWD/bridge/bin:$PATH\" nsh run Live.tsx",
     "domod": "bun daemon/src/main.ts"
   },
   "dependencies": {

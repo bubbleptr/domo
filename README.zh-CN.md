@@ -11,6 +11,7 @@
 
 - `daemon/`：`domod`，Bun + TypeScript，建在 [`@aoa-dev/sdk`](https://www.npmjs.com/package/@aoa-dev/sdk) 上。
 - `client/`：`domo` 桌面客户端，Rust + [Rune](https://github.com/anomalyco/rune)（零 WebView）。
+- [`desktop/`](desktop/README.md) 是使用 [NSH](https://nsh.dev) 和 TSX 开发的新客户端。用 `bun run desktop:test` 做隔离测试，或用 `bun run desktop:demo` 打开示例窗口。目前正式打包仍使用 Rune。
 
 <p align="center">
   <img src="docs/screenshots/chat.png" alt="Domo Chat 视图" width="49%" />

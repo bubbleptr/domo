@@ -1,0 +1,108 @@
+import { expect, open, test } from "nsh/test";
+
+const desktop = { width: 1060, height: 760, platform: "macos" } as const;
+const reply = "id:reply-input:call:q1";
+
+test("reconnect drops stale callbacks and failed writes preserve both drafts until explicit retry", async () => {
+  const app = await open("./src/RecoveryScene.tsx", { ...desktop, clock: {} });
+  await app.waitFor("label:Online");
+  expect(app.count("id:item:7")).toBe(1);
+  await app.wait(150);
+  expect(app.shows("label:Offline")).toBe(true);
+  await app.wait(650);
+  expect(app.shows("label:Online")).toBe(true);
+  expect(app.count("id:item:7")).toBe(1);
+  await app.type(reply, "Save it");
+  await app.press("id:send-reply:call:q1");
+  await app.waitFor("text:Failed request 1");
+  expect(app.value(reply)).toBe("Save it");
+  await app.press("id:error-close");
+  await app.type("id:composer", "Keep the draft");
+  await app.submit("id:composer");
+  await app.waitFor("text:Failed request 2");
+  expect(app.value("id:composer")).toBe("Keep the draft");
+  await app.wait(5000);
+  expect(app.shows(reply)).toBe(true);
+  await app.press("id:send-reply:call:q1");
+  expect(app.shows(reply)).toBe(false);
+  expect(app.value("id:composer")).toBe("Keep the draft");
+});
+
+test("Enter sends one message and chat stays usable alongside an open question", async () => {
+  const app = await open("./App.tsx", desktop);
+  await app.waitFor(reply);
+  await app.type("id:composer", "再检查一下日志");
+  await app.submit("id:composer");
+  await app.waitFor("id:item:7");
+  expect(app.texts("id:item:7")).toContain("再检查一下日志");
+  expect(app.value("id:composer")).toBe("");
+  await app.submit("id:composer");
+  expect(app.shows("id:item:8")).toBe(false);
+  expect(app.shows(reply)).toBe(true);
+  await app.press("id:chat-complete:task:c57a3762");
+  await app.press("id:nav:inbox");
+  expect(app.shows("id:inbox-review:task:c57a3762")).toBe(false);
+  expect(app.shows(reply)).toBe(true);
+});
+
+test("Chat, Tasks and Inbox share the draft and resolve a decision only once", async () => {
+  const app = await open("./App.tsx", desktop);
+  await app.waitFor(reply);
+  await app.submit(reply);
+  expect(app.shows(reply)).toBe(true);
+  await app.type(reply, "Keep the cache");
+  await app.press("id:nav:tasks");
+  await app.press("id:expand:task:f20c258b");
+  await app.press("id:task-reply:task:f20c258b");
+  await app.waitFor(reply);
+  expect(app.count(reply)).toBe(1);
+  expect(app.value(reply)).toBe("Keep the cache");
+  await app.press("id:nav:inbox");
+  expect(app.value(reply)).toBe("Keep the cache");
+  await app.press("id:send-reply:call:q1");
+  expect(app.shows("id:inbox-decision:call:q1")).toBe(false);
+  await app.press("id:nav:chat");
+  expect(app.shows(reply)).toBe(false);
+});
+
+test("theme choice, keyboard settings and the chat draft survive the dialog", async () => {
+  const app = await open("./App.tsx", desktop);
+  await app.type("id:composer", "First");
+  await app.keyboard.press("mod+,");
+  await app.waitFor("id:theme-picker");
+  for (const theme of ["warmPaper", "pixelGlow", "aqua", "monochrome"]) {
+    await app.press("id:theme:" + theme);
+    expect(app.storage().theme).toBe(theme);
+  }
+  await app.press("id:send-key:commandEnter");
+  expect(app.storage().sendKey).toBe("commandEnter");
+  await app.press("id:settings-cat:computer");
+  await app.waitFor("text:Demo · local fixture");
+  await app.press("id:settings-cat:vault");
+  await app.waitFor("text:Saved");
+  expect(app.texts()).toContain("Missing");
+  await app.press("id:settings-close");
+  await app.waitFor("id:composer");
+  expect(app.value("id:composer")).toBe("First");
+  await app.submit("id:composer");
+  await app.type("id:composer", "Second");
+  expect(app.value("id:composer")).toBe("First\nSecond");
+  await app.keyboard.press("mod+enter");
+  await app.waitFor("id:item:7");
+  expect(app.value("id:composer")).toBe("");
+});
+
+test("a cold launch restores appearance and keeps navigation usable at compact width", async () => {
+  const app = await open("./App.tsx", { ...desktop, storage: { theme: "aqua", sendKey: "commandEnter" } });
+  await app.press("id:nav:settings");
+  await app.waitFor("text:Always light");
+  expect(app.texts()).toContain("Return starts a new line.");
+  await app.press("id:settings-close");
+  await app.setViewport(390, 760);
+  expect(app.layout("id:send")?.clipped).toBe(false);
+  await app.press("id:nav:agents");
+  await app.waitFor("text:coder-1");
+  expect(app.texts()).toContain("coder-2");
+  await app.press("id:nav:chat");
+  expect(app.layout(reply)?.clipped).toBe(false);
+});

@@ -1,0 +1,86 @@
+import { expect, open, test, type App } from "nsh/test";
+
+const options = { platform: "macos", width: 900, height: 720, clock: {} } as const;
+
+function color(app: App, id: string) {
+  const hex = app.viewStyle("id:" + id)?.backgroundColor;
+  if (!hex || !/^#[0-9a-f]{6}ff$/i.test(hex)) throw Error("Missing solid color " + id + " " + hex);
+  return hex;
+}
+
+function luminance(hex: string) {
+  const channel = (offset: number) => {
+    const c = parseInt(hex.slice(offset, offset + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return channel(1) * 0.2126 + channel(3) * 0.7152 + channel(5) * 0.0722;
+}
+
+function checkContrast(app: App, name: string) {
+  const verify = (fg: string, bg: string, floor: number) => {
+    const a = luminance(color(app, fg)), b = luminance(color(app, bg));
+    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    if (ratio < floor) throw Error(`${name} ${fg} on ${bg}: ${ratio.toFixed(3)} < ${floor}`);
+  };
+  for (const bg of ["bgBase", "layer01", "cardBg", "cardFooterBg"]) {
+    verify("textBase", bg, 12);
+    verify("textMuted", bg, 4.5);
+    verify("textFaint", bg, 3);
+  }
+  verify("accentFg", "accentBg", name === "monochrome" ? 10 : 4.5);
+  verify("userBubbleInk", "userBubble", 7);
+  for (const tone of ["pass", "attention", "active", "danger"]) verify(tone + "-fg", tone + "-bg", 4.5);
+  expect(color(app, "muted-fg")).toBe(color(app, "textMuted"));
+  if (name === "aqua") {
+    for (const end of ["Start", "End"]) {
+      verify("userBubbleInk", "mine" + end, 7);
+      verify("textBase", "theirs" + end, 12);
+    }
+    for (const stripe of ["stripeLight", "stripeDark"]) verify("accentBg", stripe, 3);
+  }
+}
+
+test("six appearances preserve NSH and Domo colors, contrast and fixed light/dark overrides", async () => {
+  const app = await open("./DesignScene.tsx", { ...options, reducedMotion: true });
+  const seen = new Set<string>();
+  for (const id of ["monochrome", "warmPaper", "pixelGlow", "aqua"]) {
+    await app.press("id:" + id);
+    for (const mode of ["light", "dark"] as const) {
+      await app.setColorScheme(mode);
+      const appearance = id === "aqua" ? "light" : id === "pixelGlow" ? "dark" : mode;
+      await app.waitFor("text:" + id + "-" + appearance);
+      const background = color(app, "pane");
+      expect(background).toBe(color(app, "bgBase"));
+      seen.add(background);
+      checkContrast(app, id);
+    }
+  }
+  expect(seen.size).toBe(6);
+  await app.press("id:reset");
+  await app.waitFor("text:monochrome-dark");
+});
+
+test("the same content retains input and only mounts the selected material", async () => {
+  const app = await open("./DesignScene.tsx", options);
+  for (const id of ["warmPaper", "pixelGlow", "aqua", "monochrome"]) {
+    await app.press("id:" + id);
+    expect(app.shows("id:paper-chat")).toBe(id === "warmPaper");
+    expect(app.shows("id:thinking-matrix")).toBe(true);
+    for (const layer of ["ambient", "sidebar", "composer", "card"]) {
+      expect(app.shows("id:glow-" + layer)).toBe(id === "pixelGlow");
+    }
+    expect(app.shows("id:aqua-stripes")).toBe(id === "aqua");
+    expect(app.shows("id:mine-aqua")).toBe(id === "aqua");
+    if (id === "pixelGlow") {
+      await app.hover("id:box");
+      await app.type("id:edit", "输入文字");
+    }
+    if (id === "aqua") {
+      const bubble = app.layout("id:mine")!;
+      const shader = app.layout("id:mine-aqua")!;
+      expect(shader.width).toBe(bubble.width + 20);
+      expect(shader.height).toBe(bubble.height + 10);
+    }
+  }
+  expect(app.value("id:edit")).toBe("输入文字");
+});

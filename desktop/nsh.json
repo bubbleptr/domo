@@ -1,0 +1,9 @@
+{
+  "name": "Domo",
+  "id": "dev.domo.nsh",
+  "capabilities": {
+    "windows": { "kinds": ["normal"], "max": 1 },
+    "clipboard": true,
+    "process": { "execute": ["domo-desktop-bridge"], "env": ["DOMO_HOME"] }
+  }
+}

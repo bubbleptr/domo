@@ -1,0 +1,59 @@
+# Domo 桌面客户端 · NSH + TSX
+
+新客户端与 [Rune 版本](../client/) 并行开发，使用 NSH 原生组件和 signals。公共数据类型来自 [daemon 协议](../daemon/src/protocol.ts)，[交互测试](App.test.tsx)和 Rune A9 共用 [示例数据](../client/fixtures/)。现有 `Domo.app`、服务启动方式和协议都保持不变。
+
+## 在云端开发
+
+在仓库根目录安装依赖，确保 [NSH CLI](https://nsh.dev) 和 Bun 位于 `PATH`。当前验证版本为 NSH 0.11.1 和 Bun 1.5.0。初次检查会生成 `desktop/.nsh/` 下的类型声明。命令使用仓库安装的 TypeScript。
+
+```sh
+bun install --frozen-lockfile
+bun run desktop:check
+bun run desktop:test
+bun run desktop:build
+```
+
+- `desktop:check` 检查 TSX 客户端和通信助手的类型。
+- `desktop:test` 依次运行 NSH 无头测试和 Bun 通信测试。端到端用例在临时目录里编译助手，启动[脚本模型服务](../daemon/test/serve-scripted.ts)，从界面发消息、答复一张问题卡，最后核对服务端状态。无需 API 密钥或正在运行的 Domo。
+- `desktop:build` 生成两个入口的发布版 QuickJS 字节码，分别放到 `desktop/.nsh/out/demo` 和 `desktop/.nsh/out/live`。生成 macOS 应用包和签名需要单独处理。
+- NSH 负责运行 `*.test.tsx` 和 `src/*.test.ts`。根目录的 `bunfig.toml` 让 Bun 跳过这些文件，保留 `bridge/*.spec.ts`。单独运行服务端回归可以用 `bun run test`。
+
+有图形环境时，运行 `bun run desktop:demo` 打开 [App.tsx](App.tsx)。示例数据保存在内存里，发送消息只产生本地回显。云端没有桌面宿主时，可选装 NSH Web 测试组件，用以下命令检查布局。应用本身不嵌入 WebView。
+
+```sh
+cd desktop
+nsh test --target web App.tsx <<'EOF'
+await app.setViewport(1060, 760);
+await app.waitFor("id:reply-input:call:q1");
+await app.screenshot(".nsh/chat.png");
+await app.press("id:nav:tasks");
+await app.waitFor("id:tasks-board");
+await app.screenshot(".nsh/tasks.png");
+EOF
+```
+
+## 连接开发实例
+
+[Live.tsx](Live.tsx) 连接已运行的 `domod`，界面操作会改变目标实例的数据。使用独立的开发实例，并将 `DOMO_HOME` 指向含 `domo.sock` 的目录。开发测试不要使用个人实例。未指定环境变量时，助手按原客户端约定查找用户主目录下的默认实例。
+
+```sh
+DOMO_HOME=/path/to/test-instance bun run desktop:live
+```
+
+启动命令先用 Bun 为当前平台编译 [domo-desktop-bridge](bridge/main.ts)，再把它所在目录临时加到 `PATH`。该助手使用标准输入输出与 TSX 通信，通过 Unix socket 访问本地服务。它不启动或停止 `domod`。目前助手随 Bun 运行时一起编译，在 Linux x64 上约 154 MiB，生成文件已排除在版本控制外。
+
+[权限清单](nsh.json)仅允许启动指定助手，界面没有通用文件系统或网络权限。允许的请求覆盖状态、历史、事件流、只读配置，以及发送、决策、任务操作和取消日程。每次连接先订阅事件，再读取快照。断线自动重连，失败的写入由用户手动重试。应用仅显示密钥来源状态，助手拒绝写配置和密钥。
+
+## 本轮功能与验收范围
+
+| 区域 | 现状 |
+| --- | --- |
+| Chat | Markdown、流式回复、历史分页、提问与审批、任务验收。聊天文本不会自动批准命令。附件仅显示名称与大小，交付物可复制路径。 |
+| Inbox、Tasks | 共享问题草稿和处理状态，支持四列看板、窄窗口列表、展开、验收、继续、停止和丢弃。 |
+| Schedules | 显示计划和下次运行时间，支持取消。 |
+| Agents、Settings | 查看模型、队友、工作区和密钥状态。可修改主题和发送快捷键。首次配置与编辑仍使用 Rune。 |
+| 主题 | Monochrome 和 Warm Paper 跟随系统，Pixel Glow 固定深色，Aqua 固定浅色。新偏好写入 NSH Storage，尚未导入 Rune 偏好。 |
+
+主题代码集中在 [src/design](src/design/)，视觉约束见 [DESIGN.md](DESIGN.md)。Pixel Glow 的按键响应使用原生动画近似原版，缺少着色器支持时保留基础配色。无头测试覆盖六种外观的对比度、切换主题时保留输入和窗口缩放。Web 截图用于检查布局。
+
+替换正式客户端前还需补齐附件上传、交付物预览与批注、配置写入、系统通知和全局呼出。在 macOS 上核验 AppKit 窗口、中文输入法、VoiceOver、Metal 动效和功耗，并完成助手随应用打包和签名。

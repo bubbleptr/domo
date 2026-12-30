@@ -6,3 +6,5 @@ client/target
 .live.sock
 .live.log
 /.tmp/
+desktop/.nsh/
+desktop/bridge/bin/
