@@ -48,7 +48,7 @@ DOMO_HOME=/path/to/test-instance bun run desktop:live
 
 | 区域 | 现状 |
 | --- | --- |
-| Chat | Markdown、流式回复、历史分页、提问与审批、任务验收。聊天文本不会自动批准命令。附件仅显示名称与大小，交付物可复制路径。 |
+| Chat | Markdown、流式回复、历史分页、提问与审批、任务验收。聊天文本不会自动批准命令。支持通过文件选择器、拖放或粘贴添加附件，单文件上限 20 MiB。可取消上传、重试和预览图片。交付物可复制路径。 |
 | Inbox、Tasks | 共享问题草稿和处理状态，支持四列看板、窄窗口列表、展开、验收、继续、停止和丢弃。 |
 | Schedules | 显示计划和下次运行时间，支持取消。 |
 | Agents、Settings | 首次设置打开 Agents。可编辑 Domo、分类器、队友、工作目录和 MCP，检查 Pi 与 Codex 状态。Vault 单独保存或移除密钥。保存配置前会检查外部改动，必要时提示重启服务。 |
@@ -56,4 +56,4 @@ DOMO_HOME=/path/to/test-instance bun run desktop:live
 
 主题代码集中在 [src/design](src/design/)，视觉约束见 [DESIGN.md](DESIGN.md)。Pixel Glow 的按键响应使用原生动画近似原版，缺少着色器支持时保留基础配色。无头测试覆盖六种外观的对比度、切换主题时保留输入和窗口缩放。Web 截图用于检查布局。
 
-替换正式客户端前还需补齐附件上传、交付物预览与批注、系统通知和全局呼出。在 macOS 上核验 AppKit 窗口、中文输入法、VoiceOver、Metal 动效和功耗，并完成助手随应用打包和签名。
+替换正式客户端前还需补齐交付物预览与批注、系统通知和全局呼出。在 macOS 上核验 AppKit 窗口、中文输入法、VoiceOver、Metal 动效和功耗，并完成助手随应用打包和签名。
