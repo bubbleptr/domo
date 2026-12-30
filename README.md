@@ -18,6 +18,7 @@ An always-on local personal cloud computer and coding advisor. You talk in a sin
 
 - `daemon/` (`domod`): Bun + TypeScript daemon built on [`@aoa-dev/sdk`](https://www.npmjs.com/package/@aoa-dev/sdk) and SQLite.
 - `client/` (`domo`): Native Rust desktop window built on [Rune](https://github.com/anomalyco/rune) with zero WebView.
+- [`desktop/`](desktop/README.md) contains the experimental [NSH](https://nsh.dev) TSX client. Run `bun run desktop:test` for isolated checks or `bun run desktop:demo` for a fixture window. Rune remains the packaged client.
 
 Design docs (written in Chinese) live under `docs/`: [spec](docs/spec.md), [local protocol](docs/protocol.md), [design system](docs/design-system.md), and [ADRs](docs/adr/).
 

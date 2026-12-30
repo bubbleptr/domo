@@ -1,0 +1,3 @@
+[test]
+# NSH supplies its own TSX runtime and test runner. Bun still runs desktop/bridge/*.spec.ts.
+pathIgnorePatterns = ["**/desktop/**/*.test.tsx", "**/desktop/src/**/*.test.ts"]

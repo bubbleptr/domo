@@ -1,0 +1,138 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Command, Reply } from "./messages.ts";
+
+async function* replies(output: ReadableStream<Uint8Array>) {
+  const decoder = new TextDecoder();
+  let pending = "";
+  for await (const chunk of output) {
+    const lines = (pending + decoder.decode(chunk, { stream: true })).split("\n");
+    pending = lines.pop()!;
+    for (const line of lines) yield JSON.parse(line) as Reply & { id: number };
+  }
+}
+
+/** Exercise the actual pipe protocol and a private Unix socket. Never inherit the user's Domo home. */
+function bridge(fetch?: (request: Request) => Response | Promise<Response>) {
+  const home = mkdtempSync(join(tmpdir(), "domo-bridge-"));
+  const server = fetch ? Bun.serve({ unix: join(home, "domo.sock"), fetch }) : null;
+  const child = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "main.ts")], {
+    cwd: home,
+    env: { HOME: home, DOMO_HOME: home },
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const messages = replies(child.stdout);
+  return {
+    send(id: number, command: Command) {
+      child.stdin.write(JSON.stringify({ id, ...command }) + "\n");
+      child.stdin.flush();
+    },
+    async next() {
+      const result = await messages.next();
+      if (result.done) throw new Error("Bridge exited early");
+      return result.value;
+    },
+    async [Symbol.asyncDispose]() {
+      child.stdin.end();
+      try {
+        expect(await child.exited).toBe(0);
+        expect(await new Response(child.stderr).text()).toBe("");
+      } finally {
+        await server?.stop(true);
+        rmSync(home, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
+test("bridge connects before the snapshot, streams split UTF-8 and unsubscribes on focus changes", async () => {
+  const paths: string[] = [];
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const closed = Promise.withResolvers<void>();
+  await using client = bridge((req) => {
+    const url = new URL(req.url);
+    paths.push(url.pathname + url.search);
+    if (url.pathname === "/state") return Response.json({ feed: [] });
+    if (url.searchParams.get("focused") === "1") req.signal.addEventListener("abort", () => closed.resolve());
+    return new Response(new ReadableStream({
+      start(controller) {
+        stream = controller;
+        controller.enqueue(new TextEncoder().encode(": connected\n\n"));
+      },
+    }), { headers: { "Content-Type": "text/event-stream" } });
+  });
+  client.send(1, { op: "subscribe", focused: true });
+  expect(await client.next()).toEqual({ id: 1, type: "ready" });
+  client.send(2, { op: "request", method: "GET", path: "/state" });
+  expect(await client.next()).toEqual({ id: 2, type: "response", value: { feed: [] } });
+
+  const event = { type: "typing", delta: "你好 👋" } as const;
+  const bytes = new TextEncoder().encode(`: keepalive\n\ndata: ${JSON.stringify(event)}\r\n\r\n`);
+  const split = bytes.indexOf(0xe4) + 1;
+  stream.enqueue(bytes.slice(0, split));
+  await Bun.sleep(15);
+  stream.enqueue(bytes.slice(split));
+  expect(await client.next()).toEqual({ id: 1, type: "event", event });
+  client.send(1, { op: "cancel" });
+  await closed.promise;
+  client.send(3, { op: "subscribe", focused: false });
+  expect(await client.next()).toEqual({ id: 3, type: "ready" });
+  expect(paths).toEqual(["/events?focused=1", "/state", "/events"]);
+  stream.close();
+  expect(await client.next()).toEqual({ id: 3, type: "error" });
+});
+
+test("only desktop routes are proxied and writes never retry or reflect error bodies", async () => {
+  const received: { method: string; path: string; body: string }[] = [];
+  await using client = bridge(async (req) => {
+    const url = new URL(req.url);
+    received.push({ method: req.method, path: url.pathname + url.search, body: await req.text() });
+    if (url.pathname === "/decisions/closed") return new Response("private diagnostics", { status: 409 });
+    if (url.pathname === "/settings") return Response.redirect("http://domod/tasks");
+    return Response.json({ ok: true });
+  });
+  const commands: Command[] = [
+    { op: "request", method: "GET", path: "/feed?before=30&limit=50" },
+    { op: "request", method: "POST", path: "/send", body: { text: "first\nsecond" } },
+    { op: "request", method: "POST", path: "/decisions/call%3Aabc", body: { outcome: "reply", text: "yes" } },
+    { op: "request", method: "POST", path: "/tasks/task%3Aabcd1234/complete" },
+    { op: "request", method: "POST", path: "/schedules/sched:00000001/cancel" },
+  ];
+  for (const [index, command] of commands.entries()) {
+    client.send(index + 1, command);
+    expect(await client.next()).toEqual({ id: index + 1, type: "response", value: { ok: true } });
+  }
+  client.send(6, { op: "request", method: "POST", path: "/decisions/closed", body: { outcome: "deny" } });
+  expect(await client.next()).toEqual({ id: 6, type: "error", status: 409 });
+  client.send(7, { op: "request", method: "GET", path: "/settings" });
+  expect(await client.next()).toMatchObject({ id: 7, type: "error" });
+  for (const path of ["/tasks", "/decisions/foo/answer", "/decisions/%2e%2e", "/decisions/a%2Fb", "//elsewhere/send", "/send?x"]) {
+    client.send(8, { op: "request", method: "POST", path });
+    expect(await client.next()).toEqual({ id: 8, type: "error", status: 400 });
+  }
+  for (const path of ["/settings", "/settings/keys"]) {
+    client.send(9, { op: "request", method: "PUT", path, body: { value: "private input" } });
+    expect(await client.next()).toEqual({ id: 9, type: "error", status: 400 });
+  }
+  expect(received).toEqual([
+    { method: "GET", path: "/feed?before=30&limit=50", body: "" },
+    { method: "POST", path: "/send", body: JSON.stringify({ text: "first\nsecond" }) },
+    { method: "POST", path: "/decisions/call%3Aabc", body: JSON.stringify({ outcome: "reply", text: "yes" }) },
+    { method: "POST", path: "/tasks/task:abcd1234/complete", body: "{}" },
+    { method: "POST", path: "/schedules/sched:00000001/cancel", body: "{}" },
+    { method: "POST", path: "/decisions/closed", body: JSON.stringify({ outcome: "deny" }) },
+    { method: "GET", path: "/settings", body: "" },
+  ]);
+});
+
+test("without domod the bridge stays available for another attempt and hides the socket path", async () => {
+  await using client = bridge();
+  client.send(1, { op: "subscribe", focused: false });
+  expect(await client.next()).toEqual({ id: 1, type: "error" });
+  client.send(2, { op: "request", method: "GET", path: "/state" });
+  expect(await client.next()).toEqual({ id: 2, type: "error" });
+});
