@@ -18,6 +18,8 @@ bun run desktop:build
 - `desktop:build` 生成两个入口的发布版 QuickJS 字节码，分别放到 `desktop/.nsh/out/demo` 和 `desktop/.nsh/out/live`。生成 macOS 应用包和签名需要单独处理。
 - NSH 负责运行 `*.test.tsx` 和 `src/*.test.ts`。根目录的 `bunfig.toml` 让 Bun 跳过这些文件，保留 `bridge/*.spec.ts`。单独运行服务端回归可以用 `bun run test`。
 
+macOS 上，开发、联调和打包使用锁文件中与 CPU 架构匹配的 Bun 1.5.0 编译通信助手。该可选依赖不替换系统 Bun，也不改变启动 `domod` 的路径。若跳过可选依赖，会改用当前 Bun。部分旧版 Bun（实测包括 1.3.12）生成的助手无法通过 macOS 签名校验，出现此错误时请运行 `bun install --frozen-lockfile` 安装可选依赖，或使用 Bun 1.5.0 构建。
+
 有图形环境时，运行 `bun run desktop:demo` 打开 [App.tsx](App.tsx)。示例数据保存在内存里，发送消息只产生本地回显。要验证发布版字节码，可在 `desktop/` 运行 `nsh test --release`。
 
 ### 在 Linux 上验证原生窗口
