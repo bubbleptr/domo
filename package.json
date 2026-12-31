@@ -21,6 +21,7 @@
     "desktop:package": "bun run desktop:check && bun --no-env-file desktop/bridge/package.ts",
     "desktop:build": "cd desktop && export NSH_TSC=\"$PWD/../node_modules/.bin/tsc\" && nsh build --release App.tsx -o .nsh/out/demo && nsh build --release Live.tsx -o .nsh/out/live",
     "desktop:demo": "cd desktop && NSH_TSC=\"$PWD/../node_modules/.bin/tsc\" nsh run App.tsx",
+    "desktop:review-lab": "export NSH_TSC=\"$PWD/node_modules/.bin/tsc\" && cd desktop/src/review/webview && nsh run App.tsx",
     "desktop:bridge": "bun --no-env-file desktop/bridge/build.ts",
     "desktop:live": "bun run desktop:bridge && cd desktop && NSH_TSC=\"$PWD/../node_modules/.bin/tsc\" PATH=\"$PWD/bridge/bin:$PATH\" nsh run Live.tsx",
     "domod": "bun daemon/src/main.ts"

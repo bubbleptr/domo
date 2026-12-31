@@ -1,4 +1,4 @@
-import { cleanup, computed, Image, Scroll, signal, Text, View, windowSize } from "nsh";
+import { cleanup, computed, Image, Scroll, signal, Text, View, windowSize, type JSX } from "nsh";
 import { DataTable, Dialog, Input, TextView, type DataTableSort, type TextViewRef } from "nsh/base";
 import type { Artifact } from "../../../daemon/src/protocol.ts";
 import { Button } from "../components";
@@ -140,7 +140,9 @@ function Document(props: { model: Model; text: string; busy: boolean }) {
   </>;
 }
 
-function Stage(props: { model: Model; item: Artifact }) {
+type ReviewProps = { model: Model; filePreview?: (item: Artifact) => JSX.Element };
+
+function Stage(props: ReviewProps & { item: Artifact }) {
   const { model, item } = props;
   const { review } = model;
   const kind = kindOf(item);
@@ -185,7 +187,8 @@ function Stage(props: { model: Model; item: Artifact }) {
     <If when={document() !== null}><Document model={model} busy={busy()} text={document() ?? ""} /></If>
     <If when={table()}>{data => <Sheet model={model} table={data()} />}</If>
     <If when={kind !== "image" && !table() && document() === null}>
-      <Text style={{ ...label(), flex: 1, padding: 16, userSelect: "text" }}>{message()}</Text>
+      {kind === "file" && props.filePreview ? props.filePreview(item) :
+        <Text style={{ ...label(), flex: 1, padding: 16, userSelect: "text" }}>{message()}</Text>}
     </If>
     <View style={{ padding: 12, gap: 8 }}>
       <If when={table()}>
@@ -207,10 +210,10 @@ function Stage(props: { model: Model; item: Artifact }) {
   </View>;
 }
 
-export function ReviewPane(props: { model: Model }) {
+export function ReviewPane(props: ReviewProps) {
   const { review } = props.model;
   const content = () => <Each of={review.active() ? [review.active()!] : []} key={a => a.path}>
-    {a => <Stage item={a()} model={props.model} />}
+    {a => <Stage item={a()} model={props.model} filePreview={props.filePreview} />}
   </Each>;
   return <If when={!!review.active()}>
     <If when={windowSize().width >= 860} else={

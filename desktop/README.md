@@ -22,6 +22,14 @@ macOS 上，开发、联调和打包使用锁文件中与 CPU 架构匹配的 Bu
 
 有图形环境时，运行 `bun run desktop:demo` 打开 [App.tsx](App.tsx)。示例数据保存在内存里，发送消息只产生本地回显。要验证发布版字节码，可在 `desktop/` 运行 `nsh test --release`。
 
+### 单独验证 WebView 审阅区
+
+在仓库根目录运行 `bun run desktop:review-lab`。[实验入口](src/review/webview/App.tsx)使用独立的 [nsh.json](src/review/webview/nsh.json)，只显示内置离线页面，不加载交付的 HTML，不连接 `domod` 或 Artideck。正式包不授予 WebView 权限。
+
+1. 打开 Daily planner v1，确认先显示原生日程。点击 Start interactive preview 后才创建 WebView。选择 Timeline 或 Cards，原生反馈框应出现 `Choice A` 或 `Choice B`。补充一条中文意见，再改选，意见应保留。发送只在内存中回显。
+2. 切换顶部主题，检查网页与原生面板同步变色。切到 v2 应看到另一份日程和空草稿。切回 v1 或跨过 860 点窗口宽度，草稿应恢复，预览需重新启动。关闭审阅区后直接打字，应落在聊天输入框。
+3. 分别在 macOS WKWebView 和 Linux WebKitGTK 6.0 的真实窗口检查首次加载、连续开关十次后的进程和内存。Linux 缺库或不能启动 WebKit 沙箱时应保留原生日程、草稿和重试按钮，不要禁用沙箱。`desktop:test` 只验证原生状态，不能代替网页交互检查。
+
 ### 在 Linux 上验证原生窗口
 
 安装 NSH Linux 测试组件、GTK 4、Graphene、Xvfb 和 xauth。在仓库根目录运行以下步骤，检查示例窗口的主题、提问卡、发送和看板。截图写入已忽略的 `.nsh/`。如只有 NSH Web 测试组件，可将命令中的 `--target linux --headless` 替换为 `--target web` 做布局检查。应用本身不嵌入 WebView。

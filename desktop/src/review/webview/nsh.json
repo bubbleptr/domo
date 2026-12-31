@@ -1,0 +1,9 @@
+{
+  "name": "Domo Review Lab",
+  "id": "dev.domo.reviewlab",
+  "theme": "../../design/gallery/theme.json",
+  "capabilities": {
+    "windows": { "kinds": ["normal"], "max": 1 },
+    "webview": { "hosts": [] }
+  }
+}
