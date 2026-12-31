@@ -77,6 +77,8 @@ test("theme choice, keyboard settings and the chat draft survive the dialog", as
   for (const theme of ["pixelGlow", "aqua", "default"]) {
     await app.press("id:theme:" + theme);
     expect(app.storage().theme).toBe(theme);
+    expect(app.layout("id:theme:default")?.height).toBe(theme === "default" ? 28 : 26);
+    expect(app.viewStyle("id:composer-box")?.cornerRadii?.[0]).toBe(theme === "default" ? 22 : 24);
   }
   await app.press("id:send-key:commandEnter");
   expect(app.storage().sendKey).toBe("commandEnter");
@@ -88,6 +90,8 @@ test("theme choice, keyboard settings and the chat draft survive the dialog", as
   await app.press("id:settings-close");
   await app.waitFor("id:composer");
   expect(app.value("id:composer")).toBe("First");
+  expect(app.viewStyle("id:send")?.cornerRadii?.[0]).toBe(16);
+  expect(app.layout(reply)?.height).toBe(32);
   await app.submit("id:composer");
   await app.type("id:composer", "Second");
   expect(app.value("id:composer")).toBe("First\nSecond");

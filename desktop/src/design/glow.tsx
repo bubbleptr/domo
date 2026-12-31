@@ -2,7 +2,8 @@ import {
   Easing, Shader, View, computed, createAnimatedValue, effect, reduceMotion, shadersAvailable, signal,
   type AnimatedNode, type ViewProps,
 } from "nsh";
-import { preset, theme } from "./theme";
+import { isDefault, metrics, preset, theme } from "./theme";
+import { alpha, colors, finish } from "./gallery/theme";
 
 const modes = { composer: 0, card: 1, ambient: 2, sidebar: 3 };
 
@@ -84,6 +85,7 @@ export function ComposerSurface(props: ComposerProps) {
   const pointer = signal([0, 0, 0]);
   const surface = () => {
     const t = theme();
+    if (isDefault()) return { ...finish.glass, backgroundColor: alpha(colors.surface, 0.84) };
     if (preset() === "aqua") {
       return {
         backgroundColor: t.cardBg, borderColor: "#9599a1",
@@ -97,7 +99,7 @@ export function ComposerSurface(props: ComposerProps) {
   };
 
   return (
-    <View testID={props.testID} style={[{ minHeight: 48, borderRadius: 24, borderWidth: 1 }, surface(), props.style]}
+    <View testID={props.testID} style={[{ minHeight: 48, borderRadius: metrics().composer, borderWidth: 1 }, surface(), props.style]}
       onMouseMove={e => {
         if (glowing() && !reduceMotion()) pointer.set([e.position.x, e.position.y, 1]);
       }}

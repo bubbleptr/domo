@@ -1,5 +1,8 @@
-import { colorScheme, setColorScheme, setTheme, signal } from "nsh";
-import { palettes as p } from "./palettes";
+import { batch, computed, setColorScheme, setTheme, signal, token } from "nsh";
+import { defaultPalette, palettes } from "./palettes";
+import { focusRing as galleryFocus, radius } from "./gallery/theme";
+import { density, sectionSurface } from "./gallery/look/surface";
+import { inputLook } from "./gallery/look/field";
 
 // IDs match the existing prefs.json, including their spelling and case.
 export const presets = [
@@ -13,15 +16,40 @@ export type Tone = "pass" | "active" | "attention" | "danger" | "muted";
 export const mono = "ui-monospace";
 export const space = { xxs: 2, xs: 4, sm: 8, md: 12, lg: 16, xl: 20, xxl: 24 } as const;
 
-const appearances = {
-  default: { scheme: "system", light: p.defaultLight, dark: p.defaultDark },
-  pixelGlow: { scheme: "dark", light: p.pixelGlow, dark: p.pixelGlow },
-  aqua: { scheme: "light", light: p.aqua, dark: p.aqua },
-} as const;
-
 const selected = signal<Preset>("default");
 export const preset = () => selected();
-export const theme = () => appearances[preset()][colorScheme()];
+export const isDefault = () => preset() === "default";
+export const theme = computed(() => {
+  const id = preset();
+  return id === "default" ? defaultPalette() : palettes[id];
+});
+
+// Gallery desktop proportions. The two material themes keep their original geometry.
+export const metrics = computed(() => {
+  const standard = isDefault();
+  const control = standard ? radius.control : 6;
+  return {
+    control, card: standard ? density.surface : theme().radius,
+    nav: standard ? control : 7,
+    composer: standard ? 22 : 24, fieldFont: standard ? 14 : 13,
+    caption: standard ? density.note : 11, heading: standard ? 16 : 14,
+    stroke: standard ? 1 : 0.5, cardPad: standard ? density.pad : 14,
+  };
+});
+
+export const cardSurface = () => isDefault() ? sectionSurface() : ({
+  borderWidth: metrics().stroke, borderRadius: metrics().card, borderColor: theme().borderBase, backgroundColor: theme().layer01,
+});
+export const input = inputLook();
+export const fieldFrame = () => ({
+  height: 32, paddingHorizontal: 9, borderRadius: metrics().control,
+  borderWidth: 1, borderColor: token("input"), backgroundColor: theme().bgBase,
+});
+export const fieldText = () => isDefault() ? input.style : ({
+  ...fieldFrame(), fontSize: metrics().fieldFont, color: theme().textBase, placeholderColor: theme().textFaint,
+});
+export const focusRing = () => isDefault() ? galleryFocus() : ({ outlineColor: theme().borderFocus, outlineWidth: 2, outlineOffset: 2 });
+export const fieldFocus = () => ({ borderColor: theme().borderFocus, ...(isDefault() && focusRing()) });
 
 export function tone(name: Tone) {
   const t = theme();
@@ -38,7 +66,8 @@ function tokens(t: ReturnType<typeof theme>) {
     muted: t.layer02, "muted-foreground": t.textMuted,
     accent: t.layer02, "accent-foreground": t.textAccent,
     popover: t.cardBg, "popover-foreground": t.textBase,
-    border: t.borderBase, ring: t.borderFocus, input: t.borderBase,
+    // Mounted Gallery fields resolve focus classes during the theme change.
+    border: t.borderBase, ring: t.borderFocus, input: t.borderBase, brand: t.borderFocus,
     destructive: t.danger.fg, sidebar: t.bgDeep, "sidebar-foreground": t.textBase,
     "font-sans": t.fontFamily, "font-mono": mono,
   };
@@ -46,10 +75,19 @@ function tokens(t: ReturnType<typeof theme>) {
 
 export function setPreset(value: unknown) {
   const id = presets.find(({ id }) => id === value)?.id ?? "default";
-  const { scheme, light, dark } = appearances[id];
-  setTheme({ cssVars: { light: tokens(light), dark: tokens(dark) } });
-  setColorScheme(scheme);
-  selected.set(id);
+  // Never render Gallery controls with a fixed theme's partial token set.
+  batch(() => {
+    selected.set(id);
+    if (id === "default") {
+      setTheme(null);
+      setColorScheme("system");
+    } else {
+      const palette = palettes[id];
+      const vars = tokens(palette);
+      setTheme({ cssVars: { light: vars, dark: vars } });
+      setColorScheme(palette.dark ? "dark" : "light");
+    }
+  });
 }
 
 const gelFaces = {

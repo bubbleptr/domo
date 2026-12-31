@@ -1,8 +1,9 @@
-import { effect, Text, untracked, View, type JSX } from "nsh";
+import { effect, signal, Text, untracked, View, type JSX } from "nsh";
+import { listboxProps, OptionRow, Picker } from "../design/gallery/look/listbox";
 import { Input, Select } from "nsh/base";
 import type { Configuration, Runtime } from "../configuration";
 import { Button } from "../components";
-import { theme, tone } from "../design/theme";
+import { cardSurface, fieldFocus, fieldFrame, fieldText, focusRing, input, isDefault, metrics, space, theme, tone } from "../design/theme";
 import type { Model } from "../model";
 
 export const row = { flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" } as const;
@@ -13,8 +14,7 @@ export const efforts = ["low", "medium", "high", "xhigh", "max"];
 
 export function Section(props: { id: string; label: string; children?: JSX.Element }) {
   return (
-    <View testID={props.id} style={{ gap: 10, padding: 14, borderWidth: 0.5, borderRadius: theme().radius,
-      borderColor: theme().borderBase, backgroundColor: theme().layer01 }}>
+    <View testID={props.id} style={{ ...cardSurface(), gap: isDefault() ? space.md : 10, padding: metrics().cardPad }}>
       <Text role="header" style={title()}>{props.label}</Text>
       {props.children}
     </View>
@@ -31,9 +31,7 @@ export function Setting(props: {
       <Input testID={props.id} accessibilityLabel={props.label} placeholder={props.hint} masked={props.masked}
         value={props.value ?? ""} onChange={event => props.onChange(event.value)} onSubmit={props.onSubmit}
         autoComplete="off" autoCapitalize="none" autoCorrect={false} disabled={props.disabled}
-        style={{ height: 32, paddingHorizontal: 9, fontSize: 13, borderRadius: 6, borderWidth: 1,
-          color: theme().textBase, backgroundColor: theme().bgBase, borderColor: theme().borderBase,
-          placeholderColor: theme().textFaint }} focusStyle={{ borderColor: theme().borderFocus }} />
+        class={isDefault() ? input.class : undefined} style={fieldText()} disabledStyle={isDefault() ? input.disabledStyle : undefined} focusStyle={fieldFocus()} />
     </View>
   );
 }
@@ -42,6 +40,8 @@ export function Choice(props: {
   id: string; label: string; items: string[]; value?: string; fallback?: string; disabled?: boolean;
   onChange: (next: string) => void;
 }) {
+  const open = signal(false);
+  const popup = listboxProps();
   const entries = () => {
     const items = props.items.map(value => ({ value, title: value }));
     if (props.value && !props.items.includes(props.value)) items.unshift({ value: props.value, title: props.value });
@@ -52,16 +52,22 @@ export function Choice(props: {
     <View style={{ gap: 4, minWidth: 130, flex: 1 }}>
       <Text style={small()}>{props.label}</Text>
       <Select testID={props.id} accessibilityLabel={props.label} disabled={props.disabled}
+        onOpenChange={e => open.set(e.open)} offset={isDefault() ? popup.offset : undefined} margin={isDefault() ? popup.margin : undefined}
+        popupStyle={isDefault() ? popup.popupStyle : undefined} popupStartingStyle={isDefault() ? popup.popupStartingStyle : undefined}
+        backdropStyle={isDefault() ? popup.backdropStyle : undefined} itemClass={isDefault() ? popup.itemClass : undefined}
+        renderItem={isDefault() ? item => <OptionRow item={item} /> : undefined}
+        focusVisibleStyle={isDefault() ? focusRing() : undefined}
         items={entries()} value={props.value || (props.fallback ? "" : null)}
         searchable={entries().length > 8} searchTestID={"search:" + props.id}
         searchAccessibilityLabel={"Search " + props.label} searchPlaceholder="Search…" cover={false}
         onChange={event => props.onChange(event.value ?? "")}
         trigger={
-          <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 9, gap: 8, height: 32,
-            borderRadius: 6, borderWidth: 1, borderColor: theme().borderBase, backgroundColor: theme().bgBase }}>
-            <Text style={{ numberOfLines: 1, color: theme().textBase, fontSize: 13, flex: 1 }}>{props.value || props.fallback || "Choose…"}</Text>
+          <If when={isDefault()} else={<View style={{ ...fieldFrame(), flexDirection: "row", alignItems: "center", gap: space.sm }}>
+            <Text style={{ numberOfLines: 1, color: theme().textBase, fontSize: metrics().fieldFont, flex: 1 }}>{props.value || props.fallback || "Choose…"}</Text>
             <Text style={small()}>⌄</Text>
-          </View>
+          </View>}>
+            <Picker title={props.value || props.fallback || "Choose…"} placeholder={!props.value} open={open()} disabled={props.disabled} />
+          </If>
         } />
     </View>
   );

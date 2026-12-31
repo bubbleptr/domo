@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Bun](https://img.shields.io/badge/Bun-%3E%3D1.3-14151a?logo=bun&logoColor=white)
-![NSH](https://img.shields.io/badge/NSH-0.11.1-22334e)
+![NSH](https://img.shields.io/badge/NSH-0.12.0-22334e)
 ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-lightgrey)
 
 [English](README.md) · 简体中文
@@ -23,7 +23,7 @@
 ## 环境要求
 
 - macOS 14 或更高版本，用于 `Domo.app`、内核 Seatbelt 沙箱与 LaunchAgent 常驻。Linux 可做无头检查并构建 GTK 4 客户端。
-- [Bun](https://bun.sh) `>= 1.3` 和 [NSH CLI](https://nsh.dev) `0.11.1`，均需加入 `PATH`
+- [Bun](https://bun.sh) `>= 1.3` 和 [NSH CLI](https://nsh.dev) `0.12.0`，均需加入 `PATH`
 - **后厨运行时（按需）**：本机 `pi` CLI 和/或 `codex` CLI（`>= 0.154`）
 
 ## 运行

@@ -20,7 +20,7 @@ const transport: Transport = {
     const stop = await fixture.subscribe(focused, receive, lost);
     await Storage.setItem("focused", String(focused));
     receive({ type: "notify", id, title: "Review", body: "A task needs your review." });
-    if (!focused && scenario === "notification") setTimeout(() => press?.({ id }), 300);
+    if (!focused && scenario === "notification") setTimeout(() => press?.({ id, action: null }), 300);
     return stop;
   },
 };

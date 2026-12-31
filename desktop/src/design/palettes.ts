@@ -1,46 +1,31 @@
-// The four rendered appearances from client/src/design.rs. Keep colors in the
-// original color space so both NSH controls and custom views resolve the same values.
+import { colorScheme, token } from "nsh";
+import { colors, radius, solidTint } from "./gallery/theme";
+
+export function defaultPalette() {
+  const mode = colorScheme();
+  return {
+    dark: mode === "dark", radius: radius.inset, bubbleRadius: 18, bubbleJoin: 18,
+    // Gallery's light green needs more ink to reach 4.5:1 on a tinted badge.
+    pass: { fg: mode === "dark" ? colors.accent : `color-mix(in srgb, ${colors.accent} 60%, ${colors.text})`, bg: solidTint("accent") },
+    attention: { fg: colors.warn, bg: solidTint("warn") },
+    active: { fg: colors.info, bg: solidTint("info") },
+    danger: { fg: colors.danger, bg: solidTint("danger") },
+    // NSH's automatic Linux fallback drops the bottom stroke of 整 at 15 pt.
+    fontFamily: "system-ui, Noto Sans CJK SC",
+    bgBase: colors.background, bgDeep: colors.sidebar,
+    layer01: colors.inset, layer02: token("accent"),
+    cardBg: colors.surface, cardFooterBg: colors.inset, codeBg: colors.inset,
+    shadow: mode === "dark" ? "#0000003d" : "#0000000d",
+    textBase: colors.text, textMuted: colors.muted,
+    textFaint: colors.faint, textAccent: colors.accent,
+    borderBase: colors.border, borderMuted: colors.line, borderFocus: token("ring"),
+    accentBg: colors.accentFill, accentFg: colors.onAccent,
+    userBubble: `color-mix(in srgb, ${colors.text} 7%, ${colors.background})`, userBubbleInk: colors.text,
+    domoBubble: colors.background, userBubbleBorder: colors.background, domoBubbleBorder: colors.background,
+  };
+}
+
 export const palettes = {
-  defaultLight: {
-    dark: false, radius: 10, bubbleRadius: 12, bubbleJoin: 4,
-    fontFamily: "system-ui",
-    bgBase: "oklch(0.988 0 260)", bgDeep: "oklch(0.952 0 260)",
-    layer01: "oklch(0.974 0 260)", layer02: "oklch(0.950 0 260)",
-    cardBg: "oklch(1.0 0 260)", cardFooterBg: "oklch(0.966 0 260)",
-    codeBg: "oklch(0.968 0 260)", shadow: "#0000000d",
-    textBase: "oklch(0.165 0 260)", textMuted: "oklch(0.460 0 260)",
-    textFaint: "oklch(0.580 0 260)", textAccent: "oklch(0.165 0 260)",
-    borderBase: "oklch(0.165 0 260 / 0.11)", borderMuted: "oklch(0.165 0 260 / 0.07)",
-    borderFocus: "oklch(0.32 0 260)",
-    accentBg: "oklch(0.185 0 260)", accentFg: "oklch(0.990 0 260)",
-    userBubble: "oklch(0.185 0 260)", userBubbleInk: "oklch(0.990 0 260)",
-    domoBubble: "oklch(0.962 0 260)",
-    userBubbleBorder: "oklch(0.165 0 260 / 0.08)", domoBubbleBorder: "oklch(0.165 0 260 / 0.06)",
-    pass: { fg: "oklch(0.515 0.13 152.0)", bg: "oklch(0.955 0.03 152.0)" },
-    attention: { fg: "oklch(0.54 0.125 58.0)", bg: "oklch(0.958 0.035 74.0)" },
-    active: { fg: "oklch(0.53 0.14 255.0)", bg: "oklch(0.955 0.028 255.0)" },
-    danger: { fg: "oklch(0.545 0.18 25.0)", bg: "oklch(0.955 0.03 25.0)" },
-  },
-  defaultDark: {
-    dark: true, radius: 10, bubbleRadius: 12, bubbleJoin: 4,
-    fontFamily: "system-ui",
-    bgBase: "oklch(0.182 0 260)", bgDeep: "oklch(0.145 0 260)",
-    layer01: "oklch(0.215 0 260)", layer02: "oklch(0.250 0 260)",
-    cardBg: "oklch(0.222 0 260)", cardFooterBg: "oklch(0.194 0 260)",
-    codeBg: "oklch(0.158 0 260)", shadow: "#0000003d",
-    textBase: "oklch(0.955 0 260)", textMuted: "oklch(0.710 0 260)",
-    textFaint: "oklch(0.540 0 260)", textAccent: "oklch(0.955 0 260)",
-    borderBase: "oklch(0.955 0 260 / 0.12)", borderMuted: "oklch(0.955 0 260 / 0.08)",
-    borderFocus: "oklch(0.76 0 260)",
-    accentBg: "oklch(0.945 0 260)", accentFg: "oklch(0.145 0 260)",
-    userBubble: "oklch(0.285 0 260)", userBubbleInk: "#ffffff",
-    domoBubble: "oklch(0.215 0 260)",
-    userBubbleBorder: "oklch(0.955 0 260 / 0.1)", domoBubbleBorder: "oklch(0.955 0 260 / 0.06)",
-    pass: { fg: "oklch(0.78 0.15 152.0)", bg: "oklch(0.24 0.04 152.0)" },
-    attention: { fg: "oklch(0.82 0.14 78.0)", bg: "oklch(0.25 0.04 78.0)" },
-    active: { fg: "oklch(0.78 0.13 255.0)", bg: "oklch(0.24 0.04 255.0)" },
-    danger: { fg: "oklch(0.76 0.17 25.0)", bg: "oklch(0.24 0.045 25.0)" },
-  },
   pixelGlow: {
     dark: true, radius: 10, bubbleRadius: 12, bubbleJoin: 4,
     fontFamily: "system-ui",

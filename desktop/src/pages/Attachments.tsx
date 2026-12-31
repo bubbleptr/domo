@@ -2,7 +2,7 @@ import { cleanup, effect, Image, platform, Scroll, signal, Text, View, windowSiz
 import { Button as Press, Dialog } from "nsh/base";
 import type { Attachment } from "../../../daemon/src/protocol.ts";
 import { Button } from "../components";
-import { mono, theme } from "../design/theme";
+import { isDefault, metrics, mono, theme } from "../design/theme";
 import { isRasterImage } from "../fileLimits";
 import type { Model } from "../model";
 
@@ -50,13 +50,13 @@ export function AttachmentView(props: { model: Model; file: Attachment; id: stri
           const ratio = Math.min(maxWidth() / e.size.width, (props.staged ? 40 : 216) / e.size.height, 1);
           width.set(Math.max(1, e.size.width * ratio));
           height.set(Math.max(1, e.size.height * ratio));
-        }} style={{ objectFit: "contain", width: Math.min(width(), maxWidth()), height: props.staged ? 40 : height(), borderRadius: 5 }} />
+        }} style={{ objectFit: "contain", width: Math.min(width(), maxWidth()), height: props.staged ? 40 : height(), borderRadius: isDefault() ? metrics().control : 5 }} />
       </Press>
       <If when={expanded()}>
         <Dialog testID="lightbox-backdrop" accessibilityLabel={props.file.name} onOpenChange={e => expanded.set(e.open)}
           backdropStyle={{ backgroundColor: theme().textBase, opacity: 0.28 }}
           style={{ width: windowSize().width - 44, height: windowSize().height - 44,
-            borderRadius: theme().radius, backgroundColor: theme().bgBase, padding: 12, gap: 10 }}>
+            borderRadius: metrics().card, backgroundColor: theme().bgBase, padding: 12, gap: 10 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <Text style={{ numberOfLines: 1, flex: 1, fontSize: 13, color: theme().textBase }}>{props.file.name}</Text>
             <If when={platform.os === "macos" && !model.demo}>
@@ -80,7 +80,7 @@ export function AttachmentQueue(props: { model: Model }) {
         contentStyle={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
         <Each of={queue.staged()} key={entry => entry.local}>{entry => (
           <View testID={"staged:" + entry().local} style={{ flexDirection: "row", alignItems: "center", gap: 4,
-            borderRadius: 9, padding: 4, backgroundColor: theme().layer02, borderColor: theme().borderMuted, borderWidth: 0.5 }}>
+            borderRadius: isDefault() ? metrics().card : 9, padding: 4, backgroundColor: theme().layer02, borderColor: theme().borderMuted, borderWidth: metrics().stroke }}>
             <If when={entry().uploaded} else={
               <Text style={{ numberOfLines: 1, maxWidth: 156, color: theme().textBase, fontSize: 12 }}>
                 {entry().name + (entry().failed ? "" : " · Uploading…")}

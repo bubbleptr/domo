@@ -27,7 +27,8 @@ function checkContrast(app: App, name: string) {
     verify("textMuted", bg, 4.5);
     verify("textFaint", bg, 3);
   }
-  verify("accentFg", "accentBg", name === "default" ? 10 : 4.5);
+  // Gallery's exact citrus and ink pair has a contrast of 9.48:1.
+  verify("accentFg", "accentBg", name === "default" ? 9.47 : 4.5);
   verify("userBubbleInk", "userBubble", 7);
   for (const tone of ["pass", "attention", "active", "danger"]) verify(tone + "-fg", tone + "-bg", 4.5);
   expect(color(app, "muted-fg")).toBe(color(app, "textMuted"));
@@ -51,6 +52,13 @@ test("four appearances preserve NSH and Domo colors, contrast and fixed light/da
       await app.waitFor("text:" + id + "-" + appearance);
       const background = color(app, "pane");
       expect(background).toBe(color(app, "bgBase"));
+      if (id === "default") {
+        expect(background).toBe(mode === "light" ? "#f7f9f8ff" : "#0a0c0cff");
+        expect(color(app, "accentBg")).toBe("#62dc2eff");
+        expect(color(app, "accentFg")).toBe("#0b2203ff");
+        expect(color(app, "mine")).toBe(color(app, "userBubble"));
+        expect(color(app, "userBubbleInk")).toBe(color(app, "textBase"));
+      }
       seen.add(background);
       checkContrast(app, id);
     }
@@ -58,6 +66,8 @@ test("four appearances preserve NSH and Domo colors, contrast and fixed light/da
   expect(seen.size).toBe(4);
   await app.press("id:reset");
   await app.waitFor("text:default-dark");
+  expect(color(app, "pane")).toBe("#0a0c0cff");
+  expect(color(app, "accentBg")).toBe("#62dc2eff");
 });
 
 test("only the selected material is mounted with reduced motion", async () => {

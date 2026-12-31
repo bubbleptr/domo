@@ -1,6 +1,6 @@
 # Domo 设计系统规范
 
-默认客户端使用 [NSH 0.11.1 + TSX](../desktop/README.md)。界面设计围绕单流对话、任务状态和交付物，范围见 [spec.md §1.2](spec.md)。现行主题与组件分别维护在 [desktop/src/design/](../desktop/src/design/) 和 [desktop/src/components.tsx](../desktop/src/components.tsx)。文末保留旧版 Rune 的设计参数和测试方法，用于视觉对照与回退。
+默认客户端使用 [NSH 0.12.0 + TSX](../desktop/README.md)。界面设计围绕单流对话、任务状态和交付物，范围见 [spec.md §1.2](spec.md)。现行主题与组件分别维护在 [desktop/src/design/](../desktop/src/design/) 和 [desktop/src/components.tsx](../desktop/src/components.tsx)。文末保留旧版 Rune 的设计参数和测试方法，用于视觉对照与回退。
 
 ## 主题与材质
 
@@ -8,7 +8,7 @@
 
 | 预设 | 存储 ID | 外观 | 主要材质 |
 | --- | --- | --- | --- |
-| Default（默认） | `default` | 跟随系统 | 中性墨色阶梯，彩色提示状态 |
+| Default（默认） | `default` | 跟随系统 | NSH Gallery，绿色主操作、玻璃输入区、淡色用户气泡，Domo 回复直接排在页面上 |
 | Pixel Glow | `pixelGlow` | 固定深色 | 深色表面，[WGSL 光效](../desktop/src/design/glow.tsx) 覆盖侧栏、输入框、背景和卡片 |
 | Aqua | `aqua` | 固定浅色 | [条纹与气泡](../desktop/src/design/aqua.tsx)，可按下的按钮使用 `gel()` 渐变表面 |
 
@@ -16,13 +16,20 @@
 
 ### 语义色与对比度
 
+Default 用 `setTheme(null)` 清除固定主题覆盖，回到 `nsh.json` 指定的 [Gallery 主题](../desktop/src/design/gallery/README.md)。`nsh/base` 控件复用官方 `look/` 样式和交互状态。任务徽标使用 `solidTint()`，浅色完成徽标的文字混入 40% 正文色以保证对比度。
+
 - 侧栏用 `bgDeep`，主面板用 `bgBase`，嵌套表面依次用 `layer01`、`layer02`。在 `bgBase`、`layer01`、`cardBg`、`cardFooterBg` 上，正文 `textBase`、次要文字 `textMuted`、弱提示 `textFaint` 的对比度分别至少为 12:1、4.5:1、3:1。
-- 主按钮 `accentFg` 对 `accentBg` 的对比度在 Default 下至少为 10:1，其余主题至少为 4.5:1。用户气泡 `userBubbleInk` 对 `userBubble` 至少为 7:1。
+- Default 主按钮沿用 Gallery 的 `#0b2203` 和 `#62dc2e`，对比度约 9.48:1，其余主题至少为 4.5:1。用户气泡 `userBubbleInk` 对 `userBubble` 至少为 7:1。
 - `tone("pass")` 表示完成，`attention` 表示待处理，`active` 表示运行或交互，`danger` 表示失败或拒绝。这四种状态的前景对背景至少为 4.5:1。`muted` 表示排队、关闭或空闲，使用 `textMuted` 和 `layer02`。状态需同时显示文字。
 
 ## 页面和控件
 
+Default 使用 [NSH Gallery 桌面控件](https://github.com/longbridge/nsh/tree/v0.12.0/examples/nsh-gallery-ui/look)。输入框、卡片、用户气泡和聊天输入区的圆角依次为 8、10、18、22 点。聊天输入区空白和单行时按 22 点行高与两侧按钮居中，多行时向上展开。Pixel Glow 和 Aqua 保留原有材质和尺寸。
+
+普通按钮高 28 点、字号 13 点，单行输入框和选择器高 32 点、字号 14 点。页标题用 16 点，辅助说明用 12 点。禁用按钮半透明。卡片正文和操作区分别使用 14、12 点纵向内边距，密集看板使用较小间距。
+
 - [theme.ts](../desktop/src/design/theme.ts) 中的 `space` 从 `xxs` 到 `xxl` 依次为 2、4、8、12、16、20、24 点。正文跟随主题的 `fontFamily`，路径和文件标签等机器信息用 `mono`。图标统一由 [Icon](../desktop/src/design/icons.tsx) 渲染。
+- Default 的聊天输入栏使用 Kubai 线性加号和上箭头。导航和关闭图标使用 [Kubai Icons 0.40.0 双色面性](https://icons.kubai.design/zh/docs/guides/duotone/) 的静态 SVG（[MIT 许可](../desktop/src/design/LICENSE-Kubai)）。次色混合 32% 主色和 68% 白色；深色外观用侧栏底色代替白色。Domo 标志和另外两套主题沿用原图标。
 - [Chat](../desktop/src/pages/Chat.tsx) 内容列最宽 720 点，用户气泡居右，Domo 气泡和提问卡居左，气泡最宽 540 点。Chat、Inbox、Tasks 共用 `DecisionCard` 和 `Artifacts`，提问草稿和提交状态随页面切换保留。交付物在[审阅区](../desktop/src/review/Stage.tsx)预览，窄窗口使用弹窗。
 - [Tasks](../desktop/src/pages/Work.tsx) 看板最宽 1280 点，固定为 `Queued · In progress · In review · Done` 四列。空间不足时切换到最宽 720 点的列表。看板与列表分别记住卡片的折叠状态。
 - 复用 `Button`、`Field` 和[设置控件](../desktop/src/pages/SettingsControls.tsx)。主操作使用 `primary`，普通操作使用 `neutral`，低强调操作使用 `ghost`，危险操作使用 `danger`。可交互元素保留稳定的 `testID` 与可访问的 `accessibilityLabel`。共享按钮通过 `id`、`label` 传入这两个值。

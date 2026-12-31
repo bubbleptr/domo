@@ -2,6 +2,7 @@
   "name": "Domo",
   "id": "dev.domo.nsh",
   "singleInstance": true,
+  "theme": "src/design/gallery/theme.json",
   "capabilities": {
     "application": true,
     "notifications": true,

@@ -4,7 +4,7 @@ Domo 的桌面入口使用 NSH 原生组件和 signals。[Rune 版本](../client
 
 ## 在云端开发
 
-在仓库根目录安装依赖，确保 [NSH CLI](https://nsh.dev) 和 Bun 位于 `PATH`。当前验证版本为 NSH 0.11.1 和 Bun 1.5.0。初次检查会生成 `desktop/.nsh/` 下的类型声明。命令使用仓库安装的 TypeScript。
+在仓库根目录安装依赖，确保 [NSH CLI](https://nsh.dev) 和 Bun 位于 `PATH`。当前验证版本为 NSH 0.12.0 和 Bun 1.5.0。初次检查会生成 `desktop/.nsh/` 下的类型声明。命令使用仓库安装的 TypeScript。
 
 ```sh
 bun install --frozen-lockfile

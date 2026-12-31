@@ -1,5 +1,6 @@
 import { computed, Scroll, signal, Text, View } from "nsh";
 import { Button } from "../components";
+import { metrics } from "../design/theme";
 import type { Configuration, Role, RosterEntry, Runtime } from "../configuration";
 import type { Model } from "../model";
 import { Choice, efforts, Feedback, loadSettings, row, RuntimeInfo, SaveActions, Section, Setting, small, thinking, title } from "./SettingsControls";
@@ -144,7 +145,7 @@ export function Agents(props: { model: Model }) {
   return (
     <View style={{ flex: 1 }}>
       <View style={{ ...row, flexWrap: "nowrap", height: 48, paddingHorizontal: 16 }}>
-        <Text role="header" style={{ ...title(), flex: 1 }}>Agents</Text>
+        <Text role="header" style={{ ...title(), fontSize: metrics().heading, flex: 1 }}>Agents</Text>
         <SaveActions model={model} scope="agents" />
       </View>
       <View style={{ paddingHorizontal: 16 }}><Feedback model={model} /></View>

@@ -1,5 +1,5 @@
 import { Shader, View, shadersAvailable, signal, type ViewProps } from "nsh";
-import { preset, space, theme } from "./theme";
+import { isDefault, preset, space, theme } from "./theme";
 
 // Endpoint colors from aqua::bubble_palette and aqua::stripes.
 export const aquaSurfaces = {
@@ -33,14 +33,15 @@ export function Bubble(props: BubbleProps) {
       borderTopLeftRadius: tl, borderTopRightRadius: tr,
       borderBottomLeftRadius: bl, borderBottomRightRadius: br,
       backgroundColor: props.mine ? theme().userBubble : theme().domoBubble,
-      borderColor: edge(), borderWidth: 0.5,
+      borderColor: edge(), borderWidth: isDefault() ? 0 : 0.5,
     };
   };
 
   return (
     <View testID={props.testID} style={[{
       maxWidth: 540, minWidth: 38, minHeight: 38, flexShrink: 1,
-      paddingHorizontal: space.md, paddingVertical: space.sm,
+      paddingHorizontal: isDefault() ? (props.mine ? 14 : 0) : space.md,
+      paddingVertical: isDefault() ? (props.mine ? 9 : 0) : space.sm,
     }, !aqua() && surface(), props.style]}>
       <If when={aqua()}>
         <Shader testID={props.testID && props.testID + "-aqua"} accessibilityElementsHidden

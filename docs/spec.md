@@ -1,6 +1,6 @@
 # Domo 设计规范
 
-- **名字**：**Domo**（取自 *Majordomo*，统管前厅与后厨的首席总管）。守护进程为 `domod`（Bun + TypeScript），桌面原生客户端为 `Domo.app`（NSH 0.11.1 + TSX），数据目录默认 `~/.domo`。
+- **名字**：**Domo**（取自 *Majordomo*，统管前厅与后厨的首席总管）。守护进程为 `domod`（Bun + TypeScript），桌面原生客户端为 `Domo.app`（NSH 0.12.0 + TSX），数据目录默认 `~/.domo`。
 - **定位**：在独立仓库中构建、作为纯外部消费者依赖 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite` 的**本地个人常驻云电脑（Personal Cloud Computer）**与编码、事务参谋应用。
 - **核心主张**：
   1. **抹掉 Session**：把会话留在内核做物理隔离，用户面对的永远只有一条异步、简短、永不关闭的单聊流。
@@ -193,7 +193,7 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 
 ## 5. 本地守护协议与 NSH 原生客户端
 
-[默认客户端](../desktop/README.md) 使用 NSH 0.11.1 和 TSX。`desktop/Live.tsx` 使用 [nsh.json](../desktop/nsh.json) 允许的 `domo-desktop-bridge`。应用包的 `desktop/Packaged.tsx` 只启动随包提供的 `domo-app-bridge`。两种助手共用请求与事件订阅逻辑，校验请求路径和参数。`desktop/App.tsx` 使用内存夹具，与正式入口共享页面和状态逻辑。`client/` 保留旧版 Rust + Rune 实现供对照、回退。
+[默认客户端](../desktop/README.md) 使用 NSH 0.12.0 和 TSX。`desktop/Live.tsx` 使用 [nsh.json](../desktop/nsh.json) 允许的 `domo-desktop-bridge`。应用包的 `desktop/Packaged.tsx` 只启动随包提供的 `domo-app-bridge`。两种助手共用请求与事件订阅逻辑，校验请求路径和参数。`desktop/App.tsx` 使用内存夹具，与正式入口共享页面和状态逻辑。`client/` 保留旧版 Rust + Rune 实现供对照、回退。
 
 开发时 `bun run desktop:live` 连接已有的 `domod`。macOS 14+ 上的应用包在未检测到服务时可以启动 `domod`，只对能够确认由应用启动且空闲的服务执行重启。手动启动和 `launchd` 托管的服务沿用原方式管理。
 

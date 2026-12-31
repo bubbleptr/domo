@@ -6,7 +6,7 @@ import type { StateSnapshot } from "../../daemon/src/protocol.ts";
 import { bridgeCommand } from "./build.ts";
 
 const nsh = Bun.which("nsh");
-if (!nsh) console.warn("Skipping NSH integration tests. Put nsh 0.11.1 on PATH and run bun test desktop/bridge.");
+if (!nsh) console.warn("Skipping NSH integration tests. Put nsh 0.12.0 on PATH and run bun test desktop/bridge.");
 const desktop = join(import.meta.dir, "..");
 let bin: string | undefined;
 

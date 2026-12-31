@@ -1,9 +1,11 @@
 import { cleanup, computed, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { FeedItem, ScheduleView, TaskView } from "../../../daemon/src/protocol.ts";
 import type { Model } from "../model";
-import { Button, DecisionCard } from "../components";
-import { mono, space, theme } from "../design/theme";
-import { Badge, InboxTask, TaskCard } from "./TaskCards";
+import { Badge, Button, DecisionCard } from "../components";
+import { Tab, Tabs } from "nsh/base";
+import { segmentedLook } from "../design/gallery/look/tabs";
+import { cardSurface, focusRing, isDefault, metrics, mono, space, theme } from "../design/theme";
+import { InboxTask, TaskCard } from "./TaskCards";
 import { ago, inboxEntries, lane, lanes, until } from "./workItems";
 
 const PAGE_WIDTH = 720;
@@ -22,7 +24,7 @@ function clock() {
 function Header(props: { title: string; children?: JSX.Element }) {
   return (
     <View desktop={{ windowDrag: true }} style={{ height: 48, alignItems: "center", justifyContent: "center" }}>
-      <Text role="header" style={{ fontSize: 14, fontWeight: "600", color: theme().textBase }}>{props.title}</Text>
+      <Text role="header" style={{ fontSize: metrics().heading, fontWeight: "600", color: theme().textBase }}>{props.title}</Text>
       <View style={{ position: "absolute", right: space.md }}>{props.children}</View>
     </View>
   );
@@ -40,16 +42,20 @@ function Empty(props: { scene: "inbox" | "tasks" | "schedules"; title: string; d
 }
 
 function ViewPicker(props: PageProps) {
+  const look = segmentedLook();
+  const views = ["board", "list"] as const;
   return (
+    <If when={isDefault()} else={
     <View testID="tasks-view" role="radiogroup" accessibilityLabel="View"
-      style={{ flexDirection: "row", backgroundColor: theme().layer01, borderWidth: 0.5, borderColor: theme().borderBase, borderRadius: 7 }}>
-      <Each of={["board", "list"] as const}>{(option, index) => {
+      style={{ flexDirection: "row", backgroundColor: theme().layer01, borderWidth: metrics().stroke,
+        borderColor: theme().borderBase, borderRadius: metrics().nav }}>
+      <Each of={views}>{(option, index) => {
         const selected = () => props.model.tasksView() === option();
         const label = () => option() === "board" ? "Board" : "List";
         return (
           <View testID={`tasks-view/segment${index()}`} role="radio" accessibilityLabel={label()}
             accessibilityState={{ checked: selected() }} onPress={() => props.model.setTasksView(option())}
-            style={{ alignItems: "center", justifyContent: "center", width: 60, height: 28, borderRadius: 6,
+            style={{ alignItems: "center", justifyContent: "center", width: 60, height: 28, borderRadius: metrics().control,
               backgroundColor: selected() ? theme().bgBase : "transparent",
               borderWidth: 0.5, borderColor: selected() ? theme().borderBase : "transparent" }}>
             <Text style={{ color: selected() ? theme().textBase : theme().textMuted, fontWeight: "500", fontSize: 13 }}>{label()}</Text>
@@ -57,6 +63,19 @@ function ViewPicker(props: PageProps) {
         );
       }}</Each>
     </View>
+    }>
+      <Tabs testID="tasks-view" accessibilityLabel="View" class={look.class} style={look.style}
+        indicatorClass={look.indicatorClass} indicatorStyle={look.indicatorStyle}>
+        <Each of={views}>{(option, index) => {
+          const selected = () => props.model.tasksView() === option();
+          const label = () => option() === "board" ? "Board" : "List";
+          return <Tab testID={`tasks-view/segment${index()}`} accessibilityLabel={label()} selected={selected()}
+            onPress={() => props.model.setTasksView(option())} {...look.segment({ selected })} focusVisibleStyle={focusRing()}>
+            <Text {...look.label(selected)}>{label()}</Text>
+          </Tab>;
+        }}</Each>
+      </Tabs>
+    </If>
   );
 }
 
@@ -121,7 +140,8 @@ export function Tasks(props: PageProps) {
               return (
                 <View role="group" testID={`column:${column().id}`} accessibilityLabel={column().title}
                   style={{ flex: 1, minWidth: 0, padding: space.sm, gap: space.sm, backgroundColor: theme().bgDeep,
-                    borderRadius: theme().radius + space.sm, borderWidth: 0.5, borderColor: theme().borderMuted }}>
+                    borderRadius: isDefault() && !items().length ? theme().radius : metrics().card + space.sm,
+                    borderWidth: metrics().stroke, borderColor: theme().borderMuted }}>
                   <View style={{ flexDirection: "row", gap: space.xs, paddingLeft: space.xs, alignItems: "center" }}>
                     <Text style={{ flex: 1, minWidth: 0, fontSize: 11, fontWeight: "600", color: theme().textMuted,
                       textTransform: "uppercase", numberOfLines: 1 }}>{column().title}</Text>
@@ -185,8 +205,7 @@ function ScheduleCard(props: PageProps & { schedule: ScheduleView; now: number }
     sc().lastFiredAt != null && "Last ran " + ago(props.now, sc().lastFiredAt!),
   ].filter(Boolean).join(" · ");
   return (
-    <View testID={`schedule:${sc().id}`} style={{ backgroundColor: theme().layer01, borderRadius: theme().radius, borderWidth: 0.5,
-      borderColor: theme().borderBase, gap: space.sm, padding: space.md }}>
+    <View testID={`schedule:${sc().id}`} style={{ ...cardSurface(), gap: space.sm, padding: space.md }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         <Text style={{ flex: 1, minWidth: 0, fontWeight: "600", fontSize: 13, color: theme().textBase, numberOfLines: 1 }}>{sc().title}</Text>
         <Button variant="ghost" id={`cancel-schedule:${sc().id}`} disabled={busy()} label={busy() ? "Cancelling…" : "Cancel"}

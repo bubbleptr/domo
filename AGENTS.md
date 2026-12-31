@@ -1,6 +1,6 @@
 # Domo 开发与自举指南（AGENTS.md）
 
-Domo 是一个常驻的本地个人云电脑与编码/事务参谋。`daemon/` 是守护进程 `domod`（Bun `>= 1.3` + TypeScript，建在 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite` 上）。`desktop/` 是默认原生桌面客户端（NSH 0.11.1 + TSX，零 WebView），通过 `desktop/bridge/` 的受限助手连接 `domod`。`client/` 保留旧版 Rust + Rune 实现，供对照和回退。
+Domo 是一个常驻的本地个人云电脑与编码/事务参谋。`daemon/` 是守护进程 `domod`（Bun `>= 1.3` + TypeScript，建在 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite` 上）。`desktop/` 是默认原生桌面客户端（NSH 0.12.0 + TSX，零 WebView），通过 `desktop/bridge/` 的受限助手连接 `domod`。`client/` 保留旧版 Rust + Rune 实现，供对照和回退。
 
 ## 1. 动工前先读
 
@@ -19,7 +19,7 @@ Domo 是一个常驻的本地个人云电脑与编码/事务参谋。`daemon/` �
 
 ## 3. 构建、测试与自检
 
-在仓库根目录运行 `bun install --frozen-lockfile`，将 NSH CLI `0.11.1` 放入 `PATH`。
+在仓库根目录运行 `bun install --frozen-lockfile`，将 NSH CLI `0.12.0` 放入 `PATH`。
 
 - 守护进程的测试和类型检查使用 `bun test daemon`、`bun run typecheck`。
 - 桌面客户端按顺序运行 `bun run desktop:check`（生成类型并检查 TSX 与通信助手）、`bun run desktop:test`（含 A9、主题和临时 socket 端到端测试）、`bun run desktop:build`（构建 App.tsx 与 Live.tsx 的发布版字节码）。

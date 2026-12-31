@@ -1,7 +1,9 @@
 import { Clipboard, signal, Text, View } from "nsh";
 import { Button as Press, Input } from "nsh/base";
+import { buttonLabel, buttonLook, iconButtonLook, roundButtonLook, type ButtonKind, type ButtonLookOptions } from "./design/gallery/look/button";
+import { sectionSurface } from "./design/gallery/look/surface";
 import type { Artifact, DecisionCard as Card, DecisionTone, FeedItem } from "../../daemon/src/protocol.ts";
-import { gel, mono, preset, theme, tone } from "./design/theme";
+import { fieldFocus, fieldText, focusRing, gel, input, isDefault, metrics, mono, preset, space, theme, tone } from "./design/theme";
 import { Icon, type IconName } from "./design/icons";
 import { SnapshotImage } from "./review/Stage";
 import { kindOf } from "./review/data";
@@ -11,25 +13,31 @@ const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
 
 export function Button(props: {
   label: string; onPress: () => void; id?: string; variant?: "primary" | "neutral" | "danger" | "ghost";
-  disabled?: boolean; icon?: IconName;
+  disabled?: boolean; icon?: IconName; compact?: boolean;
 }) {
+  const kind = (): ButtonKind => props.variant && props.variant !== "neutral" ? props.variant : "secondary";
+  const disabled = () => props.disabled;
+  const options: ButtonLookOptions = { size: () => props.compact ? "small" : "regular", disabled, style: { flexShrink: 0 } };
   const primary = () => props.variant === "primary";
   const danger = () => props.variant === "danger";
   const ghost = () => props.variant === "ghost";
   const ink = () => primary() ? theme().accentFg : danger() ? tone("danger").fg : theme().textBase;
+  const look = props.icon ? (ghost() ? iconButtonLook({ disabled }) : roundButtonLook(primary() ? "primary" : "secondary", { size: 32, disabled }))
+    : buttonLook(kind, options);
   return (
     <Press testID={props.id} accessibilityLabel={props.label} onPress={props.onPress} disabled={props.disabled}
-      style={[{
+      style={isDefault() ? look.style : [{
         alignItems: "center", justifyContent: "center", flexShrink: 0,
-        height: props.icon ? 32 : 26, width: props.icon ? 32 : undefined, paddingHorizontal: props.icon ? 0 : 10,
-        borderRadius: props.icon ? 16 : preset() === "aqua" ? 13 : 6,
+        height: props.icon ? 32 : 26, width: props.icon ? 32 : undefined,
+        paddingHorizontal: props.icon ? 0 : 10,
+        borderRadius: props.icon ? 16 : preset() === "aqua" ? 13 : metrics().control,
         backgroundColor: primary() ? theme().accentBg : danger() ? tone("danger").bg : ghost() ? undefined : theme().layer02,
-        borderWidth: primary() || ghost() ? 0 : 0.5, borderColor: theme().borderBase,
+        borderWidth: primary() || ghost() ? 0 : metrics().stroke, borderColor: theme().borderBase,
       }, ghost() || danger() ? undefined : gel(primary() ? "primary" : "secondary")]}
-      hoverStyle={{ opacity: 0.82 }} activeStyle={{ opacity: 0.62 }} disabledStyle={{ opacity: 0.45 }}
-      focusVisibleStyle={{ outlineColor: theme().borderFocus, outlineWidth: 2, outlineOffset: 2 }}>
-      <If when={props.icon} else={<Text style={{ fontWeight: "600", fontSize: 12, color: ink() }}>{props.label}</Text>}>
-        {icon => <Icon name={icon()} color={ink()} size={18} />}
+      hoverStyle={isDefault() ? look.hoverStyle : { opacity: 0.82 }} activeStyle={isDefault() ? look.activeStyle : { opacity: 0.62 }}
+      disabledStyle={isDefault() ? look.disabledStyle : { opacity: 0.45 }} focusVisibleStyle={isDefault() ? look.focusVisibleStyle : focusRing()}>
+      <If when={props.icon} else={<Text style={isDefault() ? buttonLabel(kind, options) : { fontWeight: "600", fontSize: 12, color: ink() }}>{props.label}</Text>}>
+        {icon => <Icon name={icon()} color={ink()} size={isDefault() && ghost() ? 16 : 18} />}
       </If>
     </Press>
   );
@@ -42,10 +50,8 @@ export function Field(props: {
   return (
     <Input testID={props.id} accessibilityLabel={props.label} value={props.value} placeholder={props.placeholder}
       disabled={props.disabled} onChange={e => props.onChange(e.value)} onSubmit={props.onSubmit} submitBehavior="submit"
-      style={{ flex: 1, minWidth: 0, height: 30, paddingHorizontal: 9, borderRadius: 6, borderWidth: 1,
-        borderColor: theme().borderBase, backgroundColor: theme().bgBase, color: theme().textBase,
-        fontSize: 13, placeholderColor: theme().textFaint }}
-      focusStyle={{ borderColor: theme().borderFocus }} />
+      class={isDefault() ? input.class : undefined} style={{ ...fieldText(), flex: 1, minWidth: 0, ...(!isDefault() && { height: 30 }) }}
+      disabledStyle={isDefault() ? { opacity: 0.5 } : undefined} focusStyle={fieldFocus()} />
   );
 }
 
@@ -58,7 +64,7 @@ export function Artifacts(props: { model: Model; items: Artifact[]; scope: strin
           <View style={{ gap: 4, minWidth: 0 }}>
           <Press testID={"artifact:" + props.scope + ":" + i()} accessibilityLabel={"Review " + item().label}
             onPress={() => props.model.review.open(item())} hoverStyle={{ opacity: 0.8 }}
-            style={{ gap: 4, borderRadius: 6, padding: 7, backgroundColor: theme().layer02 }}>
+            style={{ gap: 4, borderRadius: metrics().control, padding: isDefault() ? space.sm : 7, backgroundColor: theme().layer02 }}>
             <If when={kindOf(item()) === "image"}><SnapshotImage model={props.model} item={item()} thumbnail /></If>
             <Text style={{ color: theme().textBase, fontFamily: mono, fontSize: 12 }}>{item().label}</Text>
           </Press>
@@ -86,8 +92,15 @@ function evidenceText(card: Card) {
   return evidence?.summary || "";
 }
 
-function safeTone(value: DecisionTone) {
-  return tone(value) ?? tone("muted");
+// Gallery Badge, with the same status semantics on decisions and tasks.
+export function Badge(props: { label: string; kind: DecisionTone; decision?: boolean }) {
+  const tint = () => tone(props.kind) ?? tone("muted");
+  return <View role="status" accessibilityLabel={props.label}
+    style={{ paddingHorizontal: 8, backgroundColor: tint().bg, maxWidth: "100%",
+      ...(isDefault() ? { height: 20, borderRadius: 10, justifyContent: "center", transitionProperty: "colors", transitionDuration: 160 }
+        : { borderRadius: 6, paddingVertical: 3 }) }}>
+    <Text style={{ fontSize: metrics().caption, fontWeight: props.decision && !isDefault() ? "600" : "500", color: tint().fg, numberOfLines: 1 }}>{props.label}</Text>
+  </View>;
 }
 
 export function DecisionCard(props: { item: FeedItem; model: Model }) {
@@ -109,14 +122,12 @@ export function DecisionCard(props: { item: FeedItem; model: Model }) {
     <If when={props.item.data?.id && props.item.data?.offers && !props.item.resolved} else={
       <Text style={{ fontSize: 12, lineHeight: 18, color: theme().textMuted }}>{props.item.body}</Text>
     }>
-      <View testID={"decision:" + id()} style={{ backgroundColor: theme().cardBg, borderWidth: 0.5,
-        borderColor: theme().borderBase, borderRadius: theme().radius, overflow: "hidden" }}>
-        <View style={{ padding: 14, gap: 7 }}>
+      <View testID={"decision:" + id()} style={{ backgroundColor: theme().cardBg, borderWidth: metrics().stroke,
+        borderColor: theme().borderBase, borderRadius: metrics().card, ...(isDefault() && sectionSurface()), overflow: "hidden" }}>
+        <View style={{ padding: metrics().cardPad, gap: isDefault() ? space.sm : 7 }}>
           <View style={row}>
             <Text style={{ flex: 1, fontWeight: "600", color: theme().textBase, fontSize: 14 }}>{card().subject}</Text>
-            <View style={{ borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, backgroundColor: safeTone(card().tone).bg }}>
-              <Text style={{ color: safeTone(card().tone).fg, fontSize: 11, fontWeight: "600" }}>{card().tag}</Text>
-            </View>
+            <Badge decision label={card().tag} kind={card().tone} />
           </View>
           <Text style={{ color: theme().textMuted, fontSize: 12, fontFamily: mono }}>{card().subtitle || card().agent}</Text>
           <Text style={{ fontSize: 14, lineHeight: 20, color: theme().textBase, userSelect: "text",
@@ -128,8 +139,8 @@ export function DecisionCard(props: { item: FeedItem; model: Model }) {
           )}</Each>
           <If when={generic()?.artifacts?.length}><Artifacts model={model} items={generic()?.artifacts ?? []} scope={id()} /></If>
         </View>
-        <View style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8, backgroundColor: theme().cardFooterBg,
-          borderTopWidth: 0.5, borderColor: theme().borderBase }}>
+        <View style={{ paddingHorizontal: metrics().cardPad, paddingVertical: isDefault() ? space.md : 10, gap: 8, backgroundColor: theme().cardFooterBg,
+          borderTopWidth: metrics().stroke, borderColor: theme().borderBase }}>
           <If when={offers()?.reply && (!alternatives() || writing())}>
             <View style={row}>
               <Field id={"reply-input:" + id()} label="Reply" disabled={busy()} value={reply()}

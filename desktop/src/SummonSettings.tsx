@@ -1,10 +1,12 @@
 import { cleanup, Text, View } from "nsh";
 import { ShortcutInput, Switch } from "nsh/base";
-import { theme, tone } from "./design/theme";
+import { isDefault, theme, tone } from "./design/theme";
+import { switchLook } from "./design/gallery/look/switch";
 import type { Model } from "./model";
 
 export function SummonSettings(props: { model: Model }) {
   const host = props.model.resident;
+  const look = switchLook(() => host.summon().enabled);
   cleanup(() => host.recording.set(false));
   return (
     <If when={host.available}>
@@ -13,8 +15,9 @@ export function SummonSettings(props: { model: Model }) {
           <Text style={{ flex: 1, color: theme().textBase, fontWeight: "600", fontSize: 14 }}>Summon Domo</Text>
           <Switch testID="summon-switch" accessibilityLabel="Use a summon shortcut" disabled={host.busy()}
             checked={host.summon().enabled} onChange={e => { void host.change({ ...host.summon(), enabled: e.checked }); }}
-            trackClass="w-10 rounded-full bg-input p-0.5 checked:bg-primary"
-            thumbClass="size-4 rounded-full bg-background shadow-sm checked:translate-x-5" />
+            trackStyle={isDefault() ? look.trackStyle : undefined} thumbStyle={isDefault() ? look.thumbStyle : undefined}
+            trackClass={isDefault() ? look.trackClass : "w-10 rounded-full bg-input p-0.5 checked:bg-primary"}
+            thumbClass={isDefault() ? look.thumbClass : "size-4 rounded-full bg-background shadow-sm checked:translate-x-5"} />
         </View>
         <Text style={{ fontSize: 12, color: theme().textMuted }}>
           Show Chat from another app. Press again to hide Domo.

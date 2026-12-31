@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Bun](https://img.shields.io/badge/Bun-%3E%3D1.3-14151a?logo=bun&logoColor=white)
-![NSH](https://img.shields.io/badge/NSH-0.11.1-22334e)
+![NSH](https://img.shields.io/badge/NSH-0.12.0-22334e)
 ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-lightgrey)
 
 English · [简体中文](README.zh-CN.md)
@@ -27,7 +27,7 @@ Design docs (written in Chinese) live under `docs/`: [spec](docs/spec.md), [loca
 ## Prerequisites
 
 - macOS 14 or later for `Domo.app`, Seatbelt sandboxing and LaunchAgent. Linux supports headless checks and GTK 4 desktop builds.
-- [Bun](https://bun.sh) `>= 1.3` and [NSH CLI](https://nsh.dev) `0.11.1` on your `PATH`
+- [Bun](https://bun.sh) `>= 1.3` and [NSH CLI](https://nsh.dev) `0.12.0` on your `PATH`
 - **Kitchen runtimes (optional, as configured)**: local `pi` CLI and/or `codex` CLI (`>= 0.154`)
 
 ## Quick Start

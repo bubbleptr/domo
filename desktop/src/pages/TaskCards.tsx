@@ -1,28 +1,18 @@
 import { computed, Text, View, type ViewRef } from "nsh";
-import type { DecisionTone, FeedItem, TaskView } from "../../../daemon/src/protocol.ts";
-import { Artifacts, Button } from "../components";
+import type { FeedItem, TaskView } from "../../../daemon/src/protocol.ts";
+import { Artifacts, Badge, Button } from "../components";
 import { CardGlow } from "../design/effects";
-import { mono, theme, tone } from "../design/theme";
+import { cardSurface, focusRing, isDefault, metrics, mono, theme, tone } from "../design/theme";
 import type { Model } from "../model";
 import { ago, byline, lane, status, stopLabel } from "./workItems";
 
 const row = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
 const actions = { ...row, flexWrap: "wrap", justifyContent: "flex-end" } as const;
-const heading = { flex: 1, minWidth: 0, fontSize: 13, fontWeight: "600", lineHeight: 18 } as const;
+const heading = () => ({ flex: 1, minWidth: 0, fontSize: metrics().fieldFont, fontWeight: "600", lineHeight: 18 } as const);
 const meta = { fontSize: 11, lineHeight: 15, fontFamily: mono } as const;
 const surface = () => ({
-  borderRadius: theme().radius, borderCurve: "continuous", borderColor: theme().borderBase, borderWidth: 0.5,
-  backgroundColor: theme().layer01, overflow: "hidden", minWidth: 0,
+  ...cardSurface(), borderCurve: "continuous", overflow: "hidden", minWidth: 0,
 } as const);
-
-export function Badge(props: { label: string; kind: DecisionTone }) {
-  return (
-    <View role="status" accessibilityLabel={props.label}
-      style={{ borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, backgroundColor: tone(props.kind).bg, maxWidth: "100%" }}>
-      <Text style={{ fontSize: 11, fontWeight: "500", color: tone(props.kind).fg, numberOfLines: 1 }}>{props.label}</Text>
-    </View>
-  );
-}
 
 type CardProps = { model: Model; task: TaskView; now: number };
 
@@ -36,7 +26,7 @@ export function InboxTask(props: CardProps) {
       <If when={!dead()}><CardGlow tone="attention" /></If>
       <View style={{ padding: 16, gap: 8 }}>
         <View style={row}>
-          <Text style={{ ...heading, color: theme().textBase }}>{task().title}</Text>
+          <Text style={{ ...heading(), color: theme().textBase }}>{task().title}</Text>
           <Badge label={dead() ? "Failed" : "In review"} kind={dead() ? "danger" : "attention"} />
         </View>
         <Text style={{ ...meta, color: theme().textMuted }}>{byline(task(), props.now)}</Text>
@@ -48,7 +38,7 @@ export function InboxTask(props: CardProps) {
         </If>
         <If when={task().artifacts?.length}><Artifacts model={model} scope={id()} items={task().artifacts} /></If>
       </View>
-      <View style={{ ...actions, backgroundColor: theme().cardFooterBg, borderTopWidth: 0.5, borderColor: theme().borderBase,
+      <View style={{ ...actions, backgroundColor: theme().cardFooterBg, borderTopWidth: metrics().stroke, borderColor: theme().borderBase,
         paddingHorizontal: 12, paddingVertical: 8 }}>
         <Button id={`inbox-task:${id()}`} label="Show in Tasks" variant="ghost" onPress={() => model.openTask(id())} />
         <View style={{ flex: 1 }} />
@@ -64,7 +54,7 @@ export function InboxTask(props: CardProps) {
   );
 }
 
-function TaskActions(props: { model: Model; task: TaskView; decision?: FeedItem }) {
+function TaskActions(props: { model: Model; task: TaskView; decision?: FeedItem; board: boolean }) {
   const { model } = props;
   const task = () => props.task;
   const offers = () => props.decision?.data?.offers;
@@ -73,25 +63,25 @@ function TaskActions(props: { model: Model; task: TaskView; decision?: FeedItem 
   return (
     <View style={actions}>
       <If when={offers()?.deny}>{(deny) =>
-        <Button id={`task-deny:${task().id}`} label={deny().label} variant="neutral" disabled={busy()}
+        <Button compact={props.board} id={`task-deny:${task().id}`} label={deny().label} variant="neutral" disabled={busy()}
           onPress={() => model.decide(props.decision!, "deny")} />
       }</If>
       <If when={offers()?.reply}>{(reply) =>
-        <Button id={`task-reply:${task().id}`} label={binary() ? reply().label : "Answer in Chat"} variant="neutral"
+        <Button compact={props.board} id={`task-reply:${task().id}`} label={binary() ? reply().label : "Answer in Chat"} variant="neutral"
           disabled={busy()} onPress={() => model.answerInChat(props.decision!)} />
       }</If>
       <If when={offers()?.approve}>{(approve) =>
-        <Button id={`task-approve:${task().id}`} label={approve().label} variant="primary" disabled={busy()}
+        <Button compact={props.board} id={`task-approve:${task().id}`} label={approve().label} variant="primary" disabled={busy()}
           onPress={() => model.decide(props.decision!, "approve")} />
       }</If>
       <If when={!binary()}>
-        <Button id={`stop:${task().id}`} label={stopLabel(task())} variant="danger" disabled={busy()}
+        <Button compact={props.board} id={`stop:${task().id}`} label={stopLabel(task())} variant="danger" disabled={busy()}
           onPress={() => model.discard(task().id)} />
         <If when={task().status === "in_review"}>
-          <Button id={`complete:${task().id}`} label="Complete" variant="primary" disabled={busy()} onPress={() => model.complete(task().id)} />
+          <Button compact={props.board} id={`complete:${task().id}`} label="Complete" variant="primary" disabled={busy()} onPress={() => model.complete(task().id)} />
         </If>
         <If when={!props.decision && task().status === "active" && task().pulse?.stalled}>
-          <Button id={`continue:${task().id}`} label="Continue" variant="primary" disabled={busy()} onPress={() => model.resume(task().id)} />
+          <Button compact={props.board} id={`continue:${task().id}`} label="Continue" variant="primary" disabled={busy()} onPress={() => model.resume(task().id)} />
         </If>
       </If>
     </View>
@@ -133,14 +123,14 @@ export function TaskCard(props: CardProps & {
   }
   return (
     <View testID={`task:${task().id}`} sharedBounds={`task-card:${task().id}`} ref={(node) => (ref = node)}
-      onLayout={reveal} style={{ ...surface(), padding: 12, gap: 8 }}>
+      onLayout={reveal} style={{ ...surface(), padding: isDefault() && props.board ? 8 : 12, gap: 8 }}>
       <If when={open() && task().status !== "queued"}>
         <CardGlow tone={task().status === "active" ? "active" : "attention"} />
       </If>
       <View testID={`${props.board ? "expand" : "fold"}:${task().id}`} role="button" accessibilityLabel={task().title}
         accessibilityState={{ expanded: props.expanded }} onPress={props.toggle} hitSlop={4}
-        style={row} hoverStyle={{ opacity: 0.75 }}>
-        <Text style={{ ...heading, numberOfLines: props.expanded ? 0 : 1, color: theme().textBase }}>{task().title}</Text>
+        style={row} hoverStyle={{ opacity: 0.75 }} focusVisibleStyle={isDefault() ? focusRing() : undefined}>
+        <Text style={{ ...heading(), numberOfLines: props.expanded ? 0 : 1, color: theme().textBase }}>{task().title}</Text>
         <If when={!props.board}><Badge label={badge()[0]} kind={badge()[1]} /></If>
         <Text style={{ color: theme().textMuted, fontSize: 15 }}>{props.expanded ? "⌄" : "›"}</Text>
       </View>
@@ -198,7 +188,7 @@ export function TaskCard(props: CardProps & {
           </If>
         </View>
       </If>
-      <If when={props.expanded && open()}><TaskActions model={model} task={task()} decision={props.decision} /></If>
+      <If when={props.expanded && open()}><TaskActions model={model} board={props.board} task={task()} decision={props.decision} /></If>
     </View>
   );
 }

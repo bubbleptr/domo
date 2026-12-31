@@ -56,13 +56,24 @@ test("reply mode isolates explicit approval and ignores a stale decision error a
 test("multiline text expands above the controls and the composer shrinks again on send", async () => {
   const app = await scene("reply");
   await app.waitFor("label:Online");
-  const width = app.layout("id:composer")!.width;
-  await app.type("id:composer", "A\nB");
+  const single = app.layout("id:composer")!;
+  // The multiline editor starts at the top of its box. Center one line, not a taller box.
+  expect(single.height).toBe(22);
+  for (const id of ["attach", "send"]) {
+    const button = app.layout("id:" + id)!;
+    expect(single.y + single.height / 2).toBe(button.y + button.height / 2);
+  }
+  await app.type("id:composer", "请整理今天的任务");
+  expect(app.layout("id:composer")!.height).toBe(single.height);
+  await app.keyboard.press("shift+enter");
+  await app.type("id:composer", "整理文档，检查进度");
+  expect(app.value("id:composer")).toBe("请整理今天的任务\n整理文档，检查进度");
   const expanded = app.layout("id:composer")!;
-  expect(expanded.width).toBeGreaterThan(width);
+  expect(expanded.width).toBeGreaterThan(single.width);
   expect(expanded.y + expanded.height).toBeLessThanOrEqual(app.layout("id:send")!.y);
   await app.submit("id:composer");
-  expect(app.layout("id:composer")!.width).toBe(width);
+  expect(app.layout("id:composer")!.width).toBe(single.width);
+  expect(app.layout("id:composer")!.height).toBe(single.height);
 });
 
 test("Inbox reveals a hidden card in place, then chat pages beyond the retained window", async () => {

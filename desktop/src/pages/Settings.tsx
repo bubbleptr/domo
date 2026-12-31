@@ -3,7 +3,8 @@ import { computed, reduceMotion, Scroll, signal, Storage, Text, View, windowSize
 import { Dialog } from "nsh/base";
 import { Button } from "../components";
 import { variableName, type Configuration } from "../configuration";
-import { preset, presets, setPreset, theme } from "../design/theme";
+import { isDefault, metrics, preset, presets, setPreset, space, theme } from "../design/theme";
+import { backdrop, dialogCard, dialogTitle } from "../design/gallery/look/overlay";
 import type { Model } from "../model";
 import { Choice, efforts, Feedback, loadSettings, row, RuntimeInfo, SaveActions, Section, Setting, small, thinking } from "./SettingsControls";
 export { Agents } from "./Agents";
@@ -151,28 +152,29 @@ export function Settings(props: { model: Model }) {
   };
   return (
     <Dialog testID="settings-dialog" animation={reduceMotion() ? "none" : "fade"} accessibilityLabel="Settings" onOpenChange={e => { if (!e.open) close(); }}
-      backdropStyle={{ backgroundColor: theme().textBase, opacity: 0.25 }}
+      backdropStyle={isDefault() ? backdrop() : { backgroundColor: theme().textBase, opacity: 0.25 }}
       style={{ margin: "auto", width: Math.min(760, windowSize().width - 40), height: Math.min(600, windowSize().height - 44),
-        borderRadius: theme().radius, borderWidth: 1, borderColor: theme().borderBase, backgroundColor: theme().bgBase }}>
+        borderRadius: metrics().card, borderWidth: 1, borderColor: theme().borderBase, backgroundColor: theme().bgBase,
+        ...(isDefault() && { ...dialogCard(), padding: 0, gap: 0 }) }}>
       <View style={{ paddingHorizontal: 16, gap: 8, height: 48, flexDirection: "row", alignItems: "center",
         borderBottomWidth: 0.5, borderColor: theme().borderBase }}>
-        <Text style={{ flex: 1, color: theme().textBase, fontSize: 15, fontWeight: "600" }}>Settings</Text>
+        <Text style={{ flex: 1, color: theme().textBase, fontSize: 15, fontWeight: "600", ...(isDefault() && dialogTitle()) }}>Settings</Text>
         <SaveActions model={model} scope="settings" />
         <Button id="settings-close" label="Close" icon="Close" variant="ghost" onPress={close} />
       </View>
       <View style={{ paddingHorizontal: 16 }}><Feedback model={model} /></View>
       <View style={{ flex: 1, flexDirection: "row" }}>
-        <View style={{ width: windowSize().width < 650 ? 104 : 160, padding: 12, gap: 6 }}>
+        <View style={{ width: windowSize().width < 650 ? (isDefault() ? 120 : 104) : 160, padding: space.md, gap: isDefault() ? space.sm : 6 }}>
           <Each of={tabs}>{tab => (
             <Button id={"settings-cat:" + tab().toLowerCase()} label={tab()} onPress={() => current.set(tab())}
               variant={current() === tab() ? "neutral" : "ghost"} />
           )}</Each>
         </View>
-        <Scroll style={{ flex: 1 }} contentStyle={{ padding: 20, gap: 12 }}>
+        <Scroll style={{ flex: 1 }} contentStyle={{ padding: isDefault() ? space.lg : space.xl, gap: space.md }}>
           <If when={current() === "General"}>
             <SummonSettings model={model} />
             <Text style={{ color: theme().textBase, fontWeight: "600", fontSize: 14 }}>Theme</Text>
-            <View role="radiogroup" testID="theme-picker" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            <View role="radiogroup" testID="theme-picker" style={{ flexDirection: "row", flexWrap: "wrap", gap: isDefault() ? space.sm : 6 }}>
               <Each of={presets}>{entry => (
                 <Button label={entry().label} id={"theme:" + entry().id} onPress={() => choose(entry().id)}
                   variant={preset() === entry().id ? "primary" : "neutral"} />
@@ -182,7 +184,7 @@ export function Settings(props: { model: Model }) {
               {preset() === "aqua" ? "Always light" : preset() === "pixelGlow" ? "Always dark" : "Follows system appearance"}
             </Text>
             <Text style={{ color: theme().textBase, fontWeight: "600", fontSize: 14, marginTop: 12 }}>Send message</Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: isDefault() ? space.sm : 6 }}>
               <Button id="send-key:enter" label="Return" onPress={() => model.setSendKey("enter")}
                 variant={model.sendKey() === "enter" ? "primary" : "neutral"} />
               <Button id="send-key:commandEnter" label="⌘ Return" onPress={() => model.setSendKey("commandEnter")}

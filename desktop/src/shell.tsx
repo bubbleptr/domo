@@ -4,7 +4,8 @@ import { Window } from "nsh/desktop";
 import { Button } from "./components";
 import { SidebarBackdrop } from "./design/effects";
 import { Icon } from "./design/icons";
-import { setPreset, theme, tone } from "./design/theme";
+import { focusRing, isDefault, metrics, setPreset, space, theme, tone } from "./design/theme";
+import { alpha, colors, hovered } from "./design/gallery/theme";
 import { createModel, type Model, pages } from "./model";
 import { ReviewPane } from "./review/Stage";
 import { Chat } from "./pages/Chat";
@@ -24,7 +25,7 @@ function Sidebar(props: { model: Model }) {
     return 0;
   };
   return (
-    <View testID="sidebar" style={{ flex: 1, padding: 8, gap: 3 }}>
+    <View testID="sidebar" style={{ flex: 1, padding: space.sm, gap: isDefault() ? space.xs : 3 }}>
       <SidebarBackdrop />
       <View style={{ height: 38, alignItems: "flex-end" }} desktop={{ windowDrag: true }}>
         <If when={!narrow()}>
@@ -42,15 +43,16 @@ function Sidebar(props: { model: Model }) {
         const color = () => selected() ? theme().textBase : theme().textMuted;
         return (
           <Press testID={"nav:" + name().toLowerCase()} accessibilityLabel={name()} selected={selected()} onPress={open}
-            style={{ flexDirection: "row", height: 34, gap: 9, paddingHorizontal: 9, alignItems: "center",
-              marginTop: name() === "Settings" ? "auto" : 0, borderRadius: 7,
-              backgroundColor: selected() ? theme().layer02 : undefined }}
-            hoverStyle={{ backgroundColor: theme().borderMuted }} activeStyle={{ backgroundColor: theme().borderBase }}
-            focusVisibleStyle={{ outlineColor: theme().borderFocus, outlineWidth: 1 }}>
+            style={{ flexDirection: "row", height: isDefault() ? 28 : 34, gap: 9, paddingHorizontal: 9, alignItems: "center",
+              marginTop: name() === "Settings" ? "auto" : 0, borderRadius: metrics().nav,
+              backgroundColor: selected() ? (isDefault() ? alpha(colors.text, 0.08) : theme().layer02) : undefined }}
+            hoverStyle={isDefault() ? (selected() ? undefined : hovered()) : { backgroundColor: theme().borderMuted }} activeStyle={{ backgroundColor: theme().borderBase }}
+            focusVisibleStyle={isDefault() ? focusRing() : { outlineColor: theme().borderFocus, outlineWidth: 1 }}>
             <Icon name={name()} color={color()} />
             <If when={!compact()}>
-              <Text style={{ flex: 1, fontSize: 13, fontWeight: selected() ? "600" : "500", color: color() }}>{name()}</Text>
-              <If when={count(name()) > 0}><Text style={{ fontSize: 11, color: theme().textMuted }}>{count(name())}</Text></If>
+              <Text style={{ flex: 1, fontSize: 13, fontWeight: isDefault() ? (selected() ? "500" : "400") : (selected() ? "600" : "500"),
+                color: isDefault() && !selected() ? alpha(colors.text, 0.78) : color() }}>{name()}</Text>
+              <If when={count(name()) > 0}><Text style={{ fontSize: metrics().caption, color: theme().textMuted }}>{count(name())}</Text></If>
             </If>
           </Press>
         );
@@ -81,8 +83,9 @@ function Shell(props: { model: Model }) {
         <ResizablePanel minSize={200}>
           <View style={{ flex: 1, flexDirection: "row" }}>
             <View testID="main-pane" style={{ flex: 1, marginVertical: 8, marginRight: 8, minWidth: 0, overflow: "hidden",
-              backgroundColor: theme().bgBase, borderRadius: theme().radius, borderCurve: "continuous",
-              borderWidth: 1, borderColor: theme().borderBase }}>
+              backgroundColor: theme().bgBase, borderRadius: metrics().card, borderCurve: "continuous",
+              borderWidth: 1, borderColor: theme().borderBase,
+              ...(isDefault() && { marginVertical: 0, marginRight: 0, borderRadius: 0, borderWidth: 0, borderLeftWidth: 1, borderColor: colors.sidebarBorder }) }}>
               <If when={!!model.error()}>
                 <View role="alert" style={{ backgroundColor: tone("danger").bg, flexDirection: "row", alignItems: "center", padding: 8 }}>
                   <Text style={{ flex: 1, color: tone("danger").fg, fontSize: 13 }}>{model.error()}</Text>

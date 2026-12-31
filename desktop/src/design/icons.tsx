@@ -1,4 +1,6 @@
 import { Image } from "nsh";
+import { composerLines, kubai } from "./kubai";
+import { isDefault, theme } from "./theme";
 
 // Shared Domo artwork from client/src/design.rs. Lucide license in client/LICENSES/lucide.txt.
 const paths = {
@@ -12,15 +14,39 @@ const paths = {
   Close: '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></g>',
   Send: '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></g>',
   Sidebar: '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></g>',
-  Check: '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></g>',
   Add: '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></g>',
 };
 
 export type IconName = keyof typeof paths;
 export function Icon(props: { name: IconName; color: string; size?: number }) {
-  const src = () => "data:image/svg+xml," + encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">' +
-    paths[props.name].replaceAll("currentColor", "black") + "</svg>",
-  );
-  return <Image src={src()} style={{ width: props.size ?? 16, height: props.size ?? 16, tintColor: props.color }} />;
+  const duo = () => {
+    const name = props.name;
+    return isDefault() && name !== "Domo" && name !== "Add" && name !== "Send" ? kubai[name] : undefined;
+  };
+  const src = () => {
+    const name = props.name;
+    const glyph = duo();
+    let body: string;
+    if (glyph) {
+      // Native SVG has no CSS color-mix. Resolve the two Gallery hex inks before decoding.
+      const base = theme().dark ? theme().bgDeep : "#ffffff";
+      const secondary = "#" + [1, 3, 5].map(i => {
+        const ink = parseInt(props.color.slice(i, i + 2), 16);
+        const background = parseInt(base.slice(i, i + 2), 16);
+        return Math.round(ink * 0.32 + background * 0.68).toString(16).padStart(2, "0");
+      }).join("");
+      body = glyph.replaceAll("currentColor", props.color).replaceAll("secondary", secondary);
+    } else {
+      const path = isDefault() && (name === "Add" || name === "Send") ? composerLines[name] : paths[name];
+      body = path.replaceAll("currentColor", "black");
+    }
+    const grid = glyph ? 16 : 24;
+    return "data:image/svg+xml," + encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${grid}" height="${grid}" viewBox="0 0 ${grid} ${grid}" fill="none">${body}</svg>`,
+    );
+  };
+  // Mount at the target size so a theme change doesn't rescale the previous raster.
+  return <If when={duo()} else={<Image src={src()} style={{ width: props.size ?? 16, height: props.size ?? 16, tintColor: props.color }} />}>
+    <Image src={src()} style={{ width: props.size ?? 15, height: props.size ?? 15 }} />
+  </If>;
 }
