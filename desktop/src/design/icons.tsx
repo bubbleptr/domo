@@ -2,9 +2,10 @@ import { Image } from "nsh";
 import { composerLines, kubai } from "./kubai";
 import { isDefault, theme } from "./theme";
 
-// Shared Domo artwork from client/src/design.rs. Lucide license in client/LICENSES/lucide.txt.
+// Fit app-icon/marks/03-Domo.svg to the 24-unit grid without the app tile's padding.
+// Lucide license in client/LICENSES/lucide.txt.
 const paths = {
-  Domo: '<path fill-rule="evenodd" fill="currentColor" d="M12 1.5a10.5 10.5 0 1 1 0 21a10.5 10.5 0 1 1 0-21ZM8.6 7.6c-1.2 0-2 1.1-2 2.6s.8 2.6 2 2.6s2-1.1 2-2.6s-.8-2.6-2-2.6ZM15.4 7.6c-1.2 0-2 1.1-2 2.6s.8 2.6 2 2.6s2-1.1 2-2.6s-.8-2.6-2-2.6Z"/>',
+  Domo: '<path fill-rule="evenodd" fill="currentColor" d="M2.05 6.43C2.05 2.69 3.55 1.6 7.17 1.6L11.01 1.6C18.24 1.6 22.34 5.57 22.34 12C22.34 18.43 18.24 22.4 11.01 22.4L7.17 22.4C3.55 22.4 2.05 21.31 2.05 17.57ZM6.34 9.98C6.34 8.61 6.94 7.78 8.06 7.78C9.18 7.78 9.79 8.61 9.79 9.98L9.79 12.58C9.79 13.95 9.18 14.78 8.06 14.78C6.94 14.78 6.34 13.95 6.34 12.58ZM13.12 9.98C13.12 8.61 13.73 7.78 14.85 7.78C15.97 7.78 16.58 8.61 16.58 9.98L16.58 12.58C16.58 13.95 15.97 14.78 14.85 14.78C13.73 14.78 13.12 13.95 13.12 12.58Z"/>',
   Chat: '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></g>',
   Inbox: '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></g>',
   Tasks: '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/></g>',

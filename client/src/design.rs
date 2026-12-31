@@ -67,11 +67,11 @@ pub mod layout {
 pub mod icons {
     use rune::Icon;
 
-    /// Domo's avatar: a rounded silhouette with eyes cut out via `evenodd` so the backdrop shows through.
+    /// Keep the D's eyes transparent so the chat header shows through in every theme.
     pub static DOMO: Icon = Icon {
         name: "domo-avatar",
         view: 24.0,
-        body: r#"<path fill-rule="evenodd" fill="currentColor" d="M12 1.5a10.5 10.5 0 1 1 0 21a10.5 10.5 0 1 1 0-21ZM8.6 7.6c-1.2 0-2 1.1-2 2.6s.8 2.6 2 2.6s2-1.1 2-2.6s-.8-2.6-2-2.6ZM15.4 7.6c-1.2 0-2 1.1-2 2.6s.8 2.6 2 2.6s2-1.1 2-2.6s-.8-2.6-2-2.6Z"/>"#,
+        body: r#"<path fill-rule="evenodd" fill="currentColor" d="M2.05 6.43C2.05 2.69 3.55 1.6 7.17 1.6L11.01 1.6C18.24 1.6 22.34 5.57 22.34 12C22.34 18.43 18.24 22.4 11.01 22.4L7.17 22.4C3.55 22.4 2.05 21.31 2.05 17.57ZM6.34 9.98C6.34 8.61 6.94 7.78 8.06 7.78C9.18 7.78 9.79 8.61 9.79 9.98L9.79 12.58C9.79 13.95 9.18 14.78 8.06 14.78C6.94 14.78 6.34 13.95 6.34 12.58ZM13.12 9.98C13.12 8.61 13.73 7.78 14.85 7.78C15.97 7.78 16.58 8.61 16.58 9.98L16.58 12.58C16.58 13.95 15.97 14.78 14.85 14.78C13.73 14.78 13.12 13.95 13.12 12.58Z"/>"#,
     };
     pub static PLUS: Icon = Icon {
         name: "lucide-plus",
