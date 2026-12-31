@@ -301,6 +301,7 @@ async function main() {
     },
   });
   d.start();
+  process.on("SIGUSR2", () => d.ctx.workspaceGc.sweepNow());
   run(config.home, d, async () => {
     await d.stop();
   });

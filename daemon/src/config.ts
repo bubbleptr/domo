@@ -139,6 +139,8 @@ export type DomoConfig = {
   teammates: TeammateConfig[];
   /** Legacy mirror of `teammates.length`, kept for older clients and config compatibility. */
   coders: number;
+  taskBudget?: { maxRuns: number };
+  retention?: { branchDays?: number; artifactDays?: number; base?: string };
   debounceMs: { domo: number; coder: number };
   rollover: {
     /** Messages in one canvas epoch before it rolls over (`ROLLOVER_THRESHOLD`). */
@@ -164,6 +166,8 @@ export const DEFAULTS = {
   pi: {} as PiConfig,
   codex: { auth: "chatgpt", apiKeyEnv: "OPENAI_API_KEY", effort: "high" },
   debounceMs: { domo: 200, coder: 800 },
+  taskBudget: { maxRuns: 20 },
+  retention: { branchDays: 30, artifactDays: 90, base: "main" },
   rollover: { maxMessages: 400, idleMs: 12 * 3_600_000, carry: 10 },
   experimental: { mcp: false },
 } as const;
@@ -354,10 +358,20 @@ export function loadConfig(home = defaultHome()): DomoConfig {
     ...(firstPiModel ? { coder: firstPiModel } : {}),
     ...(classifierModel ? { classifier: classifierModel } : {}),
   };
+  const taskBudget = { ...DEFAULTS.taskBudget, ...raw.taskBudget };
+  const retention = { ...DEFAULTS.retention, ...raw.retention };
+  for (const [field, value] of Object.entries({ maxRuns: taskBudget.maxRuns, branchDays: retention.branchDays, artifactDays: retention.artifactDays })) {
+    if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${field} must be a positive integer`);
+  }
+  if (typeof retention.base !== "string" || !/^[\w.-]+(?:\/[\w.-]+)*$/.test(retention.base) || retention.base.includes("..")) {
+    throw new Error("retention.base must be a local branch name");
+  }
   return {
     home,
     workspacesDir,
     teammates,
+    ...(raw.taskBudget ? { taskBudget } : {}),
+    ...(raw.retention ? { retention } : {}),
     coders: teammates.length,
     debounceMs: {
       domo: raw.debounceMs?.domo ?? DEFAULTS.debounceMs.domo,

@@ -155,10 +155,16 @@ bun run desktop:build
 
 The desktop tests use fixtures and a scripted service on a temporary socket. See the [desktop guide](desktop/README.md) for layout snapshots and platform checks. For the legacy fallback, run `(cd client && cargo test)`.
 
+## Retention and task budgets
+
+Optional `config.json` defaults: `retention: { "base": "main", "branchDays": 30, "artifactDays": 90 }` and `taskBudget: { "maxRuns": 20 }`. Use positive integers and restart to apply. Each hour, idle teammate checkouts drop local `domo/*` branches first observed merged into the local base more than 30 days ago, provided the tip remains unchanged, merged and not checked out. Current `task/*` branches and remotes are untouched. Task snapshots older than 90 days expire unless open or recent tasks, recent messages or unresolved cards still reference them. Older history may link to expired files. Send `SIGUSR2` only to a configured daemon running this version to request an early sweep.
+
+Before run 21, including revisions, retries and automatic nudges, the task pauses in `awaiting_user`. On the **Run limit** card, grant another 20 runs to resume with the original input, or discard the task. Counts survive a restart. Chat and MCP cannot approve an extension.
+
 ## Roadmap
 
 - Additional kitchen harnesses (such as Claude Code or `dsh`) alongside `pi` and `codex`.
-- Retention and automatic cleanup policies for `~/.domo/uploads/` and `~/.domo/artifacts/`.
+- Retention and automatic cleanup policies for `~/.domo/uploads/`.
 
 ## Acknowledgments
 

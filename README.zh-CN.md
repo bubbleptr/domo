@@ -173,10 +173,27 @@ bun run desktop:build   # 构建 App.tsx 与 Live.tsx 的发布版字节码
 - **找不到 codex**：app 启动 `domod` 时 PATH 是 `<bun 目录>:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`。bun 或 npm 装的 `codex` 是 `#!/usr/bin/env node` 脚本，node 也得在这个 PATH 上，不然在 Settings → Computer 里把 `codex.bin` 指到别的 `codex`。`GET /codex` 会报告具体原因。
 - **首个 run 被中断**：session 的第一个 run 就被中断（追加指令时打断或停止）时，codex 的 thread 还没记到 session 上（SDK 只在 run 正常结束时记），下一次 run 会检测到 `no rollout found` 并干净新开 thread；事件与持久化工作区均完整保留。
 
+## 留存与任务预算
+
+`config.json` 支持以下可选配置。示例是默认值，天数和次数须为正整数，重启后生效。
+
+```json
+{
+  "retention": { "base": "main", "branchDays": 30, "artifactDays": 90 },
+  "taskBudget": { "maxRuns": 20 }
+}
+```
+
+`domod` 每小时检查一次。要提前检查，可向已启用此功能且完成配置的 `domod` 进程发送 `SIGUSR2`，触发同一轮维护，忙碌的队友等到空闲再清理。不要向旧版本或仅运行设置服务的进程发送该信号。
+
+- 在[队友仓库](docs/agents/workspace.md)中，首次确认本地 `domo/*` 分支已合入本地基线后开始计时。超过 30 天，分支仍指向同一提交、仍已合入且未检出，才可删除。保留开放任务的分支、`task/*` 和远端分支。只看本地记录，不自动 fetch。
+- 仅清理 `artifacts/<八位十六进制任务号>/` 下目录和文件都超过 90 天的快照。开放任务、近期更新的任务、近期消息和未决卡片引用的目录保留。画布产物不参与清扫。更早的历史记录仍在，但过期文件可能已不可打开。
+- 每项任务可运行 20 次后厨，包括返工、重试和自动催促。第 21 次启动前，任务进入 `awaiting_user`。在 `Run limit` 卡上选择再授权一份预算，原指令与答复会在同一会话继续；也可选择丢弃。聊天和 MCP 不能代批。计数跨重启保留，不限制单次运行的 token 用量。
+
 ## 还没做
 
 - 接入 Claude Code / dsh 等更多后厨 harness（目前支持 `pi` 与 `codex`）。
-- `~/.domo/uploads/` 与 `~/.domo/artifacts/` 的过期自动清理策略。
+- `~/.domo/uploads/` 的过期自动清理策略。
 
 ## 致谢
 

@@ -36,6 +36,78 @@ async function repo(w: World) {
 // Run real Git on these private fixtures even inside a non-nestable macOS sandbox.
 const gitCommand = (args: string[]) => ["/usr/bin/git", ...args];
 
+test("only expired domo branches still merged into the configured base and not checked out are removed", async () => {
+  const w = await world({ config: { retention: { branchDays: 2, base: "stable" } }, workspaceGc: { gitCommand } });
+  await repo(w);
+  const git = (...args: string[]) => sh(["git", ...args], join(slot(w), "checkout"));
+  for (const ref of ["stable", "domo/merged", "domo/moved", "domo/checked", "domo/abcabcab", "task/merged"]) await git("branch", ref);
+  record(w, "abcabcab", "in_review");
+  await git("switch", "domo/moved");
+  await git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "unmerged");
+  await git("branch", "domo/unmerged");
+  await git("switch", "main");
+  await git("merge", "--ff-only", "domo/unmerged");
+  await git("branch", "-f", "domo/moved", "stable");
+  await w.d.sync();
+  const gc = w.d.ctx.workspaceGc;
+  await gc.drain();
+  await git("branch", "-f", "domo/moved", "main");
+  await git("switch", "domo/checked");
+  w.clock.advance(48 * hour);
+  gc.pass();
+  await gc.drain();
+  expect(await git("branch", "--list", "domo/merged")).toContain("domo/merged");
+  w.clock.advance(1);
+  gc.sweepNow();
+  await gc.drain();
+  expect(w.logs).toEqual([]);
+  const refs = await git("branch", "--format=%(refname:short)");
+  expect(refs).not.toContain("domo/merged");
+  for (const ref of ["domo/checked", "domo/moved", "domo/unmerged", "domo/abcabcab", "task/merged"]) expect(refs).toContain(ref);
+});
+
+test("a branch that advances between the merge check and deletion keeps its new commit", async () => {
+  const w = await world({ workspaceGc: { gitCommand(args) {
+    if (args[0] !== "update-ref") return gitCommand(args);
+    return ["/bin/sh", "-c", 'git branch -f domo/race ahead && exec git "$@"', "git", ...args];
+  } } });
+  await repo(w);
+  const git = (...args: string[]) => sh(["git", ...args], join(slot(w), "checkout"));
+  await git("branch", "domo/race");
+  await git("switch", "-c", "ahead");
+  await git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "new work");
+  await w.d.sync();
+  await w.d.ctx.workspaceGc.drain();
+  w.clock.advance(31 * 24 * hour);
+  await w.d.sync();
+  await w.d.ctx.workspaceGc.drain();
+  expect(await git("rev-parse", "domo/race")).toBe(await git("rev-parse", "ahead"));
+});
+
+test("artifact retention protects open and recent owners, cross-task and feed references, fresh files and links", async () => {
+  const w = await world({ config: { retention: { artifactDays: 1 } } });
+  const root = join(w.config.home, "artifacts");
+  const snap = (id: string) => join(root, id, "report");
+  const keep = ["aaaaaaaa", "bbbbbbbb", "cccccccc", "dddddddd", "eeeeeeee", "canvas"];
+  for (const id of [...keep, "00000000", "11111111"]) {
+    file(snap(id), id);
+    utimesSync(snap(id), 1, 1);
+    utimesSync(dirname(snap(id)), 1, 1);
+  }
+  symlinkSync(join(root, "canvas"), join(root, "ffffffff"));
+  record(w, "00000000", "completed");
+  record(w, "aaaaaaaa", "in_review");
+  w.d.ctx.ledger.update("task:aaaaaaaa", { artifacts: [{ label: "other", path: snap("cccccccc") }] });
+  w.clock.advance(25 * hour);
+  record(w, "bbbbbbbb", "completed");
+  w.d.ctx.feed.add("recent", "notice", "report", { artifacts: [{ label: "file", path: snap("dddddddd") }] });
+  utimesSync(snap("eeeeeeee"), 1, w.clock.now() / 1000);
+  await w.d.sync();
+  await w.d.ctx.workspaceGc.drain();
+  for (const id of ["00000000", "11111111"]) expect(existsSync(join(root, id))).toBe(false);
+  for (const id of [...keep, "ffffffff"]) expect(existsSync(snap(id))).toBe(true);
+});
+
 test("complete and discard reclaim linked worktrees, preserve branches and respect task ownership", async () => {
   const commands: string[] = [];
   const w = await world({ workspaceGc: { gitCommand(args) { commands.push(args.join(" ")); return gitCommand(args); } } });

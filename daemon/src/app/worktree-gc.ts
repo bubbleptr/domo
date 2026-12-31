@@ -24,13 +24,14 @@ export async function directories(parent: string): Promise<string[]> {
 
 export type GitCommand = (args: string[], tree: string, registration: string, fds: number[]) => string[];
 
-// Repository configuration can invoke Git helpers. Expose only the slot and
-// system tools, and grant writes for removing one worktree and its registration.
+// Only update-ref needs a writable Git directory (ref locks and packed refs).
 const confinedGit: GitCommand = (args, tree, registration, fds) => {
-  const slot = dirname(dirname(tree));
+  const branch = args[0] !== "worktree";
+  const slot = branch ? dirname(tree) : dirname(dirname(tree));
   const git = ["/usr/bin/git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
     "-c", "status.showUntrackedFiles=all", ...args];
-  const writable = args.includes("remove") ? [tree, registration] : [registration].filter(existsSync);
+  const writable = branch ? (args[0] === "update-ref" ? [registration] : [])
+    : args.includes("remove") ? [tree, registration] : [registration].filter(existsSync);
   if (process.platform === "darwin") {
     const paths = (dirs: string[]) => dirs.map(p => `(subpath ${JSON.stringify(p)})`).join(" ");
     const system = ["/System", "/usr", "/bin", "/Library/Developer", "/Applications/Xcode.app", "/dev", "/private/var/db/xcode_select_link"];
@@ -58,6 +59,10 @@ const confinedGit: GitCommand = (args, tree, registration, fds) => {
   // rmdir needs a writable parent. Bind each sibling read-only so Git can
   // remove the two approved directories without gaining access to another.
   for (const target of writable) {
+    if (branch) {
+      bind(target, true);
+      continue;
+    }
     const parent = dirname(target);
     const pinned = bind(parent, true);
     for (const entry of readdirSync(pinned, { withFileTypes: true })) {
@@ -94,15 +99,16 @@ async function treeExists(tree: string) {
   }
 }
 
-async function git(slot: string, tree: string, registration: string, args: string[], wrap: GitCommand) {
+async function git(slot: string, tree: string, registration: string, args: string[], wrap: GitCommand, stdin?: string) {
   const fds: number[] = [];
   let proc;
   try {
     const command = wrap(args, tree, registration, fds);
     proc = Bun.spawn(command, {
       cwd: join(slot, "checkout"),
-      env: { PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" },
-      stdio: ["ignore", "ignore", "pipe", ...fds], detached: true,
+      env: { PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0",
+        GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null" },
+      stdio: [stdin ? new Blob([stdin]) : "ignore", "pipe", "pipe", ...fds], detached: true,
     });
   } finally {
     for (const fd of fds) closeSync(fd);
@@ -110,16 +116,52 @@ async function git(slot: string, tree: string, registration: string, args: strin
   const timeout = setTimeout(() => signalProcessGroup(proc.pid, "SIGKILL"), 60_000);
   let detail = "";
   try {
-    const [code] = await Promise.all([
+    const [code, output] = await Promise.all([
       proc.exited,
+      new Response(proc.stdout).text(),
       readStreamChunks(proc.stderr, chunk => {
         if (detail.length < 512) detail += new TextDecoder().decode(chunk.subarray(0, 512 - detail.length));
       }),
     ]);
-    if (code !== 0) throw new Error(detail.trim() || `git worktree exited ${code}`);
+    if (code !== 0) throw new Error(detail.trim() || `git ${args[0]} exited ${code}`);
+    return output;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+export async function reclaimBranches(ctx: Ctx, slot: string, base: string, age: number, idle: () => boolean, wrap = confinedGit) {
+  const checkout = join(slot, "checkout");
+  const common = join(checkout, ".git");
+  if (!(await directDirectory(common)) || !idle()) return;
+  const run = (args: string[], stdin?: string) => git(slot, checkout, common, args, wrap, stdin);
+  const baseline = `refs/heads/${base}`;
+  const key = `merged:${slot}:${base}`;
+  const previous = ctx.kv.get<Record<string, { oid: string; since: number }>>(key) ?? {};
+  const next: typeof previous = {};
+  const refs = await run(["for-each-ref", "--format=%(refname) %(objectname) %(symref)", baseline]);
+  const tip = refs.split("\n").find(line => line.startsWith(baseline + " ") && line.endsWith(" "))?.split(" ")[1];
+  if (!tip) return ctx.kv.delete(key);
+  if (!idle()) return;
+  const merged = await run(["for-each-ref", `--merged=${tip}`, "--format=%(refname) %(objectname) %(symref)%(if)%(worktreepath)%(then)busy%(end)", "refs/heads/domo/"]);
+  const now = ctx.clock.now();
+  const deletes: string[] = [];
+  for (const line of merged.split("\n")) {
+    const match = /^(refs\/heads\/domo\/([^\s\uFFFD]+)) ([a-f0-9]+) $/.exec(line);
+    if (!match) continue;
+    const ref = match[1]!, slug = match[2]!, oid = match[3]!;
+    if (ref === baseline) continue;
+    const task = ctx.ledger.get(`task:${slug}`);
+    if (task && task.status !== "completed" && task.status !== "closed") continue;
+    const old = previous[ref];
+    if (old?.oid === oid && Math.max(old.since, task?.updatedAt ?? 0) < now - age) deletes.push(`delete ${ref} ${oid}`);
+    else next[ref] = old?.oid === oid ? old : { oid, since: now };
+  }
+  if (!idle()) return;
+  // Verify both ends of the ancestry check in one transaction. Never follow a symbolic ref.
+  if (deletes.length) await run(["update-ref", "--no-deref", "--stdin"], `verify ${baseline} ${tip}\n${deletes.join("\n")}\n`);
+  if (Object.keys(next).length) ctx.kv.set(key, next);
+  else ctx.kv.delete(key);
 }
 
 export async function reclaimWorktrees(ctx: Ctx, slot: string, worker: string, idle: () => boolean, wrap = confinedGit) {

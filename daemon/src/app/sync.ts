@@ -7,6 +7,7 @@ import type { Canvas } from "./canvas.ts";
 import { closePendingKey, errorText, taskOfSession, type Ctx } from "./context.ts";
 import { closeTaskSessions, scheduleQueued } from "./tasks.ts";
 import { Pulse, toolLabel } from "./pulse.ts";
+import { pauseKey } from "./task-budget.ts";
 import { ScheduleRunner, scheduleView } from "./schedules.ts";
 import { hasDeadEvent, reconcileStalled, unackedDeadEvents } from "./stall.ts";
 
@@ -179,7 +180,7 @@ export class Sync {
       if (!coder) continue;
       const sessionId = coder.read.sessionFor(task.id);
       const waiting = sessionId !== null && coder.read.pending().some((p) => p.sessionId === sessionId);
-      if (task.status === "awaiting_user" && !waiting) ctx.ledger.update(task.id, { status: "active" });
+      if (task.status === "awaiting_user" && !waiting && !ctx.kv.get(pauseKey(task.id))) ctx.ledger.update(task.id, { status: "active" });
       if (hasDeadEvent(ctx, coder, task.id, sessionId, task.id)) {
         const dead = unackedDeadEvents(ctx, coder, task.id, sessionId, task.id);
         ctx.ledger.update(task.id, { status: "dead" });

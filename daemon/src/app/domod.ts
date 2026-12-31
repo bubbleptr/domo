@@ -22,6 +22,7 @@ import { coderSpecs, legacyDrainWorkers } from "./kitchen.ts";
 import { protectBrowseHome } from "./protect.ts";
 import { WorkspaceGc, type WorkspaceGcOptions } from "./workspace-gc.ts";
 import { Sync } from "./sync.ts";
+import { resumeBudget } from "./task-budget.ts";
 import { appendTo, completeTask, continueTask, discardTask, dispatch, inspect } from "./tasks.ts";
 import { forwarded } from "./attachments.ts";
 import { ensureWorkspaces } from "./workspaces.ts";
@@ -212,6 +213,10 @@ export function createDomod(o: DomodOptions) {
     approve: (card, a) => answerCall(card, "approve", a),
     deny: (card, a) => answerCall(card, "deny", a),
     reply: (card, a) => answerCall(card, "approve", a),
+  });
+  decisions.register("task_budget", {
+    approve: card => resumeBudget(ctx, card.taskId!, card.id),
+    deny: card => discardTask(ctx, card.taskId!),
   });
   decisions.register("domo_bash", {
     approve: (card) => bash.approve(card),

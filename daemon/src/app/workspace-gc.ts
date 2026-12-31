@@ -1,9 +1,10 @@
 import { realpathSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { teammateWorkspaceName } from "../config.ts";
+import { DEFAULTS, teammateWorkspaceName } from "../config.ts";
+import { reclaimArtifacts } from "./artifact-gc.ts";
 import { coderBusy, errorText, type Ctx } from "./context.ts";
-import { directDirectory, directories, reclaimWorktrees, type GitCommand } from "./worktree-gc.ts";
+import { directDirectory, directories, reclaimBranches, reclaimWorktrees, type GitCommand } from "./worktree-gc.ts";
 
 const HOUR = 60 * 60_000;
 const cargoSweep = fileURLToPath(new URL("./cargo-sweep.py", import.meta.url));
@@ -27,6 +28,8 @@ export class WorkspaceGc {
   private readonly jobs = new Map<string, Job>();
   private readonly requested = new Set<string>();
   private readonly nextSweep = new Map<string, number>();
+  private nextArtifacts = 0;
+  private artifacts?: Promise<void>;
   private stopped = false;
   private readonly root: string;
 
@@ -46,6 +49,7 @@ export class WorkspaceGc {
   }
 
   async drain() {
+    await this.artifacts;
     while (this.jobs.size) await Promise.all([...this.jobs.values()].map(job => job.done));
   }
 
@@ -55,8 +59,22 @@ export class WorkspaceGc {
     await this.drain();
   }
 
+  sweepNow() {
+    this.nextSweep.clear();
+    this.nextArtifacts = 0;
+    this.pass();
+  }
+
   pass() {
     if (this.stopped) return;
+    const now = this.ctx.clock.now();
+    if (!this.artifacts && now >= this.nextArtifacts) {
+      this.nextArtifacts = now + (this.options.intervalMs ?? HOUR);
+      const days = this.ctx.config.retention?.artifactDays ?? DEFAULTS.retention.artifactDays;
+      this.artifacts = reclaimArtifacts(this.ctx, now - days * 24 * HOUR)
+        .catch(err => this.ctx.log(`artifact GC: ${errorText(err)}`))
+        .finally(() => { delete this.artifacts; });
+    }
     for (const coder of this.ctx.coders) {
       const { name } = coder;
       const periodic = this.ctx.clock.now() >= (this.nextSweep.get(name) ?? 0);
@@ -100,6 +118,10 @@ export class WorkspaceGc {
         await reclaimWorktrees(this.ctx, slot, name, idle, this.options.gitCommand);
         const debug = join(slot, "target", "debug");
         if (periodic && (await directDirectory(debug)) && idle()) await this.sweepCargo(debug, signal);
+        if (periodic && idle()) {
+          const policy = { ...DEFAULTS.retention, ...this.ctx.config.retention };
+          await reclaimBranches(this.ctx, slot, policy.base, policy.branchDays * 24 * HOUR, idle, this.options.gitCommand);
+        }
       } catch (err) {
         this.ctx.log(`workspace GC (${slot}): ${errorText(err)}`);
       }

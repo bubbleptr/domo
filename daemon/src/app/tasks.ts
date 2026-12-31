@@ -1,4 +1,5 @@
 import { AwaitingApproval } from "@aoa-dev/sdk";
+import { pauseKey } from "./task-budget.ts";
 import { isOpen, type Origin, type TaskId, type TaskRecord, type TaskVia } from "../domain/task.ts";
 import type { Forwarded } from "./attachments.ts";
 import { closePendingKey, coderBusy, queuedEventsKey, resumedAtKey, stallKey, workerOf, type Ctx } from "./context.ts";
@@ -148,6 +149,7 @@ export async function appendTo(
   }
   if (!task) throw new Error(`No task ${a.taskId}.`);
   if (task.status === "closed") throw new Error(`Task ${task.id} is closed; dispatch a new one instead.`);
+  if (ctx.kv.get(pauseKey(task.id))) throw new Error(`Task ${task.id} reached its run limit; answer the budget card first.`);
 
   const payload = {
     type: "instruction",
@@ -302,6 +304,7 @@ export async function discardTask(ctx: Ctx, taskId: string): Promise<{ status: "
   if (!task) throw new Error(`No task ${taskId}.`);
   if (task.status === "closed") throw new Error(`Task ${taskId} is already closed.`);
   ctx.ledger.update(task.id, { status: "closed" });
+  ctx.kv.delete(pauseKey(task.id));
   ctx.kv.delete(queuedEventsKey(task.id));
   ctx.kv.delete(resumedAtKey(task.id));
   ctx.kv.delete(stallKey(task.id));

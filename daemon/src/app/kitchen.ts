@@ -1,6 +1,7 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { AgentRuntime, AgentSpec, HarnessRuntime, RunResult, ToolDef } from "@aoa-dev/sdk";
+import type { AgentRuntime, AgentSpec, HarnessRuntime, RunInput, RunResult, ToolDef } from "@aoa-dev/sdk";
+import { admitRun } from "./task-budget.ts";
 import { teammateWorkspaceDir, type CoderRuntime } from "../config.ts";
 import { isOpen } from "../domain/task.ts";
 import { collectArtifacts, type ArtifactInput } from "./artifacts.ts";
@@ -26,17 +27,17 @@ function requireTask(ctx: Ctx, agentName: string, sessionId: string) {
  * SDK has no way to drop them, so the run they get ends at once and the sync pass finishes closing the session.
  */
 function whileOpen(ctx: Ctx, agentName: string, inner: AgentRuntime): AgentRuntime {
-  const over = async (sessionId: string): Promise<RunResult | null> => {
+  const over = async (input: RunInput): Promise<RunResult | null> => {
     await ctx.workspaceGc.yieldToWork(agentName);
     const agent = ctx.coders.find((a) => a.name === agentName)!;
-    const task = taskOfSession(ctx, agent, sessionId);
-    if (!task || isOpen(task)) return null;
+    const task = taskOfSession(ctx, agent, input.session.id);
+    if (!task || (isOpen(task) && admitRun(ctx, task, input))) return null;
     if (task.status === "closed") ctx.kv.set(closePendingKey(task.id), true);
     return { end: { kind: "silent" } };
   };
   return inner.kind === "harness"
-    ? { kind: "harness", run: async (input) => (await over(input.session.id)) ?? inner.run(input) }
-    : { kind: "kernel", run: async (input) => (await over(input.session.id)) ?? inner.run(input) };
+    ? { kind: "harness", run: async (input) => (await over(input)) ?? inner.run(input) }
+    : { kind: "kernel", run: async (input) => (await over(input)) ?? inner.run(input) };
 }
 
 /**
