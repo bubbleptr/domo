@@ -1,0 +1,80 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "extended-srgb:0.98039,1.00000,0.96471,1.00000",
+      "extended-srgb:0.84706,0.88627,0.83529,1.00000"
+    ]
+  },
+  "fill-specializations": [
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.15686,0.20000,0.17647,1.00000",
+          "extended-srgb:0.05098,0.07059,0.06275,1.00000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "03  双眼",
+      "layers": [
+        {
+          "name": "03  双眼",
+          "image-name": "Eyes.svg"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.04
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.04
+      },
+      "glass": true
+    },
+    {
+      "name": "02  墨绿镜片",
+      "layers": [
+        {
+          "name": "02  墨绿镜片",
+          "image-name": "Lens.svg"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.76
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.168
+      },
+      "glass": true
+    },
+    {
+      "name": "01  青柠玻璃",
+      "layers": [
+        {
+          "name": "01  青柠玻璃",
+          "image-name": "Halo.svg"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.42
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.06
+      },
+      "glass": true
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

@@ -1,0 +1,24 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="03   /   双眼">
+<g id="左眼">
+<path id="通光孔" d="M360 440C327.6 440 306 471.7 306 515C306 558.3 327.6 590 360 590C392.4 590 414 558.3 414 515C414 471.7 392.4 440 360 440Z" fill="url(#paint1_linear_0_1)"/>
+</g>
+<g id="右眼">
+<path id="通光孔_2" d="M559 440C526.6 440 505 471.7 505 515C505 558.3 526.6 590 559 590C591.4 590 613 558.3 613 515C613 471.7 591.4 440 559 440Z" fill="url(#paint2_linear_0_1)"/>
+</g>
+</g>
+<defs>
+<linearGradient id="paint1_linear_0_1" x1="360" y1="440" x2="360" y2="590" gradientUnits="userSpaceOnUse">
+<stop stop-color="#B0EB27"/>
+<stop offset="0.34" stop-color="#D3FF54"/>
+<stop offset="0.87" stop-color="#E5FF98"/>
+<stop offset="1" stop-color="#F4FFC5"/>
+</linearGradient>
+<linearGradient id="paint2_linear_0_1" x1="559" y1="440" x2="559" y2="590" gradientUnits="userSpaceOnUse">
+<stop stop-color="#B0EB27"/>
+<stop offset="0.34" stop-color="#D3FF54"/>
+<stop offset="0.87" stop-color="#E5FF98"/>
+<stop offset="1" stop-color="#F4FFC5"/>
+</linearGradient>
+</defs>
+</svg>

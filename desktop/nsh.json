@@ -3,6 +3,10 @@
   "id": "dev.domo.nsh",
   "singleInstance": true,
   "theme": "src/design/gallery/theme.json",
+  "icon": {
+    "macos": "src/design/app-icon/Domo.icon",
+    "linux": "src/design/app-icon/Domo.png"
+  },
   "capabilities": {
     "application": true,
     "notifications": true,

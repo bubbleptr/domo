@@ -2,6 +2,16 @@
 
 默认客户端使用 [NSH 0.12.0 + TSX](../desktop/README.md)。界面设计围绕单流对话、任务状态和交付物，范围见 [spec.md §1.2](spec.md)。现行主题与组件分别维护在 [desktop/src/design/](../desktop/src/design/) 和 [desktop/src/components.tsx](../desktop/src/components.tsx)。文末保留旧版 Rune 的设计参数和测试方法，用于视觉对照与回退。
 
+## 应用图标
+
+默认图标用「半圆」轮廓和「青柠」配色。字母 D 中的两处留白沿用聊天头像的双眼，角落的点阵来自思考动效。切换应用内主题不会改变系统图标。
+
+[桌面清单](../desktop/nsh.json)按平台选择[图标资源](../desktop/src/design/app-icon/)。macOS 打包时由 Xcode 26 或更高版本的 `actool` 编译 `Domo.icon`，生成支持系统外观的资源和旧系统使用的 `.icns`。Linux 使用 `Domo.png`。修改默认图标后，在 Icon Composer 中导出 256 × 256 像素的 macOS 默认外观，同步更新这张 PNG。
+
+[备选工程](../desktop/src/design/app-icon/alternatives/)可在 Icon Composer 中单独打开。鸢尾、番石榴、白瓷沿用半圆轮廓，门廊、同频、接力采用不同轮廓，`Presence.icon` 保留第一轮的「常亮」。另存有 [Figma 导出的青柠矢量稿](../desktop/src/design/app-icon/Pear-Figma.svg)、[单色 SVG](../desktop/src/design/app-icon/marks/) 和[黑白轮廓对照](screenshots/icon-shapes.png)。
+
+![四种轮廓及半圆图标的四套配色与明暗外观](screenshots/app-icons.png)
+
 ## 主题与材质
 
 `Settings → General → Theme` 中的选择经 [setPreset](../desktop/src/design/theme.ts) 同时更新 NSH 内置控件和自绘表面。`theme()` 返回当前配色，`tone()` 返回状态前景和背景。页面应读取这些值，禁止硬编码色值。首次使用、读取旧值 `monochrome` 或 `warmPaper`、以及遇到未知值时使用 `default`。已有的 Pixel Glow 和 Aqua 选择保持不变。切换主题需保留输入内容。
