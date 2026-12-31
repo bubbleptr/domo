@@ -102,6 +102,8 @@ impl Model {
             ServerEvent::Activity { label } => self.activity = label,
             // Posted by the events thread (`link`); nothing in the window changes.
             ServerEvent::Notify { .. } | ServerEvent::Other => {}
+            // Decoded for compatibility, but projects have no Rune UI.
+            ServerEvent::Projects { .. } => {}
         }
     }
 
@@ -180,7 +182,7 @@ mod tests {
         assert_eq!(seqs(&m), [1, 2, 3]);
 
         // A reconnect re-fetches the snapshot, which overlaps what the stream already delivered.
-        m.load(StateSnapshot { feed: vec![item(2, "user"), item(4, "notice")], open_decisions: None, tasks: vec![], schedules: vec![], typing: String::new(), activity: None, setup_required: None });
+        m.load(StateSnapshot { feed: vec![item(2, "user"), item(4, "notice")], open_decisions: None, tasks: vec![], schedules: vec![], projects: vec![], typing: String::new(), activity: None, setup_required: None });
         assert_eq!(seqs(&m), [1, 2, 3, 4]);
     }
 
@@ -190,7 +192,7 @@ mod tests {
         m.apply(ServerEvent::Feed { item: item(5, "decision") });
         m.apply(ServerEvent::Resolved { seq: 5 });
         assert!(m.feed[0].resolved);
-        m.load(StateSnapshot { feed: vec![item(5, "decision")], open_decisions: None, tasks: vec![], schedules: vec![], typing: String::new(), activity: None, setup_required: None });
+        m.load(StateSnapshot { feed: vec![item(5, "decision")], open_decisions: None, tasks: vec![], schedules: vec![], projects: vec![], typing: String::new(), activity: None, setup_required: None });
         assert!(m.feed[0].resolved);
         assert!(m.open_decisions().is_empty());
         // Resolving an item the window never saw changes nothing.
@@ -201,7 +203,7 @@ mod tests {
     #[test]
     fn a_short_snapshot_is_the_whole_history_but_a_setup_placeholder_is_not() {
         let snapshot = |feed: Vec<FeedItem>, setup: Option<&str>| StateSnapshot {
-            feed, open_decisions: None, tasks: vec![], schedules: vec![], typing: String::new(), activity: None, setup_required: setup.map(str::to_owned),
+            feed, open_decisions: None, tasks: vec![], schedules: vec![], projects: vec![], typing: String::new(), activity: None, setup_required: setup.map(str::to_owned),
         };
         let mut m = Model::default();
         // domod in setup mode sends an empty feed whatever its database holds; the snapshot after the restart is full.
@@ -271,6 +273,7 @@ mod tests {
             open_decisions: Some(vec![dec(3, false)]),
             tasks: vec![],
             schedules: vec![],
+            projects: vec![],
             typing: String::new(),
             activity: None,
             setup_required: None,
@@ -286,6 +289,25 @@ mod tests {
         // Stale snapshot claiming 51 is resolved still doesn't resurrect 3, and locally resolved feed items are hidden.
         m.feed.iter_mut().find(|f| f.seq == 51).unwrap().resolved = true;
         assert!(m.open_decisions().is_empty());
+    }
+
+    #[test]
+    fn project_events_are_decoded_but_leave_the_legacy_window_unchanged() {
+        let snapshot: StateSnapshot = serde_json::from_str(include_str!("../fixtures/state.json")).unwrap();
+        let mut m = Model::from_snapshot(snapshot);
+        m.apply(ServerEvent::Typing { delta: "Still answering".into() });
+        let before = m.clone();
+        let event: ServerEvent = serde_json::from_value(serde_json::json!({
+            "type": "projects",
+            "projects": [{
+                "id": "project:1", "name": "Domo", "status": "active",
+                "createdAt": 1, "updatedAt": 2, "rev": 1
+            }]
+        })).unwrap();
+        m.apply(event);
+        assert_eq!(m, before);
+        m.apply(ServerEvent::Projects { projects: vec![] });
+        assert_eq!(m, before);
     }
 
     #[test]

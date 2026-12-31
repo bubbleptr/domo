@@ -102,6 +102,23 @@ export type ScheduleView = {
 /** Private Unix-socket operation for the packaged supervisor. No snapshot changes. */
 export const MANAGED_STOP_PATH = "/managed/stop-if-idle";
 
+export type ProjectSummary = {
+  id: string;
+  name: string;
+  status: "active" | "archived";
+  createdAt: number;
+  updatedAt: number;
+  rev: number;
+  description?: string;
+  repo?: string;
+};
+
+export type ProjectDetail = ProjectSummary & {
+  rootPath?: string;
+  constraintsPath?: string;
+  rootOffline?: boolean;
+};
+
 export type StateSnapshot = {
   feed: FeedItem[];
   /** Unresolved decisions regardless of feed window age, for the Inbox view. */
@@ -109,6 +126,7 @@ export type StateSnapshot = {
   tasks: TaskView[];
   /** Armed reminders and recurring check-ins, sorted by `nextRunAt`. */
   schedules?: ScheduleView[];
+  projects?: ProjectSummary[];
   typing: string;
   /** What domo is looking at before it answers, while it does. */
   activity?: string;
@@ -128,6 +146,7 @@ export type ServerEvent =
   | { type: "activity"; label: string | null }
   | { type: "tasks"; tasks: TaskView[] }
   | { type: "schedules"; schedules: ScheduleView[] }
+  | { type: "projects"; projects: ProjectSummary[] }
   /**
    * Something the user should hear about while no focused window is connected; the window posts it as a system
    * notification under `id`, which every window gets alike, so two windows of one app show it once.

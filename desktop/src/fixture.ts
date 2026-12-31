@@ -1,6 +1,6 @@
 import initial from "../../client/fixtures/state.json";
 import settings from "../../client/fixtures/settings.json";
-import type { Attachment, FeedItem, SendBody, ServerEvent, StateSnapshot } from "../../daemon/src/protocol.ts";
+import type { Attachment, FeedItem, ProjectDetail, SendBody, ServerEvent, StateSnapshot } from "../../daemon/src/protocol.ts";
 import { reduce, snapshot } from "./state";
 import type { Transport } from "./transport";
 import type { Config, SettingsView } from "./configuration";
@@ -8,6 +8,7 @@ import type { Config, SettingsView } from "./configuration";
 // Deliberately in-memory, with no live transport import. The same data drives Rune A9.
 export function fixtureTransport(seed: StateSnapshot = initial as StateSnapshot, configuration = settings as SettingsView): Transport {
   let state = snapshot(seed);
+  const projects = new Map<string, ProjectDetail>(seed.projects?.map(p => [p.id, p]));
   let view = configuration;
   const uploads = new Map<string, { meta: Attachment; file: File }>();
   let listener: ((event: ServerEvent) => void) | undefined;
@@ -17,6 +18,27 @@ export function fixtureTransport(seed: StateSnapshot = initial as StateSnapshot,
   };
 
   function handle(method: string, path: string, body: unknown) {
+    if (path === "/projects" || path.startsWith("/projects/")) {
+      const previous = projects.get(path.slice("/projects/".length));
+      if (method === "GET") return previous ?? state.projects;
+      const patch = body as Partial<ProjectDetail> & { expectedRev?: number };
+      if (patch.expectedRev !== previous?.rev) throw Error("domod HTTP 409");
+      const name = patch.name?.trim() ?? previous!.name;
+      if ([...projects.values()].some(p => p.name === name && p !== previous)) throw Error("domod HTTP 409");
+      const now = Date.now();
+      const detail: ProjectDetail = {
+        id: previous?.id ?? "proj:demo-" + projects.size, createdAt: previous?.createdAt ?? now,
+        status: patch.status ?? previous?.status ?? "active", name, updatedAt: now, rev: (previous?.rev ?? 0) + 1,
+      };
+      for (const key of ["description", "repo", "rootPath", "constraintsPath"] as const) {
+        const value = key in patch ? patch[key] : previous?.[key];
+        if (value) detail[key] = value;
+      }
+      projects.set(detail.id, detail);
+      const summaries = [...projects.values()].map(({ rootPath, constraintsPath, ...summary }) => summary);
+      emit({ type: "projects", projects: summaries });
+      return summaries.find(p => p.id === detail.id);
+    }
     if (method === "GET") {
       if (path === "/state") return state;
       if (path === "/settings") return view;

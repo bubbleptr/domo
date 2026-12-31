@@ -3,6 +3,25 @@ import { expect, open, test } from "nsh/test";
 const desktop = { width: 1060, height: 760, platform: "macos" } as const;
 const reply = "id:reply-input:call:q1";
 
+test("a project name conflict keeps the draft and leaves global chat intact", async () => {
+  const app = await open("./App.tsx", desktop);
+  await app.waitFor(reply);
+  await app.type("id:composer", "Keep this draft");
+  await app.press("id:project-picker");
+  await app.press("text:新建项目…");
+  await app.type("id:project-name", "Domo");
+  await app.type("id:project-description", "Notes");
+  await app.press("id:project-save");
+  await app.waitFor("text:名称已占用或项目已变更。请换名或重新打开配置。");
+  expect(app.value("id:project-description")).toBe("Notes");
+  await app.press("id:project-cancel");
+  await app.press("id:project-picker");
+  await app.press("text:Domo");
+  await app.waitFor("id:project-picker >> text:Domo");
+  expect(app.value("id:composer")).toBe("Keep this draft");
+  expect(app.shows(reply)).toBe(true);
+});
+
 test("reconnect drops stale callbacks and failed writes preserve both drafts until explicit retry", async () => {
   const app = await open("./src/RecoveryScene.tsx", { ...desktop, clock: {} });
   await app.waitFor("label:Online");

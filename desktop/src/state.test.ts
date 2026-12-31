@@ -16,6 +16,15 @@ const question: FeedItem = {
 };
 const seed = { tasks: [], typing: "", feed: [question, item(2), item(3)] };
 
+test("reconnecting cannot replay older project lists over the snapshot", () => {
+  const project = { id: "proj:1", name: "Atlas", rev: 2, createdAt: 1, updatedAt: 2, status: "active" } as const;
+  const state = snapshot({ ...seed, projects: [project] });
+  for (const projects of [[], [{ ...project, rev: 1, name: "Old" }]]) {
+    expect(reduce(state, { type: "projects", projects }).projects).toEqual([project]);
+  }
+  expect(reconcile(state, seed).projects).toBe(undefined);
+});
+
 test("overlapping snapshots preserve earlier pages and close old questions resolved elsewhere", () => {
   const initial = snapshot(seed);
   const next = reconcile(initial, { ...seed, feed: [item(3), item(4)], openDecisions: [] });

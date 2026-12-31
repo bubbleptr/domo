@@ -38,6 +38,9 @@ function settingPath(path: string) {
 /** Never accept a host, arbitrary URL, path traversal or MCP action from the UI. */
 function route(method: string, path: string, body?: unknown): string | null {
   if (typeof path !== "string") return null;
+  if (path === "/projects" && (method === "GET" || method === "POST")) return path;
+  if ((method === "GET" || method === "PUT") &&
+    /^\/projects\/proj(?::|%3[Aa])[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(path)) return path;
   if (method === "GET") {
     if (path === "/state" || path === "/settings" || path === "/pi" || path === "/codex") return path;
     if (/^\/feed(?:\?(?:before|limit)=[1-9]\d*(?:&(?:before|limit)=[1-9]\d*)?)?$/.test(path)) return path;
@@ -177,7 +180,8 @@ async function handle(id: number, command: Command) {
       } else sendBinary(id, bytes, mime, send);
     } else {
       const result = await response.json() as { ok?: boolean; restartRequired?: boolean };
-      const value = method === "PUT" ? { ok: result.ok === true, restartRequired: result.restartRequired === true } : result;
+      const value = method === "PUT" && path.startsWith("/settings")
+        ? { ok: result.ok === true, restartRequired: result.restartRequired === true } : result;
       if (active.get(id) === controller) send(id, { type: "response", value });
     }
   } catch (error) {

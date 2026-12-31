@@ -132,6 +132,18 @@ function migratePendingDecisions(db: Database): void {
 
 /** Domo's own tables, next to the host's in the same database and connection. */
 export function migrate(db: Database): void {
+  db.run(`CREATE TABLE IF NOT EXISTS domo_projects (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','archived')),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    rev INTEGER NOT NULL DEFAULT 1,
+    description TEXT,
+    repo TEXT,
+    root_path TEXT,
+    constraints_path TEXT
+  )`);
   db.run(`CREATE TABLE IF NOT EXISTS domo_tasks (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,

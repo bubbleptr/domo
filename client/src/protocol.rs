@@ -366,6 +366,31 @@ pub struct ScheduleView {
 }
 
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProjectStatus {
+    Active,
+    Archived,
+    #[serde(other)]
+    Other,
+}
+
+/// Project metadata is decoded for wire compatibility; Rune does not render projects.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSummary {
+    pub id: String,
+    pub name: String,
+    pub status: ProjectStatus,
+    pub created_at: f64,
+    pub updated_at: f64,
+    pub rev: u64,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub repo: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct StateSnapshot {
     pub feed: Vec<FeedItem>,
@@ -376,6 +401,9 @@ pub struct StateSnapshot {
     /// Armed reminders and recurring check-ins, sorted by `nextRunAt`.
     #[serde(default)]
     pub schedules: Vec<ScheduleView>,
+    /// Absent on older daemons and in setup mode.
+    #[serde(default)]
+    pub projects: Vec<ProjectSummary>,
     #[serde(default)]
     pub typing: String,
     /// What domo is looking at before it answers, while it does.
@@ -404,6 +432,7 @@ pub enum ServerEvent {
     TypingEnd,
     Tasks { tasks: Vec<TaskView> },
     Schedules { schedules: Vec<ScheduleView> },
+    Projects { projects: Vec<ProjectSummary> },
     /// domo's step in flight; `None` when it ends or domo starts to answer.
     Activity {
         #[serde(default)]
@@ -960,6 +989,29 @@ mod tests {
         assert_eq!(schedules[0].cadence.as_deref(), Some("Weekdays at 09:00"));
         assert_eq!(schedules[0].tz.as_deref(), Some("Asia/Shanghai"));
         assert_eq!(schedules[1].kind, ScheduleKind::Other);
+    }
+
+    #[test]
+    fn projects_decode_in_new_and_legacy_snapshots_and_events() {
+        let mut raw: Value = serde_json::from_str(include_str!("../fixtures/state.json")).unwrap();
+        let fixture: StateSnapshot = serde_json::from_value(raw.clone()).unwrap();
+        let project = &fixture.projects[0];
+        assert!(project.id.starts_with("proj:"));
+        assert_eq!(project.name, "Domo");
+        assert_eq!(project.status, ProjectStatus::Active);
+        assert_eq!(project.repo.as_deref(), Some("github.com/bubbleptr/domo"));
+        let mut projects = raw.as_object_mut().unwrap().remove("projects").unwrap();
+        assert!(serde_json::from_value::<StateSnapshot>(raw).unwrap().projects.is_empty());
+        projects[0].as_object_mut().unwrap().remove("repo");
+        for (status, expected) in [("archived", ProjectStatus::Archived), ("paused", ProjectStatus::Other)] {
+            projects[0]["status"] = serde_json::json!(status);
+            let event: ServerEvent = serde_json::from_value(serde_json::json!({
+                "type": "projects", "projects": projects, "futureField": true
+            })).unwrap();
+            let ServerEvent::Projects { projects } = event else { panic!("missing project event") };
+            assert_eq!(projects[0].status, expected);
+            assert_eq!(projects[0].repo, None);
+        }
     }
 
     #[test]

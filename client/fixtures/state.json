@@ -163,5 +163,17 @@
     }
   ],
   "schedules": [],
+  "projects": [
+    {
+      "id": "proj:923a0874-faad-4a8c-b608-2991b1e241af",
+      "name": "Domo",
+      "status": "active",
+      "createdAt": 1794992400000,
+      "updatedAt": 1794992400000,
+      "rev": 1,
+      "description": "Personal cloud computer",
+      "repo": "github.com/bubbleptr/domo"
+    }
+  ],
   "typing": ""
 }

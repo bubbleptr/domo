@@ -2,13 +2,14 @@ import { chmodSync, existsSync, rmSync } from "node:fs";
 import type { Domod } from "../app/domod.ts";
 import { errorText } from "../app/context.ts";
 import { ScheduleNotFound } from "../app/schedules.ts";
+import { ProjectError } from "../app/projects.ts";
 import { MAX_UPLOAD_BYTES, onWire, type Stored } from "../infra/uploads.ts";
 import type { AppendBody, ArtifactComment, ArtifactKind, ArtifactRef, Attachment, DecideBody, DispatchBody, SendBody, ServerEvent } from "../protocol.ts";
 import type { EditableConfig } from "../app/settings.ts";
 import { MANAGED_STOP_PATH } from "../protocol.ts";
 
 /** What the endpoints use of a domod; a first-run domod in setup mode (`setupDomod`) offers the same. */
-export type Served = Pick<Domod, "prepareRestart" | "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "answer" | "inspectTasks" | "dispatchTask" | "appendTask" | "completeTask" | "discardTask" | "continueTask" | "cancelSchedule" | "settings" | "pi" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
+export type Served = Pick<Domod, "prepareRestart" | "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "answer" | "inspectTasks" | "dispatchTask" | "appendTask" | "completeTask" | "discardTask" | "continueTask" | "cancelSchedule" | "projects" | "settings" | "pi" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
 
 export type ServeOptions = { unix: string; managed?: { marker: string; shutdown: () => void } } | { port: number; hostname?: string; token: string };
 
@@ -119,6 +120,21 @@ export function serve(d: Served, o: ServeOptions) {
         return new Response(null, { status: 202 });
       }
       if (req.method === "GET" && url.pathname === "/state") return json(d.state());
+      if (url.pathname === "/projects") {
+        if (req.method === "GET") return json(d.projects.list());
+        if (req.method === "POST") return json(d.projects.save(null, await body(req, () => null)), 201);
+      }
+      const project = /^\/projects\/([^/]+)$/.exec(url.pathname);
+      if (project && (req.method === "GET" || req.method === "PUT")) {
+        let id: string;
+        try {
+          id = decodeURIComponent(project[1]!);
+        } catch {
+          return bad("Invalid project id");
+        }
+        if (req.method === "GET") return json(d.projects.detail(id));
+        return json(d.projects.save(id, await body(req, () => null)));
+      }
       if (req.method === "GET" && url.pathname === "/feed") {
         const before = count(url.searchParams, "before");
         const limit = Math.min(count(url.searchParams, "limit") ?? PAGE, MAX_PAGE);
@@ -280,7 +296,7 @@ export function serve(d: Served, o: ServeOptions) {
       }
       return bad("not found", 404);
     } catch (err) {
-      if (err instanceof HttpError) return bad(err.message, err.status);
+      if (err instanceof HttpError || err instanceof ProjectError) return bad(err.message, err.status);
       if (err instanceof ScheduleNotFound) return bad(err.message, 404);
       return bad(errorText(err), 409);
     }

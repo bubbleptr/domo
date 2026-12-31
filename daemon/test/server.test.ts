@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { sqliteStore } from "@aoa-dev/sdk";
+import { createDomod } from "../src/app/domod.ts";
 import { serve } from "../src/transport/server.ts";
-import type { DecisionCard, FeedItem, FeedPage, ServerEvent, StateSnapshot } from "../src/protocol.ts";
+import type { DecisionCard, FeedItem, FeedPage, ProjectSummary, ServerEvent, StateSnapshot } from "../src/protocol.ts";
 import { cleanup, implement, world } from "./support.ts";
 
 afterEach(cleanup);
@@ -63,6 +65,7 @@ function stable(state: StateSnapshot, uploadId: string): string {
   const tasks = [...state.tasks].sort((a, b) => named[a.title]!.localeCompare(named[b.title]!));
   let raw = JSON.stringify({ ...state, tasks }, null, 2);
   for (const t of tasks) raw = raw.replaceAll(t.id, `task:${named[t.title]!}`);
+  raw = raw.replace(state.projects![0]!.id, "proj:923a0874-faad-4a8c-b608-2991b1e241af");
   raw = raw.replace(/"at": \d+/g, '"at": 1794992400000');
   raw = raw.replace(/"(createdAt|updatedAt)": \d+/g, '"$1": 1794992400000');
   return raw.replaceAll(uploadId, "0123456789abcdef");
@@ -84,6 +87,7 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
     expect((await s.json("POST", "/send", { text: "add a feature file and clean the build", attachments: [attachment.id] })).status).toBe(202);
     await s.w.settle();
 
+    expect((await s.json("POST", "/projects", { name: "Domo", description: "Personal cloud computer", repo: "github.com/bubbleptr/domo" })).status).toBe(201);
     const snap = (await s.json<StateSnapshot>("GET", "/state")).body;
     const stableText = stable(snap, attachment.id);
     const parsed = JSON.parse(stableText) as StateSnapshot;
@@ -197,7 +201,99 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
   }
 });
 
-test("SSE /events emits live feed, resolved, and tasks events, and /settings saves or rejects cleanly", async () => {
+test("projects validate metadata, serialize concurrent revisions and keep archived names reserved", async () => {
+  const s = await served();
+  try {
+    const create = (data: unknown) => s.json<ProjectSummary>("POST", "/projects", data);
+    expect((await s.json("GET", "/projects")).body).toEqual([]);
+    for (const data of [{}, [], { name: "  " }, { name: "a".repeat(81) }, { name: "x", status: "done" }, { name: "x", rev: 2 }]) {
+      expect((await create(data)).status).toBe(400);
+    }
+    for (const repo of ["https://example.org/o/r", "user:pass@example.org/o/r", "h/o/r?q", "h/o/r#f", "h/o", "h/../r", "h/o/r/sub"]) {
+      expect((await create({ name: "x", repo })).status).toBe(400);
+    }
+    const missing = `/projects/proj:${crypto.randomUUID()}`;
+    expect((await s.json("GET", missing)).status).toBe(404);
+    expect((await s.json("PUT", missing, { expectedRev: 1 })).status).toBe(404);
+    const { body: p, status } = await create({ name: "  Demo  " });
+    expect(status).toBe(201);
+    const at = s.w.clock.now();
+    expect(p).toEqual({ id: expect.stringMatching(/^proj:[a-f0-9-]{36}$/), name: "Demo", status: "active", rev: 1, createdAt: at, updatedAt: at });
+    expect(s.w.store.db.query("SELECT description, repo, root_path, constraints_path FROM domo_projects").get()).toEqual({
+      description: null, repo: null, root_path: null, constraints_path: null,
+    });
+    const put = (data: unknown) => s.json<ProjectSummary>("PUT", `/projects/${encodeURIComponent(p.id)}`, data);
+    for (const expectedRev of [undefined, null, "1", 0, 1.5]) expect((await put({ name: "bad", expectedRev })).status).toBe(400);
+    s.w.clock.advance(100);
+    const results = await Promise.all(["a", "b"].map((description) => put({ expectedRev: 1, description })));
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    const winner = results.find((r) => r.status === 200)!.body;
+    expect(winner).toMatchObject({ ...p, rev: 2, updatedAt: at + 100 });
+    const archived = (await put({ expectedRev: 2, status: "archived" })).body;
+    expect(archived).toEqual({ ...winner, rev: 3, status: "archived" });
+    expect((await create({ name: " Demo " })).status).toBe(409);
+    expect((await put({ expectedRev: 3, name: "changed" })).status).toBe(409);
+    expect((await put({ expectedRev: 3, status: "active", description: null })).status).toBe(409);
+    expect((await s.json("DELETE", `/projects/${p.id}`)).status).toBe(404);
+    expect((await s.json("GET", "/projects")).body).toEqual([archived]);
+    expect((await put({ expectedRev: 3, status: "active" })).body).toEqual({ ...winner, rev: 4 });
+    expect((await create({ name: "🌈".repeat(80) })).status).toBe(201);
+    expect((await put({ expectedRev: 4, name: "🌈".repeat(80) })).status).toBe(409);
+  } finally {
+    s.close();
+  }
+});
+
+test("project paths stay private and confined; offline rename survives restart and clearing the root drops the document", async () => {
+  const s = await served();
+  const { home, config, clock, store, runtimes } = s.w;
+  try {
+    const rootPath = join(home, "repo");
+    const constraintsPath = "docs/rules.md";
+    mkdirSync(join(rootPath, "docs"), { recursive: true });
+    writeFileSync(join(rootPath, constraintsPath), "not returned");
+    writeFileSync(join(home, "outside"), "outside");
+    symlinkSync(join(home, "outside"), join(rootPath, "escape"));
+    symlinkSync(config.home, join(rootPath, "protected"));
+    const create = (data: object) => s.json<ProjectSummary>("POST", "/projects", { name: "Atlas", ...data });
+    for (const root of ["relative", `${rootPath}/../repo`, join(home, "missing"), join(home, "outside"), config.home,
+      join(config.workspacesDir, "domo"), join(config.workspacesDir, ".codex-home"), join(rootPath, "protected")]) {
+      expect((await create({ rootPath: root })).status).toBe(400);
+    }
+    expect((await create({ constraintsPath })).status).toBe(400);
+    for (const doc of ["docs", "missing", "escape", "docs/../docs/rules.md", join(rootPath, constraintsPath)]) {
+      expect((await create({ rootPath, constraintsPath: doc })).status).toBe(400);
+    }
+    expect((await create({ rootPath: home, constraintsPath: "domo/config.json" })).status).toBe(400);
+    const { body: p, status } = await create({ rootPath, constraintsPath, repo: "example.org/o/r", description: "notes" });
+    expect(status).toBe(201);
+    expect(p).not.toHaveProperty("rootPath");
+    expect(p).not.toHaveProperty("constraintsPath");
+    expect((await s.json<StateSnapshot>("GET", "/state")).body.projects).toEqual([p]);
+    const url = `/projects/${p.id}`;
+    expect((await s.json("GET", `/projects/${encodeURIComponent(p.id)}`)).body).toEqual({ ...p, rootPath, constraintsPath, rootOffline: false });
+    expect((await s.json("PUT", url, { expectedRev: 1, rootPath: home })).status).toBe(400);
+    expect((await s.json("PUT", url, { expectedRev: 1, constraintsPath: "escape" })).status).toBe(400);
+    renameSync(rootPath, join(home, "unmounted"));
+    const renamed = { ...p, name: "Orion", rev: 2 };
+    expect(await s.json("PUT", url, { expectedRev: 1, name: "Orion" })).toEqual({ status: 200, body: renamed });
+    const db = join(home, "restart.db");
+    store.db.query("VACUUM INTO ?").run(db);
+    const restarted = createDomod({ store: sqliteStore(db), config, clock, runtimes: { domo: runtimes.domo } });
+    try {
+      expect(restarted.state().projects).toEqual([renamed]);
+      expect(restarted.projects.detail(p.id)).toEqual({ ...renamed, rootPath, constraintsPath, rootOffline: true });
+    } finally {
+      await restarted.stop();
+    }
+    expect((await s.json("PUT", url, { expectedRev: 2, rootPath: null, description: null, repo: null })).status).toBe(200);
+    expect((await s.json("GET", url)).body).toEqual({ id: p.id, name: "Orion", rev: 3, createdAt: p.createdAt, updatedAt: p.updatedAt, status: "active" });
+  } finally {
+    s.close();
+  }
+});
+
+test("SSE /events emits live feed, resolved, tasks and full project lists, and /settings saves or rejects cleanly", async () => {
   const s = await served();
   try {
     const ac = new AbortController();
@@ -224,6 +320,10 @@ test("SSE /events emits live feed, resolved, and tasks events, and /settings sav
       }
     })();
 
+    const first = (await s.json<ProjectSummary>("POST", "/projects", { name: "One", rootPath: s.w.home })).body;
+    const second = (await s.json<ProjectSummary>("POST", "/projects", { name: "Two" })).body;
+    await s.json("PUT", `/projects/${first.id}`, { expectedRev: 1, status: "archived" });
+    await s.json("PUT", `/projects/${first.id}`, { expectedRev: 1, name: "stale" });
     await s.json("POST", "/send", { text: "go" });
     await s.w.settle();
     await s.json("POST", "/decisions/call:q1", { outcome: "reply", text: "yes" });
@@ -237,6 +337,9 @@ test("SSE /events emits live feed, resolved, and tasks events, and /settings sav
     expect(collected.some((e) => e.type === "feed" && e.item.kind === "decision")).toBe(true);
     expect(collected.some((e) => e.type === "tasks")).toBe(true);
     expect(collected.some((e) => e.type === "resolved")).toBe(true);
+    expect(collected.filter((e) => e.type === "projects").map((e) => e.projects)).toEqual([
+      [first], [first, second], [{ ...first, status: "archived", rev: 2 }, second],
+    ]);
 
     expect((await s.json("GET", "/settings")).status).toBe(200);
     expect((await s.json("PUT", "/settings", {})).status).toBe(400);

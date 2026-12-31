@@ -51,6 +51,21 @@ function bridge(fetch?: (request: Request) => Response | Promise<Response>) {
   };
 }
 
+test("project routes only allow collection reads/creates and UUID detail reads/updates", async () => {
+  const item = "/projects/proj:12ab3456-0000-4000-a000-0123456789ab";
+  await using client = bridge(() => Response.json({}));
+  let id = 0;
+  for (const [method, path, allowed] of [
+    ["GET", "/projects", true], ["POST", "/projects", true], ["GET", item, true],
+    ["PUT", item.replace(":", "%3A"), true], ["PUT", "/projects", false], ["POST", item, false],
+    ["GET", item + "?x=1", false], ["GET", item + "%2f..", false], ["GET", "/projects/proj:bad", false],
+    ["POST", item + "/assign", false],
+  ] as const) {
+    client.send(++id, { op: "request", method, path });
+    expect((await client.next()).type).toBe(allowed ? "response" : "error");
+  }
+});
+
 test("bridge connects before the snapshot, streams split UTF-8 and unsubscribes on focus changes", async () => {
   const paths: string[] = [];
   let stream!: ReadableStreamDefaultController<Uint8Array>;

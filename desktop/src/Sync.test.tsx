@@ -7,6 +7,7 @@ const scene = (mode: string) => open("./SyncScene.tsx", {
 test("a delayed echo keeps its optimistic bubble through HTTP success and an unrelated review", async () => {
   const app = await scene("delay");
   await app.waitFor("label:Online");
+  expect(app.shows("id:project-picker")).toBe(false); // Old snapshot without projects.
   await app.type("id:composer", "    indented   ");
   await app.submit("id:composer");
   await app.waitFor("text:Thinking");

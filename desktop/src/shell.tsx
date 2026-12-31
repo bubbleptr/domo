@@ -8,6 +8,7 @@ import { focusRing, isDefault, metrics, setPreset, space, theme, tone } from "./
 import { alpha, colors, hovered } from "./design/gallery/theme";
 import { createModel, type Model, pages } from "./model";
 import { ReviewPane } from "./review/Stage";
+import { Projects } from "./Projects";
 import { Chat } from "./pages/Chat";
 import { Inbox, Schedules, Tasks } from "./pages/Work";
 import { inboxEntries } from "./pages/workItems";
@@ -33,6 +34,7 @@ function Sidebar(props: { model: Model }) {
             onPress={toggleSidebar} />
         </If>
       </View>
+      <If when={model.state().projects !== undefined}><Projects model={model} /></If>
       <Each of={[...pages, "Settings"] as const}>{name => {
         const selected = () => name() === model.page();
         const open = () => {

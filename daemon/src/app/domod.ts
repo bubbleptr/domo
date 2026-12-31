@@ -28,6 +28,7 @@ import { forwarded } from "./attachments.ts";
 import { ensureWorkspaces } from "./workspaces.ts";
 import { liveModels, liveSettings, type Models, type Runtimes } from "./live-config.ts";
 import { ScheduleNotFound } from "./schedules.ts";
+import { projectRegistry } from "./projects.ts";
 import { CODEX_UNAVAILABLE, PI_UNAVAILABLE } from "./setup.ts";
 import type { CodexStatus } from "../codex/status.ts";
 import type { PiStatus } from "../harnesses/pi/status.ts";
@@ -117,6 +118,7 @@ export function createDomod(o: DomodOptions) {
   migrate(o.store.db);
   const now = () => clock.now();
   const feed = new Feed(o.store.db, now);
+  const projects = projectRegistry(o.store.db, o.config, now, (projects) => feed.emit({ type: "projects", projects }));
   const uploads = new Uploads(join(o.config.home, "uploads"));
   const kv = new Kv(o.store.db);
   const ledger = new TaskLedger(o.store.db, now);
@@ -238,6 +240,7 @@ export function createDomod(o: DomodOptions) {
     /** `GET /codex`. */
     codex: () => codex.status.get(),
     canvas,
+    projects,
     desktop,
     get domo() {
       return ctx.domo;
@@ -359,6 +362,7 @@ export function createDomod(o: DomodOptions) {
         openDecisions: feed.open("decision").map(({ key: _, ...item }) => item),
         tasks: sync.tasks(),
         schedules: sync.schedules(),
+        projects: projects.list(),
         typing,
         ...(sync.activity !== null ? { activity: sync.activity } : {}),
       };

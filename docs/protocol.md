@@ -5,6 +5,10 @@
 | 端点 | 请求 | 响应 |
 | --- | --- | --- |
 | `GET /state` | | `StateSnapshot`；`feed` 是最新的 200 条 |
+| `GET /projects` | | `200 ProjectSummary[]`，含已归档项目 |
+| `POST /projects` | `{ name, description?, repo?, rootPath?, constraintsPath?, status? }` | `201 ProjectSummary` |
+| `GET /projects/:id` | | `200 ProjectDetail`，仅此端点返回本地路径 |
+| `PUT /projects/:id` | `{ expectedRev, name?, description?, repo?, rootPath?, constraintsPath?, status? }` | `200 ProjectSummary` |
 | `POST /managed/stop-if-idle` | 仅应用托管的 Unix socket，`X-Domo-Managed` 须匹配启动标记，无正文 | `202` 表示已锁定空闲状态并即将退出。后台命令、任务或会话仍在运行或收尾时返回 `409`。未托管或标记不符返回 `404`。助手只在已确认进程归属且收到 `202` 后等待退出和重新启动，拒绝时不会强制终止。 |
 | `GET /feed?before=<seq>&limit=<n>` | | `FeedPage`：`seq < before` 的最近 `limit` 条，旧的在前；不带 `before` 是最新的。`limit` 默认 50，超过 200 按 200；参数不是正整数是 `400` |
 | `GET /events?focused=1` | | SSE，每帧 `data: <ServerEvent JSON>`；`: keepalive` 注释帧每 8 秒一次 |
@@ -27,6 +31,12 @@
 | `GET /codex` | | `CodexStatus`：Codex harness 现在能不能跑、能选哪些模型。结果缓存约 10 秒，改了设置或 key 立即失效；设置模式也可用 |
 
 错误统一是 `{ error: string }`：`400` 请求不对，`401` 未携带或错误 Bearer Token，`404` 没有这个端点，`409` 状态不允许，`413` 文件太大。
+
+## 项目登记
+
+- `id` 为 `proj:` 加 UUID，改名不变；路径中可原样使用或 URL 编码。`name` 去掉首尾空白后为 1–80 个字符，全局唯一（含归档）。默认 `status: "active"`，`rev` 从 1 开始，时间戳为 Unix 毫秒。`repo` 只接受 `host/owner/repo`，不接受协议、凭据、查询串或片段。
+- `PUT` 在同一事务中核对正整数 `expectedRev` 并将 `rev` 加一。省略的字段保留，`description`、`repo`、`rootPath`、`constraintsPath` 可用 `null` 清空，未设置的字段在响应中省略。归档用 `status: "archived"`；归档后只允许 `{ expectedRev, status: "active" }` 恢复，不支持删除。输入非法返回 `400`，项目不存在返回 `404`，同名、版本过期或编辑归档项目返回 `409`。
+- 登记或更改路径时，`rootPath` 必须是存在的绝对目录，`constraintsPath` 必须是相对该目录的普通文件；禁止 `..` 路径段、符号链接越界及自我保护区。只检查元数据，不读取正文。清空目录同时清空文档路径。目录离线时保留配置，详情标记 `rootOffline: true`，仍可改名等。项目仅供登记，不触发派单。每次成功写入后 SSE 发送完整摘要列表。
 
 ## 设置
 
@@ -116,6 +126,7 @@ type StateSnapshot = {
   feed: FeedItem[];
   openDecisions?: FeedItem[]; // 所有尚未处理的决策卡（无论是否落出 feed 最近 200 条窗口），供 Inbox 页直接展示
   tasks: TaskView[];
+  projects?: ProjectSummary[]; // 含归档；旧版 domod 或设置模式可省略
   schedules?: ScheduleView[]; // 所有活跃日程（按 nextRunAt 升序）；旧版 domod 或设置模式可省略
   typing: string;
   activity?: string;          // domo 正在做的一步（同 activity 事件），没有就不出现
@@ -233,6 +244,22 @@ type TaskInspection = {
   lastRun: { startedAt: number; end: { kind: string } | null; error: string | null } | null;
 };
 
+type ProjectSummary = {
+  id: string;
+  name: string;
+  status: "active" | "archived";
+  createdAt: number;
+  updatedAt: number;
+  rev: number;
+  description?: string;
+  repo?: string;
+};
+type ProjectDetail = ProjectSummary & {
+  rootPath?: string;
+  constraintsPath?: string;
+  rootOffline?: boolean;
+};
+
 type ScheduleView = {
   id: string;                 // "sched:" + 8 hex
   title: string;
@@ -253,6 +280,7 @@ type ServerEvent =
   | { type: "typing"; delta: string }     // domo 正在写的文字增量
   | { type: "typing_end" }
   | { type: "tasks"; tasks: TaskView[] }         // 任务列表变了，整份替换
+  | { type: "projects"; projects: ProjectSummary[] } // 项目列表变了，整份替换
   | { type: "schedules"; schedules: ScheduleView[] } // 活跃日程变了，整份替换
   | { type: "activity"; label: string | null } // domo 在途的一步（读哪个文件、派什么任务）；null 是结束了或开始回话了
   | { type: "notify"; id: string; title: string; body: string }; // 要弹的系统通知，只在没有聚焦窗口连着时发；id 每条不同、各窗口相同

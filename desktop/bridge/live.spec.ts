@@ -222,6 +222,25 @@ test.skipIf(!nsh)("live Chat sends a message and resolves one of two scripted te
       test("send, reply and review", async () => {
         const app = await open("./App.tsx", { platform: "macos", width: 1060, height: 900 });
         await app.waitFor("label:Online");
+        await app.waitFor("id:project-picker >> text:全部");
+        await app.press("id:project-picker");
+        await app.press("text:新建项目…");
+        await app.type("id:project-name", "Atlas");
+        await app.press("id:project-save");
+        await app.waitFor("id:project-picker >> text:Atlas");
+        await app.press("id:project-picker");
+        await app.press("text:配置项目…");
+        await app.waitFor("id:project-description");
+        expect(app.value("id:project-name")).toBe("Atlas");
+        await app.type("id:project-description", "Field notes");
+        await app.press("id:project-save");
+        await app.waitFor("id:project-dialog", { state: "gone" });
+        await app.press("id:project-picker");
+        await app.press("text:归档项目");
+        await app.waitFor("id:project-picker >> text:全部");
+        await app.press("id:project-picker");
+        await app.press("text:恢复 Atlas");
+        await app.waitFor("id:project-picker >> text:Atlas");
         app.onPick(() => [{ name: "binary.dat", data: new Uint8Array(1050000).fill(217) }]);
         await app.press("id:attach");
         await app.waitFor("id:uploaded:1", { timeout: 10000 });
@@ -242,6 +261,7 @@ test.skipIf(!nsh)("live Chat sends a message and resolves one of two scripted te
     `);
     await app.test();
     const state = await (await fetch("http://domod/state", { unix: socket })).json() as StateSnapshot;
+    expect(state.projects).toMatchObject([{ name: "Atlas", status: "active", rev: 4, description: "Field notes" }]);
     expect(state.feed.filter(item => item.kind === "user").map(item => item.body)).toEqual(["clean the build"]);
     const files = state.feed.find(item => item.kind === "user")?.attachments ?? [];
     expect(files.map(file => file.name)).toEqual(["binary.dat", "shot.png"]);

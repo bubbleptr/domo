@@ -119,6 +119,12 @@ export function reduce(state: State, event: ServerEvent): State {
         feed: state.feed.map(item => item.seq === event.seq ? { ...item, resolved: true } : item),
       };
     case "tasks": return { ...state, tasks: normalizeTasks(event.tasks) };
+    case "projects": {
+      // A buffered pre-snapshot event cannot remove or roll back a project.
+      const revisions = new Map(event.projects.map(p => [p.id, p.rev]));
+      if (state.projects?.some(p => (revisions.get(p.id) ?? 0) < p.rev)) return state;
+      return { ...state, projects: event.projects };
+    }
     case "schedules": return { ...state, schedules: event.schedules };
     case "typing": return { ...state, activity: undefined, typing: state.typing + event.delta };
     case "typing_end": return { ...state, typing: "" };
