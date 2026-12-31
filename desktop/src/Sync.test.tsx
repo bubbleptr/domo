@@ -4,6 +4,46 @@ const scene = (mode: string) => open("./SyncScene.tsx", {
   platform: "macos", width: 1060, height: 850, clock: {}, host: { params: { mode } },
 });
 
+test("Inbox feedback follows the delivered task even when another project is selected", async () => {
+  const app = await scene("project-delivery");
+  await app.waitFor("label:Online");
+  await app.press("id:project-picker");
+  await app.press("text:Atlas");
+  await app.press("id:nav:inbox");
+  await app.press("id:artifact:task:12345678:0");
+  await app.type("id:artifact-feedback", "Revise this");
+  await app.press("id:artifact-send");
+  await app.press("id:stage-close");
+  await app.press("id:nav:chat");
+  await app.press("id:project-picker");
+  await app.press("text:Boreal");
+  await app.waitFor("id:reference:31");
+});
+
+test("a historical delivery opens its target outside the task snapshot", async () => {
+  const app = await scene("project-delivery");
+  await app.waitFor("id:chat-task:30:task:abcd1234");
+  await app.press("id:chat-task:30:task:abcd1234");
+  await app.waitFor("id:task:task:abcd1234 >> text:Older");
+});
+
+test("retry after reconnect does not count live messages as overlap with pre-disconnect pages", async () => {
+  const app = await scene("project-retry");
+  await app.waitFor("label:Online");
+  await app.press("id:project-picker");
+  await app.press("text:Atlas");
+  await app.waitFor("id:item:20");
+  await app.wait(350);
+  await app.wait(550);
+  await app.waitFor("text:加载失败，重试");
+  await app.wait(650);
+  await app.waitFor("id:item:81");
+  await app.press("id:load-earlier");
+  await app.waitFor("text:Load earlier");
+  await app.press("id:load-earlier");
+  for (const seq of [20, 31, 32, 81]) expect(app.count("id:item:" + seq)).toBe(1);
+});
+
 test("project pages and drafts stay local while global activity and typing continue", async () => {
   const app = await scene("project");
   await app.waitFor("text:Global command");

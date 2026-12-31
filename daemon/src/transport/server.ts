@@ -9,7 +9,7 @@ import type { EditableConfig } from "../app/settings.ts";
 import { MANAGED_STOP_PATH } from "../protocol.ts";
 
 /** What the endpoints use of a domod; a first-run domod in setup mode (`setupDomod`) offers the same. */
-export type Served = Pick<Domod, "prepareRestart" | "state" | "history" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "answer" | "inspectTasks" | "dispatchTask" | "appendTask" | "completeTask" | "discardTask" | "continueTask" | "cancelSchedule" | "projects" | "settings" | "pi" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
+export type Served = Pick<Domod, "prepareRestart" | "state" | "history" | "taskView" | "subscribe" | "send" | "upload" | "attachment" | "decide" | "answer" | "inspectTasks" | "dispatchTask" | "appendTask" | "completeTask" | "discardTask" | "continueTask" | "cancelSchedule" | "projects" | "settings" | "pi" | "codex"> & { desktop: Pick<Domod["desktop"], "attach"> };
 
 export type ServeOptions = { unix: string; managed?: { marker: string; shutdown: () => void } } | { port: number; hostname?: string; token: string };
 
@@ -120,6 +120,11 @@ export function serve(d: Served, o: ServeOptions) {
         return new Response(null, { status: 202 });
       }
       if (req.method === "GET" && url.pathname === "/state") return json(d.state());
+      const view = /^\/task-views\/(task:[0-9a-f]{8})$/.exec(url.pathname);
+      if (req.method === "GET" && view) {
+        const task = d.taskView(view[1]!);
+        return task ? json(task) : bad("Task not found", 404);
+      }
       if (url.pathname === "/projects") {
         if (req.method === "GET") return json(d.projects.list());
         if (req.method === "POST") return json(d.projects.save(null, await body(req, () => null)), 201);

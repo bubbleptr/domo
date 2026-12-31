@@ -7,13 +7,17 @@ type Run = (key: string, job: () => Promise<void>) => Promise<void>;
 type ReviewDraft = { text: string; notes: Note[]; rows: Set<number>; editing?: { note: Note; index: number } };
 const empty = (): ReviewDraft => ({ text: "", notes: [], rows: new Set<number>() });
 
-export function createReview(transport: Transport, run: Run, scopeMessage: (body: SendBody) => SendBody) {
+export type ReviewSource = { taskId?: string | null; projectId?: string };
+
+export function createReview(transport: Transport, run: Run, scopeMessage: (body: SendBody, source?: ReviewSource) => SendBody) {
   const active = signal<Artifact | null>(null);
   // Unsaved feedback belongs to one immutable snapshot, even across revision switches.
   const drafts = new Map<string, ReviewDraft>();
   const draft = signal(empty());
-  const open = (item: Artifact | null) => {
+  let source: ReviewSource | undefined;
+  const open = (item: Artifact | null, origin?: ReviewSource) => {
     const previous = active();
+    if (origin || !item?.id || item.id !== previous?.id) source = origin;
     const d = draft();
     if (previous && (d.text || d.notes.length || d.rows.size || d.editing)) drafts.set(previous.path, d);
     else if (previous) drafts.delete(previous.path);
@@ -37,7 +41,7 @@ export function createReview(transport: Transport, run: Run, scopeMessage: (body
     const item = active();
     const d = draft();
     if (!item || (!d.text.trim() && !d.notes.length)) return;
-    const body = scopeMessage(feedback(item, d.text, d.notes, table, d.rows));
+    const body = scopeMessage(feedback(item, d.text, d.notes, table, d.rows), source);
     return run("review:" + item.path, async () => {
       await transport.request("POST", "/send", body);
       if (active()?.path === item.path && draft() === d) draft.set(empty());

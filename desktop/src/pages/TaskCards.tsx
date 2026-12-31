@@ -38,7 +38,8 @@ export function InboxTask(props: CardProps) {
         <If when={dead() && task().pulse?.lastError}>
           <Text style={{ fontSize: 12, color: tone("danger").fg }}>Last run failed: {task().pulse?.lastError}</Text>
         </If>
-        <If when={task().artifacts?.length}><Artifacts model={model} scope={id()} items={task().artifacts} /></If>
+        <If when={task().artifacts?.length}><Artifacts model={model} scope={id()} items={task().artifacts}
+          source={{ taskId: id(), projectId: task().projectId }} /></If>
       </View>
       <View style={{ ...actions, backgroundColor: theme().cardFooterBg, borderTopWidth: metrics().stroke, borderColor: theme().borderBase,
         paddingHorizontal: 12, paddingVertical: 8 }}>
@@ -99,10 +100,8 @@ function TaskProject(props: { model: Model; task: TaskView }) {
   const busy = () => model.busy("assign:" + props.task.workItemId);
   function assign(id?: string | null) {
     const { workItemId, projectId } = props.task;
-    if (!workItemId || projectId || !items().some(p => p.value === id)) return;
-    return model.run("assign:" + workItemId, async () => {
-      await model.request("POST", `/projects/${id}/assign`, { workItemId });
-    });
+    if (!id || !workItemId || projectId || !items().some(p => p.value === id)) return;
+    return model.assign(workItemId, id);
   }
   return (
     <View style={row} testID={`task-project:${props.task.id}`}>
@@ -192,7 +191,8 @@ export function TaskCard(props: CardProps & {
             </If>
           </View>
         }</If>
-        <If when={task().artifacts?.length}><Artifacts model={model} items={task().artifacts} scope={task().id} /></If>
+        <If when={task().artifacts?.length}><Artifacts model={model} items={task().artifacts} scope={task().id}
+          source={{ taskId: task().id, projectId: task().projectId }} /></If>
         <If when={call()}>{(evidence) =>
           <Text style={{ ...meta, userSelect: "text", color: theme().textBase }}>
             {evidence().tool + "\n" + JSON.stringify(evidence().args, null, 2)}
@@ -208,7 +208,8 @@ export function TaskCard(props: CardProps & {
             </Text>
           }</Each>
           <If when={evidence().artifacts?.length}>
-            <Artifacts model={model} items={evidence().artifacts ?? []} scope={props.decision?.data?.id ?? task().id} />
+            <Artifacts model={model} items={evidence().artifacts ?? []} scope={props.decision?.data?.id ?? task().id}
+              source={{ taskId: task().id, projectId: task().projectId }} />
           </If>
         </>}</If>
       </If>

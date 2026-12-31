@@ -5,6 +5,7 @@
 | 端点 | 请求 | 响应 |
 | --- | --- | --- |
 | `GET /state` | | `StateSnapshot`；`feed` 是最新的 200 条 |
+| `GET /task-views/:id` | | 按 `task:` 加 8 位小写十六进制 ID 读取单张 `TaskView`，不带实时 `pulse`，不存在返回 `404`。只读，不依赖 MCP 开关 |
 | `GET /projects` | | `200 ProjectSummary[]`，含已归档项目 |
 | `POST /projects` | `{ name, description?, repo?, rootPath?, constraintsPath?, status? }` | `201 ProjectSummary` |
 | `GET /projects/:id` | | `200 ProjectDetail`，仅此端点返回本地路径 |
@@ -41,6 +42,7 @@
 
 ## 目标归属
 
+- `/state` 和 `tasks` 事件包含所有开放单，另按创建顺序为每个项目和未归属组各保留最近 50 张已结束的单。聊天卡跳转时，桌面按 ID 补读窗口外的执行单，不把它重复放进 Inbox。Inbox 和任务卡上的产物反馈跟随交付目标的归属，未归属时发往全局，不取侧栏选择。
 - 新派单在同一事务创建目标与首张执行单，首版一目标一单。目标只允许从未归属认领一次，认领后通过 `tasks` 事件更新。旧单以 `legacy:<taskId>` 作为稳定目标 ID，首次认领才写入目标。不改执行单 ID、会话或旧聊天；追补、打断、结单仍用 `taskId`。
 - `/send` 将发送时的 `projectId` 写入用户事件，项目不存在返回 `404`，归档返回 `409`。派单继承该事件的归属，异步报告按执行单反查，合批来源归属不唯一时拒绝派单。未指定项目和 MCP 派单默认未归属。Tasks 可按项目或未归属筛选，Inbox 始终全局。
 - 项目中有 `queued`、`active`、`awaiting_user` 或 `in_review` 单时，归档返回 `409`。归档后保留历史，恢复前禁止派单、认领和续跑，包括 MCP 追补。

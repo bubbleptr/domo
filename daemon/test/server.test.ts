@@ -255,6 +255,26 @@ test("project history filters before paging beyond the global window and shares 
   }
 });
 
+test("finished tasks keep separate project windows and remain addressable beyond them without MCP", async () => {
+  const s = await served();
+  try {
+    const { d, store } = s.w;
+    const atlas = d.projects.save(null, { name: "Atlas" });
+    const boreal = d.projects.save(null, { name: "Boreal" });
+    for (let i = 0; i < 102; i++) {
+      const id = `task:${String(i).padStart(8, "0")}`;
+      store.db.run("INSERT INTO domo_tasks (id,title,status,created_at,updated_at) VALUES (?,?,'completed',?,?)", [id, id, i, i]);
+      if (i) d.projects.assign(i === 1 || i > 51 ? atlas.id : boreal.id, { workItemId: `legacy:${id}` });
+      if (i === 51) expect(d.state().tasks.slice(0, 2).map(t => t.id)).toEqual(["task:00000000", "task:00000001"]);
+    }
+    expect(d.state().tasks.some(t => t.id === "task:00000001")).toBe(false);
+    expect(await s.json("GET", "/task-views/task:00000001")).toMatchObject({ status: 200, body: {
+      id: "task:00000001", projectId: atlas.id, workItemId: "legacy:task:00000001", status: "completed",
+    } });
+    expect((await s.json("GET", "/task-views/task:99999999")).status).toBe(404);
+  } finally { s.close(); }
+});
+
 test("claiming legacy work is atomic, idempotent and never moves it to another project", async () => {
   const s = await served();
   try {

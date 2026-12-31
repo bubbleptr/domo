@@ -35,7 +35,7 @@ function Message(props: { item: FeedItem; model: Model; index: number }) {
       card?.reveal({ animated: false });
     }
   }
-  const reported = () => (item().tasks ?? []).filter(task => model.state().tasks.some(t => t.id === task.id));
+  const reported = () => item().tasks ?? [];
   return (
     <If when={item().kind === "user" || item().kind === "domo"} else={
       <If when={item().kind === "decision"} else={
@@ -53,7 +53,7 @@ function Message(props: { item: FeedItem; model: Model; index: number }) {
         <Bubble mine={mine()} testID={"item:" + item().seq} joined={joined(-1)} tail={!joined(1)} style={{ gap: 6 }}>
           <If when={item().artifactRef}>{ref =>
             <Button label={ref().label + (ref().anchor ? " · " + ref().anchor : "")}
-              id={"reference:" + item().seq} onPress={() => model.review.open(ref())} />
+              id={"reference:" + item().seq} onPress={() => model.review.open(ref(), { projectId: item().projectId })} />
           }</If>
           <If when={mine()} else={<Reply model={model} body={item().body} />}>
             <If when={item().body}>
@@ -63,7 +63,8 @@ function Message(props: { item: FeedItem; model: Model; index: number }) {
           <Each of={item().attachments ?? []}>{(file, index) => (
             <AttachmentView file={file()} model={model} mine={mine()} id={"attachment:" + item().seq + ":" + index()} />
           )}</Each>
-          <If when={item().artifacts?.length}><Artifacts model={model} items={item().artifacts ?? []} scope={String(item().seq)} /></If>
+          <If when={item().artifacts?.length}><Artifacts model={model} items={item().artifacts ?? []} scope={String(item().seq)}
+            source={{ projectId: item().projectId }} /></If>
           <Each of={reported()} key={task => task.id}>{task => (
             <View style={{ ...row, flexWrap: "wrap" }}>
               <Button label={task().title + " ›"} variant="ghost" id={`chat-task:${item().seq}:${task().id}`}

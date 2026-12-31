@@ -57,6 +57,8 @@ test("project routes require a UUID and only POST can assign a work item", async
   let id = 0;
   for (const [method, path, allowed] of [
     ["GET", "/projects", true], ["POST", "/projects", true], ["GET", item, true],
+    ["GET", "/task-views/task:abcd1234", true], ["POST", "/task-views/task:abcd1234", false],
+    ["GET", "/task-views/task:abcd1234?all=1", false], ["GET", "/task-views/task:invalid", false],
     ["PUT", item.replace(":", "%3A"), true], ["PUT", "/projects", false], ["POST", item, false],
     ["GET", item + "?x=1", false], ["GET", item + "%2f..", false], ["GET", "/projects/proj:bad", false],
     ["POST", item + "/assign", false],

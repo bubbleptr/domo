@@ -301,6 +301,7 @@ pub enum TaskStatus {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
+/// Also the standalone GET /task-views/:id response, without a live pulse.
 pub struct TaskView {
     pub id: String,
     #[serde(default)]

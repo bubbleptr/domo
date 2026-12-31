@@ -6,6 +6,7 @@ import type { Artifact, DecisionCard as Card, DecisionTone, FeedItem } from "../
 import { fieldFocus, fieldText, focusRing, gel, input, isDefault, metrics, mono, preset, space, theme, tone } from "./design/theme";
 import { Icon, type IconName } from "./design/icons";
 import { SnapshotImage } from "./review/Stage";
+import type { ReviewSource } from "./review/controller";
 import { kindOf } from "./review/data";
 import type { Model } from "./model";
 
@@ -55,7 +56,7 @@ export function Field(props: {
   );
 }
 
-export function Artifacts(props: { model: Model; items: Artifact[]; scope: string }) {
+export function Artifacts(props: { model: Model; items: Artifact[]; scope: string; source: ReviewSource }) {
   const copied = signal<string | null>(null);
   return (
     <View style={{ gap: 4 }}>
@@ -63,7 +64,7 @@ export function Artifacts(props: { model: Model; items: Artifact[]; scope: strin
         {(item, i) => (
           <View style={{ gap: 4, minWidth: 0 }}>
           <Press testID={"artifact:" + props.scope + ":" + i()} accessibilityLabel={"Review " + item().label}
-            onPress={() => props.model.review.open(item())} hoverStyle={{ opacity: 0.8 }}
+            onPress={() => props.model.review.open(item(), props.source)} hoverStyle={{ opacity: 0.8 }}
             style={{ gap: 4, borderRadius: metrics().control, padding: isDefault() ? space.sm : 7, backgroundColor: theme().layer02 }}>
             <If when={kindOf(item()) === "image"}><SnapshotImage model={props.model} item={item()} thumbnail /></If>
             <Text style={{ color: theme().textBase, fontFamily: mono, fontSize: 12 }}>{item().label}</Text>
@@ -137,7 +138,8 @@ export function DecisionCard(props: { item: FeedItem; model: Model }) {
               {entry().label + "  " + entry().value}
             </Text>
           )}</Each>
-          <If when={generic()?.artifacts?.length}><Artifacts model={model} items={generic()?.artifacts ?? []} scope={id()} /></If>
+          <If when={generic()?.artifacts?.length}><Artifacts model={model} items={generic()?.artifacts ?? []} scope={id()}
+            source={{ taskId: card().taskId, projectId: props.item.projectId }} /></If>
         </View>
         <View style={{ paddingHorizontal: metrics().cardPad, paddingVertical: isDefault() ? space.md : 10, gap: 8, backgroundColor: theme().cardFooterBg,
           borderTopWidth: metrics().stroke, borderColor: theme().borderBase }}>

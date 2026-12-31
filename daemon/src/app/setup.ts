@@ -28,6 +28,7 @@ export function setupDomod(
     prepareRestart: () => true, // Setup has no agents or shell jobs.
     state: () => ({ feed: [], tasks: [], typing: "", setupRequired: reason }),
     history: () => ({ feed: [], more: false }),
+    taskView: () => null,
     subscribe: () => () => {},
     desktop: { attach: () => () => {} },
     send: refuse,

@@ -27,8 +27,11 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
     unassigned.set(false);
     selected.set(id);
   }
+  const historicalTask = signal<TaskView | null>(null);
   const visibleTasks = computed(() => {
-    const { projects, tasks } = state();
+    const { projects, tasks: snapshotTasks } = state();
+    const extra = historicalTask();
+    const tasks = extra && !snapshotTasks.some(t => t.id === extra.id) ? [...snapshotTasks, extra] : snapshotTasks;
     const project = currentProject();
     if (project) return tasks.filter(t => t.projectId === project.id);
     return projects && unassigned() ? tasks.filter(t => !t.projectId) : tasks;
@@ -57,10 +60,15 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
     const review = createReview(transport, (action, job) => {
       if (action.startsWith("review:") && (!chatSupported() || currentProject()?.id !== id)) return Promise.resolve();
       return run(key(action), job, failure);
-    }, message);
+    }, (body, source) => {
+      const task = source?.taskId && (state().tasks.find(t => t.id === source.taskId)
+        ?? (historicalTask()?.id === source.taskId ? historicalTask() : null));
+      const projectId = task ? task.projectId : source?.projectId;
+      return projectId ? { ...body, projectId } : body;
+    });
     return { id, key, message, failure, review, attachments, draft: signal(""),
       floor: signal<number | null>(null), more: signal(false), feed: signal<FeedItem[]>([]),
-      loading: signal(false), loaded: 0, failed: signal<number | null>(null) };
+      loading: signal(false), loaded: 0, contiguous: false, failed: signal<number | null>(null) };
   }
   const global = createChat();
   const chats = new Map<string, ReturnType<typeof createChat>>();
@@ -262,6 +270,9 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
   async function fetchHistory(scope: ReturnType<typeof createChat>, before?: number) {
     const current = generation;
     const highWater = Math.max(state().feed.at(-1)?.seq ?? 0, scope.feed().at(-1)?.seq ?? 0);
+    // Until a head request succeeds, SSE can extend the cache across an unknown gap.
+    const contiguous = scope.contiguous;
+    if (!before) scope.contiguous = false;
     const query = (scope.id ? `projectId=${scope.id}&` : "") + (before ? `before=${before}&` : "") + `limit=${PAGE_SIZE}`;
     scope.loading.set(true);
     scope.failed.set(null);
@@ -274,12 +285,13 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
         for (const item of items) acknowledge(item);
         // Keep older pages across a reconnect only with a contiguous overlap.
         const cached = scope.feed();
-        const overlap = before !== undefined || cached.some(item => item.seq <= highWater && item.seq === items[0]?.seq);
+        const overlap = before !== undefined || (contiguous && cached.some(item => item.seq <= highWater && item.seq === items[0]?.seq));
         const keep = overlap ? cached : cached.filter(item => item.seq > highWater);
         scope.feed.set(mergeFeed(keep, items).map(item =>
           item.kind === "decision" && !open.has(item.seq) ? { ...item, resolved: true } : item));
         if (!overlap) scope.floor.set(null);
         if (before || !overlap || cached[0]?.seq === items[0]?.seq) scope.more.set(data.more);
+        scope.contiguous = true;
       } else {
         state.update(s => ({ ...s, feed: mergeFeed(data.feed, s.feed) }));
         scope.more.set(data.more);
@@ -302,6 +314,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
 
   function show(next: Page) {
     page.set(next);
+    historicalTask.set(null);
     revealTask.set(null);
     targetSeq.set(null);
   }
@@ -350,6 +363,13 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       void Storage.setItem("dismissedTasks", JSON.stringify(hidden())).catch(() => error.set("Cannot save dismissed tasks."));
     },
     complete: (id: string) => task(id, "complete"),
+    assign(workItemId: string, projectId: string) {
+      return run("assign:" + workItemId, async () => {
+        await transport.request("POST", `/projects/${projectId}/assign`, { workItemId });
+        // A very old task can be outside both the unassigned and destination windows.
+        historicalTask.update(t => t?.workItemId === workItemId ? { ...t, projectId } : t);
+      });
+    },
     resume: (id: string) => task(id, "continue"),
     discard: (id: string) => task(id, "discard"),
     cancelSchedule: (id: string) => run(id, async () => {
@@ -362,9 +382,20 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       chat().draft.update(text => task.title + " (" + task.id + ")\n" + text);
     },
     openTask(id: string) {
-      if (!visibleTasks().some(t => t.id === id)) selectProject("all");
-      show("Tasks");
-      revealTask.set(id);
+      const reveal = (task: TaskView) => batch(() => {
+        show("Tasks");
+        if (!state().tasks.some(t => t.id === id)) historicalTask.set(task);
+        if (!visibleTasks().some(t => t.id === id)) selectProject("all");
+        revealTask.set(id);
+      });
+      const known = state().tasks.find(t => t.id === id);
+      if (known) return reveal(known);
+      const scope = chat();
+      const current = generation;
+      return run("open-task", async () => {
+        const task = await transport.request<TaskView>("GET", "/task-views/" + id);
+        if (current === generation && page() === "Chat" && scope === chat() && task.id === id) reveal(task);
+      });
     },
     answerInChat(item: FeedItem) {
       batch(() => {

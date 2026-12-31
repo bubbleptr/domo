@@ -18,12 +18,19 @@ const user = (seq: number, body: string): FeedItem => ({
 });
 const history = host.params.mode === "history";
 const projectMode = typeof host.params.mode === "string" && host.params.mode.startsWith("project");
+const retry = host.params.mode === "project-retry";
+const delivery = host.params.mode === "project-delivery";
+const task = { id: "task:12345678" as const, title: "Boreal report", projectId: "proj:Boreal", worker: "writer",
+  createdAt: 1, updatedAt: 2, summary: "Delivered", artifacts: [{ label: "Report", path: "report.txt" }] };
+const atlas = (seq: number) => ({ ...user(seq, "Atlas " + seq), projectId: "proj:Atlas" });
+let failed = false;
 const projects = ["Atlas", "Boreal"].map(name => ({ id: "proj:" + name, name, status: "active" as const, rev: 1, createdAt: 0, updatedAt: 0 }));
 const feed = history ? Array.from({ length: 200 }, (_, i) => i ? user(i + 2, String(i)) : choice)
   : projectMode ? [{ ...choice, seq: 30 }] : [choice];
 const fixture = fixtureTransport({
   ...(projectMode && { projects, ...(host.params.mode !== "project-old" && { projectChat: true }) }),
-  feed, typing: "", tasks: [], schedules: [{
+  feed: delivery ? [{ ...user(30, "Earlier delivery"), kind: "domo", tasks: [{ id: "task:abcd1234", title: "Older" }] }] : feed,
+  typing: "", tasks: delivery ? [{ ...task, status: "in_review" }] : [], schedules: [{
     id: "sched:12345678", title: "Read", prompt: "", kind: "once", nextRunAt: 100, lastFiredAt: null, createdAt: 0,
   }],
 });
@@ -43,11 +50,23 @@ const transport: Transport = {
       receive({ type: "activity", label: "Global command" });
       setTimeout(() => receive({ type: "typing", delta: "Global stream" }), 200);
       if (host.params.mode === "project-reconnect" && subscriptions === 1) setTimeout(() => lost(Error("Offline")), 100);
+      if (retry && subscriptions === 1) setTimeout(() => lost(Error("Offline")), 300);
+      if (retry && subscriptions === 2) setTimeout(() => {
+        for (let i = 32; i <= 81; i++) receive({ type: "feed", item: atlas(i) });
+      }, 500);
     }
     if (history) receive({ type: "feed", item: user(++seq, "Latest") });
     return fixture.subscribe(focused, receive, lost);
   },
   async request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown) {
+    if (delivery && path === "/task-views/task:abcd1234") return { ...task, id: "task:abcd1234", title: "Older", status: "completed" } as T;
+    if (delivery && path === "/send") return fixture.request<T>(method, path, body);
+    if (retry && path.startsWith("/feed?projectId=proj:Atlas")) {
+      if (subscriptions === 1) return { feed: [atlas(20)], more: false } as T;
+      if (!failed) { failed = true; throw Error("Offline"); }
+      if (path.includes("before=32&")) return { feed: [atlas(20), atlas(31)], more: false } as T;
+      return { feed: Array.from({ length: 50 }, (_, i) => atlas(i + 32)), more: true } as T;
+    }
     if (path === "/feed?projectId=proj:Atlas&limit=50") {
       const title = subscriptions > 1 ? "Reconnected Atlas" : "Atlas head";
       if (host.params.mode === "project-reconnect" && subscriptions === 1) await new Promise(resolve => setTimeout(resolve, 900));

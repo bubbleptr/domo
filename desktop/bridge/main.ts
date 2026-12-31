@@ -50,6 +50,7 @@ function route(method: string, path: string, body?: unknown): string | null {
   if (method === "GET") {
     if (path === "/state" || path === "/settings" || path === "/pi" || path === "/codex") return path;
     if (path === "/feed") return path;
+    if (/^\/task-views\/task:[0-9a-f]{8}$/.test(path)) return path;
     if (path.startsWith("/feed?")) {
       const seen = new Set<string>();
       for (const part of path.slice(6).split("&")) {

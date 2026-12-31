@@ -10,7 +10,7 @@ import { Kv, ScheduleLedger, TaskLedger, migrate, requireActiveProject } from ".
 import { DesktopAdapter } from "../channels/desktop.ts";
 import { RouterChannel, type Adapter } from "../channels/router.ts";
 import { AlreadyDecided, type DecisionCard } from "../domain/decision.ts";
-import { type AppendBody, type AppendResult, type Attachment, type DecideBody, type DispatchBody, type DispatchResult, type FeedPage, type ServerEvent, type StateSnapshot, type TasksInspection } from "../protocol.ts";
+import { taskView, type AppendBody, type AppendResult, type Attachment, type DecideBody, type DispatchBody, type DispatchResult, type FeedPage, type ServerEvent, type StateSnapshot, type TasksInspection } from "../protocol.ts";
 import { Canvas } from "./canvas.ts";
 import { Decisions } from "./decisions.ts";
 import { replyFallback } from "./reply.ts";
@@ -368,6 +368,11 @@ export function createDomod(o: DomodOptions) {
         typing,
         ...(sync.activity !== null ? { activity: sync.activity } : {}),
       };
+    },
+
+    taskView(id: string) {
+      const task = ledger.get(id);
+      return task ? taskView(task) : null;
     },
 
     /** `GET /feed`: older history, a page at a time. */

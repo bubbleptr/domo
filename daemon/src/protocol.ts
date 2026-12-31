@@ -80,6 +80,7 @@ export type TaskPulse = {
   stalled?: boolean;
 };
 
+/** Shared by snapshots, task events and GET /task-views/:id (single record without live pulse). */
 export type TaskView = Pick<TaskRecord, "id" | "title" | "status" | "worker" | "summary" | "artifacts" | "createdAt" | "updatedAt"> & {
   workItemId?: string;
   projectId?: string;
