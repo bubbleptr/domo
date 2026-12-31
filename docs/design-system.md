@@ -39,7 +39,8 @@ Default 使用 [NSH Gallery 桌面控件](https://github.com/longbridge/nsh/tree
 普通按钮高 28 点、字号 13 点，单行输入框和选择器高 32 点、字号 14 点。页标题用 16 点，辅助说明用 12 点。禁用按钮半透明。卡片正文和操作区分别使用 14、12 点纵向内边距，密集看板使用较小间距。
 
 - [theme.ts](../desktop/src/design/theme.ts) 中的 `space` 从 `xxs` 到 `xxl` 依次为 2、4、8、12、16、20、24 点。正文跟随主题的 `fontFamily`，路径和文件标签等机器信息用 `mono`。图标统一由 [Icon](../desktop/src/design/icons.tsx) 渲染。
-- Default 的聊天输入栏使用 Kubai 线性加号和上箭头。导航和关闭图标使用 [Kubai Icons 0.40.0 双色面性](https://icons.kubai.design/zh/docs/guides/duotone/) 的静态 SVG（[MIT 许可](../desktop/src/design/LICENSE-Kubai)）。次色混合 32% 主色和 68% 白色；深色外观用侧栏底色代替白色。Domo 标志和另外两套主题沿用原图标。
+- Default 的聊天输入栏使用 Kubai 线性加号和上箭头。导航和关闭图标使用 [Kubai Icons 0.40.0 双色面性](https://icons.kubai.design/zh/docs/guides/duotone/) 的静态 SVG（[MIT 许可](../desktop/src/design/LICENSE-Kubai)）。次色混合 32% 主色和 68% 白色；深色外观用侧栏底色代替白色。Pixel Glow 和 Aqua 沿用原有的线性控件图标。
+- 聊天标题栏的 Domo 头像取自应用图标的[单色 D 形](../desktop/src/design/app-icon/marks/03-Domo.svg)，去掉底板和外圈留白。三套主题都使用正文色，双眼镂空。
 - [Chat](../desktop/src/pages/Chat.tsx) 内容列最宽 720 点，用户气泡居右，Domo 气泡和提问卡居左，气泡最宽 540 点。Chat、Inbox、Tasks 共用 `DecisionCard` 和 `Artifacts`，提问草稿和提交状态随页面切换保留。交付物在[审阅区](../desktop/src/review/Stage.tsx)预览，窄窗口使用弹窗。
 - [Tasks](../desktop/src/pages/Work.tsx) 看板最宽 1280 点，固定为 `Queued · In progress · In review · Done` 四列。空间不足时切换到最宽 720 点的列表。看板与列表分别记住卡片的折叠状态。
 - 复用 `Button`、`Field` 和[设置控件](../desktop/src/pages/SettingsControls.tsx)。主操作使用 `primary`，普通操作使用 `neutral`，低强调操作使用 `ghost`，危险操作使用 `danger`。可交互元素保留稳定的 `testID` 与可访问的 `accessibilityLabel`。共享按钮通过 `id`、`label` 传入这两个值。
