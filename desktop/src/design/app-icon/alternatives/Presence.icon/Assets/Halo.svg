@@ -1,0 +1,34 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="01   /   青柠玻璃">
+<g id="青柠圆盘">
+<path id="透光底色" d="M565 770C736.208 770 875 631.208 875 460C875 288.792 736.208 150 565 150C393.792 150 255 288.792 255 460C255 631.208 393.792 770 565 770Z" fill="url(#paint1_linear_0_1)"/>
+</g>
+<g id="折射边缘">
+<path id="rim" d="M875 460C875 542.217 842.339 621.067 784.203 679.203C726.067 737.339 647.217 770 565 770C482.783 770 403.933 737.339 345.797 679.203C287.661 621.067 255 542.217 255 460C255 377.783 287.661 298.933 345.797 240.797C403.933 182.661 482.783 150 565 150C647.217 150 726.067 182.661 784.203 240.797C842.339 298.933 875 377.783 875 460ZM863 460C863 499.134 855.292 537.885 840.316 574.04C825.34 610.195 803.39 643.046 775.718 670.718C748.046 698.39 715.195 720.34 679.04 735.316C642.885 750.292 604.134 758 565 758C525.866 758 487.115 750.292 450.96 735.316C414.805 720.34 381.954 698.39 354.282 670.718C326.61 643.046 304.66 610.195 289.684 574.04C274.708 537.885 267 499.134 267 460C267 420.866 274.708 382.115 289.684 345.96C304.66 309.805 326.61 276.954 354.282 249.282C381.954 221.61 414.805 199.66 450.96 184.684C487.115 169.708 525.866 162 565 162C604.134 162 642.885 169.708 679.04 184.684C715.195 199.66 748.046 221.61 775.718 249.282C803.39 276.954 825.34 309.805 840.316 345.96C855.292 382.115 863 420.866 863 460Z" fill-rule="evenodd" clip-rule="evenodd" fill="url(#paint2_linear_0_1)"/>
+<path id="glint" d="M595 170C825 192 882 406 839 542C856 400 792 231 595 170Z" fill="url(#paint3_linear_0_1)"/>
+</g>
+</g>
+<defs>
+<linearGradient id="paint1_linear_0_1" x1="419.99" y1="137.755" x2="710.01" y2="782.245" gradientUnits="userSpaceOnUse">
+<stop stop-color="#E1FF6D"/>
+<stop offset="0.16" stop-color="#C5F432"/>
+<stop offset="0.48" stop-color="#A0DE05"/>
+<stop offset="0.73" stop-color="#93CB00"/>
+<stop offset="0.94" stop-color="#C5FB12"/>
+<stop offset="1" stop-color="#E7FF93"/>
+</linearGradient>
+<linearGradient id="paint2_linear_0_1" x1="305" y1="272" x2="841" y2="576" gradientUnits="userSpaceOnUse">
+<stop stop-color="#FEFFDC"/>
+<stop offset="0.44" stop-color="#CDFF27"/>
+<stop offset="0.66" stop-color="#81BB05"/>
+<stop offset="0.9" stop-color="#FAFFAA"/>
+<stop offset="1" stop-color="#D2FF50"/>
+</linearGradient>
+<linearGradient id="paint3_linear_0_1" x1="670" y1="190" x2="864" y2="560" gradientUnits="userSpaceOnUse">
+<stop stop-color="#FAFFAF" stop-opacity="0"/>
+<stop offset="0.48" stop-color="#FFFFE3" stop-opacity="0.9"/>
+<stop offset="0.7" stop-color="#F5FFB4" stop-opacity="0.2"/>
+<stop offset="1" stop-color="#89C600" stop-opacity="0"/>
+</linearGradient>
+</defs>
+</svg>

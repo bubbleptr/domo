@@ -1,0 +1,73 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "extended-srgb:0.41176,0.47843,0.90588,1.00000",
+      "extended-srgb:0.26275,0.23529,0.87843,1.00000"
+    ]
+  },
+  "groups": [
+    {
+      "name": "Domo",
+      "layers": [
+        {
+          "name": "Symbol",
+          "image-name": "Symbol.svg",
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:0.91,1.0,0.41,1.0",
+                  "extended-srgb:0.40,0.95,0.53,1.0"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.54
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      },
+      "glass": true
+    },
+    {
+      "name": "Surface",
+      "layers": [
+        {
+          "name": "Color",
+          "image-name": "Base.svg",
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:0.145,0.151,0.182,1.0",
+                  "extended-srgb:0.032,0.035,0.048,1.0"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      },
+      "glass": false
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

@@ -28,6 +28,7 @@ Design docs (written in Chinese) live under `docs/`: [spec](docs/spec.md), [loca
 
 - macOS 14 or later for `Domo.app`, Seatbelt sandboxing and LaunchAgent. Linux supports headless checks and GTK 4 desktop builds.
 - [Bun](https://bun.sh) `>= 1.3` and [NSH CLI](https://nsh.dev) `0.12.0` on your `PATH`
+- Xcode 26 or later to package the macOS app with its [Icon Composer icon](desktop/src/design/app-icon/Domo.icon).
 - **Kitchen runtimes (optional, as configured)**: local `pi` CLI and/or `codex` CLI (`>= 0.154`)
 
 ## Quick Start
