@@ -131,6 +131,8 @@
   "tasks": [
     {
       "id": "task:c57a3762",
+      "workItemId": "work:c57a3762-a520-40db-a55d-0b598cf05fd4",
+      "projectId": "proj:923a0874-faad-4a8c-b608-2991b1e241af",
       "title": "Add feature file",
       "status": "in_review",
       "worker": "coder-1",
@@ -147,6 +149,7 @@
     },
     {
       "id": "task:f20c258b",
+      "workItemId": "work:f20c258b-a520-40db-a55d-0b598cf05fd4",
       "title": "Clean build",
       "status": "awaiting_user",
       "worker": "coder-2",

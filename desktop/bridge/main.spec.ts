@@ -51,7 +51,7 @@ function bridge(fetch?: (request: Request) => Response | Promise<Response>) {
   };
 }
 
-test("project routes only allow collection reads/creates and UUID detail reads/updates", async () => {
+test("project routes require a UUID and only POST can assign a work item", async () => {
   const item = "/projects/proj:12ab3456-0000-4000-a000-0123456789ab";
   await using client = bridge(() => Response.json({}));
   let id = 0;
@@ -62,6 +62,16 @@ test("project routes only allow collection reads/creates and UUID detail reads/u
     ["POST", item + "/assign", false],
   ] as const) {
     client.send(++id, { op: "request", method, path });
+    expect((await client.next()).type).toBe(allowed ? "response" : "error");
+  }
+  const body = { workItemId: "legacy:task:12345678" };
+  for (const [method, path, payload, allowed] of [
+    ["POST", item + "/assign", body, true], ["POST", item.replace(":", "%3A") + "/assign", body, true],
+    ["GET", item + "/assign", body, false], ["PUT", item + "/assign", body, false],
+    ["POST", item + "/assign?x", body, false], ["POST", "/projects/proj:bad/assign", body, false],
+    ["POST", item + "/assign", { workItemId: " " }, false], ["POST", item + "/assign", { ...body, projectId: "other" }, false],
+  ] as const) {
+    client.send(++id, { op: "request", method, path, body: payload });
     expect((await client.next()).type).toBe(allowed ? "response" : "error");
   }
 });

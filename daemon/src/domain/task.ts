@@ -40,6 +40,8 @@ export type TaskVia = "domo" | "mcp";
 
 export type TaskRecord = {
   id: TaskId;
+  workItemId: string;
+  projectId?: string;
   title: string;
   origin: Origin;
   /** An `mcp` task reports to the feed and desktop instead of waking domo. */

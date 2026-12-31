@@ -241,13 +241,19 @@ test.skipIf(!nsh)("live Chat sends a message and resolves one of two scripted te
         await app.press("id:project-picker");
         await app.press("text:恢复 Atlas");
         await app.waitFor("id:project-picker >> text:Atlas");
+        await app.press("id:project-picker");
+        await app.press("text:全部");
         app.onPick(() => [{ name: "binary.dat", data: new Uint8Array(1050000).fill(217) }]);
         await app.press("id:attach");
         await app.waitFor("id:uploaded:1", { timeout: 10000 });
         await app.paste("id:composer", { files: [${JSON.stringify(join(desktop, "../client/fixtures/shot.png"))}] });
         await app.waitFor("id:thumbnail:uploaded:2");
         await app.type("id:composer", "clean the build");
+        await app.press("id:project-picker");
+        await app.press("text:Atlas");
         await app.press("id:send");
+        await app.press("id:project-picker");
+        await app.press("text:全部");
         await app.waitFor("id:reply-input:call:q1");
         await app.waitFor("id:reply-input:call:q2");
         await app.type("id:reply-input:call:q1", "Not now");
@@ -262,6 +268,7 @@ test.skipIf(!nsh)("live Chat sends a message and resolves one of two scripted te
     await app.test();
     const state = await (await fetch("http://domod/state", { unix: socket })).json() as StateSnapshot;
     expect(state.projects).toMatchObject([{ name: "Atlas", status: "active", rev: 4, description: "Field notes" }]);
+    expect(state.tasks.map(task => task.projectId)).toEqual([state.projects![0]!.id, state.projects![0]!.id]);
     expect(state.feed.filter(item => item.kind === "user").map(item => item.body)).toEqual(["clean the build"]);
     const files = state.feed.find(item => item.kind === "user")?.attachments ?? [];
     expect(files.map(file => file.name)).toEqual(["binary.dat", "shot.png"]);
@@ -278,6 +285,45 @@ test.skipIf(!nsh)("live Chat sends a message and resolves one of two scripted te
   }
 }, 30_000);
 
+test.skipIf(!nsh)("live Tasks claims a legacy item and refreshes the project filter over SSE", async () => {
+  using app = await project();
+  const { dir, socket } = app;
+  const { cleanup, world } = await import("../../daemon/test/support.ts");
+  const { serve } = await import("../../daemon/src/transport/server.ts");
+  const { d, store } = await world({});
+  const atlas = d.projects.save(null, { name: "Atlas" });
+  store.db.run(`INSERT INTO domo_tasks (id, title, status, created_at, updated_at)
+    VALUES ('task:deadbeef', 'Old task', 'completed', 100, 101)`);
+  const server = serve(d, { unix: socket });
+  try {
+    writeFileSync(join(dir, "App.tsx"), `
+      import { createLiveTransport } from "./src/live";
+      import { start } from "./src/shell";
+      start(createLiveTransport(${JSON.stringify(dir)}), false);
+    `);
+    writeFileSync(join(dir, "Probe.test.tsx"), `
+      import { open, test } from "nsh/test";
+      test("claim and filter", async () => {
+        const app = await open("./App.tsx", { platform: "macos", width: 1060, height: 760 });
+        await app.waitFor("label:Online");
+        await app.press("id:nav:tasks");
+        await app.press("id:tasks-filter/segment1");
+        await app.press("id:assign:task:deadbeef");
+        await app.press("text:Atlas");
+        await app.waitFor("id:task:task:deadbeef", { state: "gone" });
+        await app.press("id:project-picker");
+        await app.press("text:Atlas");
+        await app.waitFor("id:task-project:task:deadbeef >> text:Atlas");
+      });
+    `);
+    await app.test();
+    expect(d.state().tasks[0]).toMatchObject({ id: "task:deadbeef", workItemId: "legacy:task:deadbeef", projectId: atlas.id });
+  } finally {
+    await server.stop(true);
+    await cleanup();
+  }
+}, 30_000);
+
 test.skipIf(!nsh)("live preview reads a delivered snapshot and sends row feedback to the daemon", async () => {
   using app = await project();
   const { dir, env, socket } = app;
@@ -285,7 +331,8 @@ test.skipIf(!nsh)("live preview reads a delivered snapshot and sends row feedbac
   mkdirSync(canvas, { recursive: true });
   const artifact = { path: join(canvas, "cost-v2.csv"), id: "art:cost", label: "Costs", kind: "table", rev: 2 };
   writeFileSync(artifact.path, "Name,Cost\nPaper,20\nPen,8");
-  let sent: unknown;
+  const projectId = "proj:12ab3456-0000-4000-a000-0123456789ab";
+  const sent: unknown[] = [];
   const server = Bun.serve({
     unix: socket,
     async fetch(req) {
@@ -294,10 +341,11 @@ test.skipIf(!nsh)("live preview reads a delivered snapshot and sends row feedbac
         start(controller) { controller.enqueue(new TextEncoder().encode(": hello\n\n")); },
       }), { headers: { "Content-Type": "text/event-stream" } });
       if (url.pathname === "/state") return Response.json({
+        projects: [{ id: projectId, name: "Atlas", status: "active", rev: 1, createdAt: 1, updatedAt: 1 }],
         tasks: [], typing: "", feed: [{ seq: 1, kind: "domo", body: "Delivered", artifacts: [artifact] }],
       });
       if (url.pathname === "/send") {
-        sent = await req.json();
+        sent.push(await req.json());
         return Response.json({ ok: true }, { status: 202 });
       }
       return Response.json({}, { status: 404 });
@@ -314,6 +362,11 @@ test.skipIf(!nsh)("live preview reads a delivered snapshot and sends row feedbac
       test("snapshot", async () => {
         const app = await open("./App.tsx", { platform: "macos", width: 1000, height: 720 });
         await app.waitFor("id:artifact:1:0");
+        await app.type("id:composer", "Global");
+        await app.press("id:send");
+        await app.waitFor("text:Thinking");
+        await app.press("id:project-picker");
+        await app.press("text:Atlas");
         await app.press("id:artifact:1:0");
         await app.waitFor("id:row:1");
         await app.press("id:row:1");
@@ -323,6 +376,9 @@ test.skipIf(!nsh)("live preview reads a delivered snapshot and sends row feedbac
       });
     `);
     await app.test();
-    expect(sent).toEqual({ text: "Explain", artifactRef: { ...artifact, anchor: "Row 2", excerpt: "Name=Pen, Cost=8" } });
+    expect(sent).toEqual([
+      { text: "Global" },
+      { text: "Explain", projectId, artifactRef: { ...artifact, anchor: "Row 2", excerpt: "Name=Pen, Cost=8" } },
+    ]);
   } finally { await server.stop(true); }
 }, 30_000);

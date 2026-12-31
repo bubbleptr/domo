@@ -20,9 +20,8 @@ type Draft = Partial<Pick<ProjectDetail, typeof fields[number][0]>>;
 
 export function Projects(props: { model: Model }) {
   const { model } = props;
-  const selected = signal("");
   const projects = () => model.state().projects ?? [];
-  const current = () => projects().find(p => p.id === selected() && p.status === "active");
+  const current = model.currentProject;
   const open = signal(false);
   const popup = listboxProps({ minWidth: 228 });
   const items = () => [
@@ -56,13 +55,20 @@ export function Projects(props: { model: Model }) {
       const target = value === "archive" ? project : projects().find(p => "restore:" + p.id === value);
       if (!target) return;
       return model.run("project", async () => {
-        await model.request("PUT", "/projects/" + target.id, {
-          expectedRev: target.rev, status: value === "archive" ? "archived" : "active",
-        });
-        selected.set(value === "archive" ? "" : target.id);
+        try {
+          await model.request("PUT", "/projects/" + target.id, {
+            expectedRev: target.rev, status: value === "archive" ? "archived" : "active",
+          });
+        } catch (e) {
+          if (value === "archive" && e instanceof Error && e.message === "domod HTTP 409") {
+            throw Error("无法归档：请先完成或丢弃未结任务，并确认项目信息是最新的。");
+          }
+          throw e;
+        }
+        model.selectProject(value === "archive" ? "all" : target.id);
       });
     }
-    selected.set(value);
+    model.selectProject(value);
   }
   async function save() {
     const next = draft();
@@ -78,7 +84,7 @@ export function Projects(props: { model: Model }) {
     try {
       const result = before ? await model.request<ProjectSummary>("PUT", "/projects/" + before.id, body)
         : await model.request<ProjectSummary>("POST", "/projects", body);
-      selected.set(result.id);
+      model.selectProject(result.id);
     } catch (e) {
       const message = e instanceof Error ? e.message : "";
       error.set(message === "domod HTTP 409" ? "名称已占用或项目已变更。请换名或重新打开配置。"

@@ -18,11 +18,23 @@ export function fixtureTransport(seed: StateSnapshot = initial as StateSnapshot,
   };
 
   function handle(method: string, path: string, body: unknown) {
+    if (method === "POST" && path.startsWith("/projects/") && path.endsWith("/assign")) {
+      const projectId = path.split("/")[2]!;
+      const { workItemId } = body as { workItemId: string };
+      const task = state.tasks.find(t => t.workItemId === workItemId);
+      if (!workItemId || !task || projects.get(projectId)?.status !== "active" || (task.projectId && task.projectId !== projectId)) {
+        throw Error("domod HTTP 409");
+      }
+      emit({ type: "tasks", tasks: state.tasks.map(t => t.workItemId === workItemId ? { ...t, projectId } : t) });
+      return { workItemId, projectId };
+    }
     if (path === "/projects" || path.startsWith("/projects/")) {
       const previous = projects.get(path.slice("/projects/".length));
       if (method === "GET") return previous ?? state.projects;
       const patch = body as Partial<ProjectDetail> & { expectedRev?: number };
       if (patch.expectedRev !== previous?.rev) throw Error("domod HTTP 409");
+      if (previous && patch.status === "archived" && state.tasks.some(t => t.projectId === previous.id &&
+        ["queued", "active", "awaiting_user", "in_review"].includes(t.status))) throw Error("domod HTTP 409");
       const name = patch.name?.trim() ?? previous!.name;
       if ([...projects.values()].some(p => p.name === name && p !== previous)) throw Error("domod HTTP 409");
       const now = Date.now();

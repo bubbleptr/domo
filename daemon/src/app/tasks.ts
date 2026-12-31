@@ -1,4 +1,5 @@
 import { AwaitingApproval } from "@aoa-dev/sdk";
+import { requireActiveProject } from "../infra/tables.ts";
 import { pauseKey } from "./task-budget.ts";
 import { isOpen, type Origin, type TaskId, type TaskRecord, type TaskVia } from "../domain/task.ts";
 import type { Forwarded } from "./attachments.ts";
@@ -74,7 +75,7 @@ export function requireOpen(ctx: Ctx, taskId: string): TaskRecord {
 
 export function dispatch(
   ctx: Ctx,
-  a: { id: TaskId; title: string; instruction: string; worker?: string; attachments?: Forwarded[]; origin: Origin; via?: TaskVia },
+  a: { id: TaskId; projectId?: string; title: string; instruction: string; worker?: string; attachments?: Forwarded[]; origin: Origin; via?: TaskVia },
 ): { taskId: TaskId; worker: string | null } {
   const requestedWorker = a.worker?.trim() || undefined;
   const initialEvent: QueuedEvent = {
@@ -89,6 +90,7 @@ export function dispatch(
   };
   const existing = ctx.ledger.get(a.id);
   if (existing) {
+    if (existing.projectId) requireActiveProject(ctx.store.db, existing.projectId);
     if (existing.status === "queued") {
       enqueueTaskEvent(ctx, a.id, initialEvent);
       scheduleQueued(ctx);
@@ -111,7 +113,7 @@ export function dispatch(
   if (requestedWorker && !resolvedWorker) {
     throw new Error(`No teammate ${requestedWorker}; known: ${ctx.config.teammates.map((t) => t.name).join(", ") || "none"}.`);
   }
-  const task = ctx.ledger.insert({ id: a.id, title: a.title, origin: a.origin, via: a.via ?? "domo", worker: resolvedWorker?.name ?? null, status: "queued" });
+  const task = ctx.ledger.insert({ id: a.id, projectId: a.projectId, title: a.title, origin: a.origin, via: a.via ?? "domo", worker: resolvedWorker?.name ?? null, status: "queued" });
   enqueueTaskEvent(ctx, a.id, initialEvent);
   scheduleQueued(ctx);
   const assigned = ctx.ledger.get(task.id)!;
@@ -148,6 +150,7 @@ export async function appendTo(
     task = ctx.ledger.get(a.taskId);
   }
   if (!task) throw new Error(`No task ${a.taskId}.`);
+  if (task.projectId) requireActiveProject(ctx.store.db, task.projectId);
   if (task.status === "closed") throw new Error(`Task ${task.id} is closed; dispatch a new one instead.`);
   if (ctx.kv.get(pauseKey(task.id))) throw new Error(`Task ${task.id} reached its run limit; answer the budget card first.`);
 
@@ -210,6 +213,8 @@ export function inspect(ctx: Ctx, o: { taskId?: string; includeClosed?: boolean 
     const last = runs.at(-1) ?? null;
     return {
       taskId: t.id,
+      workItemId: t.workItemId,
+      ...(t.projectId ? { projectId: t.projectId } : {}),
       title: t.title,
       status: t.status,
       worker: t.worker,
@@ -302,6 +307,7 @@ export function completeTask(ctx: Ctx, taskId: string): { status: "completed" } 
 export async function discardTask(ctx: Ctx, taskId: string): Promise<{ status: "closed"; busy: boolean }> {
   const task = ctx.ledger.get(taskId);
   if (!task) throw new Error(`No task ${taskId}.`);
+  if (task.projectId) requireActiveProject(ctx.store.db, task.projectId);
   if (task.status === "closed") throw new Error(`Task ${taskId} is already closed.`);
   ctx.ledger.update(task.id, { status: "closed" });
   ctx.kv.delete(pauseKey(task.id));

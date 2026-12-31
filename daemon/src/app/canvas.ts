@@ -186,7 +186,7 @@ export class Canvas {
   }
 
   /** A message from the user, from wherever they wrote it, with any files or artifact context they attached. */
-  user(text: string, origin: Origin, o: { trusted?: boolean; key?: string; attachments?: Attachment[]; artifactRef?: ArtifactRef } = {}): void {
+  user(text: string, origin: Origin, o: { trusted?: boolean; key?: string; attachments?: Attachment[]; artifactRef?: ArtifactRef; projectId?: string } = {}): void {
     const { kv, feed, clock, timeZone } = this.ctx;
     const now = clock.now();
     const key = o.key ?? crypto.randomUUID();
@@ -198,6 +198,7 @@ export class Canvas {
       type: "user",
       text,
       origin,
+      ...(o.projectId ? { projectId: o.projectId } : {}),
       at: formatLocalIso(now, timeZone),
       tz: timeZone,
       ...filesOf({ attachments, artifactRef: o.artifactRef }),

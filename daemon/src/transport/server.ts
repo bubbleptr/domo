@@ -2,7 +2,7 @@ import { chmodSync, existsSync, rmSync } from "node:fs";
 import type { Domod } from "../app/domod.ts";
 import { errorText } from "../app/context.ts";
 import { ScheduleNotFound } from "../app/schedules.ts";
-import { ProjectError } from "../app/projects.ts";
+import { ProjectError } from "../infra/tables.ts";
 import { MAX_UPLOAD_BYTES, onWire, type Stored } from "../infra/uploads.ts";
 import type { AppendBody, ArtifactComment, ArtifactKind, ArtifactRef, Attachment, DecideBody, DispatchBody, SendBody, ServerEvent } from "../protocol.ts";
 import type { EditableConfig } from "../app/settings.ts";
@@ -124,14 +124,15 @@ export function serve(d: Served, o: ServeOptions) {
         if (req.method === "GET") return json(d.projects.list());
         if (req.method === "POST") return json(d.projects.save(null, await body(req, () => null)), 201);
       }
-      const project = /^\/projects\/([^/]+)$/.exec(url.pathname);
-      if (project && (req.method === "GET" || req.method === "PUT")) {
+      const project = /^\/projects\/([^/]+)(\/assign)?$/.exec(url.pathname);
+      if (project && (project[2] ? req.method === "POST" : req.method === "GET" || req.method === "PUT")) {
         let id: string;
         try {
           id = decodeURIComponent(project[1]!);
         } catch {
           return bad("Invalid project id");
         }
+        if (project[2]) return json(d.projects.assign(id, await body(req, () => null)));
         if (req.method === "GET") return json(d.projects.detail(id));
         return json(d.projects.save(id, await body(req, () => null)));
       }
@@ -191,7 +192,8 @@ export function serve(d: Served, o: ServeOptions) {
                 : {}),
             }
           : undefined;
-        d.send(b.text, { channel: "desktop" }, true, attachments, artifactRef);
+        if (b.projectId !== undefined && (typeof b.projectId !== "string" || !b.projectId.trim())) return bad("Invalid projectId");
+        d.send(b.text, { channel: "desktop" }, true, attachments, artifactRef, b.projectId);
         return json({ ok: true }, 202);
       }
       const answer = /^\/decisions\/([^/]+)\/answer$/.exec(url.pathname);

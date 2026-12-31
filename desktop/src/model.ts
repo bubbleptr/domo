@@ -19,6 +19,23 @@ type Outgoing = { id: number; after: number; body: SendBody; label: string };
 
 export function createModel(transport: Transport, demo: boolean, services?: DesktopServices) {
   const state = signal(snapshot({ feed: [], typing: "", tasks: [] }));
+  const selected = signal("all");
+  const currentProject = computed(() => state().projects?.find(p => p.id === selected() && p.status === "active"));
+  const unassigned = signal(false);
+  function selectProject(id: string) {
+    unassigned.set(false);
+    selected.set(id);
+  }
+  const visibleTasks = computed(() => {
+    const { projects, tasks } = state();
+    const project = currentProject();
+    if (project) return tasks.filter(t => t.projectId === project.id);
+    return projects && unassigned() ? tasks.filter(t => !t.projectId) : tasks;
+  });
+  function scopeMessage(body: SendBody): SendBody {
+    const project = currentProject();
+    return project ? { ...body, projectId: project.id } : body;
+  }
   const connection = signal<"connecting" | "online" | "offline">("connecting");
   const page = signal<Page>("Chat");
   const settings = signal(false);
@@ -57,7 +74,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
   let timer: number | undefined;
   let delay = 500;
   let disposed = false;
-  const review = createReview(transport, run);
+  const review = createReview(transport, run, scopeMessage);
   const serviceBusy = signal(false);
   const serviceMessage = signal("");
   async function service(action: () => Promise<void>, restarted = false) {
@@ -220,6 +237,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
     serviceBusy, serviceMessage, restart, openLog, openWorkspace,
     configuration, demo, state, connection, online, connect, page, show, settings, draft, error, busy, revealTask,
     target, outgoing, visibleFeed, showEarlier, run, tasksView, sendKey, attachments, review, thinking,
+    currentProject, selectProject, visibleTasks, unassigned,
     request: transport.request.bind(transport),
     openLink(url: string) {
       if (url.startsWith("#")) return;
@@ -262,6 +280,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       draft.update(text => task.title + " (" + task.id + ")\n" + text);
     },
     openTask(id: string) {
+      if (!visibleTasks().some(t => t.id === id)) selectProject("all");
       show("Tasks");
       revealTask.set(id);
     },
@@ -298,7 +317,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       const text = original.trimEnd().replace(/^[\n\r]+/, "");
       const staged = attachments.staged();
       if (!attachments.ready() || (!text && !staged.length)) return;
-      const body: SendBody = { text, ...(staged.length ? { attachments: staged.map(item => item.uploaded!.id) } : {}) };
+      const body = scopeMessage({ text, ...(staged.length ? { attachments: staged.map(item => item.uploaded!.id) } : {}) });
       return run("send", async () => {
         draft.set("");
         attachments.staged.set([]);

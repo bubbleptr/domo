@@ -1,7 +1,57 @@
 import { expect, open, test } from "nsh/test";
+import { fixtureTransport } from "./src/fixture";
+import type { StateSnapshot } from "../daemon/src/protocol.ts";
 
 const desktop = { width: 1060, height: 760, platform: "macos" } as const;
 const reply = "id:reply-input:call:q1";
+
+test("project selection filters Tasks but not Inbox, and open tasks prevent archiving", async () => {
+  const app = await open("./App.tsx", desktop);
+  await app.waitFor(reply);
+  await app.press("id:project-picker");
+  await app.press("text:Domo");
+  await app.press("id:nav:tasks");
+  await app.waitFor("id:task-project:task:c57a3762 >> text:Domo");
+  expect(app.shows("id:task:task:f20c258b")).toBe(false);
+  expect(app.shows("id:tasks-filter")).toBe(false);
+  await app.press("id:project-picker");
+  await app.press("text:归档项目");
+  await app.waitFor("text:无法归档：请先完成或丢弃未结任务，并确认项目信息是最新的。");
+  expect(app.shows("id:project-picker >> text:Domo")).toBe(true);
+  await app.press("id:error-close");
+  await app.press("id:nav:inbox");
+  expect(app.shows("id:inbox-review:task:c57a3762")).toBe(true);
+  expect(app.shows(reply)).toBe(true);
+});
+
+test("unassigned filter and claim follow task updates across board and narrow list", async () => {
+  const app = await open("./App.tsx", desktop);
+  await app.press("id:nav:tasks");
+  await app.waitFor("id:task-project:task:c57a3762 >> text:Domo");
+  expect(app.shows("id:assign:task:c57a3762")).toBe(false);
+  expect(app.shows("id:task-project:task:f20c258b >> text:未归属")).toBe(true);
+  await app.press("id:tasks-filter/segment1");
+  expect(app.shows("id:task:task:c57a3762")).toBe(false);
+  await app.press("id:assign:task:f20c258b");
+  await app.press("text:Domo");
+  await app.waitFor("id:task:task:f20c258b", { state: "gone" });
+  await app.press("id:tasks-filter/segment0");
+  await app.setViewport(620, 760);
+  await app.waitFor("id:tasks >> id:task-project:task:f20c258b >> text:Domo");
+  expect(app.shows("id:assign:task:f20c258b")).toBe(false);
+});
+
+test("fixture assignment retries are idempotent and cannot move an assigned work item", async () => {
+  const client = fixtureTransport();
+  const state = await client.request<StateSnapshot>("GET", "/state");
+  const workItemId = state.tasks.find(t => !t.projectId)!.workItemId;
+  const projectId = state.projects![0]!.id;
+  const assign = (id: string) => client.request("POST", `/projects/${id}/assign`, { workItemId });
+  expect(await assign(projectId)).toEqual({ workItemId, projectId });
+  expect(await assign(projectId)).toEqual({ workItemId, projectId });
+  const other = await client.request<{ id: string }>("POST", "/projects", { name: "Other" });
+  expect(await assign(other.id).catch(e => e.message)).toBe("domod HTTP 409");
+});
 
 test("a project name conflict keeps the draft and leaves global chat intact", async () => {
   const app = await open("./App.tsx", desktop);

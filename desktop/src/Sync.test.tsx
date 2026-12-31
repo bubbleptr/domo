@@ -8,6 +8,10 @@ test("a delayed echo keeps its optimistic bubble through HTTP success and an unr
   const app = await scene("delay");
   await app.waitFor("label:Online");
   expect(app.shows("id:project-picker")).toBe(false); // Old snapshot without projects.
+  await app.press("id:nav:tasks");
+  await app.waitFor("id:tasks-empty");
+  expect(app.shows("id:tasks-filter")).toBe(false);
+  await app.press("id:nav:chat");
   await app.type("id:composer", "    indented   ");
   await app.submit("id:composer");
   await app.waitFor("text:Thinking");

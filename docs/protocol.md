@@ -9,12 +9,13 @@
 | `POST /projects` | `{ name, description?, repo?, rootPath?, constraintsPath?, status? }` | `201 ProjectSummary` |
 | `GET /projects/:id` | | `200 ProjectDetail`，仅此端点返回本地路径 |
 | `PUT /projects/:id` | `{ expectedRev, name?, description?, repo?, rootPath?, constraintsPath?, status? }` | `200 ProjectSummary` |
+| `POST /projects/:id/assign` | `{ workItemId }` | `200 { workItemId, projectId }`，同项目重试幂等；项目或目标不存在 `404`，已归入其他项目或项目已归档 `409` |
 | `POST /managed/stop-if-idle` | 仅应用托管的 Unix socket，`X-Domo-Managed` 须匹配启动标记，无正文 | `202` 表示已锁定空闲状态并即将退出。后台命令、任务或会话仍在运行或收尾时返回 `409`。未托管或标记不符返回 `404`。助手只在已确认进程归属且收到 `202` 后等待退出和重新启动，拒绝时不会强制终止。 |
 | `GET /feed?before=<seq>&limit=<n>` | | `FeedPage`：`seq < before` 的最近 `limit` 条，旧的在前；不带 `before` 是最新的。`limit` 默认 50，超过 200 按 200；参数不是正整数是 `400` |
 | `GET /events?focused=1` | | SSE，每帧 `data: <ServerEvent JSON>`；`: keepalive` 注释帧每 8 秒一次 |
 | `POST /uploads?name=<文件名>` | 文件原始字节 | `201 Attachment`；存进 `~/.domo/uploads/<id>/<name>`，名字只留最后一段、去掉控制字符。超过 20 MB 是 `413`，空文件或没给 `name` 是 `400` |
 | `GET /uploads/:id` | | 文件原始字节，`content-type` 是它的 `mime`，带 `x-content-type-options: nosniff`；不是图片的加 `content-disposition: attachment`。`id` 不是 16 位十六进制或不存在是 `404` |
-| `POST /send` | `{ text, attachments?, artifactRef? }` | `202 { ok: true }`；`attachments` 是 `/uploads` 返回的 `id`，不认识的 id 是 `400`；带了附件时 `text` 可以为空；`artifactRef` 为用户针对某张 Artifact 或其中段落/行做反馈时携带的结构化引用（`{ id?, rev?, label, path, kind?, anchor?, excerpt? }`），校验不通过返回 `400` |
+| `POST /send` | `{ text, projectId?, attachments?, artifactRef? }` | `202 { ok: true }`；`attachments` 是 `/uploads` 返回的 `id`，不认识的 id 是 `400`；带了附件时 `text` 可以为空；`artifactRef` 为用户针对某张 Artifact 或其中段落/行做反馈时携带的结构化引用（`{ id?, rev?, label, path, kind?, anchor?, excerpt? }`），校验不通过返回 `400` |
 | `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }` | `200` 和结果；`id` 是 `DecisionCard.id`（需做 URL 编码，或直接拼 path）。当前主要用于结算后厨 `ask_user` 提问卡（`reply`）、前厅 `domo_bash` 非阻塞命令审批卡（`approve` / `deny`）及自定义/历史决策卡，直接调用等待中 `agent.answer(...)` 或触发异步命令执行。对正在结算或已解决的卡片、未被 `offers` 提供的 outcome、缺少必填 `text` 的 `reply` 返回 `409 { error }`；结构非法返回 `400` |
 | `GET /tasks?includeClosed=1` | | 仅在 `experimental.mcp` 开启时可用（以下三个 MCP 端点同样，关闭时 `409`）。`TasksInspection`：可派单的 teammates（`name` / `runtime` / `description`）和任务明细（状态、summary、artifacts 绝对路径、运行情况、开放决策卡，`Question` 卡带 `question` 原文）；不带 `includeClosed=1` 只列开放任务。供 MCP 客户端查询 |
 | `POST /tasks` | `{ title, instruction, worker?, attachments? }` | `201 { taskId, worker }`；MCP 客户端（如 Claude Code）派单，语义同前厅 `dispatch_task`，任务记 `via: "mcp"`：交付时**不**唤醒前厅 `domo`，改为写一条 `In review · <title> · <worker>` notice 并在无聚焦窗口时发系统通知。`title` / `instruction` 为空或 `attachments` 有不认识的 id 是 `400`；不认识的 `worker` 是 `409` |
@@ -37,6 +38,12 @@
 - `id` 为 `proj:` 加 UUID，改名不变；路径中可原样使用或 URL 编码。`name` 去掉首尾空白后为 1–80 个字符，全局唯一（含归档）。默认 `status: "active"`，`rev` 从 1 开始，时间戳为 Unix 毫秒。`repo` 只接受 `host/owner/repo`，不接受协议、凭据、查询串或片段。
 - `PUT` 在同一事务中核对正整数 `expectedRev` 并将 `rev` 加一。省略的字段保留，`description`、`repo`、`rootPath`、`constraintsPath` 可用 `null` 清空，未设置的字段在响应中省略。归档用 `status: "archived"`；归档后只允许 `{ expectedRev, status: "active" }` 恢复，不支持删除。输入非法返回 `400`，项目不存在返回 `404`，同名、版本过期或编辑归档项目返回 `409`。
 - 登记或更改路径时，`rootPath` 必须是存在的绝对目录，`constraintsPath` 必须是相对该目录的普通文件；禁止 `..` 路径段、符号链接越界及自我保护区。只检查元数据，不读取正文。清空目录同时清空文档路径。目录离线时保留配置，详情标记 `rootOffline: true`，仍可改名等。项目仅供登记，不触发派单。每次成功写入后 SSE 发送完整摘要列表。
+
+## 目标归属
+
+- 新派单在同一事务创建目标与首张执行单，首版一目标一单。目标只允许从未归属认领一次，认领后通过 `tasks` 事件更新。旧单以 `legacy:<taskId>` 作为稳定目标 ID，首次认领才写入目标。不改执行单 ID、会话或旧聊天；追补、打断、结单仍用 `taskId`。
+- `/send` 将发送时的 `projectId` 写入用户事件，项目不存在返回 `404`，归档返回 `409`。派单继承该事件的归属，异步报告按执行单反查，合批来源归属不唯一时拒绝派单。未指定项目和 MCP 派单默认未归属。Tasks 可按项目或未归属筛选，Inbox 和聊天仍是全局的。
+- 项目中有 `queued`、`active`、`awaiting_user` 或 `in_review` 单时，归档返回 `409`。归档后保留历史，恢复前禁止派单、认领和续跑，包括 MCP 追补。
 
 ## 设置
 
@@ -212,6 +219,8 @@ type TaskPulse = {
 
 type TaskView = {
   id: string;
+  workItemId?: string;          // 旧服务可缺省
+  projectId?: string;           // 由目标派生，未归属时省略
   title: string;
   status: TaskStatus;
   worker: string | null;        // 分配到的 teammate 名字（无指定排队中时为 null；指定锁定 teammate 排队时保留该名字）
@@ -228,6 +237,8 @@ type TasksInspection = { teammates: TeammateInfo[]; tasks: TaskInspection[] };
 type TeammateInfo = { name: string; runtime: "pi" | "codex"; description: string | null };
 type TaskInspection = {
   taskId: string;
+  workItemId?: string;
+  projectId?: string;
   title: string;
   status: TaskStatus;
   worker: string | null;

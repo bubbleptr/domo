@@ -21,9 +21,10 @@ function clock() {
   return now;
 }
 
-function Header(props: { title: string; children?: JSX.Element }) {
+function Header(props: { title: string; leading?: JSX.Element; children?: JSX.Element }) {
   return (
     <View desktop={{ windowDrag: true }} style={{ height: 48, alignItems: "center", justifyContent: "center" }}>
+      <View style={{ position: "absolute", left: space.md }}>{props.leading}</View>
       <Text role="header" style={{ fontSize: metrics().heading, fontWeight: "600", color: theme().textBase }}>{props.title}</Text>
       <View style={{ position: "absolute", right: space.md }}>{props.children}</View>
     </View>
@@ -41,37 +42,42 @@ function Empty(props: { scene: "inbox" | "tasks" | "schedules"; title: string; d
   );
 }
 
-function ViewPicker(props: PageProps) {
+function ViewPicker(props: PageProps & { filter?: boolean }) {
   const look = segmentedLook();
-  const views = ["board", "list"] as const;
+  const id = props.filter ? "tasks-filter" : "tasks-view";
+  const label = props.filter ? "任务范围" : "View";
+  const views = props.filter ? ["全部", "未归属"] : ["Board", "List"];
+  const selected = (index: number) => index === Number(props.filter ? props.model.unassigned() : props.model.tasksView() === "list");
+  function choose(index: number) {
+    if (props.filter) props.model.unassigned.set(index === 1);
+    else props.model.setTasksView(index ? "list" : "board");
+  }
   return (
     <If when={isDefault()} else={
-    <View testID="tasks-view" role="radiogroup" accessibilityLabel="View"
+    <View testID={id} role="radiogroup" accessibilityLabel={label}
       style={{ flexDirection: "row", backgroundColor: theme().layer01, borderWidth: metrics().stroke,
         borderColor: theme().borderBase, borderRadius: metrics().nav }}>
       <Each of={views}>{(option, index) => {
-        const selected = () => props.model.tasksView() === option();
-        const label = () => option() === "board" ? "Board" : "List";
+        const active = () => selected(index());
         return (
-          <View testID={`tasks-view/segment${index()}`} role="radio" accessibilityLabel={label()}
-            accessibilityState={{ checked: selected() }} onPress={() => props.model.setTasksView(option())}
+          <View testID={`${id}/segment${index()}`} role="radio" accessibilityLabel={option()}
+            accessibilityState={{ checked: active() }} onPress={() => choose(index())}
             style={{ alignItems: "center", justifyContent: "center", width: 60, height: 28, borderRadius: metrics().control,
-              backgroundColor: selected() ? theme().bgBase : "transparent",
-              borderWidth: 0.5, borderColor: selected() ? theme().borderBase : "transparent" }}>
-            <Text style={{ color: selected() ? theme().textBase : theme().textMuted, fontWeight: "500", fontSize: 13 }}>{label()}</Text>
+              backgroundColor: active() ? theme().bgBase : "transparent",
+              borderWidth: 0.5, borderColor: active() ? theme().borderBase : "transparent" }}>
+            <Text style={{ color: active() ? theme().textBase : theme().textMuted, fontWeight: "500", fontSize: 13 }}>{option()}</Text>
           </View>
         );
       }}</Each>
     </View>
     }>
-      <Tabs testID="tasks-view" accessibilityLabel="View" class={look.class} style={look.style}
+      <Tabs testID={id} accessibilityLabel={label} class={look.class} style={look.style}
         indicatorClass={look.indicatorClass} indicatorStyle={look.indicatorStyle}>
         <Each of={views}>{(option, index) => {
-          const selected = () => props.model.tasksView() === option();
-          const label = () => option() === "board" ? "Board" : "List";
-          return <Tab testID={`tasks-view/segment${index()}`} accessibilityLabel={label()} selected={selected()}
-            onPress={() => props.model.setTasksView(option())} {...look.segment({ selected })} focusVisibleStyle={focusRing()}>
-            <Text {...look.label(selected)}>{label()}</Text>
+          const active = () => selected(index());
+          return <Tab testID={`${id}/segment${index()}`} accessibilityLabel={option()} selected={active()}
+            onPress={() => choose(index())} {...look.segment({ selected: active })} focusVisibleStyle={focusRing()}>
+            <Text {...look.label(active)}>{option()}</Text>
           </Tab>;
         }}</Each>
       </Tabs>
@@ -86,7 +92,7 @@ export function Tasks(props: PageProps) {
   const board = () => picker() && props.model.tasksView() === "board";
   const showAll = signal(false);
   const toggled = signal(new Set<string>());
-  const unsorted = computed(() => props.model.state().tasks);
+  const unsorted = props.model.visibleTasks;
   const decisions = computed(() => props.model.state().openDecisions);
   const tasks = computed(() => [...unsorted()].sort((a, b) =>
     Number(lane(a) === "done") - Number(lane(b) === "done") || b.updatedAt - a.updatedAt));
@@ -120,13 +126,16 @@ export function Tasks(props: PageProps) {
 
   return (
     <View style={{ flex: 1, minWidth: 0 }} onLayout={({ bounds }) => width.set(bounds.size.width)}>
-      <Header title="Tasks"><If when={picker()}><ViewPicker model={props.model} /></If></Header>
+      <Header title="Tasks" leading={<If when={props.model.state().projects && !props.model.currentProject()}>
+        <ViewPicker model={props.model} filter />
+      </If>}><If when={picker()}><ViewPicker model={props.model} /></If></Header>
       <Scroll testID="tasks-scroll" style={{ flex: 1 }} contentStyle={{ alignItems: "center", padding: space.xl }}>
         <If when={board()} else={
           <If when={width() > 0}>
             <View testID="tasks" style={{ width: "100%", maxWidth: PAGE_WIDTH, gap: space.md }}>
               <If when={!tasks().length}>
-                <Empty scene="tasks" title="The kitchen is quiet" detail="No tasks yet. Ask domo for something in Chat." />
+                <Empty scene="tasks" title="The kitchen is quiet" detail={props.model.currentProject() ? "此项目暂无任务。"
+                  : props.model.unassigned() ? "没有未归属的任务。" : "No tasks yet. Ask domo for something in Chat."} />
               </If>
               <Cards items={tasks()} board={false} />
             </View>

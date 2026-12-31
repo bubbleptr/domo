@@ -79,6 +79,8 @@ export type TaskPulse = {
 };
 
 export type TaskView = Pick<TaskRecord, "id" | "title" | "status" | "worker" | "summary" | "artifacts" | "createdAt" | "updatedAt"> & {
+  workItemId?: string;
+  projectId?: string;
   /** Only on open tasks. */
   pulse?: TaskPulse;
   /** Only on tasks an MCP client (such as Claude Code) dispatched through `POST /tasks`. */
@@ -154,7 +156,7 @@ export type ServerEvent =
   | { type: "notify"; id: string; title: string; body: string };
 
 /** `attachments`: ids from `POST /uploads`. `text` may be empty when there are some. */
-export type SendBody = { text: string; attachments?: string[]; artifactRef?: ArtifactRef };
+export type SendBody = { text: string; projectId?: string; attachments?: string[]; artifactRef?: ArtifactRef };
 export type DecideBody = DecisionAnswer;
 export type ContinueBody = { instruction?: string };
 
@@ -173,6 +175,8 @@ export type TeammateInfo = { name: string; runtime: "pi" | "codex"; description:
 /** One task as `GET /tasks` reports it: the ledger row plus what it is doing and waiting on. */
 export type TaskInspection = {
   taskId: string;
+  workItemId?: string;
+  projectId?: string;
   title: string;
   status: TaskStatus;
   worker: string | null;
@@ -197,6 +201,8 @@ export type TasksInspection = { teammates: TeammateInfo[]; tasks: TaskInspection
 
 export const taskView = (t: TaskRecord): TaskView => ({
   id: t.id,
+  workItemId: t.workItemId,
+  ...(t.projectId ? { projectId: t.projectId } : {}),
   title: t.title,
   status: t.status,
   worker: t.worker,

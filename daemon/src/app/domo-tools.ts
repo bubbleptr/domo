@@ -168,7 +168,18 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
         const { attachments, ...a } = raw as { title: string; instruction: string; worker?: string; attachments?: string[] };
         const b = batch(c.sessionId);
         const files = forwarded(ctx, attachments);
-        const result = dispatch(ctx, { id: dispatchId(c.sessionId, c.callId), ...a, attachments: files, origin: originFor(b) });
+        // A global event is a distinct scope too. Never guess which request a mixed turn is dispatching for.
+        const scopes = new Set(b.map((event) => {
+          const payload = event.payload as { type?: string; taskId?: string; projectId?: string } | null;
+          if (event.source === "user_message") return payload?.projectId;
+          if (event.source === "agent_message" && payload?.type === "task_report" && payload.taskId) {
+            return ctx.ledger.get(payload.taskId)?.projectId;
+          }
+          return undefined;
+        }));
+        if (scopes.size > 1) throw new Error("Multiple project scopes in this turn. Ask the user to resend the request in one project.");
+        const [projectId] = scopes;
+        const result = dispatch(ctx, { ...a, id: dispatchId(c.sessionId, c.callId), projectId, attachments: files, origin: originFor(b) });
         ctx.decisions.noteTask(c.runId, result.taskId);
         return result;
       },

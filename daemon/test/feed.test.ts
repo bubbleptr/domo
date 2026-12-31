@@ -150,6 +150,9 @@ test("migrate upgrades legacy pre-refactor domo_tasks and domo_feed schemas with
 
   const ledger = new TaskLedger(db, () => 999);
   const t1 = ledger.get("task:old00001")!;
+  expect(t1.workItemId).toBe("legacy:task:old00001");
+  expect(ledger.list({ includeClosed: true })).toHaveLength(3);
+  expect(db.query("SELECT * FROM domo_work_items").all()).toEqual([]);
   expect(t1.status).toBe("completed");
   expect(t1.summary).toBe("Merged feature");
   expect(t1.artifacts).toEqual([{ label: "app.tar", path: "/tmp/app.tar" }]);
@@ -164,6 +167,9 @@ test("migrate upgrades legacy pre-refactor domo_tasks and domo_feed schemas with
   // Legacy NOT NULL columns (`repo`, `trusted`, `branch`) must not reject inserts after migration.
   const fresh = ledger.insert({ id: "task:new00003", title: "New task", worker: "coder-1", origin: { channel: "desktop" }, status: "active" });
   expect(fresh.status).toBe("active");
+  expect(fresh.workItemId).toStartWith("work:");
+  expect(() => ledger.insert(fresh)).toThrow();
+  expect(db.query("SELECT id FROM domo_work_items").all()).toEqual([{ id: fresh.workItemId }]);
   expect(ledger.get("task:new00003")!.title).toBe("New task");
 
   const feed = new Feed(db, () => 999);

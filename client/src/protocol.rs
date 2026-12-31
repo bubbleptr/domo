@@ -301,6 +301,10 @@ pub enum TaskStatus {
 #[serde(rename_all = "camelCase")]
 pub struct TaskView {
     pub id: String,
+    #[serde(default)]
+    pub work_item_id: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
     pub title: String,
     pub status: TaskStatus,
     #[serde(default)]
@@ -996,6 +1000,9 @@ mod tests {
         let mut raw: Value = serde_json::from_str(include_str!("../fixtures/state.json")).unwrap();
         let fixture: StateSnapshot = serde_json::from_value(raw.clone()).unwrap();
         let project = &fixture.projects[0];
+        assert!(fixture.tasks[0].work_item_id.as_deref().unwrap().starts_with("work:"));
+        assert_eq!(fixture.tasks[0].project_id.as_ref(), Some(&project.id));
+        assert_eq!(fixture.tasks[1].project_id, None);
         assert!(project.id.starts_with("proj:"));
         assert_eq!(project.name, "Domo");
         assert_eq!(project.status, ProjectStatus::Active);

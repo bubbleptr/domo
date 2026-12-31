@@ -20,7 +20,7 @@ function Sidebar(props: { model: Model }) {
   const { model } = props;
   const { compact, narrow, toggleSidebar } = model.resident;
   const count = (name: string) => {
-    if (name === "Tasks") return model.state().tasks.filter(t => ["queued", "active", "awaiting_user", "in_review"].includes(t.status)).length;
+    if (name === "Tasks") return model.visibleTasks().filter(t => ["queued", "active", "awaiting_user", "in_review"].includes(t.status)).length;
     if (name === "Schedules") return model.state().schedules.length;
     if (name === "Inbox") return inboxEntries(model.state(), model.dismissed).length;
     return 0;

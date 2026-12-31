@@ -6,7 +6,7 @@ import type { DomoConfig } from "../config.ts";
 import { newTaskId, type ArtifactRef, type Origin } from "../domain/task.ts";
 import { Feed } from "../infra/feed.ts";
 import { Uploads, onWire, type Stored } from "../infra/uploads.ts";
-import { Kv, ScheduleLedger, TaskLedger, migrate } from "../infra/tables.ts";
+import { Kv, ScheduleLedger, TaskLedger, migrate, requireActiveProject } from "../infra/tables.ts";
 import { DesktopAdapter } from "../channels/desktop.ts";
 import { RouterChannel, type Adapter } from "../channels/router.ts";
 import { AlreadyDecided, type DecisionCard } from "../domain/decision.ts";
@@ -118,7 +118,6 @@ export function createDomod(o: DomodOptions) {
   migrate(o.store.db);
   const now = () => clock.now();
   const feed = new Feed(o.store.db, now);
-  const projects = projectRegistry(o.store.db, o.config, now, (projects) => feed.emit({ type: "projects", projects }));
   const uploads = new Uploads(join(o.config.home, "uploads"));
   const kv = new Kv(o.store.db);
   const ledger = new TaskLedger(o.store.db, now);
@@ -187,6 +186,7 @@ export function createDomod(o: DomodOptions) {
   const codex = o.codex ?? NO_CODEX;
   ctx.coders = coderSpecs(ctx, { pi: pi.runtime, codex: codex.runtime }, legacy).map((spec) => host.agent(spec));
   const sync = new Sync(ctx, canvas);
+  const projects = projectRegistry(o.store.db, o.config, now, (projects) => feed.emit({ type: "projects", projects }), () => sync.publish());
 
   // Registered before any client, so a reply clears the line before it reaches them.
   feed.subscribe((e) => {
@@ -250,8 +250,9 @@ export function createDomod(o: DomodOptions) {
     },
 
     /** A message from the user (`POST /send`), with files from `upload` and optional `artifactRef`. */
-    send(text: string, origin: Origin = { channel: "desktop" }, trusted = true, attachments: Attachment[] = [], artifactRef?: ArtifactRef): void {
-      canvas.user(text, origin, { trusted, attachments, ...(artifactRef ? { artifactRef } : {}) });
+    send(text: string, origin: Origin = { channel: "desktop" }, trusted = true, attachments: Attachment[] = [], artifactRef?: ArtifactRef, projectId?: string): void {
+      if (projectId !== undefined) requireActiveProject(o.store.db, projectId);
+      canvas.user(text, origin, { trusted, attachments, projectId, ...(artifactRef ? { artifactRef } : {}) });
     },
 
     /** `POST /uploads`: a file to attach to a message. */

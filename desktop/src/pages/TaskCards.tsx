@@ -1,4 +1,6 @@
 import { computed, Text, View, type ViewRef } from "nsh";
+import { Select } from "nsh/base";
+import { listboxProps, OptionRow } from "../design/gallery/look/listbox";
 import type { FeedItem, TaskView } from "../../../daemon/src/protocol.ts";
 import { Artifacts, Badge, Button } from "../components";
 import { CardGlow } from "../design/effects";
@@ -88,6 +90,36 @@ function TaskActions(props: { model: Model; task: TaskView; decision?: FeedItem;
   );
 }
 
+function TaskProject(props: { model: Model; task: TaskView }) {
+  const { model } = props;
+  const projects = () => model.state().projects ?? [];
+  const label = () => props.task.projectId ? projects().find(p => p.id === props.task.projectId)?.name ?? "未知项目" : "未归属";
+  const items = computed(() => projects().filter(p => p.status === "active").map(p => ({ value: p.id, title: p.name })));
+  const popup = listboxProps({ minWidth: 200 });
+  const busy = () => model.busy("assign:" + props.task.workItemId);
+  function assign(id?: string | null) {
+    const { workItemId, projectId } = props.task;
+    if (!workItemId || projectId || !items().some(p => p.value === id)) return;
+    return model.run("assign:" + workItemId, async () => {
+      await model.request("POST", `/projects/${id}/assign`, { workItemId });
+    });
+  }
+  return (
+    <View style={row} testID={`task-project:${props.task.id}`}>
+      <Text style={{ flex: 1, minWidth: 0, fontSize: 12, color: theme().textMuted, numberOfLines: 1 }}>{label()}</Text>
+      <If when={!props.task.projectId && props.task.workItemId && items().length}>
+        <Select testID={`assign:${props.task.id}`} accessibilityLabel={`认领到项目：${props.task.title}`}
+          disabled={!model.online() || busy()} value={null} items={items()} onChange={e => assign(e.value)}
+          searchable={items().length > 8} searchTestID={`assign-search:${props.task.id}`} searchAccessibilityLabel="搜索项目" searchPlaceholder="搜索项目…"
+          cover={false} offset={popup.offset} margin={popup.margin} popupStyle={isDefault() ? popup.popupStyle : { minWidth: 200 }}
+          itemClass={isDefault() ? popup.itemClass : undefined} focusVisibleStyle={focusRing()}
+          renderItem={isDefault() ? item => <OptionRow item={item} /> : undefined}
+          trigger={<Text style={{ fontSize: 12, color: tone("active").fg, lineHeight: 24 }}>{busy() ? "认领中…" : "认领 ⌄"}</Text>} />
+      </If>
+    </View>
+  );
+}
+
 export function TaskCard(props: CardProps & {
   board: boolean; expanded: boolean; toggle: () => void; decision?: FeedItem;
 }) {
@@ -134,6 +166,7 @@ export function TaskCard(props: CardProps & {
         <If when={!props.board}><Badge label={badge()[0]} kind={badge()[1]} /></If>
         <Text style={{ color: theme().textMuted, fontSize: 15 }}>{props.expanded ? "⌄" : "›"}</Text>
       </View>
+      <If when={model.state().projects !== undefined}><TaskProject task={task()} model={model} /></If>
       <If when={!props.board || props.expanded}>
         <If when={byline(task(), props.board ? undefined : props.now)}>{(who) =>
           <Text style={{ ...meta, color: theme().textMuted, numberOfLines: 1 }}>{who()}</Text>

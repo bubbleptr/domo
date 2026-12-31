@@ -1,5 +1,5 @@
 import { signal } from "nsh";
-import type { Artifact } from "../../../daemon/src/protocol.ts";
+import type { Artifact, SendBody } from "../../../daemon/src/protocol.ts";
 import type { Transport } from "../transport";
 import { feedback, type Note, type TableData } from "./data";
 
@@ -7,7 +7,7 @@ type Run = (key: string, job: () => Promise<void>) => Promise<void>;
 type ReviewDraft = { text: string; notes: Note[]; rows: Set<number>; editing?: { note: Note; index: number } };
 const empty = (): ReviewDraft => ({ text: "", notes: [], rows: new Set<number>() });
 
-export function createReview(transport: Transport, run: Run) {
+export function createReview(transport: Transport, run: Run, scopeMessage: (body: SendBody) => SendBody) {
   const active = signal<Artifact | null>(null);
   // Unsaved feedback belongs to one immutable snapshot, even across revision switches.
   const drafts = new Map<string, ReviewDraft>();
@@ -37,7 +37,7 @@ export function createReview(transport: Transport, run: Run) {
     const item = active();
     const d = draft();
     if (!item || (!d.text.trim() && !d.notes.length)) return;
-    const body = feedback(item, d.text, d.notes, table, d.rows);
+    const body = scopeMessage(feedback(item, d.text, d.notes, table, d.rows));
     return run("review:" + item.path, async () => {
       await transport.request("POST", "/send", body);
       if (active()?.path === item.path && draft() === d) draft.set(empty());

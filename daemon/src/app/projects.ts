@@ -5,14 +5,10 @@ import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { denyList } from "../codex/args.ts";
 import { codexHomeOf, within, type DomoConfig } from "../config.ts";
+import { OPEN_STATUSES } from "../domain/task.ts";
+import { ProjectError, requireActiveProject } from "../infra/tables.ts";
 import type { ProjectDetail, ProjectSummary } from "../protocol.ts";
 import { isProtectedPath, protectedRoots } from "./protect.ts";
-
-export class ProjectError extends Error {
-  constructor(readonly status: 400 | 404 | 409, message: string) {
-    super(message);
-  }
-}
 
 const path = z.string().min(1).refine((s) => !s.includes("\0") && !s.split("/").includes(".."));
 const repo = z.string().trim().refine((s) => {
@@ -46,7 +42,7 @@ function summary(row: Row): ProjectSummary {
   };
 }
 
-export function projectRegistry(db: Database, config: DomoConfig, now: () => number, changed: (projects: ProjectSummary[]) => void) {
+export function projectRegistry(db: Database, config: DomoConfig, now: () => number, changed: (projects: ProjectSummary[]) => void, tasksChanged: () => void) {
   const select = `SELECT id, name, status, created_at AS createdAt, updated_at AS updatedAt, rev,
     description, repo, root_path AS rootPath, constraints_path AS constraintsPath FROM domo_projects`;
   const list = () => db.query<Row, []>(`${select} ORDER BY rowid`).all().map(summary);
@@ -93,6 +89,10 @@ export function projectRegistry(db: Database, config: DomoConfig, now: () => num
       if (old.status === "archived" && (patch.status !== "active" || Object.keys(patch).length !== 2)) {
         throw new ProjectError(409, "Restore the archived project before editing it");
       }
+      if (patch.status === "archived" && db.query(`SELECT 1 FROM domo_work_items w JOIN domo_tasks t ON t.work_item_id = w.id
+          WHERE w.project_id = ? AND t.status IN (${OPEN_STATUSES.map(() => "?").join(",")}) LIMIT 1`).get(old.id, ...OPEN_STATUSES)) {
+        throw new ProjectError(409, "Finish or discard open tasks before archiving this project");
+      }
     }
     const at = now();
     const row: Row = {
@@ -125,9 +125,34 @@ export function projectRegistry(db: Database, config: DomoConfig, now: () => num
     return summary(row);
   });
 
+  const assign = db.transaction((projectId: string, workItemId: string) => {
+    requireActiveProject(db, projectId);
+    const item = db.query<{ project_id: string | null }, [string]>("SELECT project_id FROM domo_work_items WHERE id = ?").get(workItemId);
+    if (!item) {
+      if (!workItemId.startsWith("legacy:")) throw new ProjectError(404, "Work item not found");
+      const taskId = workItemId.slice("legacy:".length);
+      const inserted = db.query(`INSERT INTO domo_work_items (id, project_id, title, created_at, updated_at)
+        SELECT ?, ?, title, created_at, ? FROM domo_tasks WHERE id = ? AND work_item_id IS NULL`).run(workItemId, projectId, now(), taskId);
+      if (!inserted.changes) throw new ProjectError(404, "Work item not found");
+      db.run("UPDATE domo_tasks SET work_item_id = ? WHERE id = ?", [workItemId, taskId]);
+    } else if (item.project_id === null) {
+      db.run("UPDATE domo_work_items SET project_id = ?, updated_at = ? WHERE id = ?", [projectId, now(), workItemId]);
+    } else if (item.project_id !== projectId) {
+      throw new ProjectError(409, "Work item already belongs to another project");
+    }
+  });
+
   return {
     list,
     detail,
+    assign(projectId: string, input: unknown) {
+      const parsed = z.strictObject({ workItemId: z.string().trim().min(1) }).safeParse(input);
+      if (!parsed.success) throw new ProjectError(400, "Provide a workItemId");
+      const { workItemId } = parsed.data;
+      assign.immediate(projectId, workItemId);
+      tasksChanged();
+      return { workItemId, projectId };
+    },
     save(id: string | null, input: unknown) {
       const result = write.immediate(id, input);
       changed(list());

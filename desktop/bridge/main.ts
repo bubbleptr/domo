@@ -39,8 +39,12 @@ function settingPath(path: string) {
 function route(method: string, path: string, body?: unknown): string | null {
   if (typeof path !== "string") return null;
   if (path === "/projects" && (method === "GET" || method === "POST")) return path;
-  if ((method === "GET" || method === "PUT") &&
-    /^\/projects\/proj(?::|%3[Aa])[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(path)) return path;
+  const project = /^\/projects\/proj(?::|%3[Aa])[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(\/assign)?$/.exec(path);
+  if (project) {
+    if (!project[1]) return method === "GET" || method === "PUT" ? path : null;
+    return method === "POST" && body && typeof body === "object" && Object.keys(body).length === 1 &&
+      "workItemId" in body && typeof body.workItemId === "string" && body.workItemId.trim() ? path : null;
+  }
   if (method === "GET") {
     if (path === "/state" || path === "/settings" || path === "/pi" || path === "/codex") return path;
     if (/^\/feed(?:\?(?:before|limit)=[1-9]\d*(?:&(?:before|limit)=[1-9]\d*)?)?$/.test(path)) return path;

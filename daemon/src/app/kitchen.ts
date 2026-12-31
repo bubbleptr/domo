@@ -141,6 +141,7 @@ function coderSpec(
         payload: {
           type: "task_report",
           taskId: task.id,
+          ...(task.projectId ? { projectId: task.projectId } : {}),
           title: task.title,
           worker: name,
           status: "in_review",

@@ -42,7 +42,7 @@ export function setupDomod(
     discardTask: async () => refuse(),
     continueTask: async () => refuse(),
     cancelSchedule: async () => refuse(),
-    projects: { list: refuse, detail: refuse, save: refuse },
+    projects: { list: refuse, detail: refuse, save: refuse, assign: refuse },
     settings: {
       view: files.view,
       save: (c) => {

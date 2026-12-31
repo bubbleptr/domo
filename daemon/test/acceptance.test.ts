@@ -305,6 +305,34 @@ test("A7: teammates use separate persistent workspaces; discarding mid-run keeps
   expect(existsSync(dirA)).toBe(true);
 });
 
+test("dispatch inherits the sending event and a later report follows its own task after a project switch", async () => {
+  const w = await world({
+    domo: [dispatch("first", "A work"), dispatch("second", "B work"), dispatch("follow", "A follow-up")],
+    coders: [[implement()]],
+  });
+  const a = w.d.projects.save(null, { name: "A" });
+  const b = w.d.projects.save(null, { name: "B" });
+  w.d.send("first", undefined, true, [], undefined, a.id);
+  await w.d.domo.step.worker();
+  w.d.send("second", undefined, true, [], undefined, b.id);
+  await w.d.domo.step.worker();
+  await w.settle();
+  expect(w.runtimes.domo.runs[2]!.input.events[0]!.payload).toMatchObject({ type: "task_report", projectId: a.id });
+  const tasks = w.d.state().tasks;
+  expect(Object.fromEntries(tasks.map(t => [t.title, t.projectId]))).toEqual({ "A work": a.id, "B work": b.id, "A follow-up": a.id });
+  expect(new Set(tasks.map(t => t.workItemId)).size).toBe(3);
+});
+
+test("mixed user events cannot silently route a dispatch to either project or global scope", async () => {
+  const w = await world({ domo: [dispatch("mixed")] });
+  const a = w.d.projects.save(null, { name: "A" });
+  w.d.send("first", undefined, true, [], undefined, a.id);
+  w.d.send("global");
+  await w.settle();
+  expect(w.runtimes.domo.runs[0]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("Multiple project scopes") });
+  expect(w.d.state().tasks).toEqual([]);
+});
+
 test("A8: three interrupts in a row stop the run each time, nothing goes dead, and the session carries on", async () => {
   const w = await world({
     domo: [
@@ -323,6 +351,13 @@ test("A8: three interrupts in a row stop the run each time, nothing goes dead, a
   const draining = coder.step.worker();
   for (let n = 1; n <= 3; n++) {
     await runtime.started(n);
+    if (n === 1) {
+      // Recreate an unbound pre-upgrade row while its original session is still running.
+      w.store.db.run("UPDATE domo_tasks SET work_item_id = NULL WHERE id = ?", [task!.id]);
+      w.store.db.run("DELETE FROM domo_work_items WHERE id = ?", [task!.workItemId]);
+      const project = w.d.projects.save(null, { name: "A" });
+      w.d.projects.assign(project.id, { workItemId: `legacy:${task!.id}` });
+    }
     w.d.send(`change ${n}`);
     await w.d.domo.step.worker();
   }
@@ -332,7 +367,7 @@ test("A8: three interrupts in a row stop the run each time, nothing goes dead, a
   expect(coder.read.runs().slice(0, 3).map((r) => r.error)).toEqual(Array(3).fill("interrupted: the run was aborted"));
   expect(coder.read.sessions()).toHaveLength(1);
   expect(texts(runtime.runs[3]!.input).filter(Boolean)).toEqual(["change 1", "change 2", "change 3"]);
-  expect(w.d.ctx.ledger.get(task!.id)!.status).toBe("active");
+  expect(w.d.ctx.ledger.get(task!.id)).toMatchObject({ status: "active", workItemId: `legacy:${task!.id}`, projectId: w.d.projects.list()[0]!.id });
 });
 
 // Codex teammates (`coderRuntime: "codex"`): full access with denyGuard + ask_user + submit_for_review.

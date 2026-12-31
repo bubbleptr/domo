@@ -64,8 +64,11 @@ function stable(state: StateSnapshot, uploadId: string): string {
   const named: Record<string, string> = { "Add feature file": "c57a3762", "Clean build": "f20c258b" };
   const tasks = [...state.tasks].sort((a, b) => named[a.title]!.localeCompare(named[b.title]!));
   let raw = JSON.stringify({ ...state, tasks }, null, 2);
-  for (const t of tasks) raw = raw.replaceAll(t.id, `task:${named[t.title]!}`);
-  raw = raw.replace(state.projects![0]!.id, "proj:923a0874-faad-4a8c-b608-2991b1e241af");
+  for (const t of tasks) {
+    raw = raw.replaceAll(t.id, `task:${named[t.title]!}`);
+    raw = raw.replaceAll(t.workItemId!, `work:${named[t.title]!}-a520-40db-a55d-0b598cf05fd4`);
+  }
+  raw = raw.replaceAll(state.projects![0]!.id, "proj:923a0874-faad-4a8c-b608-2991b1e241af");
   raw = raw.replace(/"at": \d+/g, '"at": 1794992400000');
   raw = raw.replace(/"(createdAt|updatedAt)": \d+/g, '"$1": 1794992400000');
   return raw.replaceAll(uploadId, "0123456789abcdef");
@@ -87,13 +90,18 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
     expect((await s.json("POST", "/send", { text: "add a feature file and clean the build", attachments: [attachment.id] })).status).toBe(202);
     await s.w.settle();
 
-    expect((await s.json("POST", "/projects", { name: "Domo", description: "Personal cloud computer", repo: "github.com/bubbleptr/domo" })).status).toBe(201);
+    const project = await s.json<ProjectSummary>("POST", "/projects", { name: "Domo", description: "Personal cloud computer", repo: "github.com/bubbleptr/domo" });
+    expect(project.status).toBe(201);
+    const workItemId = s.w.d.state().tasks.find((task) => task.title === "Add feature file")!.workItemId;
+    expect((await s.json("POST", `/projects/${project.body.id}/assign`, { workItemId })).status).toBe(200);
     const snap = (await s.json<StateSnapshot>("GET", "/state")).body;
     const stableText = stable(snap, attachment.id);
     const parsed = JSON.parse(stableText) as StateSnapshot;
     expect(parsed.tasks).toHaveLength(2);
     expect(parsed.tasks.find((t) => t.title === "Add feature file")).toEqual({
       id: "task:c57a3762",
+      workItemId: "work:c57a3762-a520-40db-a55d-0b598cf05fd4",
+      projectId: "proj:923a0874-faad-4a8c-b608-2991b1e241af",
       title: "Add feature file",
       status: "in_review",
       worker: "coder-1",
@@ -105,6 +113,7 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
     });
     expect(parsed.tasks.find((t) => t.title === "Clean build")).toEqual({
       id: "task:f20c258b",
+      workItemId: "work:f20c258b-a520-40db-a55d-0b598cf05fd4",
       title: "Clean build",
       status: "awaiting_user",
       worker: "coder-2",
@@ -196,6 +205,84 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
     expect((await s.json("POST", `/tasks/${cleanTask.id}/discard`)).status).toBe(200);
     const closed = (await s.json<StateSnapshot>("GET", "/state")).body.tasks.find((t) => t.id === cleanTask.id)!;
     expect(closed.status).toBe("closed");
+  } finally {
+    s.close();
+  }
+});
+
+test("claiming legacy work is atomic, idempotent and never moves it to another project", async () => {
+  const s = await served();
+  try {
+    const { d, store } = s.w;
+    const a = d.projects.save(null, { name: "A" });
+    const b = d.projects.save(null, { name: "B" });
+    store.db.run(`INSERT INTO domo_tasks (id, title, status, created_at, updated_at)
+      VALUES ('task:aaaa1111', 'Old', 'completed', 101, 102)`);
+    const task = d.state().tasks[0]!;
+    const workItemId = "legacy:task:aaaa1111";
+    expect(task.workItemId).toBe(workItemId);
+    const assign = (id: string, item: unknown) => s.json("POST", `/projects/${encodeURIComponent(id)}/assign`, { workItemId: item });
+    expect((await assign(a.id, " ")).status).toBe(400);
+    expect((await assign("missing", workItemId)).status).toBe(404);
+    expect((await assign(a.id, "legacy:task:99999999")).status).toBe(404);
+    const events: ServerEvent[] = [];
+    const stop = d.subscribe((e) => events.push(e));
+    for (let i = 0; i < 2; i++) expect(await assign(a.id, workItemId)).toEqual({ status: 200, body: { workItemId, projectId: a.id } });
+    expect((await assign(b.id, workItemId)).status).toBe(409);
+    stop();
+    expect(events.filter(e => e.type === "tasks")).toEqual([{ type: "tasks", tasks: [{ ...task, projectId: a.id }] }]);
+    expect(store.db.query("SELECT id, project_id, created_at FROM domo_work_items").all()).toEqual([{ id: workItemId, project_id: a.id, created_at: 101 }]);
+    expect(d.state().feed).toEqual([]);
+  } finally {
+    s.close();
+  }
+});
+
+test("archive blocks open tasks, then rejects assignment, sends and MCP resumes until restored", async () => {
+  const s = await served();
+  try {
+    const { d, config } = s.w;
+    config.experimental.mcp = true;
+    const project = d.projects.save(null, { name: "A" });
+    const path = `/projects/${project.id}`;
+    const archive = () => s.json("PUT", path, { expectedRev: 1, status: "archived" });
+    const created = await s.json<{ taskId: string }>("POST", "/tasks", { title: "First", instruction: "start" });
+    expect(created.status).toBe(201);
+    const id = created.body.taskId;
+    const { workItemId, projectId } = d.state().tasks[0]!;
+    expect(projectId).toBeUndefined();
+    expect((await s.json("POST", `${path}/assign`, { workItemId: `legacy:${id}` })).status).toBe(404);
+    expect((await s.json("POST", `${path}/assign`, { workItemId })).status).toBe(200);
+    for (const status of ["active", "queued", "awaiting_user", "in_review"] as const) {
+      d.ctx.ledger.update(id, { status });
+      expect((await archive()).status).toBe(409);
+    }
+    d.ctx.ledger.update(id, { status: "completed" });
+    expect((await archive()).status).toBe(200);
+    const append = () => s.json("POST", `/tasks/${id}/append`, { instruction: "resume", interrupt: true });
+    expect((await append()).status).toBe(409);
+    expect((await s.json("POST", `${path}/assign`, { workItemId })).status).toBe(409);
+    expect((await s.json("POST", "/send", { text: "go", projectId: project.id })).status).toBe(409);
+    expect((await s.json("POST", "/send", { text: "go", projectId: "missing" })).status).toBe(404);
+    expect((await s.json("POST", "/send", { text: "go", projectId: null })).status).toBe(400);
+    expect(d.state().tasks[0]).toMatchObject({ id, status: "completed", projectId: project.id });
+    expect((await s.json("PUT", path, { expectedRev: 2, status: "active" })).status).toBe(200);
+    expect((await append()).status).toBe(200);
+  } finally {
+    s.close();
+  }
+});
+
+test("archive between /send and dispatch prevents even an already queued message from starting work", async () => {
+  const s = await served();
+  try {
+    const { id } = s.w.d.projects.save(null, { name: "A" });
+    expect((await s.json("POST", "/send", { text: "go", projectId: id })).status).toBe(202);
+    s.w.d.projects.save(id, { expectedRev: 1, status: "archived" });
+    await s.w.settle();
+    expect(s.w.runtimes.domo.runs[0]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("archived") });
+    expect(s.w.d.state().tasks).toEqual([]);
+    expect(s.w.store.db.query("SELECT id FROM domo_work_items").all()).toEqual([]);
   } finally {
     s.close();
   }

@@ -144,8 +144,17 @@ export function migrate(db: Database): void {
     root_path TEXT,
     constraints_path TEXT
   )`);
+  db.run(`CREATE TABLE IF NOT EXISTS domo_work_items (
+    id TEXT PRIMARY KEY,
+    project_id TEXT REFERENCES domo_projects(id),
+    title TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`);
+  db.run("CREATE INDEX IF NOT EXISTS work_items_project ON domo_work_items(project_id)");
   db.run(`CREATE TABLE IF NOT EXISTS domo_tasks (
     id TEXT PRIMARY KEY,
+    work_item_id TEXT REFERENCES domo_work_items(id),
     title TEXT NOT NULL,
     origin TEXT NOT NULL DEFAULT '{"channel":"desktop"}',
     via TEXT NOT NULL DEFAULT 'domo',
@@ -158,6 +167,8 @@ export function migrate(db: Database): void {
     updated_at INTEGER NOT NULL
   )`);
   const taskColumns = db.query<{ name: string }, []>("PRAGMA table_info(domo_tasks)").all().map((c) => c.name);
+  if (!taskColumns.includes("work_item_id")) db.run("ALTER TABLE domo_tasks ADD COLUMN work_item_id TEXT REFERENCES domo_work_items(id)");
+  db.run("CREATE UNIQUE INDEX IF NOT EXISTS tasks_work_item ON domo_tasks(work_item_id)");
   if (!taskColumns.includes("summary")) db.run("ALTER TABLE domo_tasks ADD COLUMN summary TEXT");
   if (!taskColumns.includes("artifacts")) db.run("ALTER TABLE domo_tasks ADD COLUMN artifacts TEXT");
   if (!taskColumns.includes("via")) db.run("ALTER TABLE domo_tasks ADD COLUMN via TEXT NOT NULL DEFAULT 'domo'");
@@ -201,8 +212,24 @@ export function migrate(db: Database): void {
   migrateLegacyFeedCards(db);
 }
 
+export class ProjectError extends Error {
+  constructor(readonly status: 400 | 404 | 409, message: string) {
+    super(message);
+  }
+}
+
+export function requireActiveProject(db: Database, id: string): void {
+  const project = db.query<{ status: string }, [string]>("SELECT status FROM domo_projects WHERE id = ?").get(id);
+  if (!project) throw new ProjectError(404, "Project not found");
+  if (project.status !== "active") throw new ProjectError(409, "Restore the archived project first");
+}
+
+const taskSelect = `SELECT t.*, w.project_id FROM domo_tasks t LEFT JOIN domo_work_items w ON w.id = t.work_item_id`;
+
 type TaskRow = {
   id: string;
+  work_item_id: string | null;
+  project_id: string | null;
   title: string;
   origin: string;
   via: string;
@@ -217,6 +244,8 @@ type TaskRow = {
 
 const toTask = (r: TaskRow): TaskRecord => ({
   id: r.id as TaskId,
+  workItemId: r.work_item_id ?? `legacy:${r.id}`,
+  ...(r.project_id ? { projectId: r.project_id } : {}),
   title: r.title,
   origin: JSON.parse(r.origin) as Origin,
   via: r.via === "mcp" ? "mcp" : "domo",
@@ -241,11 +270,13 @@ export class TaskLedger {
   }
 
   insert(
-    t: Omit<TaskRecord, "createdAt" | "updatedAt" | "sessionId" | "summary" | "artifacts" | "via"> & { summary?: string | null; artifacts?: Artifact[]; via?: TaskVia },
+    t: Omit<TaskRecord, "workItemId" | "createdAt" | "updatedAt" | "sessionId" | "summary" | "artifacts" | "via"> & { summary?: string | null; artifacts?: Artifact[]; via?: TaskVia },
   ): TaskRecord {
     const at = this.now();
+    const workItemId = `work:${crypto.randomUUID()}`;
     const pairs: [string, string | number | null][] = [
       ["id", t.id],
+      ["work_item_id", workItemId],
       ["title", t.title],
       ["origin", JSON.stringify(t.origin)],
       ["via", t.via ?? "domo"],
@@ -263,23 +294,29 @@ export class TaskLedger {
     if (this.cols.has("close_pending")) pairs.push(["close_pending", 0]);
     const names = pairs.map(([k]) => k).join(", ");
     const placeholders = pairs.map(() => "?").join(", ");
-    this.db.query(`INSERT INTO domo_tasks (${names}) VALUES (${placeholders})`).run(...pairs.map(([, v]) => v));
-    return this.get(t.id)!;
+    return this.db.transaction(() => {
+      if (t.projectId !== undefined) requireActiveProject(this.db, t.projectId);
+      this.db.run(`INSERT INTO domo_work_items (id, project_id, title, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
+        [workItemId, t.projectId ?? null, t.title, at, at]);
+      this.db.query(`INSERT INTO domo_tasks (${names}) VALUES (${placeholders})`).run(...pairs.map(([, v]) => v));
+      return this.get(t.id)!;
+    }).immediate();
   }
 
   get(id: string): TaskRecord | null {
-    const r = this.db.query<TaskRow, [string]>("SELECT * FROM domo_tasks WHERE id = ?").get(id);
+    const r = this.db.query<TaskRow, [string]>(`${taskSelect} WHERE t.id = ?`).get(id);
     return r ? toTask(r) : null;
   }
 
   list(o: { includeClosed?: boolean } = {}): TaskRecord[] {
-    const all = this.db.query<TaskRow, []>("SELECT * FROM domo_tasks ORDER BY created_at, id").all().map(toTask);
+    const all = this.db.query<TaskRow, []>(`${taskSelect} ORDER BY t.created_at, t.id`).all().map(toTask);
     return o.includeClosed ? all : all.filter((t) => OPEN_STATUSES.includes(t.status));
   }
 
   update(id: string, patch: Partial<Pick<TaskRecord, "status" | "worker" | "sessionId" | "summary" | "artifacts">>): TaskRecord {
     const cur = this.get(id);
     if (!cur) throw new Error(`No task ${id}.`);
+    if (cur.projectId && !OPEN_STATUSES.includes(cur.status)) requireActiveProject(this.db, cur.projectId);
     const next = { ...cur, ...patch };
     this.db
       .query("UPDATE domo_tasks SET status = ?, worker = ?, session_id = ?, summary = ?, artifacts = ?, updated_at = ? WHERE id = ?")
