@@ -185,7 +185,7 @@ export class Sync {
         const dead = unackedDeadEvents(ctx, coder, task.id, sessionId, task.id);
         ctx.ledger.update(task.id, { status: "dead" });
         const deadId = dead.at(-1)?.id ?? "dead";
-        ctx.router.notice(`dead:${task.id}:${deadId}`, "Domo · task stopped", `${task.title} failed three times in a row and stopped.`);
+        ctx.router.notice(`dead:${task.id}:${deadId}`, "Domo · task stopped", `${task.title} failed three times in a row and stopped.`, task.projectId);
       }
     }
     for (const { key } of ctx.kv.prefix<boolean>("close_pending:")) {

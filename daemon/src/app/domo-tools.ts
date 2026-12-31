@@ -1,7 +1,7 @@
 import type { Event, ToolDef } from "@aoa-dev/sdk";
-import { LAST_ORIGIN, msgArtifactsKey, msgOriginKey, msgTasksKey } from "../channels/router.ts";
+import { LAST_ORIGIN, msgArtifactsKey, msgOriginKey, msgProjectKey, msgTasksKey } from "../channels/router.ts";
 import type { Artifact, Origin } from "../domain/task.ts";
-import { batchOf, batchTrusted, originOf, type Ctx } from "./context.ts";
+import { batchOf, batchTrusted, originOf, projectOf, type Ctx } from "./context.ts";
 import { createCanvasArtifact } from "./artifacts.ts";
 import { appendTo, completeTask, discardTask, dispatch, dispatchId, inspect } from "./tasks.ts";
 import { externalTools } from "./external.ts";
@@ -87,6 +87,8 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
               // The same key the kernel gives the message, so the router finds these origins and artifacts when it delivers.
               const targets = originsFor(b, scheduleId);
               ctx.kv.set(msgOriginKey(msgKey), targets.length === 1 ? targets[0]! : targets);
+              const projectId = projectOf(ctx, b);
+              if (projectId) ctx.kv.set(msgProjectKey(msgKey), projectId);
               const reportArtifacts = b.flatMap((e) => {
                 const p = e.payload as { type?: unknown; artifacts?: unknown } | null;
                 return p?.type === "task_report" && Array.isArray(p.artifacts) ? (p.artifacts as Artifact[]) : [];
@@ -168,17 +170,8 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
         const { attachments, ...a } = raw as { title: string; instruction: string; worker?: string; attachments?: string[] };
         const b = batch(c.sessionId);
         const files = forwarded(ctx, attachments);
-        // A global event is a distinct scope too. Never guess which request a mixed turn is dispatching for.
-        const scopes = new Set(b.map((event) => {
-          const payload = event.payload as { type?: string; taskId?: string; projectId?: string } | null;
-          if (event.source === "user_message") return payload?.projectId;
-          if (event.source === "agent_message" && payload?.type === "task_report" && payload.taskId) {
-            return ctx.ledger.get(payload.taskId)?.projectId;
-          }
-          return undefined;
-        }));
-        if (scopes.size > 1) throw new Error("Multiple project scopes in this turn. Ask the user to resend the request in one project.");
-        const [projectId] = scopes;
+        const projectId = projectOf(ctx, b);
+        if (projectId === null) throw new Error("Multiple project scopes in this turn. Ask the user to resend the request in one project.");
         const result = dispatch(ctx, { ...a, id: dispatchId(c.sessionId, c.callId), projectId, attachments: files, origin: originFor(b) });
         ctx.decisions.noteTask(c.runId, result.taskId);
         return result;

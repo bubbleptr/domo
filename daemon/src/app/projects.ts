@@ -145,6 +145,7 @@ export function projectRegistry(db: Database, config: DomoConfig, now: () => num
   return {
     list,
     detail,
+    requireExists(id: string) { get(id); },
     assign(projectId: string, input: unknown) {
       const parsed = z.strictObject({ workItemId: z.string().trim().min(1) }).safeParse(input);
       if (!parsed.success) throw new ProjectError(400, "Provide a workItemId");

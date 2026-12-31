@@ -121,7 +121,7 @@ export function dispatch(
   const body = assigned.status === "active"
     ? `Dispatched · ${title} · ${assigned.worker}`
     : `Queued · ${title}${assigned.worker ? ` · waiting for ${assigned.worker}` : ""}`;
-  ctx.feed.add(initialEvent.dedupeKey, "notice", body);
+  ctx.feed.add(initialEvent.dedupeKey, "notice", body, { projectId: assigned.projectId });
   return { taskId: assigned.id, worker: assigned.worker };
 }
 
@@ -293,7 +293,7 @@ export function completeTask(ctx: Ctx, taskId: string): { status: "completed" } 
     ctx.kv.delete(resumedAtKey(task.id));
     ctx.kv.delete(stallKey(task.id));
     ctx.decisions.resolveWhere((c) => c.taskId === task.id);
-    ctx.feed.add(`done:${task.id}:${crypto.randomUUID()}`, "notice", `Done · ${noticeTitle(task.title)} · ${elapsedTime(done.updatedAt - startedAt)}`);
+    ctx.feed.add(`done:${task.id}:${crypto.randomUUID()}`, "notice", `Done · ${noticeTitle(task.title)} · ${elapsedTime(done.updatedAt - startedAt)}`, { projectId: task.projectId });
     return task.worker;
   })();
   ctx.workspaceGc.request(worker);
@@ -321,7 +321,7 @@ export async function discardTask(ctx: Ctx, taskId: string): Promise<{ status: "
   if (coder && sessionId !== null) coder.abort(sessionId);
 
   const done = await closeTaskSessions(ctx, ctx.ledger.get(task.id)!);
-  ctx.feed.add(`finish:${task.id}`, "notice", `Discarded ${task.title}.`);
+  ctx.feed.add(`finish:${task.id}`, "notice", `Discarded ${task.title}.`, { projectId: task.projectId });
   ctx.workspaceGc.request(task.worker);
   return { status: "closed", busy: !done };
 }

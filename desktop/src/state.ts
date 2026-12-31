@@ -38,6 +38,7 @@ function normalizeTasks(tasks: TaskView[]): TaskView[] {
 export function composerEcho(body: SendBody, item: FeedItem) {
   const ids = body.attachments ?? [];
   return item.kind === "user" && (!item.origin || item.origin.channel === "desktop")
+    && body.projectId === item.projectId
     && !item.artifactRef && !body.artifactRef && item.body === body.text
     && (item.attachments?.length ?? 0) === ids.length && ids.every((id, i) => id === item.attachments?.[i]?.id);
 }

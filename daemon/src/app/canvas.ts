@@ -193,7 +193,7 @@ export class Canvas {
     const attachments = o.attachments ?? [];
     kv.set(LAST_ORIGIN, origin);
     kv.set(LAST_ACTIVITY, now);
-    feed.add(`in:${key}`, "user", text, { origin, attachments, ...(o.artifactRef ? { artifactRef: o.artifactRef } : {}) });
+    feed.add(`in:${key}`, "user", text, { origin, projectId: o.projectId, attachments, ...(o.artifactRef ? { artifactRef: o.artifactRef } : {}) });
     const payload = {
       type: "user",
       text,

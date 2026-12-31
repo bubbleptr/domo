@@ -38,6 +38,7 @@ fn load_with_artifacts(s: &mut Ui, doc_path: String, table_path: String) {
     let seq = snapshot.feed.last().map_or(1, |i| i.seq) + 1;
     snapshot.feed.push(FeedItem {
         tasks: Vec::new(),
+        project_id: None,
         seq,
         at: 1794992400000.0,
         kind: FeedKind::Domo,
@@ -193,6 +194,7 @@ fn document_stage_drag_select_opens_popover_persists_highlights_and_batches_comm
             ServerEvent::Feed {
                 item: FeedItem {
                     tasks: Vec::new(),
+                    project_id: None,
                     seq: msg_seq + 1,
                     at: 1794992410000.0,
                     kind: FeedKind::Domo,

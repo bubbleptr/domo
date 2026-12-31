@@ -68,8 +68,48 @@ test("a project name conflict keeps the draft and leaves global chat intact", as
   await app.press("id:project-picker");
   await app.press("text:Domo");
   await app.waitFor("id:project-picker >> text:Domo");
+  await app.waitFor("id:item:6");
+  expect(app.shows("text:与 Domo Chat 共享上下文")).toBe(true);
+  expect(app.shows("id:item:1")).toBe(false);
+  expect(app.shows("id:item:4")).toBe(false);
+  expect(app.shows(reply)).toBe(false);
+  expect(app.value("id:composer")).toBe("");
+  await app.type("id:composer", "Project delivery");
+  await app.submit("id:composer");
+  await app.waitFor("id:item:7 >> text:Project delivery");
+  expect(app.shows("id:pending-send:1")).toBe(false);
+  await app.press("id:chat-task:6:task:c57a3762");
+  await app.waitFor("id:task:task:c57a3762");
+  await app.press("id:nav:inbox");
+  await app.press("id:inbox-chat:call:q1");
+  await app.waitFor("id:project-picker >> text:全部");
+  expect(app.shows("id:item:7")).toBe(true);
   expect(app.value("id:composer")).toBe("Keep this draft");
   expect(app.shows(reply)).toBe(true);
+});
+
+test("archiving a project cannot send its draft or staged attachments into global Chat", async () => {
+  const app = await open("./App.tsx", desktop);
+  await app.waitFor(reply);
+  await app.type("id:composer", "Global draft");
+  await app.press("id:project-picker");
+  await app.press("text:新建项目…");
+  await app.type("id:project-name", "Atlas");
+  await app.press("id:project-save");
+  await app.waitFor("text:此项目还没有消息。");
+  await app.type("id:composer", "Atlas draft");
+  app.onPick(() => [{ name: "notes.txt", data: new Uint8Array([65]) }]);
+  await app.press("id:attach");
+  await app.waitFor("id:uploaded:1");
+  await app.press("id:project-picker");
+  await app.press("text:归档项目");
+  await app.waitFor(reply);
+  expect(app.value("id:composer")).toBe("Global draft");
+  expect(app.shows("id:staged")).toBe(false);
+  await app.press("id:project-picker");
+  await app.press("text:恢复 Atlas");
+  await app.waitFor("id:uploaded:1");
+  expect(app.value("id:composer")).toBe("Atlas draft");
 });
 
 test("reconnect drops stale callbacks and failed writes preserve both drafts until explicit retry", async () => {

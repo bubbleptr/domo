@@ -35,19 +35,31 @@ function settingPath(path: string) {
   ].some(pattern => pattern.test(path));
 }
 
+const projectId = /^proj(?::|%3[Aa])[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+
 /** Never accept a host, arbitrary URL, path traversal or MCP action from the UI. */
 function route(method: string, path: string, body?: unknown): string | null {
   if (typeof path !== "string") return null;
   if (path === "/projects" && (method === "GET" || method === "POST")) return path;
-  const project = /^\/projects\/proj(?::|%3[Aa])[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(\/assign)?$/.exec(path);
-  if (project) {
-    if (!project[1]) return method === "GET" || method === "PUT" ? path : null;
+  const project = /^\/projects\/([^/]+)(\/assign)?$/.exec(path);
+  if (project && projectId.test(project[1]!)) {
+    if (!project[2]) return method === "GET" || method === "PUT" ? path : null;
     return method === "POST" && body && typeof body === "object" && Object.keys(body).length === 1 &&
       "workItemId" in body && typeof body.workItemId === "string" && body.workItemId.trim() ? path : null;
   }
   if (method === "GET") {
     if (path === "/state" || path === "/settings" || path === "/pi" || path === "/codex") return path;
-    if (/^\/feed(?:\?(?:before|limit)=[1-9]\d*(?:&(?:before|limit)=[1-9]\d*)?)?$/.test(path)) return path;
+    if (path === "/feed") return path;
+    if (path.startsWith("/feed?")) {
+      const seen = new Set<string>();
+      for (const part of path.slice(6).split("&")) {
+        const [key, value, extra] = part.split("=");
+        if (!key || !value || extra !== undefined || seen.has(key)) return null;
+        if (key === "projectId" ? !projectId.test(value) : !["before", "limit"].includes(key) || !/^[1-9]\d*$/.test(value)) return null;
+        seen.add(key);
+      }
+      return path;
+    }
   }
   if (method === "PUT" && body && typeof body === "object") {
     if (path === "/settings" && "models" in body && body.models && typeof body.models === "object") return path;

@@ -4,6 +4,115 @@ const scene = (mode: string) => open("./SyncScene.tsx", {
   platform: "macos", width: 1060, height: 850, clock: {}, host: { params: { mode } },
 });
 
+test("project pages and drafts stay local while global activity and typing continue", async () => {
+  const app = await scene("project");
+  await app.waitFor("text:Global command");
+  await app.press("id:project-picker");
+  await app.press("text:Atlas");
+  await app.waitFor("text:Atlas head");
+  expect(app.shows("text:Global command")).toBe(false);
+  expect(app.shows("id:item:2")).toBe(false);
+  await app.press("id:load-earlier");
+  await app.type("id:composer", "Atlas draft");
+  await app.press("id:project-picker");
+  await app.press("text:Boreal");
+  await app.wait(600);
+  expect(app.value("id:composer")).toBe("");
+  expect(app.shows("text:Earlier Atlas")).toBe(false);
+  expect(app.shows("id:chat-typing")).toBe(false);
+  await app.press("id:project-picker");
+  await app.press("text:Atlas");
+  expect(app.value("id:composer")).toBe("Atlas draft");
+  expect(app.shows("text:Earlier Atlas")).toBe(true);
+  expect(app.shows("id:load-earlier")).toBe(false);
+  await app.press("id:project-picker");
+  await app.press("text:全部");
+  expect(app.shows("id:chat-typing")).toBe(true);
+  expect(app.shows("text:Earlier Atlas")).toBe(false);
+});
+
+test("delayed upload and failed send restore the attachment only to the original scope", async () => {
+  const app = await scene("project");
+  await app.waitFor("label:Online");
+  await app.press("id:project-picker");
+  await app.press("text:Atlas");
+  app.onPick(() => [{ name: "review.txt", data: new Uint8Array([65]) }]);
+  await app.press("id:attach");
+  await app.waitFor("id:staged:1");
+  await app.press("id:project-picker");
+  await app.press("text:Boreal");
+  await app.wait(400);
+  expect(app.shows("id:staged")).toBe(false);
+  await app.press("id:project-picker");
+  await app.press("text:Atlas");
+  await app.waitFor("id:uploaded:1");
+  await app.press("id:send");
+  await app.waitFor("id:pending-send:1");
+  await app.press("id:project-picker");
+  await app.press("text:全部");
+  await app.wait(600);
+  expect(app.shows("id:staged")).toBe(false);
+  await app.press("id:project-picker");
+  await app.press("text:Atlas");
+  expect(app.shows("id:uploaded:1")).toBe(true);
+  expect(app.shows("text:Atlas failed")).toBe(true);
+});
+
+test("identical echoes and failed in-flight sends do not cross projects", async () => {
+  const app = await scene("project");
+  await app.waitFor("label:Online");
+  await app.press("id:project-picker");
+  await app.press("text:Atlas");
+  await app.type("id:composer", "Same");
+  await app.submit("id:composer");
+  await app.waitFor("id:pending-send:1");
+  await app.press("id:project-picker");
+  await app.press("text:Boreal");
+  expect(app.shows("id:pending-send:1")).toBe(false);
+  await app.type("id:composer", "Same");
+  await app.submit("id:composer");
+  await app.waitFor("id:item:31 >> text:Same");
+  await app.type("id:composer", "Next");
+  await app.wait(600);
+  expect(app.value("id:composer")).toBe("Next");
+  expect(app.shows("text:Atlas failed")).toBe(false);
+  await app.press("id:project-picker");
+  await app.press("text:Atlas");
+  expect(app.shows("text:Atlas failed")).toBe(true);
+  expect(app.value("id:composer")).toBe("Same");
+  expect(app.shows("id:item:31")).toBe(false);
+});
+
+test("reconnect rejects the old project response and retains the draft", async () => {
+  const app = await scene("project-reconnect");
+  await app.waitFor("label:Online");
+  await app.press("id:project-picker");
+  await app.press("text:Atlas");
+  await app.type("id:composer", "Keep");
+  await app.wait(150);
+  expect(app.shows("label:Offline")).toBe(true);
+  await app.wait(900);
+  expect(app.shows("text:Reconnected Atlas")).toBe(true);
+  expect(app.shows("text:Atlas head")).toBe(false);
+  expect(app.value("id:composer")).toBe("Keep");
+  expect(app.shows("id:chat-typing")).toBe(false);
+});
+
+test("projects without projectChat keep Tasks but require an explicit switch to send globally", async () => {
+  const app = await scene("project-old");
+  await app.waitFor("label:Online");
+  await app.press("id:project-picker");
+  await app.press("text:Atlas");
+  await app.waitFor("id:project-upgrade");
+  expect(app.shows("id:composer")).toBe(false);
+  await app.press("id:nav:tasks");
+  await app.waitFor("text:此项目暂无任务。");
+  await app.press("id:nav:chat");
+  await app.press("id:global-chat");
+  await app.waitFor("id:composer");
+  expect(app.shows("id:project-context")).toBe(false);
+});
+
 test("a delayed echo keeps its optimistic bubble through HTTP success and an unrelated review", async () => {
   const app = await scene("delay");
   await app.waitFor("label:Online");

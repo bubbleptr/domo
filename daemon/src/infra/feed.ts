@@ -4,6 +4,7 @@ import type { Attachment, FeedItem, FeedKind, FeedPage, ReportedTask, ServerEven
 
 type Row = {
   seq: number;
+  project_id: string | null;
   key: string;
   at: number;
   kind: string;
@@ -19,6 +20,7 @@ type Row = {
 
 const toItem = (r: Row): FeedItem => ({
   seq: r.seq,
+  ...(r.project_id ? { projectId: r.project_id } : {}),
   at: r.at,
   kind: r.kind as FeedKind,
   body: r.body,
@@ -45,11 +47,11 @@ export class Feed {
     key: string,
     kind: FeedKind,
     body: string,
-    o: { data?: unknown; origin?: Origin | null; attachments?: Attachment[]; artifacts?: Artifact[]; artifactRef?: ArtifactRef; tasks?: ReportedTask[] } = {},
+    o: { projectId?: string; data?: unknown; origin?: Origin | null; attachments?: Attachment[]; artifacts?: Artifact[]; artifactRef?: ArtifactRef; tasks?: ReportedTask[] } = {},
   ): FeedItem | null {
     const r = this.db
-      .query<Row, [string, number, string, string, string | null, string | null, string | null, string | null, string | null, string | null]>(
-        "INSERT OR IGNORE INTO domo_feed (key, at, kind, body, data, origin, attachments, artifacts, artifact_ref, tasks) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+      .query<Row, [string, number, string, string, string | null, string | null, string | null, string | null, string | null, string | null, string | null]>(
+        "INSERT OR IGNORE INTO domo_feed (key, at, kind, body, data, origin, attachments, artifacts, artifact_ref, tasks, project_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
       )
       .get(
         key,
@@ -62,6 +64,7 @@ export class Feed {
         o.artifacts?.length ? JSON.stringify(o.artifacts) : null,
         o.artifactRef ? JSON.stringify(o.artifactRef) : null,
         o.tasks?.length ? JSON.stringify(o.tasks) : null,
+        o.projectId ?? null,
       );
     if (!r) return null;
     const item = toItem(r);
@@ -91,10 +94,11 @@ export class Feed {
   }
 
   /** Up to `limit` items before `seq` (the newest without it), oldest first, and whether older ones remain. */
-  page(before: number | null, limit: number): FeedPage {
+  page(before: number | null, limit: number, projectId?: string): FeedPage {
+    const scope = projectId === undefined ? "" : "project_id = ? AND ";
     const rows = this.db
-      .query<Row, [number, number]>("SELECT * FROM domo_feed WHERE seq < ? ORDER BY seq DESC LIMIT ?")
-      .all(before ?? Number.MAX_SAFE_INTEGER, limit + 1);
+      .query<Row, (string | number)[]>(`SELECT * FROM domo_feed WHERE ${scope}seq < ? ORDER BY seq DESC LIMIT ?`)
+      .all(...(projectId === undefined ? [] : [projectId]), before ?? Number.MAX_SAFE_INTEGER, limit + 1);
     return { feed: rows.slice(0, limit).reverse().map(toItem), more: rows.length > limit };
   }
 

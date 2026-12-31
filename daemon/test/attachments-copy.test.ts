@@ -23,14 +23,17 @@ function setup() {
   const upload = uploads.save("env", new TextEncoder().encode("the user's own file named env\n"));
   const workdir = join(root, "agent-workspace");
   mkdirSync(workdir);
-  const notices: string[] = [];
-  const ctx = { uploads, log: () => {}, feed: { add: (_k: string, _kind: string, body: string) => void notices.push(body) } } as unknown as Ctx;
+  const notices: { body: string; projectId?: string }[] = [];
+  const ctx = {
+    uploads, log: () => {}, ledger: { get: (id: string) => id === "task:abcd1234" ? { projectId: "proj:A" } : null },
+    feed: { add: (_k: string, _kind: string, body: string, scope: { projectId?: string }) => notices.push({ body, ...scope }) },
+  } as unknown as Ctx;
   let ran = 0;
   const inner: AgentRuntime = { kind: "kernel", run: async (): Promise<RunResult> => (ran++, { end: { kind: "silent" } }) };
   const run = () =>
     withAttachments(ctx, inner).run({
       session: { id: "s", resumed: false, ref: null, workdir },
-      events: [{ payload: { attachments: [{ id: upload.id, name: "env", path: `${IN_WORKTREE}/${upload.id}/env` }] } }],
+      events: [{ thread: "task:abcd1234", payload: { attachments: [{ id: upload.id, name: "env", path: `${IN_WORKTREE}/${upload.id}/env` }] } }],
     } as never);
   return { home, workdir, upload, notices, run, ran: () => ran };
 }
@@ -64,6 +67,6 @@ for (const [what, plant] of [
     expect(keys(s.home)).toBe("ANTHROPIC_API_KEY=sk-secret\n");
     expect(readdirSync(s.home).sort()).toEqual(before);
     expect(s.ran()).toBe(1);
-    expect(s.notices.join("\n")).toContain("not copied");
+    expect(s.notices).toEqual([{ projectId: "proj:A", body: expect.stringContaining("not copied") }]);
   });
 }

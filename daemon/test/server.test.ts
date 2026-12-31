@@ -88,13 +88,18 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
 
     // 2. Send triggers task 1 (submits for review) and task 2 (pauses on ask_user q1).
     expect((await s.json("POST", "/send", { text: "add a feature file and clean the build", attachments: [attachment.id] })).status).toBe(202);
-    await s.w.settle();
+    await s.w.d.domo.step.worker();
+    await s.w.d.domo.step.dispatcher();
 
     const project = await s.json<ProjectSummary>("POST", "/projects", { name: "Domo", description: "Personal cloud computer", repo: "github.com/bubbleptr/domo" });
     expect(project.status).toBe(201);
     const workItemId = s.w.d.state().tasks.find((task) => task.title === "Add feature file")!.workItemId;
     expect((await s.json("POST", `/projects/${project.body.id}/assign`, { workItemId })).status).toBe(200);
+    await s.w.settle();
     const snap = (await s.json<StateSnapshot>("GET", "/state")).body;
+    expect(snap.projectChat).toBe(true);
+    expect(snap.feed.filter(f => f.projectId)).toEqual([snap.feed.at(-1)!]);
+    expect(snap.feed.at(-1)!.projectId).toBe(project.body.id);
     const stableText = stable(snap, attachment.id);
     const parsed = JSON.parse(stableText) as StateSnapshot;
     expect(parsed.tasks).toHaveLength(2);
@@ -205,6 +210,46 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
     expect((await s.json("POST", `/tasks/${cleanTask.id}/discard`)).status).toBe(200);
     const closed = (await s.json<StateSnapshot>("GET", "/state")).body.tasks.find((t) => t.id === cleanTask.id)!;
     expect(closed.status).toBe("closed");
+  } finally {
+    s.close();
+  }
+});
+
+test("project history filters before paging beyond the global window and shares one decision with Inbox", async () => {
+  const s = await served({ extra: true });
+  try {
+    const { d } = s.w;
+    const a = d.projects.save(null, { name: "A" });
+    const b = d.projects.save(null, { name: "B" });
+    const path = `/feed?projectId=${encodeURIComponent(a.id)}`;
+    const events: FeedItem[] = [];
+    const stop = d.subscribe(e => { if (e.type === "feed") events.push(e.item); });
+    expect((await s.json("POST", "/send", { text: "build", projectId: a.id })).status).toBe(202);
+    await s.w.settle();
+    stop();
+    const state = d.state();
+    expect(events).toEqual(state.feed);
+    expect(events.map(e => e.kind)).toEqual(["user", "notice", "notice", "domo", "decision", "domo"]);
+    expect(events.every(e => e.projectId === a.id)).toBe(true);
+    expect(state.openDecisions).toEqual([events[4]!]);
+    for (let i = 0; i < 210; i++) d.ctx.feed.add(`other:${i}`, "notice", String(i), { projectId: b.id });
+    expect(d.state().feed.every(e => e.projectId === b.id)).toBe(true);
+    expect(d.state().openDecisions).toEqual(state.openDecisions!);
+    const page = (await s.json<FeedPage>("GET", `${path}&limit=2`)).body;
+    expect(page).toEqual({ feed: events.slice(-2), more: true });
+    expect((await s.json("GET", `${path}&before=${page.feed[0]!.seq}&limit=4`)).body).toEqual({ feed: events.slice(0, 4), more: false });
+    expect((await s.json("GET", "/feed?limit=1")).body).toEqual({ feed: [d.state().feed.at(-1)!], more: true });
+    expect((await s.json("GET", "/feed?projectId=")).status).toBe(400);
+    expect((await s.json("GET", `${path}&projectId=${b.id}`)).status).toBe(400);
+    expect((await s.json("GET", "/feed?projectId=missing")).status).toBe(404);
+    d.projects.save(b.id, { expectedRev: 1, status: "archived" });
+    expect((await s.json("GET", `/feed?projectId=${b.id}&limit=1`)).body).toEqual({ feed: [d.state().feed.at(-1)!], more: true });
+    expect((await s.json("POST", "/decisions/call:q1", { outcome: "reply", text: "yes" })).status).toBe(200);
+    await s.w.settle();
+    const history = (await s.json<FeedPage>("GET", path)).body.feed;
+    expect(history.filter(e => e.kind === "decision")).toEqual([{ ...events[4]!, resolved: true }]);
+    expect(history.at(-1)).toMatchObject({ projectId: a.id, body: "**Clean build** is done." });
+    expect(d.state().openDecisions).toEqual([]);
   } finally {
     s.close();
   }

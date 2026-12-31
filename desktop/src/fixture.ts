@@ -59,7 +59,14 @@ export function fixtureTransport(seed: StateSnapshot = initial as StateSnapshot,
           : provider.id === "openai" ? provider.models : []);
         return { status: "ready", models, defaultModel: models[0] ?? null };
       }
-      if (path.startsWith("/feed?")) return { feed: [], more: false };
+      if (path.startsWith("/feed?")) {
+        const query = new URLSearchParams(path.slice(6));
+        const projectId = query.get("projectId");
+        const before = Number(query.get("before")) || Infinity;
+        const limit = Number(query.get("limit")) || 50;
+        const feed = state.feed.filter(item => item.seq < before && (!projectId || item.projectId === projectId));
+        return { feed: feed.slice(-limit), more: feed.length > limit };
+      }
     }
     if (method === "PUT" && path === "/settings") {
       const config = body as Config;
@@ -76,6 +83,8 @@ export function fixtureTransport(seed: StateSnapshot = initial as StateSnapshot,
     const [, group, encoded, action] = path.split("/");
     const id = decodeURIComponent(encoded ?? "");
     if (group === "send") {
+      const { projectId } = body as SendBody;
+      if (projectId && projects.get(projectId)?.status !== "active") throw Error("domod HTTP 409");
       const attachments = (body as SendBody).attachments?.map(key => {
         const stored = uploads.get(key);
         if (!stored) throw Error("Unknown upload.");
@@ -83,6 +92,7 @@ export function fixtureTransport(seed: StateSnapshot = initial as StateSnapshot,
       });
       const item: FeedItem = {
         kind: "user", data: null, body: (body as SendBody).text, origin: { channel: "desktop" },
+        ...(projectId ? { projectId } : {}),
         ...(attachments ? { attachments } : {}),
         resolved: false, seq: (state.feed.at(-1)?.seq ?? 0) + 1, at: Date.now(),
         artifactRef: (body as SendBody).artifactRef,

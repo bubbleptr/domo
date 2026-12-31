@@ -11,7 +11,7 @@
 | `PUT /projects/:id` | `{ expectedRev, name?, description?, repo?, rootPath?, constraintsPath?, status? }` | `200 ProjectSummary` |
 | `POST /projects/:id/assign` | `{ workItemId }` | `200 { workItemId, projectId }`，同项目重试幂等；项目或目标不存在 `404`，已归入其他项目或项目已归档 `409` |
 | `POST /managed/stop-if-idle` | 仅应用托管的 Unix socket，`X-Domo-Managed` 须匹配启动标记，无正文 | `202` 表示已锁定空闲状态并即将退出。后台命令、任务或会话仍在运行或收尾时返回 `409`。未托管或标记不符返回 `404`。助手只在已确认进程归属且收到 `202` 后等待退出和重新启动，拒绝时不会强制终止。 |
-| `GET /feed?before=<seq>&limit=<n>` | | `FeedPage`：`seq < before` 的最近 `limit` 条，旧的在前；不带 `before` 是最新的。`limit` 默认 50，超过 200 按 200；参数不是正整数是 `400` |
+| `GET /feed?projectId=<id>&before=<seq>&limit=<n>` | | `FeedPage`：先按可选项目过滤，再取 `seq < before` 的最近 `limit` 条，旧的在前；不带 `before` 是最新的。`limit` 默认 50，超过 200 按 200；分页参数不是正整数、项目 ID 为空或重复返回 `400`，项目不存在返回 `404` |
 | `GET /events?focused=1` | | SSE，每帧 `data: <ServerEvent JSON>`；`: keepalive` 注释帧每 8 秒一次 |
 | `POST /uploads?name=<文件名>` | 文件原始字节 | `201 Attachment`；存进 `~/.domo/uploads/<id>/<name>`，名字只留最后一段、去掉控制字符。超过 20 MB 是 `413`，空文件或没给 `name` 是 `400` |
 | `GET /uploads/:id` | | 文件原始字节，`content-type` 是它的 `mime`，带 `x-content-type-options: nosniff`；不是图片的加 `content-disposition: attachment`。`id` 不是 16 位十六进制或不存在是 `404` |
@@ -42,8 +42,13 @@
 ## 目标归属
 
 - 新派单在同一事务创建目标与首张执行单，首版一目标一单。目标只允许从未归属认领一次，认领后通过 `tasks` 事件更新。旧单以 `legacy:<taskId>` 作为稳定目标 ID，首次认领才写入目标。不改执行单 ID、会话或旧聊天；追补、打断、结单仍用 `taskId`。
-- `/send` 将发送时的 `projectId` 写入用户事件，项目不存在返回 `404`，归档返回 `409`。派单继承该事件的归属，异步报告按执行单反查，合批来源归属不唯一时拒绝派单。未指定项目和 MCP 派单默认未归属。Tasks 可按项目或未归属筛选，Inbox 和聊天仍是全局的。
+- `/send` 将发送时的 `projectId` 写入用户事件，项目不存在返回 `404`，归档返回 `409`。派单继承该事件的归属，异步报告按执行单反查，合批来源归属不唯一时拒绝派单。未指定项目和 MCP 派单默认未归属。Tasks 可按项目或未归属筛选，Inbox 始终全局。
 - 项目中有 `queued`、`active`、`awaiting_user` 或 `in_review` 单时，归档返回 `409`。归档后保留历史，恢复前禁止派单、认领和续跑，包括 MCP 追补。
+
+## 项目对话
+
+- Domo Chat 显示完整时间线。项目视图共享同一模型上下文，只展示 `projectId` 相符的条目，不提供上下文隔离。用户消息以发送时的项目为准，后厨决策和报告按执行单查归属，后台命令沿用发起时的项目。混合项目或混合全局与项目的合批回复只进全局。认领不回填历史。
+- `/state` 仍返回全局最新 200 条和全局待答卡。`projectChat: true` 表示支持项目历史；缺少此字段时客户端不能把全局历史当作项目历史。项目首次打开及重连时用 `/feed?projectId=…` 读取，归档项目历史仍可查询。`more` 只计算同项目的更早条目。实时 `feed` 按项目过滤、按全局 `seq` 去重；`resolved` 同步更新同一张卡。未带归属的流式文字和活动只在全局展示。
 
 ## 设置
 
@@ -131,6 +136,7 @@ type SettingsView = {
 ```ts
 type StateSnapshot = {
   feed: FeedItem[];
+  projectChat?: boolean;
   openDecisions?: FeedItem[]; // 所有尚未处理的决策卡（无论是否落出 feed 最近 200 条窗口），供 Inbox 页直接展示
   tasks: TaskView[];
   projects?: ProjectSummary[]; // 含归档；旧版 domod 或设置模式可省略
@@ -162,6 +168,7 @@ type ArtifactRef = {
 };
 
 type FeedItem = {
+  projectId?: string;         // 缺省时只在全局时间线显示
   seq: number;                // 单调递增，客户端按它排序、去重
   at: number;                 // 毫秒时间戳
   kind: "user" | "domo" | "decision" | "notice";

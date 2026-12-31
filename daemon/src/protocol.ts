@@ -38,6 +38,8 @@ export type Attachment = { id: string; name: string; mime: string; size: number 
 
 export type FeedItem = {
   seq: number;
+  /** Scope when the item was recorded. Claiming a task does not move earlier messages. */
+  projectId?: string;
   at: number;
   kind: FeedKind;
   body: string;
@@ -129,6 +131,8 @@ export type StateSnapshot = {
   /** Armed reminders and recurring check-ins, sorted by `nextRunAt`. */
   schedules?: ScheduleView[];
   projects?: ProjectSummary[];
+  /** Explicit support for scoped sends and history, independent of project registration. */
+  projectChat?: boolean;
   typing: string;
   /** What domo is looking at before it answers, while it does. */
   activity?: string;

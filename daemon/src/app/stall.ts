@@ -134,6 +134,7 @@ function escalateStall(ctx: Ctx, task: TaskRecord, turnKey: string, state: Stall
     `stall:${task.id}:${turnKey}`,
     "Domo · task needs follow-up",
     `${task.title} paused without completing the task. Click Continue on Tasks or tell Domo what to do next.`,
+    task.projectId,
   );
 }
 

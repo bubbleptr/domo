@@ -76,6 +76,25 @@ test("project routes require a UUID and only POST can assign a work item", async
   }
 });
 
+test("project history permits only a UUID and unique positive page parameters", async () => {
+  const project = "projectId=proj:12ab3456-0000-4000-a000-0123456789ab";
+  const received: string[] = [];
+  await using client = bridge(req => {
+    received.push(new URL(req.url).search);
+    return Response.json({ feed: [], more: false });
+  });
+  const valid = [project + "&limit=50", project.replace(":", "%3A") + "&before=8&limit=50"];
+  let id = 0;
+  for (const query of [...valid, project + "&" + project, project + "&limit=1&limit=2", project + "&before=-2",
+    project + "&extra=1", "projectId=proj:bad", project + "%2fmore", project + "#fragment", project + "&before=1=2"]) {
+    client.send(++id, { op: "request", method: "GET", path: "/feed?" + query });
+    expect((await client.next()).type).toBe(valid.includes(query) ? "response" : "error");
+  }
+  client.send(++id, { op: "request", method: "POST", path: "/feed?" + project });
+  expect((await client.next()).type).toBe("error");
+  expect(received).toEqual(valid.map(query => "?" + query));
+});
+
 test("bridge connects before the snapshot, streams split UTF-8 and unsubscribes on focus changes", async () => {
   const paths: string[] = [];
   let stream!: ReadableStreamDefaultController<Uint8Array>;

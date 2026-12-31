@@ -1,4 +1,4 @@
-import { batch, computed, signal, Storage } from "nsh";
+import { batch, computed, effect, signal, Storage } from "nsh";
 import type {
   DecisionOutcome, FeedItem, FeedPage, SendBody, ServerEvent, StateSnapshot, TaskView,
 } from "../../daemon/src/protocol.ts";
@@ -23,6 +23,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
   const currentProject = computed(() => state().projects?.find(p => p.id === selected() && p.status === "active"));
   const unassigned = signal(false);
   function selectProject(id: string) {
+    targetSeq.set(null);
     unassigned.set(false);
     selected.set(id);
   }
@@ -32,35 +33,56 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
     if (project) return tasks.filter(t => t.projectId === project.id);
     return projects && unassigned() ? tasks.filter(t => !t.projectId) : tasks;
   });
-  function scopeMessage(body: SendBody): SendBody {
-    const project = currentProject();
-    return project ? { ...body, projectId: project.id } : body;
-  }
+  const chatSupported = () => !currentProject() || state().projectChat === true;
   const connection = signal<"connecting" | "online" | "offline">("connecting");
   const page = signal<Page>("Chat");
   const settings = signal(false);
   const configuration = createConfiguration(transport);
   const error = signal("");
-  const draft = signal("");
-  const attachments = createAttachments(transport, message => error.set(message));
   const replies = signal<Record<string, string>>({});
   const pending = signal(new Set<string>());
   const hidden = signal<string[]>([]);
   const tasksView = signal<"board" | "list">("board");
   const revealTask = signal<string | null>(null);
   const targetSeq = signal<number | null>(null);
-  const target = () => state().openDecisions.find(item => item.seq === targetSeq());
+  const target = () => state().openDecisions.find(item => item.seq === targetSeq() && (!chat().id || item.projectId === chat().id));
   const sendKey = signal<"enter" | "commandEnter">("enter");
-  const more = signal(false);
-  const floor = signal<number | null>(null);
-  const history = computed(() => state().feed);
+  // Each scope owns its asynchronous work. A later picker change must not redirect
+  // a file picker, a failed send, a preview draft or a delayed history response.
+  function createChat(id?: string) {
+    const failure = signal("");
+    const attachments = createAttachments(transport, message => failure.set(message));
+    const message = (body: SendBody): SendBody => id ? { ...body, projectId: id } : body;
+    const key = (action: string) => id ? id + "/" + action : action;
+    const review = createReview(transport, (action, job) => {
+      if (action.startsWith("review:") && (!chatSupported() || currentProject()?.id !== id)) return Promise.resolve();
+      return run(key(action), job, failure);
+    }, message);
+    return { id, key, message, failure, review, attachments, draft: signal(""),
+      floor: signal<number | null>(null), more: signal(false), feed: signal<FeedItem[]>([]),
+      loading: signal(false), loaded: 0, failed: signal<number | null>(null) };
+  }
+  const global = createChat();
+  const chats = new Map<string, ReturnType<typeof createChat>>();
+  const chat = computed(() => {
+    const id = currentProject()?.id;
+    if (!id) return global;
+    if (!chats.has(id)) chats.set(id, createChat(id));
+    return chats.get(id)!;
+  });
+  const history = computed(() => {
+    const scope = chat();
+    if (!scope.id) return state().feed;
+    if (!chatSupported()) return [];
+    return scope.feed();
+  });
   const firstVisible = computed(() => {
     const feed = history();
-    const seq = floor();
+    const seq = chat().floor();
     return seq === null ? Math.max(0, feed.length - WINDOW_SIZE) : Math.max(0, feed.findIndex(item => item.seq >= seq));
   });
   const visibleFeed = computed(() => history().slice(firstVisible()));
-  const showEarlier = () => more() || firstVisible() > 0;
+  const showEarlier = () => chat().more() || firstVisible() > 0;
   let outgoingId = 0;
   const outgoing = signal<Outgoing[]>([]);
   const thinking = signal(false);
@@ -74,7 +96,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
   let timer: number | undefined;
   let delay = 500;
   let disposed = false;
-  const review = createReview(transport, run, scopeMessage);
+  const connected = signal(0);
   const serviceBusy = signal(false);
   const serviceMessage = signal("");
   async function service(action: () => Promise<void>, restarted = false) {
@@ -107,8 +129,8 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
 
   const resident = createResident(demo ? undefined : services, {
     restart, openLog,
-    reviewing: () => !!review.active(),
-    setFocused, openChat() { settings.set(false); review.open(null); show("Chat"); },
+    reviewing: () => !!chat().review.active(),
+    setFocused, openChat() { settings.set(false); chat().review.open(null); show("Chat"); },
     openSettings() { settings.set(true); }, error: message => error.set(message),
   });
 
@@ -141,15 +163,28 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
     if (!target()) targetSeq.set(null);
   }
   function receive(event: ServerEvent) {
-    if (event.type === "feed" && event.item.artifacts) review.incoming(event.item.artifacts);
+    if (event.type === "feed" && event.item.artifacts) {
+      global.review.incoming(event.item.artifacts);
+      if (event.item.projectId) chats.get(event.item.projectId)?.review.incoming(event.item.artifacts);
+    }
     if (event.type === "notify") { void resident.notify(event); return; }
     const next = reduce(state(), event);
     if (next === state()) return;
-    if (event.type === "feed") acknowledge(event.item);
+    if (event.type === "feed") {
+      acknowledge(event.item);
+      const scope = event.item.projectId && chats.get(event.item.projectId);
+      // A scope not yet refreshed on this connection may have missed events.
+      // Don't mistake a single new SSE row for overlap with its old history.
+      if (scope && scope.loaded === generation) scope.feed.update(feed => mergeFeed(feed, [event.item]));
+    }
     if (event.type === "typing" || event.type === "typing_end" || (event.type === "activity" && !event.label)
       || (event.type === "feed" && event.item.kind === "domo")) stopWaiting();
     state.set(next);
-    if (event.type === "resolved") pruneReplies();
+    if (event.type === "resolved") {
+      for (const scope of chats.values()) scope.feed.update(feed => feed.map(item =>
+        item.seq === event.seq ? { ...item, resolved: true } : item));
+      pruneReplies();
+    }
   }
 
   // A focus change or reconnect invalidates both the old subscription and in-flight snapshot.
@@ -189,8 +224,8 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
         stopWaiting();
         state.set(next);
         if (next.feed.length === data.feed.length) {
-          more.set(data.feed.length >= WINDOW_SIZE);
-          if (floor() !== null && !next.feed.some(item => item.seq === floor())) floor.set(null);
+          global.more.set(data.feed.length >= WINDOW_SIZE);
+          if (global.floor() !== null && !next.feed.some(item => item.seq === global.floor())) global.floor.set(null);
         }
         buffering = false;
         for (const event of replay(data, queue)) receive(event);
@@ -202,18 +237,19 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
           show("Chat");
         }
         connection.set("online");
+        connected.set(current);
         delay = 500;
       });
     } catch { lost(); }
   }
 
-  async function run(id: string, job: () => Promise<void>) {
+  async function run(id: string, job: () => Promise<void>, failure = error) {
     if (busy(id)) return;
-    if (!online()) return error.set("Waiting for domod. Try again once connected.");
+    if (!online()) return failure.set("Waiting for domod. Try again once connected.");
     pending.update(ids => new Set(ids).add(id));
-    error.set("");
+    failure.set("");
     try { await job(); }
-    catch (e) { error.set(e instanceof Error ? e.message : "Request failed. Please try again."); }
+    catch (e) { failure.set(e instanceof Error ? e.message : "Request failed. Please try again."); }
     finally {
       pending.update(ids => {
         const next = new Set(ids);
@@ -222,6 +258,47 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       });
     }
   }
+
+  async function fetchHistory(scope: ReturnType<typeof createChat>, before?: number) {
+    const current = generation;
+    const highWater = Math.max(state().feed.at(-1)?.seq ?? 0, scope.feed().at(-1)?.seq ?? 0);
+    const query = (scope.id ? `projectId=${scope.id}&` : "") + (before ? `before=${before}&` : "") + `limit=${PAGE_SIZE}`;
+    scope.loading.set(true);
+    scope.failed.set(null);
+    try {
+      const data = await transport.request<FeedPage>("GET", "/feed?" + query);
+      if (current !== generation) return;
+      if (scope.id) {
+        const open = new Set(state().openDecisions.map(item => item.seq));
+        const items = data.feed.filter(item => item.projectId === scope.id);
+        for (const item of items) acknowledge(item);
+        // Keep older pages across a reconnect only with a contiguous overlap.
+        const cached = scope.feed();
+        const overlap = before !== undefined || cached.some(item => item.seq <= highWater && item.seq === items[0]?.seq);
+        const keep = overlap ? cached : cached.filter(item => item.seq > highWater);
+        scope.feed.set(mergeFeed(keep, items).map(item =>
+          item.kind === "decision" && !open.has(item.seq) ? { ...item, resolved: true } : item));
+        if (!overlap) scope.floor.set(null);
+        if (before || !overlap || cached[0]?.seq === items[0]?.seq) scope.more.set(data.more);
+      } else {
+        state.update(s => ({ ...s, feed: mergeFeed(data.feed, s.feed) }));
+        scope.more.set(data.more);
+      }
+      if (before) scope.floor.set((scope.id ? scope.feed() : state().feed)[0]?.seq ?? null);
+    } catch {
+      if (current === generation) scope.failed.set(before ?? 0);
+    } finally {
+      if (current === generation) scope.loading.set(false);
+    }
+  }
+  effect(() => {
+    const current = connected();
+    const scope = chat();
+    if (page() !== "Chat" || !online() || !chatSupported() || current !== generation || scope.loaded === current) return;
+    scope.loaded = current;
+    if (scope.id) void fetchHistory(scope);
+    else scope.loading.set(false);
+  });
 
   function show(next: Page) {
     page.set(next);
@@ -235,8 +312,11 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
 
   return {
     serviceBusy, serviceMessage, restart, openLog, openWorkspace,
-    configuration, demo, state, connection, online, connect, page, show, settings, draft, error, busy, revealTask,
-    target, outgoing, visibleFeed, showEarlier, run, tasksView, sendKey, attachments, review, thinking,
+    configuration, demo, state, connection, online, connect, page, show, settings, error, busy, revealTask,
+    target, visibleFeed, showEarlier, run, tasksView, sendKey, chat, chatSupported, thinking,
+    get review() { return chat().review; },
+    get attachments() { return chat().attachments; },
+    outgoing: () => outgoing().filter(entry => entry.body.projectId === chat().id),
     currentProject, selectProject, visibleTasks, unassigned,
     request: transport.request.bind(transport),
     openLink(url: string) {
@@ -251,7 +331,8 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       clearTimeout(timer);
       stopWaiting();
       stop?.();
-      attachments.dispose();
+      global.attachments.dispose();
+      for (const scope of chats.values()) scope.attachments.dispose();
       resident.dispose();
       transport.dispose();
     },
@@ -276,8 +357,9 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       if (response.cancelled) state.update(current => ({ ...current, schedules: current.schedules.filter(sc => sc.id !== id) }));
     }),
     replyTask(task: TaskView) {
+      if (chat().id && task.projectId !== chat().id) selectProject("all");
       show("Chat");
-      draft.update(text => task.title + " (" + task.id + ")\n" + text);
+      chat().draft.update(text => task.title + " (" + task.id + ")\n" + text);
     },
     openTask(id: string) {
       if (!visibleTasks().some(t => t.id === id)) selectProject("all");
@@ -286,7 +368,8 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
     },
     answerInChat(item: FeedItem) {
       batch(() => {
-        if (item.seq < (visibleFeed()[0]?.seq ?? 0) && state().feed.some(entry => entry.seq === item.seq)) floor.set(item.seq);
+        if (chat().id && (item.projectId !== chat().id || !chatSupported())) selectProject("all");
+        if (item.seq < (visibleFeed()[0]?.seq ?? 0) && history().some(entry => entry.seq === item.seq)) chat().floor.set(item.seq);
         show("Chat");
         targetSeq.set(item.seq);
       });
@@ -313,12 +396,15 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       });
     },
     send() {
+      if (!chatSupported()) return;
+      const scope = chat();
+      const { draft, attachments } = scope;
       const original = draft();
       const text = original.trimEnd().replace(/^[\n\r]+/, "");
       const staged = attachments.staged();
       if (!attachments.ready() || (!text && !staged.length)) return;
-      const body = scopeMessage({ text, ...(staged.length ? { attachments: staged.map(item => item.uploaded!.id) } : {}) });
-      return run("send", async () => {
+      const body = scope.message({ text, ...(staged.length ? { attachments: staged.map(item => item.uploaded!.id) } : {}) });
+      return run(scope.key("send"), async () => {
         draft.set("");
         attachments.staged.set([]);
         const version = replyVersion;
@@ -327,7 +413,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
         outgoing.update(all => [...all, entry]);
         try {
           await transport.request("POST", "/send", body);
-          if (version === replyVersion && !state().typing) {
+          if (!scope.id && version === replyVersion && !state().typing) {
             thinking.set(true);
             clearTimeout(waitTimer);
             waitTimer = setTimeout(() => thinking.set(false), 60_000);
@@ -339,20 +425,15 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
           attachments.staged.update(next => [...staged, ...next]);
           throw e;
         }
-      });
+      }, scope.failure);
     },
     loadEarlier() {
-      const before = state().feed[0]?.seq;
-      const currentGeneration = generation;
-      if (!before || !showEarlier()) return;
-      if (firstVisible() > 0) return floor.set(state().feed[Math.max(0, firstVisible() - PAGE_SIZE)]!.seq);
-      return run("earlier", async () => {
-        const data = await transport.request<FeedPage>("GET", "/feed?before=" + before + "&limit=" + PAGE_SIZE);
-        if (currentGeneration !== generation) return;
-        state.update(current => ({ ...current, feed: mergeFeed(data.feed, current.feed) }));
-        floor.set(state().feed[0]?.seq ?? null);
-        more.set(data.more);
-      });
+      const scope = chat();
+      if (!online() || scope.loading() || !chatSupported()) return;
+      if (scope.failed() !== null) return fetchHistory(scope, scope.failed() || undefined);
+      if (firstVisible() > 0) return scope.floor.set(history()[Math.max(0, firstVisible() - PAGE_SIZE)]!.seq);
+      const before = history()[0]?.seq;
+      if (before && showEarlier()) return fetchHistory(scope, before);
     },
   };
 }

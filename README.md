@@ -71,6 +71,7 @@ scripts/launchd.sh status      # Also supports: restart, uninstall, install --dr
 ## Interface
 
 - **Sidebar**: `Chat · Inbox · Tasks · Schedules · Agents`, with `Settings` (`⌘,`) at the bottom.
+- **Project Chat**: Select a project to see its messages and tasks. Messages you send there carry the project tag. Domo Chat still shows everything and shares the same model context. Inbox stays global, and assigning a task leaves earlier messages in place.
 - **Chat**: Single continuous timeline (`Enter` sends, `Shift+Enter` inserts a newline; configurable to `⌘↵` in `Settings → General`), paged 50 items at a time. Supports picking, dropping or pasting files (up to 20 MB per file, stored under `~/.domo/uploads/`). Open a delivery in the `domo` message to preview images, documents or tables and send feedback.
 - **Inbox**: Collects pending `Question` decision cards, `in_review` deliveries escalated to you for sign-off, and consecutive-failure alerts. Review cards stay open until handled (`Complete`, `Reply` into Chat with a task reference, or `Show in Tasks`).
 - **Tasks**: 4-column board (`Queued · In progress · In review · Done`) that collapses to a list view on narrow windows. Distinguishes unstarted `Queued` / `Queued for <worker>` from workspace-bound `Waiting for <worker>`, and exposes `Answer in Chat`, `Complete`, `Stop`, `Discard`, `Continue`, and inline artifacts.

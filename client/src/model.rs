@@ -182,7 +182,7 @@ mod tests {
         assert_eq!(seqs(&m), [1, 2, 3]);
 
         // A reconnect re-fetches the snapshot, which overlaps what the stream already delivered.
-        m.load(StateSnapshot { feed: vec![item(2, "user"), item(4, "notice")], open_decisions: None, tasks: vec![], schedules: vec![], projects: vec![], typing: String::new(), activity: None, setup_required: None });
+        m.load(StateSnapshot { feed: vec![item(2, "user"), item(4, "notice")], open_decisions: None, tasks: vec![], schedules: vec![], projects: vec![], project_chat: false, typing: String::new(), activity: None, setup_required: None });
         assert_eq!(seqs(&m), [1, 2, 3, 4]);
     }
 
@@ -192,7 +192,7 @@ mod tests {
         m.apply(ServerEvent::Feed { item: item(5, "decision") });
         m.apply(ServerEvent::Resolved { seq: 5 });
         assert!(m.feed[0].resolved);
-        m.load(StateSnapshot { feed: vec![item(5, "decision")], open_decisions: None, tasks: vec![], schedules: vec![], projects: vec![], typing: String::new(), activity: None, setup_required: None });
+        m.load(StateSnapshot { feed: vec![item(5, "decision")], open_decisions: None, tasks: vec![], schedules: vec![], projects: vec![], project_chat: false, typing: String::new(), activity: None, setup_required: None });
         assert!(m.feed[0].resolved);
         assert!(m.open_decisions().is_empty());
         // Resolving an item the window never saw changes nothing.
@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn a_short_snapshot_is_the_whole_history_but_a_setup_placeholder_is_not() {
         let snapshot = |feed: Vec<FeedItem>, setup: Option<&str>| StateSnapshot {
-            feed, open_decisions: None, tasks: vec![], schedules: vec![], projects: vec![], typing: String::new(), activity: None, setup_required: setup.map(str::to_owned),
+            feed, open_decisions: None, tasks: vec![], schedules: vec![], projects: vec![], project_chat: false, typing: String::new(), activity: None, setup_required: setup.map(str::to_owned),
         };
         let mut m = Model::default();
         // domod in setup mode sends an empty feed whatever its database holds; the snapshot after the restart is full.
@@ -274,6 +274,7 @@ mod tests {
             tasks: vec![],
             schedules: vec![],
             projects: vec![],
+            project_chat: false,
             typing: String::new(),
             activity: None,
             setup_required: None,

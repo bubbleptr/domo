@@ -174,6 +174,8 @@ test("migrate upgrades legacy pre-refactor domo_tasks and domo_feed schemas with
 
   const feed = new Feed(db, () => 999);
   const items = feed.recent();
+  expect(items.every(item => item.projectId === undefined)).toBe(true);
+  expect(feed.page(null, 50, "proj:app")).toEqual({ feed: [], more: false });
   expect(items.find((i) => i.body === "Which DB?")!.kind).toBe("decision");
   const rcItem = items.find((i) => i.body === "Ready")!;
   expect(rcItem.kind).toBe("decision");

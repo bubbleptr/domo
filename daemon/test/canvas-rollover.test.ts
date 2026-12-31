@@ -62,11 +62,13 @@ test("after rollover, the new canvas session sees recent history and task_report
     coders: [[{}, implement("feature.txt", "c1", { summary: "wrote feature.txt" })]],
   });
 
-  w.d.send("add feature.txt");
+  const a = w.d.projects.save(null, { name: "A" });
+  const b = w.d.projects.save(null, { name: "B" });
+  w.d.send("add feature.txt", undefined, true, [], undefined, a.id);
   await w.settle();
   const [task] = w.d.ctx.ledger.list();
   expect(task!.id).toBe(dispatchId(w.runtimes.domo.runs[0]!.input.session.id, "d1"));
-  w.d.send("thanks");
+  w.d.send("thanks", undefined, true, [], undefined, b.id);
   await w.settle();
   expect(w.d.canvas.current()).toBe("canvas:2");
 
@@ -77,5 +79,6 @@ test("after rollover, the new canvas session sees recent history and task_report
   const lastDomo = w.runtimes.domo.runs.at(-1)!;
   expect(lastDomo.input.session.id).toBe(w.d.domo.read.sessionFor("canvas:2")!);
   expect(lastDomo.input.events[0]!.payload).toMatchObject({ type: "task_report", taskId: task!.id, summary: "wrote feature.txt" });
-  expect(w.d.ctx.feed.recent().at(-1)!.body).toBe("task completed");
+  expect(w.d.ctx.feed.recent().at(-1)).toMatchObject({ body: "task completed", projectId: a.id });
+  expect(w.d.history(null, 10, b.id).feed.map(item => item.body)).toEqual(["thanks", "on it"]);
 });

@@ -132,7 +132,7 @@ function coderSpec(
       const reportKey = `report:${task.id}:${c.runId ?? c.sessionId}:${c.callId}`;
       if (task.via === "mcp") {
         // The MCP client that dispatched it is watching the ledger; waking domo would report it twice.
-        ctx.router.notice(reportKey, "Domo · ready for review", `In review · ${noticeTitle(task.title)} · ${name}`);
+        ctx.router.notice(reportKey, "Domo · ready for review", `In review · ${noticeTitle(task.title)} · ${name}`, task.projectId);
         return { status: "in_review", summary, artifacts };
       }
       canvas.append({

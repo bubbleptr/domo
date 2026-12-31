@@ -76,7 +76,8 @@ test("slow bash auto-backgrounds without blocking chat, survives canvas rollover
     ],
   });
 
-  w.d.send("start slow check", { channel: "slack", replyTo: "C100" });
+  const project = w.d.projects.save(null, { name: "Check" });
+  w.d.send("start slow check", { channel: "slack", replyTo: "C100" }, true, [], undefined, project.id);
   await w.settle();
 
   const startRes = w.runtimes.domo.runs[0]!.results[0]! as { status: string; output: { status: string; jobId: string } };
@@ -104,6 +105,7 @@ test("slow bash auto-backgrounds without blocking chat, survives canvas rollover
     stdout: "bg-done\n",
   });
   expect(slack.sent.map((m) => m.text)).toEqual(["running in background", "background command finished"]);
+  expect(w.d.history(null, 10, project.id).feed.map(e => e.body)).toEqual(["start slow check", "running in background", "background command finished"]);
   await w.d.stop();
 });
 
@@ -124,9 +126,11 @@ test("a managed stop refuses an approved background command even after chat is i
   });
   try {
     expect((await stop(crypto.randomUUID())).status).toBe(404);
-    w.d.send("Run an approved job");
+    const project = w.d.projects.save(null, { name: "Check" });
+    w.d.send("Run an approved job", undefined, true, [], undefined, project.id);
     await w.settle();
     const card = w.d.ctx.decisions.open()[0]!;
+    expect(card.projectId).toBe(project.id);
     await w.d.decide(card.data.id, { outcome: "approve" });
     expect(w.d.state()).toMatchObject({ tasks: [], typing: "" });
     expect(w.d.state().activity).toBeUndefined();
@@ -138,6 +142,7 @@ test("a managed stop refuses an approved background command even after chat is i
     await waitUntil(() => w.d.domo.read.events({ status: "pending" }).length > 0);
     await w.settle();
     expect(w.runtimes.domo.runs.at(-1)!.input.events[0]!.payload).toMatchObject({ type: "bash_done", exitCode: 0 });
+    expect(w.d.history(null, 10, project.id).feed.at(-1)?.body).toBe("Done");
     expect((await stop()).status).toBe(202);
     await waitUntil(() => stopping);
   } finally {

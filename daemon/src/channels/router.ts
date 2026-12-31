@@ -18,6 +18,7 @@ export interface Adapter {
 export const LAST_ORIGIN = "last_active_origin";
 const DESKTOP: Origin = { channel: "desktop" };
 export const msgOriginKey = (dedupeKey: string) => `msg_origin:${dedupeKey}`;
+export const msgProjectKey = (dedupeKey: string) => `msg_project:${dedupeKey}`;
 export const msgArtifactsKey = (dedupeKey: string) => `msg_artifacts:${dedupeKey}`;
 export const msgTasksKey = (dedupeKey: string) => `msg_tasks:${dedupeKey}`;
 
@@ -68,6 +69,7 @@ export class RouterChannel implements Channel {
     const item =
       this.feed.add(`out:${m.id}`, "domo", m.body, {
         origin: primary,
+        projectId: this.kv.get<string>(msgProjectKey(m.dedupeKey)) ?? undefined,
         ...(artifacts?.length ? { artifacts } : {}),
         ...(tasks?.length ? { tasks } : {}),
       }) ?? this.feed.byKey(`out:${m.id}`)!;
@@ -83,8 +85,8 @@ export class RouterChannel implements Channel {
   }
 
   /** Puts a notice in the feed and, the first time for `key`, raises it on the desktop. */
-  notice(key: string, title: string, body: string): FeedItem | null {
-    const item = this.feed.add(key, "notice", body);
+  notice(key: string, title: string, body: string, projectId?: string): FeedItem | null {
+    const item = this.feed.add(key, "notice", body, { projectId });
     if (item) this.adapters.get("desktop")?.notice?.(title, body);
     return item;
   }

@@ -149,7 +149,7 @@ function Stage(props: ReviewProps & { item: Artifact }) {
   const table = signal<TableData | null>(null);
   const document = signal<string | null>(null);
   const message = signal("Loading…");
-  const busy = () => model.busy("review:" + item.path);
+  const busy = () => model.busy(model.chat().key("review:" + item.path));
   const changes = () => review.draft();
   const controller = new AbortController();
   cleanup(() => controller.abort());
@@ -194,7 +194,8 @@ function Stage(props: ReviewProps & { item: Artifact }) {
       <If when={table()}>
         <Text style={label()}>{changes().rows.size + (changes().rows.size === 1 ? " row" : " rows") + " selected · " + table()!.rows.length + " total"}</Text>
       </If>
-      <If when={model.error()}><Text style={{ ...label(), color: tone("danger").fg }}>{model.error()}</Text></If>
+      <If when={model.chat().failure()}><Text style={{ ...label(), color: tone("danger").fg }}>{model.chat().failure()}</Text></If>
+      <If when={!model.chatSupported()}><Text style={label()}>请升级 domod 后再发送项目反馈。</Text></If>
       <Input testID="artifact-feedback" multiline accessibilityLabel="Artifact feedback" placeholder="Feedback for domo"
         value={changes().text} onChange={e => review.draft.update(d => ({ ...d, text: e.value }))} disabled={busy()}
         focusStyle={isDefault() ? fieldFocus() : undefined}
@@ -203,7 +204,7 @@ function Stage(props: ReviewProps & { item: Artifact }) {
       <View style={row}>
         <Text style={{ ...label(), flex: 1 }}>{changes().notes.length ? changes().notes.length + " of 50 comments" : ""}</Text>
         <Button id="artifact-send" label={busy() ? "Sending…" : "Send feedback"} variant="primary"
-          disabled={!model.online() || busy() || !!changes().editing || (!changes().text.trim() && !changes().notes.length)}
+          disabled={!model.online() || !model.chatSupported() || busy() || !!changes().editing || (!changes().text.trim() && !changes().notes.length)}
           onPress={() => review.send(table() ?? undefined)} />
       </View>
     </View>

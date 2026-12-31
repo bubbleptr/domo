@@ -139,7 +139,9 @@ export function serve(d: Served, o: ServeOptions) {
       if (req.method === "GET" && url.pathname === "/feed") {
         const before = count(url.searchParams, "before");
         const limit = Math.min(count(url.searchParams, "limit") ?? PAGE, MAX_PAGE);
-        return json(d.history(before, limit));
+        const ids = url.searchParams.getAll("projectId");
+        if (ids.length > 1 || (ids.length && !ids[0]?.trim())) return bad("Invalid projectId");
+        return json(d.history(before, limit, ids[0]));
       }
       if (req.method === "GET" && url.pathname === "/events") return events(d, url.searchParams.get("focused") === "1", req.signal);
       if (req.method === "POST" && url.pathname === "/uploads") {

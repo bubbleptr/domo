@@ -76,6 +76,8 @@ pub struct ArtifactRef {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct FeedItem {
     pub seq: u64,
+    #[serde(default, rename = "projectId")]
+    pub project_id: Option<String>,
     #[serde(default)]
     pub at: f64,
     pub kind: FeedKind,
@@ -408,6 +410,8 @@ pub struct StateSnapshot {
     /// Absent on older daemons and in setup mode.
     #[serde(default)]
     pub projects: Vec<ProjectSummary>,
+    #[serde(default, rename = "projectChat")]
+    pub project_chat: bool,
     #[serde(default)]
     pub typing: String,
     /// What domo is looking at before it answers, while it does.
@@ -1000,6 +1004,9 @@ mod tests {
         let mut raw: Value = serde_json::from_str(include_str!("../fixtures/state.json")).unwrap();
         let fixture: StateSnapshot = serde_json::from_value(raw.clone()).unwrap();
         let project = &fixture.projects[0];
+        assert!(fixture.project_chat);
+        assert_eq!(fixture.feed[0].project_id, None);
+        assert_eq!(fixture.feed.last().unwrap().project_id.as_ref(), Some(&project.id));
         assert!(fixture.tasks[0].work_item_id.as_deref().unwrap().starts_with("work:"));
         assert_eq!(fixture.tasks[0].project_id.as_ref(), Some(&project.id));
         assert_eq!(fixture.tasks[1].project_id, None);
@@ -1008,7 +1015,10 @@ mod tests {
         assert_eq!(project.status, ProjectStatus::Active);
         assert_eq!(project.repo.as_deref(), Some("github.com/bubbleptr/domo"));
         let mut projects = raw.as_object_mut().unwrap().remove("projects").unwrap();
-        assert!(serde_json::from_value::<StateSnapshot>(raw).unwrap().projects.is_empty());
+        raw.as_object_mut().unwrap().remove("projectChat");
+        let legacy = serde_json::from_value::<StateSnapshot>(raw).unwrap();
+        assert!(legacy.projects.is_empty());
+        assert!(!legacy.project_chat);
         projects[0].as_object_mut().unwrap().remove("repo");
         for (status, expected) in [("archived", ProjectStatus::Archived), ("paused", ProjectStatus::Other)] {
             projects[0]["status"] = serde_json::json!(status);

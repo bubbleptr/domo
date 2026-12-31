@@ -7,7 +7,7 @@ import { codexHomeOf, configKeyNames } from "../config.ts";
 import type { DecisionCard } from "../domain/decision.ts";
 import type { Origin } from "../domain/task.ts";
 import type { Canvas } from "./canvas.ts";
-import { DOMO_INBOX, batchOf, batchTrusted, originOf, type Ctx } from "./context.ts";
+import { DOMO_INBOX, batchOf, batchTrusted, originOf, projectOf, type Ctx } from "./context.ts";
 import { expandUserPath, hasProtectedCommandPath, isProtectedPath, protectedRoots } from "./protect.ts";
 import {
   isProcessGroupAlive,
@@ -112,6 +112,7 @@ type BashJob = {
   command: string;
   cwd: string;
   origin: Origin;
+  projectId?: string;
   status: JobStatus;
   startedAt: number;
   endedAt: number | null;
@@ -132,6 +133,7 @@ type PendingApproval = {
   command: string;
   cwd: string;
   origin: Origin;
+  projectId?: string;
   createdAt: number;
 };
 
@@ -254,7 +256,7 @@ export class DomoBashManager {
     this.terminatingGroups.set(pid, timer);
   }
 
-  private startJob(params: { jobId?: string; command: string; cwd: string; origin: Origin; backgrounded: boolean }): BashJob {
+  private startJob(params: { jobId?: string; command: string; cwd: string; origin: Origin; projectId?: string; backgrounded: boolean }): BashJob {
     if (this.stopped) throw new Error("Domo is stopping.");
     if (this.runningCount() >= this.maxRunning) {
       throw new Error(`Too many background bash jobs running (limit ${this.maxRunning}); wait or stop one with bash_kill.`);
@@ -282,6 +284,7 @@ export class DomoBashManager {
       command: params.command,
       cwd: params.cwd,
       origin: params.origin,
+      projectId: params.projectId,
       status: "running",
       startedAt: Date.now(),
       endedAt: null,
@@ -332,6 +335,7 @@ export class DomoBashManager {
               stderr: job.stderr.text(),
               truncated: job.stdout.truncated || job.stderr.truncated,
               origin: job.origin,
+              ...(job.projectId ? { projectId: job.projectId } : {}),
             },
             trusted: true,
           });
@@ -354,10 +358,10 @@ export class DomoBashManager {
     }, this.maxBackgroundMs);
   }
 
-  async run(params: { command: string; cwd: string; waitMs?: number; origin: Origin }) {
+  async run(params: { command: string; cwd: string; waitMs?: number; origin: Origin; projectId?: string }) {
     const rawWait = typeof params.waitMs === "number" && Number.isFinite(params.waitMs) ? params.waitMs : this.defaultWaitMs;
     const waitMs = Math.min(this.maxWaitMs, Math.max(this.minWaitMs, Math.floor(rawWait)));
-    const job = this.startJob({ command: params.command, cwd: params.cwd, origin: params.origin, backgrounded: false });
+    const job = this.startJob({ ...params, backgrounded: false });
 
     let timer: ReturnType<typeof setTimeout> | undefined;
     const finished = await Promise.race([
@@ -394,7 +398,7 @@ export class DomoBashManager {
     };
   }
 
-  async requestApproval(params: { command: string; cwd: string; origin: Origin; runId?: string }) {
+  async requestApproval(params: { command: string; cwd: string; origin: Origin; projectId?: string; runId?: string }) {
     this.assertAllowedPaths(params.command, params.cwd);
     const jobId = `bash:${crypto.randomUUID().slice(0, 8)}`;
     const decisionId = `domo-bash:${jobId}`;
@@ -404,6 +408,7 @@ export class DomoBashManager {
       command: params.command,
       cwd: params.cwd,
       origin: params.origin,
+      projectId: params.projectId,
       createdAt: Date.now(),
     };
     this.pendingApprovals.set(decisionId, pending);
@@ -433,6 +438,7 @@ export class DomoBashManager {
       runId: params.runId,
       body: `bash ${previewCommand(params.command)}${where}`,
       origin: params.origin,
+      projectId: params.projectId,
     });
 
     return {
@@ -459,6 +465,7 @@ export class DomoBashManager {
       command: pending.command,
       cwd: pending.cwd,
       origin: pending.origin,
+      projectId: pending.projectId,
       backgrounded: true,
     });
     this.pendingApprovals.delete(card.id);
@@ -684,6 +691,7 @@ export function domoBashTools(
 
         const b = batchOf(ctx.domo, c.sessionId);
         const origin = originOf(b) ?? { channel: "desktop" };
+        const projectId = projectOf(ctx, b) ?? undefined;
         const tainted = !batchTrusted(b) || !b.some((e) => e.source === "user_message" && e.trusted);
 
         const classify = getClassifier();
@@ -694,13 +702,14 @@ export function domoBashTools(
           throw new Error("Command blocked by safety policy.");
         }
         if (verdict === "unsure") {
-          return manager.requestApproval({ command, cwd, origin, runId: c.runId });
+          return manager.requestApproval({ command, cwd, origin, projectId, runId: c.runId });
         }
         return manager.run({
           command,
           cwd,
           ...(typeof a.waitMs === "number" ? { waitMs: a.waitMs } : {}),
           origin,
+          projectId,
         });
       },
     },

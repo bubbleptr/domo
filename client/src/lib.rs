@@ -494,6 +494,7 @@ pub fn artifact_document_scene(s: &mut ui::Ui) {
     snapshot.feed.push(protocol::FeedItem {
         tasks: Vec::new(),
         seq: base_seq + 1,
+        project_id: None,
         at: 1794992400000.0,
         kind: protocol::FeedKind::Domo,
         body: "Drafted the plan and comparison matrix below.".into(),
@@ -507,6 +508,7 @@ pub fn artifact_document_scene(s: &mut ui::Ui) {
     snapshot.feed.push(protocol::FeedItem {
         tasks: Vec::new(),
         seq: base_seq + 2,
+        project_id: None,
         at: 1794992405000.0,
         kind: protocol::FeedKind::User,
         body: "Keep the topology concise.".into(),
@@ -529,6 +531,7 @@ pub fn artifact_document_scene(s: &mut ui::Ui) {
     snapshot.feed.push(protocol::FeedItem {
         tasks: Vec::new(),
         seq: base_seq + 3,
+        project_id: None,
         at: 1794992410000.0,
         kind: protocol::FeedKind::Domo,
         body: "Updated the Auth Callback Plan to v2.".into(),

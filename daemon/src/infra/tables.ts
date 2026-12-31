@@ -178,6 +178,7 @@ export function migrate(db: Database): void {
   migratePendingDecisions(db);
   db.run(`CREATE TABLE IF NOT EXISTS domo_feed (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id TEXT REFERENCES domo_projects(id),
     key TEXT NOT NULL UNIQUE,
     at INTEGER NOT NULL,
     kind TEXT NOT NULL,
@@ -191,6 +192,8 @@ export function migrate(db: Database): void {
     tasks TEXT
   )`);
   const feedColumns = db.query<{ name: string }, []>("PRAGMA table_info(domo_feed)").all().map((c) => c.name);
+  if (!feedColumns.includes("project_id")) db.run("ALTER TABLE domo_feed ADD COLUMN project_id TEXT REFERENCES domo_projects(id)");
+  db.run("CREATE INDEX IF NOT EXISTS feed_project_seq ON domo_feed(project_id, seq)");
   if (!feedColumns.includes("attachments")) db.run("ALTER TABLE domo_feed ADD COLUMN attachments TEXT");
   if (!feedColumns.includes("artifacts")) db.run("ALTER TABLE domo_feed ADD COLUMN artifacts TEXT");
   if (!feedColumns.includes("artifact_ref")) db.run("ALTER TABLE domo_feed ADD COLUMN artifact_ref TEXT");

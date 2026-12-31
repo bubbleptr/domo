@@ -125,7 +125,7 @@ export function createDomod(o: DomodOptions) {
   const timeZone = o.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const desktop = new DesktopAdapter((title, body) => feed.emit({ type: "notify", id: crypto.randomUUID(), title, body }));
   const router = new RouterChannel(feed, kv, [desktop, ...(o.adapters ?? [])]);
-  const decisions = new Decisions({ feed, router, store: o.store, kv, clock, log });
+  const decisions = new Decisions({ feed, router, store: o.store, ledger, kv, clock, log });
   const host = createHost({ store: o.store, clock, log });
   const memory = o.memory ?? dirMemory(join(o.config.home, "memory"));
 
@@ -364,14 +364,16 @@ export function createDomod(o: DomodOptions) {
         tasks: sync.tasks(),
         schedules: sync.schedules(),
         projects: projects.list(),
+        projectChat: true,
         typing,
         ...(sync.activity !== null ? { activity: sync.activity } : {}),
       };
     },
 
     /** `GET /feed`: older history, a page at a time. */
-    history(before: number | null, limit: number): FeedPage {
-      return feed.page(before, limit);
+    history(before: number | null, limit: number, projectId?: string): FeedPage {
+      if (projectId !== undefined) projects.requireExists(projectId);
+      return feed.page(before, limit, projectId);
     },
 
     subscribe(fn: (e: ServerEvent) => void): () => void {

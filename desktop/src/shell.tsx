@@ -88,19 +88,28 @@ function Shell(props: { model: Model }) {
               backgroundColor: theme().bgBase, borderRadius: metrics().card, borderCurve: "continuous",
               borderWidth: 1, borderColor: theme().borderBase,
               ...(isDefault() && { marginVertical: 0, marginRight: 0, borderRadius: 0, borderWidth: 0, borderLeftWidth: 1, borderColor: colors.sidebarBorder }) }}>
-              <If when={!!model.error()}>
+              <If when={!!model.error() || !!model.chat().failure()}>
                 <View role="alert" style={{ backgroundColor: tone("danger").bg, flexDirection: "row", alignItems: "center", padding: 8 }}>
-                  <Text style={{ flex: 1, color: tone("danger").fg, fontSize: 13 }}>{model.error()}</Text>
-                  <Button label="Dismiss" id="error-close" variant="ghost" onPress={() => model.error.set("")} />
+                  <Text style={{ flex: 1, color: tone("danger").fg, fontSize: 13 }}>{model.error() || model.chat().failure()}</Text>
+                  <Button label="Dismiss" id="error-close" variant="ghost" onPress={() => (model.error() ? model.error : model.chat().failure).set("")} />
                 </View>
               </If>
-              <If when={model.page() === "Chat"}><Chat model={model} /></If>
+              <If when={model.page() === "Chat"}>
+                <Each of={[model.chat()]} key={scope => scope.id ?? "all"}>{() =>
+                  <If when={model.chatSupported()} else={
+                    <View testID="project-upgrade" style={{ padding: space.xl, gap: space.md, alignItems: "center" }}>
+                      <Text style={{ color: theme().textBase }}>当前服务不支持项目对话，请升级 domod 或切回「全部」。</Text>
+                      <Button id="global-chat" label="返回全局聊天" onPress={() => model.selectProject("all")} />
+                    </View>
+                  }><Chat model={model} /></If>
+                }</Each>
+              </If>
               <If when={model.page() === "Inbox"}><Inbox model={model} /></If>
               <If when={model.page() === "Tasks"}><Tasks model={model} /></If>
               <If when={model.page() === "Schedules"}><Schedules model={model} /></If>
               <If when={model.page() === "Agents"}><Agents model={model} /></If>
             </View>
-            <ReviewPane model={model} />
+            <Each of={[model.chat()]} key={scope => scope.id ?? "all"}>{() => <ReviewPane model={model} />}</Each>
           </View>
         </ResizablePanel>
       </ResizablePanelGroup>

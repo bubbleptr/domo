@@ -323,6 +323,25 @@ test("dispatch inherits the sending event and a later report follows its own tas
   expect(new Set(tasks.map(t => t.workItemId)).size).toBe(3);
 });
 
+test("delayed replies follow their sending event; mixed-project summaries remain global", async () => {
+  const w = await world({ domo: [say("one", "reply A"), { text: "reply B" }, say("both", "summary")] });
+  const a = w.d.projects.save(null, { name: "A" });
+  const b = w.d.projects.save(null, { name: "B" });
+  const send = (projectId: string, text: string) => w.d.send(text, undefined, true, [], undefined, projectId);
+  send(a.id, "same");
+  await w.d.domo.step.worker();
+  send(b.id, "same");
+  await w.d.domo.step.worker();
+  await w.d.domo.step.dispatcher();
+  send(b.id, "second B");
+  send(a.id, "second A");
+  await w.settle();
+  expect(w.d.history(null, 50, a.id).feed.map(e => e.body)).toEqual(["same", "reply A", "second A"]);
+  // The first dispatcher step delivered A only. B's reply arrives after the next user message.
+  expect(w.d.history(null, 50, b.id).feed.map(e => e.body)).toEqual(["same", "second B", "reply B"]);
+  expect(w.d.state().feed.filter(e => !e.projectId).map(e => e.body)).toEqual(["summary"]);
+});
+
 test("mixed user events cannot silently route a dispatch to either project or global scope", async () => {
   const w = await world({ domo: [dispatch("mixed")] });
   const a = w.d.projects.save(null, { name: "A" });

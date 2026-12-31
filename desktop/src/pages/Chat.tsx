@@ -35,8 +35,7 @@ function Message(props: { item: FeedItem; model: Model; index: number }) {
       card?.reveal({ animated: false });
     }
   }
-  const inReview = () => (item().tasks ?? []).filter(task =>
-    model.state().tasks.some(t => t.id === task.id && t.status === "in_review"));
+  const reported = () => (item().tasks ?? []).filter(task => model.state().tasks.some(t => t.id === task.id));
   return (
     <If when={item().kind === "user" || item().kind === "domo"} else={
       <If when={item().kind === "decision"} else={
@@ -65,10 +64,14 @@ function Message(props: { item: FeedItem; model: Model; index: number }) {
             <AttachmentView file={file()} model={model} mine={mine()} id={"attachment:" + item().seq + ":" + index()} />
           )}</Each>
           <If when={item().artifacts?.length}><Artifacts model={model} items={item().artifacts ?? []} scope={String(item().seq)} /></If>
-          <Each of={inReview()} key={task => task.id}>{task => (
-            <View style={{ alignSelf: "flex-start" }}>
-              <Button label={inReview().length > 1 ? "Complete " + task().title : "Complete"}
-                id={"chat-complete:" + task().id} onPress={() => model.complete(task().id)} disabled={model.busy(task().id)} />
+          <Each of={reported()} key={task => task.id}>{task => (
+            <View style={{ ...row, flexWrap: "wrap" }}>
+              <Button label={task().title + " ›"} variant="ghost" id={`chat-task:${item().seq}:${task().id}`}
+                onPress={() => model.openTask(task().id)} />
+              <If when={model.state().tasks.some(t => t.id === task().id && t.status === "in_review")}>
+                <Button label={reported().length > 1 ? "Complete " + task().title : "Complete"}
+                  id={"chat-complete:" + task().id} onPress={() => model.complete(task().id)} disabled={model.busy(task().id)} />
+              </If>
             </View>
           )}</Each>
         </Bubble>
@@ -79,6 +82,9 @@ function Message(props: { item: FeedItem; model: Model; index: number }) {
 
 export function Chat(props: { model: Model }) {
   const { model } = props;
+  const scope = model.chat();
+  const { draft, attachments } = scope;
+  const sending = () => model.busy(scope.key("send"));
   cleanup(() => model.resident.setComposer());
   let viewport: ScrollRef | undefined;
   let following = !model.target() || !model.visibleFeed().some(item => item.seq === model.target()?.seq);
@@ -90,6 +96,7 @@ export function Chat(props: { model: Model }) {
   const focused = signal(false);
   const dragging = signal(false);
   const submit = () => {
+    if (scope !== model.chat()) return;
     following = true;
     viewport?.scrollToEnd();
     void model.send();
@@ -98,24 +105,26 @@ export function Chat(props: { model: Model }) {
     if (focused() && !model.settings()) keymap.bind("mod+enter", submit, { when: "always" });
   });
   effect(() => {
-    if (!model.draft()) expanded.set(false);
-    else if (inputHeight() > 36 || model.draft().includes("\n")) expanded.set(true);
+    if (!draft()) expanded.set(false);
+    else if (inputHeight() > 36 || draft().includes("\n")) expanded.set(true);
   });
-  const empty = () => !model.state().feed.length && !model.state().typing && !model.outgoing().length;
-  const activity = () => model.state().activity || (model.thinking() ? "Thinking" : "");
+  const typing = () => scope.id ? "" : model.state().typing;
+  const empty = () => !model.visibleFeed().length && !typing() && !model.outgoing().length && !scope.loading() && scope.failed() === null;
+  const activity = () => scope.id ? "" : model.state().activity || (model.thinking() ? "Thinking" : "");
   const status = () => model.demo ? "Demo" : model.online() ? "Online" : model.connection() === "offline" ? "Offline" : "Connecting";
   return (
     <View style={{ flex: 1 }} onFileDragEnter={() => dragging.set(true)} onFileDragLeave={() => dragging.set(false)}
-      onFileDrop={event => { dragging.set(false); model.attachments.drop(event); }}>
+      onFileDrop={event => { dragging.set(false); attachments.drop(event); }}>
       <ChatBackdrop />
-      <View desktop={{ windowDrag: true }} style={{ height: 48, alignItems: "center", justifyContent: "center" }}>
+      <View desktop={{ windowDrag: true }} style={{ height: scope.id ? 66 : 48, alignItems: "center", justifyContent: "center" }}>
         <View testID="connection" accessibilityLabel={status()} style={{ ...row, borderRadius: isDefault() ? metrics().control : 18, paddingVertical: 6,
-          paddingHorizontal: 10, backgroundColor: isDefault() ? undefined : theme().layer01 }}>
+          maxWidth: "100%", paddingHorizontal: 10, backgroundColor: isDefault() ? undefined : theme().layer01 }}>
           <Icon name="Domo" size={21} color={theme().textBase} />
-          <Text style={{ fontSize: metrics().heading, fontWeight: "600", color: theme().textBase }}>Domo</Text>
+          <Text style={{ fontSize: metrics().heading, fontWeight: "600", color: theme().textBase, flexShrink: 1, numberOfLines: 1 }}>{model.currentProject()?.name ?? "Domo"}</Text>
           <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: tone(model.online() ? "pass" : "attention").fg }} />
           <If when={model.demo || !model.online()}><Text style={{ fontSize: 11, color: theme().textMuted }}>{status()}</Text></If>
         </View>
+        <If when={scope.id}><Text testID="project-context" style={{ fontSize: 12, color: theme().textMuted }}>与 Domo Chat 共享上下文</Text></If>
       </View>
       <Scroll ref={ref => viewport = ref} testID="viewport" style={{ flex: 1, minHeight: 0 }} fadingEdgeLength={{ start: 24 }}
         onScroll={e => {
@@ -131,15 +140,16 @@ export function Chat(props: { model: Model }) {
           firstSeq = first;
           height = next;
         }}>
-          <If when={model.showEarlier()}>
+          <If when={model.showEarlier() || scope.failed() !== null || scope.loading()}>
             <View style={{ alignSelf: "center" }}>
-              <Button id="load-earlier" label="Load earlier" onPress={model.loadEarlier} disabled={model.busy("earlier")} />
+              <Button id="load-earlier" label={scope.loading() ? "加载中…" : scope.failed() !== null ? "加载失败，重试" : "Load earlier"}
+                onPress={model.loadEarlier} disabled={scope.loading() || !model.online()} />
             </View>
           </If>
           <If when={empty()}>
             <View style={{ alignItems: "center", gap: 12, paddingTop: 64 }}>
               <Text style={{ ...text(), color: theme().textMuted }}>
-                {model.online() ? model.state().setupRequired || "What would you like to do?" : "Waiting for domod…"}
+                {model.online() ? model.state().setupRequired || (scope.id ? "此项目还没有消息。" : "What would you like to do?") : "Waiting for domod…"}
               </Text>
             </View>
           </If>
@@ -151,15 +161,15 @@ export function Chat(props: { model: Model }) {
               <Bubble mine><Text style={{ ...text(), color: theme().userBubbleInk }}>{entry().label}</Text></Bubble>
             </View>
           }</Each>
-          <If when={activity() && !model.state().typing}>
+          <If when={activity() && !typing()}>
             <View style={row}>
               <ThinkingMatrix />
               <Text style={{ color: theme().textMuted, fontSize: 13 }}>{activity()}</Text>
             </View>
           </If>
-          <If when={!!model.state().typing}>
-            <View style={{ alignItems: "flex-start" }}>
-              <Bubble mine={false}><Reply model={model} body={model.state().typing} streaming /></Bubble>
+          <If when={!!typing()}>
+            <View testID="chat-typing" style={{ alignItems: "flex-start" }}>
+              <Bubble mine={false}><Reply model={model} body={typing()} streaming /></Bubble>
             </View>
           </If>
           <If when={model.target() && !model.visibleFeed().some(item => item.seq === model.target()?.seq)}>
@@ -169,23 +179,23 @@ export function Chat(props: { model: Model }) {
       </Scroll>
       <View style={{ ...column, paddingTop: 8, paddingBottom: 16, gap: 8 }}>
         <AttachmentQueue model={model} />
-        <ComposerSurface testID="composer-box" text={model.draft()} busy={model.busy("send") || !!activity() || !!model.state().typing}
+        <ComposerSurface testID="composer-box" text={draft()} busy={sending() || !!activity() || !!typing()}
           style={{ ...row, padding: 7, ...(isDefault() && focused() && fieldFocus()) }}>
           <View style={{ position: "absolute", left: 7, bottom: 7 }}>
-            <Button id="attach" label="Attach files" icon="Add" onPress={model.attachments.pick} disabled={!model.online()} />
+            <Button id="attach" label="Attach files" icon="Add" onPress={attachments.pick} disabled={!model.online()} />
           </View>
           <Input ref={model.resident.setComposer} testID="composer" accessibilityLabel="Message domo" placeholder="Message domo" multiline
-            pasteMaxSize={MAX_UPLOAD_BYTES} onPaste={model.attachments.paste}
-            submitBehavior={model.sendKey() === "enter" ? "submit" : "newline"} value={model.draft()}
-            onFocus={() => focused.set(true)} onBlur={() => focused.set(false)} onChange={e => model.draft.set(e.value)}
+            pasteMaxSize={MAX_UPLOAD_BYTES} onPaste={attachments.paste}
+            submitBehavior={model.sendKey() === "enter" ? "submit" : "newline"} value={draft()}
+            onFocus={() => focused.set(true)} onBlur={() => focused.set(false)} onChange={e => draft.set(e.value)}
             onSubmit={submit} onContentSizeChange={e => inputHeight.set(Math.min(140, e.size.height))}
             style={{ ...text(), flex: 1, minWidth: 0, placeholderColor: theme().textFaint,
               height: Math.max(isDefault() ? text().lineHeight : 28, inputHeight()),
               marginHorizontal: expanded() ? 10 : 40, marginBottom: expanded() ? 40 : 0 }} />
           <View style={{ position: "absolute", right: 7, bottom: 7 }}>
             <Button label="Send" id="send" icon="Send" variant="primary" onPress={submit}
-              disabled={(!model.draft().trim() && !model.attachments.staged().length) || !model.attachments.ready()
-                || model.busy("send") || !model.online()} />
+              disabled={(!draft().trim() && !attachments.staged().length) || !attachments.ready()
+                || sending() || !model.online()} />
           </View>
         </ComposerSurface>
       </View>

@@ -51,6 +51,7 @@ bun run desktop:live
 ## 界面
 
 - **左栏页面**：`Chat · Inbox · Tasks · Schedules · Agents`，底部 `Settings`（或 `⌘,`）在当前页上打开设置对话框。
+- **项目对话**：选中项目后，Chat 和 Tasks 只显示该项目的消息和任务，在这里发送的消息会带上项目标记。Domo Chat 仍显示全部历史，所有项目共享模型上下文。Inbox 始终汇总全局待办，认领任务不会搬动旧对话。
 - **Chat**：`Enter` 发送、`Shift+Enter` 换行（`Settings → General` 可改成 `⌘↵` 发送、`Enter` 换行），往上翻一页 50 条地拉更早的记录；可通过文件选择器、拖放或粘贴添加附件（单个最大 20 MB，存在 `~/.domo/uploads/`）。任务完成时，`domo` 的回复气泡内直接内联显示结果截图和产出文件芯片，点开可预览图片、文档或表格并发送批注。
 - **Inbox**：统一收拢待回答的 `Question` 提问卡（以及历史/自定义决策卡）、`domo` 升级给你验收的 `in_review` 任务卡和连续失败的任务告警。Inbox 是聊天的补漏清单：`in_review` 卡一直留到任务真正被处理（在 Inbox、Tasks 页或聊天里 `Complete`，或回复返工让任务回到进行中）才消失，卡上提供 `Complete`、`Reply`（切回聊天并在输入框带上任务引用）与 `Show in Tasks`，没有「标为已读」。
 - **Tasks**：按生命周期分 `Queued · In progress · In review · Done` 四列看板（窗口较窄时自动退回列表视图，列表卡片默认展开、可点标题收起）；明确区分未开跑的 `Queued` / `Queued for <worker>` 与已绑定工作区等待原队友槽位的 `Waiting for <worker>`；展开卡片可查看所属 `worker`、运行次数、完整摘要、`artifacts` 截图与文件，以及 `Answer in Chat` / `Complete` / `Stop` / `Discard` / `Continue` 操作。

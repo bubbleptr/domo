@@ -45,7 +45,9 @@ function copyIn(ctx: Ctx, input: RunInput): void {
   } catch (err) {
     const why = `Attachments not copied into ${workdir}: ${errorText(err)}`;
     ctx.log(why);
-    ctx.feed.add(`attachments:${input.session.id}:${crypto.randomUUID()}`, "notice", why);
+    const taskId = input.events.find(e => e.thread)?.thread;
+    const projectId = taskId ? ctx.ledger.get(taskId)?.projectId : undefined;
+    ctx.feed.add(`attachments:${input.session.id}:${crypto.randomUUID()}`, "notice", why, { projectId });
   }
 }
 

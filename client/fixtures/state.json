@@ -80,6 +80,7 @@
     },
     {
       "seq": 6,
+      "projectId": "proj:923a0874-faad-4a8c-b608-2991b1e241af",
       "at": 1794992400000,
       "kind": "domo",
       "body": "**Add feature file** is done: Added feature.txt.",
@@ -178,5 +179,6 @@
       "repo": "github.com/bubbleptr/domo"
     }
   ],
+  "projectChat": true,
   "typing": ""
 }

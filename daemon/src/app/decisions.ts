@@ -11,7 +11,7 @@ type FrontRun = { runId: string; taskIds: Set<string>; reply: FirstReply | null 
 type FirstReply = { runId: string; taskIds: (string | null)[]; messageId: string; dueAt?: number };
 const taskOf = (e: Event) => (e.payload as { taskId?: string } | null)?.taskId ?? null;
 
-type DecisionRequest = { card: DecisionCard; body: string; origin: Origin };
+type DecisionRequest = { card: DecisionCard; body: string; origin: Origin; projectId?: string };
 type Stage =
   | { phase: "queued"; wait_for: string; due_at: number }   // inbox event
   | { phase: "active"; wait_for: string; due_at: null }     // run attempt
@@ -36,7 +36,7 @@ export class Decisions {
   private rescan = false;
   private cancelTimer: (() => void) | null = null;
 
-  constructor(private readonly ctx: Pick<Ctx, "feed" | "router" | "store" | "kv" | "clock" | "log">) {
+  constructor(private readonly ctx: Pick<Ctx, "feed" | "router" | "store" | "ledger" | "kv" | "clock" | "log">) {
     // A claim already on disk when the daemon opens the store belongs to an earlier process.
     this.inheritedClaims = new Set(ctx.store.tx((t) => t.listEvents(DOMO_INBOX, { status: "in_run" }).map((e) => e.run)));
   }
@@ -45,13 +45,13 @@ export class Decisions {
     this.byKind.set(kind, handler);
   }
 
-  raise({ card, body, origin, handler, runId }: DecisionRequest & { handler?: DecisionHandler; runId?: string }): FeedItem | null {
+  raise({ card, body, origin, projectId, handler, runId }: DecisionRequest & { handler?: DecisionHandler; runId?: string }): FeedItem | null {
     if (this.get(card.id)) return null;
     const stage = this.stageFor(card, runId);
     const added = this.ctx.store.db.query(`
       INSERT INTO domo_pending_decisions (id, payload, phase, wait_for, due_at)
       VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING
-    `).run(card.id, JSON.stringify({ card, body, origin }), stage.phase, stage.wait_for, stage.due_at);
+    `).run(card.id, JSON.stringify({ card, body, origin, projectId }), stage.phase, stage.wait_for, stage.due_at);
     if (!added.changes) return null;
     if (handler) this.byId.set(card.id, handler);
     this.flush();
@@ -179,8 +179,10 @@ export class Decisions {
         next = Math.min(next, until);
         continue;
       }
-      const { card, body, origin }: DecisionRequest = JSON.parse(p.payload);
-      const item = this.ctx.feed.add(decisionKey(card.id), "decision", body, { data: card, origin });
+      const { card, body, origin, projectId }: DecisionRequest = JSON.parse(p.payload);
+      const item = this.ctx.feed.add(decisionKey(card.id), "decision", body, {
+        data: card, origin, projectId: card.taskId ? this.ctx.ledger.get(card.taskId)?.projectId : projectId,
+      });
       this.ctx.store.db.query("DELETE FROM domo_pending_decisions WHERE id = ?").run(p.id);
       if (item) void this.ctx.router.card(item, origin).catch((err) => this.ctx.log(`decision ${card.id}: ${errorText(err)}`));
       // A synchronous feed subscriber changed the queue. Its nested flush waits for this emission to finish.
