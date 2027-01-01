@@ -1,0 +1,35 @@
+{
+  "detail": {
+    "id": "proj:923a0874-faad-4a8c-b608-2991b1e241af",
+    "name": "Atlas",
+    "status": "active",
+    "createdAt": 1794992400000,
+    "updatedAt": 1794992400000,
+    "rev": 1,
+    "description": "Field notes",
+    "repo": "example.org/o/r",
+    "rootPath": "/Projects/Atlas",
+    "rootOffline": false,
+    "constraintsPath": "AGENTS.md",
+    "constraintsOffline": false
+  },
+  "task": {
+    "id": "task:c57a3762",
+    "workItemId": "work:c57a3762-a520-40db-a55d-0b598cf05fd4",
+    "projectId": "proj:923a0874-faad-4a8c-b608-2991b1e241af",
+    "constraintsStatus": "included",
+    "title": "Add feature file",
+    "status": "in_review",
+    "worker": "coder-1",
+    "summary": "Added feature.txt.",
+    "artifacts": [],
+    "createdAt": 1794992400000,
+    "updatedAt": 1794992400000,
+    "pulse": {
+      "runs": 1,
+      "runStartedAt": null,
+      "doing": null,
+      "lastError": null
+    }
+  }
+}

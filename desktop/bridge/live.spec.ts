@@ -226,12 +226,15 @@ test.skipIf(!nsh)("live Chat sends a message and resolves one of two scripted te
         await app.press("id:project-picker");
         await app.press("text:新建项目…");
         await app.type("id:project-name", "Atlas");
+        await app.type("id:project-rootPath", ${JSON.stringify(dir)});
+        await app.type("id:project-constraintsPath", "App.tsx");
         await app.press("id:project-save");
         await app.waitFor("id:project-picker >> text:Atlas");
         await app.press("id:project-picker");
         await app.press("text:配置项目…");
         await app.waitFor("id:project-description");
         expect(app.value("id:project-name")).toBe("Atlas");
+        await app.waitFor("text:目录可用 · 约束文档可用");
         await app.type("id:project-description", "Field notes");
         await app.press("id:project-save");
         await app.waitFor("id:project-dialog", { state: "gone" });
@@ -279,6 +282,7 @@ test.skipIf(!nsh)("live Chat sends a message and resolves one of two scripted te
     const state = await (await fetch("http://domod/state", { unix: socket })).json() as StateSnapshot;
     expect(state.projects).toMatchObject([{ name: "Atlas", status: "active", rev: 4, description: "Field notes" }]);
     expect(state.tasks.map(task => task.projectId)).toEqual([state.projects![0]!.id, state.projects![0]!.id]);
+    expect(state.tasks.map(task => task.constraintsStatus)).toEqual(["included", "included"]);
     expect(state.feed.find(item => item.kind === "user")?.projectId).toBe(state.projects![0]!.id);
     expect(state.feed.filter(item => item.kind === "user").map(item => item.body)).toEqual(["clean the build"]);
     const files = state.feed.find(item => item.kind === "user")?.attachments ?? [];

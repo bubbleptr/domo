@@ -78,17 +78,20 @@ export function dispatch(
   a: { id: TaskId; projectId?: string; title: string; instruction: string; worker?: string; attachments?: Forwarded[]; origin: Origin; via?: TaskVia },
 ): { taskId: TaskId; worker: string | null } {
   const requestedWorker = a.worker?.trim() || undefined;
+  const existing = ctx.ledger.get(a.id);
+  const project = !existing && a.projectId ? ctx.projectContext(a.projectId) : undefined;
+  const instruction = existing ? ctx.ledger.projectInstruction(a.id) ?? a.instruction
+    : project ? `${a.instruction}\n\n${project.text}` : a.instruction;
   const initialEvent: QueuedEvent = {
     dedupeKey: `dispatch:${a.id}`,
     payload: {
       type: "task",
       taskId: a.id,
       title: a.title,
-      instruction: a.instruction,
+      instruction,
       ...(a.attachments?.length ? { attachments: a.attachments } : {}),
     },
   };
-  const existing = ctx.ledger.get(a.id);
   if (existing) {
     if (existing.projectId) requireActiveProject(ctx.store.db, existing.projectId);
     if (existing.status === "queued") {
@@ -113,7 +116,10 @@ export function dispatch(
   if (requestedWorker && !resolvedWorker) {
     throw new Error(`No teammate ${requestedWorker}; known: ${ctx.config.teammates.map((t) => t.name).join(", ") || "none"}.`);
   }
-  const task = ctx.ledger.insert({ id: a.id, projectId: a.projectId, title: a.title, origin: a.origin, via: a.via ?? "domo", worker: resolvedWorker?.name ?? null, status: "queued" });
+  const task = ctx.ledger.insert({
+    id: a.id, projectId: a.projectId, constraintsStatus: project?.constraintsStatus, title: a.title,
+    origin: a.origin, via: a.via ?? "domo", worker: resolvedWorker?.name ?? null, status: "queued",
+  }, project ? instruction : undefined);
   enqueueTaskEvent(ctx, a.id, initialEvent);
   scheduleQueued(ctx);
   const assigned = ctx.ledger.get(task.id)!;

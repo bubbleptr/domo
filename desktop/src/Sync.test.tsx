@@ -4,6 +4,21 @@ const scene = (mode: string) => open("./SyncScene.tsx", {
   platform: "macos", width: 1060, height: 850, clock: {}, host: { params: { mode } },
 });
 
+test("project configuration shows current availability while cards show dispatch status", async () => {
+  const app = await open("./ProjectScene.tsx", { platform: "macos", width: 1060, height: 760 });
+  await app.press("id:nav:tasks");
+  for (const status of ["已带入约束", "未带入约束", "约束已截断"]) await app.waitFor("text:" + status);
+  for (const [name, message] of [["Atlas", "目录可用 · 约束文档可用"], ["Docs", "目录可用 · 约束文档不可用，请重新指定文档。"],
+    ["Archive", "目录离线。请重新指定目录，或保留原路径。"]]) {
+    await app.press("id:project-picker");
+    await app.press("text:" + name);
+    await app.press("id:project-picker");
+    await app.press("text:配置项目…");
+    await app.waitFor("text:" + message);
+    await app.press("id:project-cancel");
+  }
+});
+
 test("Inbox feedback follows the delivered task even when another project is selected", async () => {
   const app = await scene("project-delivery");
   await app.waitFor("label:Online");

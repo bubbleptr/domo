@@ -142,8 +142,12 @@ export function migrate(db: Database): void {
     description TEXT,
     repo TEXT,
     root_path TEXT,
+    root_target TEXT,
     constraints_path TEXT
   )`);
+  if (!db.query("SELECT 1 FROM pragma_table_info('domo_projects') WHERE name = 'root_target'").get()) {
+    db.run("ALTER TABLE domo_projects ADD COLUMN root_target TEXT");
+  }
   db.run(`CREATE TABLE IF NOT EXISTS domo_work_items (
     id TEXT PRIMARY KEY,
     project_id TEXT REFERENCES domo_projects(id),
@@ -168,6 +172,8 @@ export function migrate(db: Database): void {
   )`);
   const taskColumns = db.query<{ name: string }, []>("PRAGMA table_info(domo_tasks)").all().map((c) => c.name);
   if (!taskColumns.includes("work_item_id")) db.run("ALTER TABLE domo_tasks ADD COLUMN work_item_id TEXT REFERENCES domo_work_items(id)");
+  if (!taskColumns.includes("project_instruction")) db.run("ALTER TABLE domo_tasks ADD COLUMN project_instruction TEXT");
+  if (!taskColumns.includes("constraints_status")) db.run("ALTER TABLE domo_tasks ADD COLUMN constraints_status TEXT");
   db.run("CREATE UNIQUE INDEX IF NOT EXISTS tasks_work_item ON domo_tasks(work_item_id)");
   if (!taskColumns.includes("summary")) db.run("ALTER TABLE domo_tasks ADD COLUMN summary TEXT");
   if (!taskColumns.includes("artifacts")) db.run("ALTER TABLE domo_tasks ADD COLUMN artifacts TEXT");
@@ -231,12 +237,16 @@ export function requireActiveProject(db: Database, id: string): void {
   if (project.status !== "active") throw new ProjectError(409, "Restore the archived project first");
 }
 
-const taskSelect = `SELECT t.*, w.project_id FROM domo_tasks t LEFT JOIN domo_work_items w ON w.id = t.work_item_id`;
+// Keep private instructions out of task lists, including the frequently refreshed pulse.
+const taskSelect = `SELECT t.id, t.work_item_id, w.project_id, t.constraints_status, t.title, t.origin, t.via,
+  t.worker, t.session_id, t.summary, t.artifacts, t.status, t.created_at, t.updated_at
+  FROM domo_tasks t LEFT JOIN domo_work_items w ON w.id = t.work_item_id`;
 
 type TaskRow = {
   id: string;
   work_item_id: string | null;
   project_id: string | null;
+  constraints_status: TaskRecord["constraintsStatus"] | null;
   title: string;
   origin: string;
   via: string;
@@ -253,6 +263,7 @@ const toTask = (r: TaskRow): TaskRecord => ({
   id: r.id as TaskId,
   workItemId: r.work_item_id ?? `legacy:${r.id}`,
   ...(r.project_id ? { projectId: r.project_id } : {}),
+  ...(r.constraints_status ? { constraintsStatus: r.constraints_status } : {}),
   title: r.title,
   origin: JSON.parse(r.origin) as Origin,
   via: r.via === "mcp" ? "mcp" : "domo",
@@ -276,14 +287,21 @@ export class TaskLedger {
     this.cols = new Set(db.query<{ name: string }, []>("PRAGMA table_info(domo_tasks)").all().map((c) => c.name));
   }
 
+  projectInstruction(id: string) {
+    return this.db.query<{ project_instruction: string | null }, [string]>("SELECT project_instruction FROM domo_tasks WHERE id = ?").get(id)?.project_instruction;
+  }
+
   insert(
     t: Omit<TaskRecord, "workItemId" | "createdAt" | "updatedAt" | "sessionId" | "summary" | "artifacts" | "via"> & { summary?: string | null; artifacts?: Artifact[]; via?: TaskVia },
+    projectInstruction?: string,
   ): TaskRecord {
     const at = this.now();
     const workItemId = `work:${crypto.randomUUID()}`;
     const pairs: [string, string | number | null][] = [
       ["id", t.id],
       ["work_item_id", workItemId],
+      ["project_instruction", projectInstruction ?? null],
+      ["constraints_status", t.constraintsStatus ?? null],
       ["title", t.title],
       ["origin", JSON.stringify(t.origin)],
       ["via", t.via ?? "domo"],

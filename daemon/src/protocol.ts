@@ -84,6 +84,7 @@ export type TaskPulse = {
 export type TaskView = Pick<TaskRecord, "id" | "title" | "status" | "worker" | "summary" | "artifacts" | "createdAt" | "updatedAt"> & {
   workItemId?: string;
   projectId?: string;
+  constraintsStatus?: TaskRecord["constraintsStatus"];
   /** Only on open tasks. */
   pulse?: TaskPulse;
   /** Only on tasks an MCP client (such as Claude Code) dispatched through `POST /tasks`. */
@@ -122,6 +123,7 @@ export type ProjectDetail = ProjectSummary & {
   rootPath?: string;
   constraintsPath?: string;
   rootOffline?: boolean;
+  constraintsOffline?: boolean;
 };
 
 export type StateSnapshot = {
@@ -210,6 +212,7 @@ export const taskView = (t: TaskRecord): TaskView => ({
   id: t.id,
   workItemId: t.workItemId,
   ...(t.projectId ? { projectId: t.projectId } : {}),
+  ...(t.constraintsStatus ? { constraintsStatus: t.constraintsStatus } : {}),
   title: t.title,
   status: t.status,
   worker: t.worker,

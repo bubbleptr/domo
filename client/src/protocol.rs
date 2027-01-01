@@ -308,6 +308,8 @@ pub struct TaskView {
     pub work_item_id: Option<String>,
     #[serde(default)]
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub constraints_status: Option<String>,
     pub title: String,
     pub status: TaskStatus,
     #[serde(default)]
@@ -396,6 +398,17 @@ pub struct ProjectSummary {
     pub description: Option<String>,
     #[serde(default)]
     pub repo: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDetail {
+    #[serde(flatten)]
+    pub project: ProjectSummary,
+    pub root_path: Option<String>,
+    pub constraints_path: Option<String>,
+    pub root_offline: Option<bool>,
+    pub constraints_offline: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -1039,6 +1052,12 @@ mod tests {
         assert!(fixture.tasks[0].work_item_id.as_deref().unwrap().starts_with("work:"));
         assert_eq!(fixture.tasks[0].project_id.as_ref(), Some(&project.id));
         assert_eq!(fixture.tasks[1].project_id, None);
+        assert_eq!(fixture.tasks[0].constraints_status, None);
+        let sample: Value = serde_json::from_str(include_str!("../fixtures/project.json")).unwrap();
+        let detail: ProjectDetail = serde_json::from_value(sample["detail"].clone()).unwrap();
+        let task: TaskView = serde_json::from_value(sample["task"].clone()).unwrap();
+        assert_eq!(detail.constraints_offline, Some(false));
+        assert_eq!(task.constraints_status.as_deref(), Some("included"));
         assert!(project.id.starts_with("proj:"));
         assert_eq!(project.name, "Domo");
         assert_eq!(project.status, ProjectStatus::Active);

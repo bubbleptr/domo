@@ -38,7 +38,8 @@
 
 - `id` 为 `proj:` 加 UUID，改名不变；路径中可原样使用或 URL 编码。`name` 去掉首尾空白后为 1–80 个字符，全局唯一（含归档）。默认 `status: "active"`，`rev` 从 1 开始，时间戳为 Unix 毫秒。`repo` 只接受 `host/owner/repo`，不接受协议、凭据、查询串或片段。
 - `PUT` 在同一事务中核对正整数 `expectedRev` 并将 `rev` 加一。省略的字段保留，`description`、`repo`、`rootPath`、`constraintsPath` 可用 `null` 清空，未设置的字段在响应中省略。归档用 `status: "archived"`；归档后只允许 `{ expectedRev, status: "active" }` 恢复，不支持删除。输入非法返回 `400`，项目不存在返回 `404`，同名、版本过期或编辑归档项目返回 `409`。
-- 登记或更改路径时，`rootPath` 必须是存在的绝对目录，`constraintsPath` 必须是相对该目录的普通文件；禁止 `..` 路径段、符号链接越界及自我保护区。只检查元数据，不读取正文。清空目录同时清空文档路径。目录离线时保留配置，详情标记 `rootOffline: true`，仍可改名等。项目仅供登记，不触发派单。每次成功写入后 SSE 发送完整摘要列表。
+- 登记或更改路径时，`rootPath` 必须是存在的绝对目录，`constraintsPath` 必须是相对该目录的普通文件；禁止 `..` 路径段、符号链接越界、多重硬链接及自我保护区。保存和读取详情只检查元数据。清空目录同时清空文档路径。离线时保留配置和历史，详情用 `rootOffline` 和 `constraintsOffline` 提示重新定位。每次成功写入后 SSE 发送完整摘要列表。
+- 每轮项目对话、每次新派单分别读取当时的名称、简介、主仓库、本机目录与约束。登记时固定目录的真实路径（旧记录在首次成功使用时固定），符号链接改指其他目录按离线处理。读取前重新校验路径和文件身份，最多带入前 16 KiB 的完整 UTF-8 字符，截断或不可用时明确提示。项目资料不授权操作；后厨按 `repos/<repo>/checkout` 在自己的工作区核对仓库，不挂载本机目录。建单时冻结实际要求和来源，重试、追单、改配置或认领均不重写。任务视图只返回当时的状态，不附加正文或本机路径。
 
 ## 目标归属
 
@@ -231,6 +232,7 @@ type TaskView = {
   id: string;
   workItemId?: string;          // 旧服务可缺省
   projectId?: string;           // 由目标派生，未归属时省略
+  constraintsStatus?: "included" | "truncated" | "offline"; // 派单时的约束文档状态；未配置、旧任务省略
   title: string;
   status: TaskStatus;
   worker: string | null;        // 分配到的 teammate 名字（无指定排队中时为 null；指定锁定 teammate 排队时保留该名字）
@@ -279,6 +281,7 @@ type ProjectDetail = ProjectSummary & {
   rootPath?: string;
   constraintsPath?: string;
   rootOffline?: boolean;
+  constraintsOffline?: boolean; // 已配置的文档是否缺失或路径不安全
 };
 
 type ScheduleView = {

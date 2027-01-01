@@ -43,6 +43,7 @@ function route(method: string, path: string, body?: unknown): string | null {
   if (path === "/projects" && (method === "GET" || method === "POST")) return path;
   const project = /^\/projects\/([^/]+)(\/assign)?$/.exec(path);
   if (project && projectId.test(project[1]!)) {
+    // domod reports path availability here and constraintsStatus on tasks. Never probe host files from the bridge.
     if (!project[2]) return method === "GET" || method === "PUT" ? path : null;
     return method === "POST" && body && typeof body === "object" && Object.keys(body).length === 1 &&
       "workItemId" in body && typeof body.workItemId === "string" && body.workItemId.trim() ? path : null;

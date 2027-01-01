@@ -94,6 +94,16 @@ export function Projects(props: { model: Model }) {
     close();
   }
   const label = () => original() ? "配置项目" : "新建项目";
+  const availability = () => {
+    const saved = original();
+    if (!saved?.rootPath || saved.rootPath !== draft()?.rootPath) return "";
+    if (saved.rootOffline) return "目录离线。请重新指定目录，或保留原路径。";
+    if (saved.constraintsPath && saved.constraintsPath === draft()?.constraintsPath) {
+      if (saved.constraintsOffline) return "目录可用 · 约束文档不可用，请重新指定文档。";
+      if (saved.constraintsOffline === false) return "目录可用 · 约束文档可用";
+    }
+    return saved.rootOffline === false ? "目录可用" : "";
+  };
   return (
     <>
       <Select testID="project-picker" accessibilityLabel="选择项目" value={current()?.id ?? "all"} items={items()}
@@ -121,10 +131,10 @@ export function Projects(props: { model: Model }) {
               value={draft()?.[field()[0]]} disabled={saving() || (field()[0] === "constraintsPath" && !draft()?.rootPath)}
               onChange={value => draft.update(d => ({ ...d, [field()[0]]: value,
                 ...(field()[0] === "rootPath" && !value && { constraintsPath: "" }) }))} />}</Each>
-            <If when={original()?.rootOffline && original()?.rootPath === draft()?.rootPath}>
-              <Text style={small()}>目录离线。可重新指定目录，或保留原路径。</Text>
-            </If>
           </Scroll>
+          <If when={!!availability()}>
+            <Text testID="project-availability" style={{ ...small(), color: original()?.rootOffline || original()?.constraintsOffline ? tone("attention").fg : theme().textMuted }}>{availability()}</Text>
+          </If>
           <If when={!!error()}><Text role="alert" style={{ ...small(), color: tone("danger").fg }}>{error()}</Text></If>
           <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
             <Button id="project-cancel" label="取消" disabled={saving()} onPress={close} />

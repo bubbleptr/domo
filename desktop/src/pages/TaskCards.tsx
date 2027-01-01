@@ -95,6 +95,14 @@ function TaskProject(props: { model: Model; task: TaskView }) {
   const { model } = props;
   const projects = () => model.state().projects ?? [];
   const label = () => props.task.projectId ? projects().find(p => p.id === props.task.projectId)?.name ?? "未知项目" : "未归属";
+  const constraints = () => {
+    switch (props.task.constraintsStatus) {
+      case "included": return "已带入约束";
+      case "truncated": return "约束已截断";
+      case "offline": return "未带入约束";
+      default: return "";
+    }
+  };
   const items = computed(() => projects().filter(p => p.status === "active").map(p => ({ value: p.id, title: p.name })));
   const popup = listboxProps({ minWidth: 200 });
   const busy = () => model.busy("assign:" + props.task.workItemId);
@@ -106,6 +114,9 @@ function TaskProject(props: { model: Model; task: TaskView }) {
   return (
     <View style={row} testID={`task-project:${props.task.id}`}>
       <Text style={{ flex: 1, minWidth: 0, fontSize: 12, color: theme().textMuted, numberOfLines: 1 }}>{label()}</Text>
+      <If when={!!constraints()}>
+        <Text style={{ fontSize: 12, color: props.task.constraintsStatus === "included" ? tone("pass").fg : tone("attention").fg }}>{constraints()}</Text>
+      </If>
       <If when={!props.task.projectId && props.task.workItemId && items().length}>
         <Select testID={`assign:${props.task.id}`} accessibilityLabel={`认领到项目：${props.task.title}`}
           disabled={!model.online() || busy()} value={null} items={items()} onChange={e => assign(e.value)}

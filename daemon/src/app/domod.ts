@@ -216,7 +216,10 @@ export function createDomod(o: DomodOptions) {
       name: DOMO_INBOX,
       description: "The front of house: talks with the user and directs kitchen teammates.",
       inbox,
-      runtime: beforeRun(replyFallback(models.runtimes.domo), input => decisions.runStarted(input)),
+      runtime: beforeRun(replyFallback(models.runtimes.domo), input => {
+        decisions.runStarted(input);
+        if (projectId) input.resident += "\n\n" + scoped.projectContext(projectId).text;
+      }),
       onRunEnd({ runId }) {
         decisions.runEnded(runId);
         // Discard text streamed after the last notify.
@@ -251,7 +254,8 @@ export function createDomod(o: DomodOptions) {
   const codex = o.codex ?? NO_CODEX;
   ctx.coders = coderSpecs(ctx, { pi: pi.runtime, codex: codex.runtime }, legacy).map((spec) => host.agent(spec));
   const sync = new Sync(ctx, canvases);
-  const projects = projectRegistry(o.store.db, o.config, now, (projects) => feed.emit({ type: "projects", projects }), () => sync.publish());
+  const { context, ...projects } = projectRegistry(o.store.db, o.config, now, (projects) => feed.emit({ type: "projects", projects }), () => sync.publish());
+  ctx.projectContext = context;
   for (const project of projects.list()) ctx.canvasFor(project.id);
 
   // Registered before any client, so a reply clears the line before it reaches them.

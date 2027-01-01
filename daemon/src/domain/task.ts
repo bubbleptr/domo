@@ -42,6 +42,7 @@ export type TaskRecord = {
   id: TaskId;
   workItemId: string;
   projectId?: string;
+  constraintsStatus?: "included" | "truncated" | "offline";
   title: string;
   origin: Origin;
   /** An `mcp` task reports to the feed and desktop instead of waking domo. */

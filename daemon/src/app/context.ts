@@ -10,6 +10,7 @@ import type { RouterChannel } from "../channels/router.ts";
 import type { WorkspaceGc } from "./workspace-gc.ts";
 import type { Decisions } from "./decisions.ts";
 import type { Canvas } from "./canvas.ts";
+import type { projectRegistry } from "./projects.ts";
 
 /** What every part of domod shares. Agents are filled in once registered. */
 export type Ctx = {
@@ -34,6 +35,7 @@ export type Ctx = {
   domo: Agent;
   /** Bound by the front inbox, never inferred from the active window or mutable task ownership. */
   projectId?: string;
+  projectContext: ReturnType<typeof projectRegistry>["context"];
   canvasFor(projectId?: string): Canvas;
   /** Configured kitchen teammates (`config.teammates`). */
   coders: Agent[];

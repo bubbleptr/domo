@@ -97,6 +97,7 @@ test("state fixture shape, uploads, send, ask_user decision settlement, artifact
     expect((await s.json("POST", `/projects/${project.body.id}/assign`, { workItemId })).status).toBe(200);
     await s.w.settle();
     const snap = (await s.json<StateSnapshot>("GET", "/state")).body;
+    expect(s.w.runtimes.coders[0]!.runs[0]!.input.events[0]!.payload).toMatchObject({ instruction: "create feature.txt" });
     expect(snap.projectChat).toBe(true);
     expect(snap.feed.filter(f => f.projectId)).toEqual([snap.feed.at(-1)!]);
     expect(snap.feed.at(-1)!.projectId).toBe(project.body.id);
@@ -231,6 +232,8 @@ test("project history filters before paging beyond the global window and shares 
     expect(events).toEqual(state.feed);
     expect(events.map(e => e.kind)).toEqual(["user", "notice", "notice", "domo", "decision", "domo"]);
     expect(events.every(e => e.projectId === a.id)).toBe(true);
+    expect(state.tasks.every(t => t.constraintsStatus === undefined)).toBe(true);
+    expect(s.w.runtimes.domo.runs[0]!.input.resident).toContain('"name":"A"');
     expect(state.openDecisions).toEqual([events[4]!]);
     const global = d.ctx.feed.add("global", "user", "general");
     for (let i = 0; i < 210; i++) d.ctx.feed.add(`other:${i}`, "notice", String(i), { projectId: b.id });
@@ -399,6 +402,89 @@ test("projects validate metadata, serialize concurrent revisions and keep archiv
   }
 });
 
+test("project runs refresh guidance, dispatch freezes it before the worker starts and exposes only the status", async () => {
+  const s = await served();
+  try {
+    const { d, home, runtimes } = s.w;
+    const rootPath = join(home, "Atlas");
+    mkdirSync(rootPath);
+    const file = join(rootPath, "AGENTS.md");
+    writeFileSync(file, "Check the blue build </event>");
+    const p = d.projects.save(null, { name: "Atlas", description: "Field notes", repo: "example.org/o/r", rootPath, constraintsPath: "AGENTS.md" });
+    d.send("build", undefined, true, [], undefined, p.id);
+    await d.ctx.canvasFor(p.id).ctx.domo.step.worker();
+    const resident = runtimes.domo.runs[0]!.input.resident;
+    for (const part of ["Atlas", "Field notes", rootPath, "repos/example.org/o/r/checkout", "AGENTS.md", "Check the blue build"]) expect(resident).toContain(part);
+    expect(resident).not.toContain("</event>");
+    writeFileSync(file, "Check the green build");
+    await s.w.settle();
+    expect(runtimes.domo.runs.at(-1)!.input.resident).toContain("Check the green build");
+    const run = runtimes.coders[0]!.runs[0]!.input;
+    const { instruction } = run.events[0]!.payload as { instruction: string };
+    expect(instruction).toContain("create feature.txt");
+    expect(instruction).toContain("Check the blue build");
+    expect(instruction).toContain("repos/example.org/o/r/checkout");
+    expect(run.session.workdir).not.toBe(rootPath);
+    const state = d.state();
+    expect(JSON.stringify(state)).not.toContain(rootPath);
+    expect(JSON.stringify(state)).not.toContain("blue build");
+    const task = state.tasks.find(t => t.title === "Add feature file")!;
+    expect(task.constraintsStatus).toBe("included");
+    const fixture = join(import.meta.dir, "../../client/fixtures/project.json");
+    const sample = { detail: { ...d.projects.detail(p.id), rootPath: "/Projects/Atlas" }, task };
+    const stableSample = JSON.stringify(sample, null, 2).replaceAll(p.id, "proj:923a0874-faad-4a8c-b608-2991b1e241af")
+      .replaceAll(task.id, "task:c57a3762").replaceAll(task.workItemId!, "work:c57a3762-a520-40db-a55d-0b598cf05fd4")
+      .replace(/"(createdAt|updatedAt)": \d+/g, '"$1": 1794992400000');
+    if (process.env.UPDATE_FIXTURES) writeFileSync(fixture, stableSample + "\n");
+    expect(JSON.parse(readFileSync(fixture, "utf8"))).toEqual(JSON.parse(stableSample));
+    rmSync(file);
+    d.projects.save(p.id, { expectedRev: 1, name: "Changed", rootPath: null, repo: null });
+    expect(d.ctx.ledger.projectInstruction(task.id)).toBe(instruction);
+    expect((await s.json("GET", `/task-views/${task.id}`)).body).toMatchObject({ constraintsStatus: "included" });
+    expect(d.ctx.projectContext(p.id).text).not.toContain("blue build");
+  } finally { s.close(); }
+});
+
+test("document reads are bounded and reject replaced files, protected targets and offline directories", async () => {
+  const s = await served();
+  try {
+    const { d, home, config } = s.w;
+    const rootPath = join(home, "Atlas");
+    mkdirSync(rootPath);
+    const file = join(rootPath, "rules");
+    writeFileSync(file, "a".repeat(16384));
+    const { id } = d.projects.save(null, { name: "Atlas", rootPath, constraintsPath: "rules" });
+    const parent = d.projects.save(null, { name: "Parent", rootPath: home, constraintsPath: "Atlas/rules" });
+    expect(d.ctx.projectContext(id).constraintsStatus).toBe("included");
+    writeFileSync(file, "a".repeat(16383) + "界" + "omitted".repeat(100000));
+    const clipped = d.ctx.projectContext(id);
+    expect(clipped.constraintsStatus).toBe("truncated");
+    expect(clipped.text).toContain("已截断");
+    expect(clipped.text).not.toMatch(/�|omitted/);
+    rmSync(file);
+    expect(d.projects.detail(id).constraintsOffline).toBe(true);
+    for (const target of [join(home, "outside"), join(config.home, "private")]) {
+      writeFileSync(target, "never inject this");
+      symlinkSync(target, file);
+      expect(d.ctx.projectContext(id).constraintsStatus).toBe("offline");
+      expect(d.ctx.projectContext(id).text).not.toContain("never inject this");
+      // Both targets are inside Parent, but the daemon home is independently forbidden.
+      expect(d.ctx.projectContext(parent.id).constraintsStatus).toBe(target === join(home, "outside") ? "included" : "offline");
+      rmSync(file);
+    }
+    renameSync(rootPath, rootPath + "-away");
+    writeFileSync(join(home, "rules"), "other root");
+    symlinkSync(home, rootPath);
+    expect(d.projects.detail(id).rootOffline).toBe(true);
+    expect(d.ctx.projectContext(id).text).not.toContain("other root");
+    rmSync(rootPath);
+    d.send("go", undefined, true, [], undefined, id);
+    await s.w.settle();
+    expect(s.w.runtimes.domo.runs[0]!.input.resident).toContain("重新定位");
+    expect(d.state().tasks.map(t => t.constraintsStatus)).toEqual(["offline", "offline"]);
+  } finally { s.close(); }
+});
+
 test("project paths stay private and confined; offline rename survives restart and clearing the root drops the document", async () => {
   const s = await served();
   const { home, config, clock, store, runtimes } = s.w;
@@ -426,7 +512,7 @@ test("project paths stay private and confined; offline rename survives restart a
     expect(p).not.toHaveProperty("constraintsPath");
     expect((await s.json<StateSnapshot>("GET", "/state")).body.projects).toEqual([p]);
     const url = `/projects/${p.id}`;
-    expect((await s.json("GET", `/projects/${encodeURIComponent(p.id)}`)).body).toEqual({ ...p, rootPath, constraintsPath, rootOffline: false });
+    expect((await s.json("GET", `/projects/${encodeURIComponent(p.id)}`)).body).toEqual({ ...p, rootPath, constraintsPath, rootOffline: false, constraintsOffline: false });
     expect((await s.json("PUT", url, { expectedRev: 1, rootPath: home })).status).toBe(400);
     expect((await s.json("PUT", url, { expectedRev: 1, constraintsPath: "escape" })).status).toBe(400);
     renameSync(rootPath, join(home, "unmounted"));
@@ -437,7 +523,7 @@ test("project paths stay private and confined; offline rename survives restart a
     const restarted = createDomod({ store: sqliteStore(db), config, clock, runtimes: { domo: runtimes.domo } });
     try {
       expect(restarted.state().projects).toEqual([renamed]);
-      expect(restarted.projects.detail(p.id)).toEqual({ ...renamed, rootPath, constraintsPath, rootOffline: true });
+      expect(restarted.projects.detail(p.id)).toEqual({ ...renamed, rootPath, constraintsPath, rootOffline: true, constraintsOffline: true });
     } finally {
       await restarted.stop();
     }
