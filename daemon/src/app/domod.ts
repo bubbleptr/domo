@@ -1,7 +1,7 @@
 import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createHost, dirMemory, systemClock, type Agent, type AgentRuntime, type Clock, type HarnessRuntime, type Memory, type RunInput } from "@aoa-dev/sdk";
-import type { SqliteStore } from "@aoa-dev/sdk";
+import type { Host, HostStore, Lock, SqliteStore } from "@aoa-dev/sdk";
 import type { DomoConfig } from "../config.ts";
 import { newTaskId, type ArtifactRef, type Origin } from "../domain/task.ts";
 import { Feed } from "../infra/feed.ts";
@@ -126,8 +126,58 @@ export function createDomod(o: DomodOptions) {
   const desktop = new DesktopAdapter((title, body) => feed.emit({ type: "notify", id: crypto.randomUUID(), title, body }));
   const router = new RouterChannel(feed, kv, [desktop, ...(o.adapters ?? [])]);
   const decisions = new Decisions({ feed, router, store: o.store, ledger, kv, clock, log });
-  const host = createHost({ store: o.store, clock, log });
-  const memory = o.memory ?? dirMemory(join(o.config.home, "memory"));
+  // SDK hosts freeze their worker roster at start. Late projects join the same
+  // process lease; only the last loop to stop releases the underlying lock.
+  let lease: Lock | null = null;
+  let holders = 0;
+  const store: HostStore = { ...o.store, lock() {
+    lease ??= o.store.lock();
+    if (!lease) return null;
+    holders++;
+    return { beat: at => lease!.beat(at), release() {
+      if (--holders === 0) { lease!.release(); lease = null; }
+    } };
+  } };
+  const host = createHost({ store, clock, log });
+  const hosts: Host[] = [host];
+  let started = false;
+  // A v1 inbox can contain mixed Pi transcripts, memory and recent outbox text.
+  // Keep its feed for display but never resume that inbox as an isolated chat.
+  const inboxFor = (projectId?: string) => `domo:${projectId ?? "global"}`;
+  let migrated = kv.get<number>("chat_isolation_start");
+  if (migrated === null) {
+    const lock = o.store.lock();
+    try {
+      o.store.tx(t => {
+        if (!o.store.db.query("SELECT 1 FROM domo_feed WHERE project_id IS NOT NULL LIMIT 1").get()) {
+          kv.set("chat_isolation_start", 0);
+          return;
+        }
+        // Preserve unsent text as history before the cutoff. Replaying interrupted
+        // tools in another session would lose the protection of their old journal.
+        for (const { msg } of t.listUndelivered(DOMO_INBOX)) {
+          router.record(msg, kv.get<string>(`msg_project:${msg.dedupeKey}`) ?? undefined);
+        }
+        for (const event of t.listEvents(DOMO_INBOX, { status: "in_run" })) {
+          const projectId = (event.payload as { projectId?: string } | null)?.projectId;
+          feed.add(`interrupted:${event.run}:${projectId ?? "global"}`, "notice",
+            "A previous turn was interrupted during the chat upgrade. Check Tasks before resending.", { projectId });
+        }
+        const queued = t.listPending(DOMO_INBOX);
+        for (const e of queued) {
+          const { recent: _, ...payload } = e.payload as Record<string, unknown>;
+          const inboxId = inboxFor(payload.projectId as string | undefined);
+          if (!t.isAccepted(inboxId, e.source, e.dedupeKey)) {
+            t.insertEvent({ ...e, id: crypto.randomUUID(), inboxId, payload, thread: "canvas:1", resume: null, status: "pending" });
+          }
+        }
+        t.dropEvents(queued.map(e => e.id));
+        kv.set("chat_isolation_start", feed.lastSeq());
+      });
+    } finally { lock?.release(); }
+    migrated = kv.get<number>("chat_isolation_start")!;
+  }
+  const memory = migrated ? dirMemory(join(o.config.home, "chat-memory", "global")) : o.memory ?? dirMemory(join(o.config.home, "memory"));
 
   const legacy = legacyDrainWorkers(ledger, o.config.teammates, kv);
   const models = liveModels({ runtimes: o.runtimes, ...(o.classify ? { classify: o.classify } : {}) });
@@ -150,59 +200,69 @@ export function createDomod(o: DomodOptions) {
     stallNudgeMs: o.stallNudgeMs ?? DEFAULT_STALL_NUDGE_MS,
   } as Ctx;
   ctx.workspaceGc = new WorkspaceGc(ctx, o.workspaceGc);
-  const canvas = new Canvas(ctx);
-  const bash = new DomoBashManager(ctx, canvas, o.bash);
-
-  let typing = "";
-  ctx.domo = host.agent({
-    name: DOMO_INBOX,
-    description: "The front of house: talks with the user and directs kitchen teammates.",
-    inbox: DOMO_INBOX,
-    runtime: beforeRun(replyFallback(models.runtimes.domo), (input) => decisions.runStarted(input)),
-    onRunEnd({ runId }) {
-      decisions.runEnded(runId);
-      // Discard text streamed after the last notify.
-      if (typing === "") return;
-      typing = "";
-      feed.emit({ type: "typing_end" });
-    },
-    tools: (builtins) => domoTools(ctx, builtins, domoBashTools(ctx, bash, () => models.classify)),
-    policy: { rules: [protectBrowseHome(o.config.home, o.config.workspacesDir)] },
-    session: {
-      async prepare() {
-        const dir = join(ctx.config.workspacesDir, "domo");
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
-        chmodSync(dir, 0o700);
-        return { workdir: dir };
+  const bash = new DomoBashManager(ctx, o.bash);
+  const canvases = new Map<string | undefined, Canvas>();
+  ctx.canvasFor = (projectId) => {
+    const existing = canvases.get(projectId);
+    if (existing) return existing;
+    const owner = started ? createHost({ store, clock, log }) : host;
+    const scoped: Ctx = projectId
+      ? { ...ctx, projectId, host: owner, memory: dirMemory(join(o.config.home, "chat-memory", projectId)) }
+      : ctx;
+    const chat = new Canvas(scoped, migrated);
+    const inbox = projectId || migrated ? inboxFor(projectId) : DOMO_INBOX;
+    decisions.watchInbox(inbox);
+    scoped.domo = owner.agent({
+      name: DOMO_INBOX,
+      description: "The front of house: talks with the user and directs kitchen teammates.",
+      inbox,
+      runtime: beforeRun(replyFallback(models.runtimes.domo), input => decisions.runStarted(input)),
+      onRunEnd({ runId }) {
+        decisions.runEnded(runId);
+        // Discard text streamed after the last notify.
+        chat.setActivity(null);
+        if (chat.typing === "") return;
+        chat.typing = "";
+        feed.emit({ type: "typing_end", projectId });
       },
-    },
-    memory,
-    channel: router,
-    // Replies are the conversation; they are not paced like unsolicited messages.
-    rate: { maxMsgs: 1_000_000, windowMs: 60_000, minIntervalMs: 0 },
-    debounceMs: o.config.debounceMs.domo,
-  });
+      tools: builtins => domoTools(scoped, builtins, domoBashTools(scoped, bash, () => models.classify)),
+      policy: { rules: [protectBrowseHome(o.config.home, o.config.workspacesDir)] },
+      session: {
+        async prepare() {
+          const dir = join(ctx.config.workspacesDir, "domo");
+          mkdirSync(dir, { recursive: true, mode: 0o700 });
+          chmodSync(dir, 0o700);
+          return { workdir: dir };
+        },
+      },
+      memory: scoped.memory,
+      channel: { deliver: m => router.deliver(m, projectId) },
+      // Replies are the conversation; they are not paced like unsolicited messages.
+      rate: { maxMsgs: 1_000_000, windowMs: 60_000, minIntervalMs: 0 },
+      debounceMs: o.config.debounceMs.domo,
+    });
+    scoped.domo.activity(a => chat.front(a));
+    canvases.set(projectId, chat);
+    if (started) { hosts.push(owner); owner.start(); }
+    return chat;
+  };
+  const canvas = ctx.canvasFor();
   const pi = o.pi ?? NO_PI;
   const codex = o.codex ?? NO_CODEX;
   ctx.coders = coderSpecs(ctx, { pi: pi.runtime, codex: codex.runtime }, legacy).map((spec) => host.agent(spec));
-  const sync = new Sync(ctx, canvas);
+  const sync = new Sync(ctx, canvases);
   const projects = projectRegistry(o.store.db, o.config, now, (projects) => feed.emit({ type: "projects", projects }), () => sync.publish());
+  for (const project of projects.list()) ctx.canvasFor(project.id);
 
   // Registered before any client, so a reply clears the line before it reaches them.
   feed.subscribe((e) => {
     if (e.type === "feed" && e.item.kind === "domo") {
       decisions.bubblePublished();
-      sync.setActivity(null);
+      const chat = canvases.get(e.item.projectId);
+      if (chat) { chat.typing = ""; chat.setActivity(null); }
     }
   });
-  ctx.domo.activity((a) => {
-    sync.front(a);
-    if (a.kind !== "text") return;
-    typing += a.delta;
-    feed.emit({ type: "typing", delta: a.delta });
-  });
-
-  const agents = (): Agent[] => [ctx.domo, ...ctx.coders];
+  const agents = (): Agent[] => [...Array.from(canvases.values(), c => c.ctx.domo), ...ctx.coders];
   const answerCall = (card: DecisionCard, verdict: "approve" | "deny", a: { text?: string; via: string }) => {
     const callId = card.id.startsWith("call:") ? card.id.slice("call:".length) : card.id;
     const agent = agents().find((x) => x.name === card.agent);
@@ -240,6 +300,7 @@ export function createDomod(o: DomodOptions) {
     /** `GET /codex`. */
     codex: () => codex.status.get(),
     canvas,
+    canvases,
     projects,
     desktop,
     get domo() {
@@ -252,7 +313,7 @@ export function createDomod(o: DomodOptions) {
     /** A message from the user (`POST /send`), with files from `upload` and optional `artifactRef`. */
     send(text: string, origin: Origin = { channel: "desktop" }, trusted = true, attachments: Attachment[] = [], artifactRef?: ArtifactRef, projectId?: string): void {
       if (projectId !== undefined) requireActiveProject(o.store.db, projectId);
-      canvas.user(text, origin, { trusted, attachments, projectId, ...(artifactRef ? { artifactRef } : {}) });
+      ctx.canvasFor(projectId).user(text, origin, { trusted, attachments, ...(artifactRef ? { artifactRef } : {}) });
     },
 
     /** `POST /uploads`: a file to attach to a message. */
@@ -365,8 +426,10 @@ export function createDomod(o: DomodOptions) {
         schedules: sync.schedules(),
         projects: projects.list(),
         projectChat: true,
-        typing,
-        ...(sync.activity !== null ? { activity: sync.activity } : {}),
+        projectStreams: Object.fromEntries([...canvases].flatMap(([id, c]) => id && (c.typing || c.activity)
+          ? [[id, { typing: c.typing, activity: c.activity }]] : [])),
+        typing: canvas.typing,
+        ...(canvas.activity ? { activity: canvas.activity } : {}),
       };
     },
 
@@ -376,16 +439,13 @@ export function createDomod(o: DomodOptions) {
     },
 
     /** `GET /feed`: older history, a page at a time. */
-    history(before: number | null, limit: number, projectId?: string): FeedPage {
-      if (projectId !== undefined) projects.requireExists(projectId);
+    history(before: number | null, limit: number, projectId?: string | null): FeedPage {
+      if (projectId != null) projects.requireExists(projectId);
       return feed.page(before, limit, projectId);
     },
 
     subscribe(fn: (e: ServerEvent) => void): () => void {
-      return feed.subscribe((e) => {
-        if (e.type === "feed" && e.item.kind === "domo") typing = "";
-        fn(e);
-      });
+      return feed.subscribe(fn);
     },
 
     sync: () => sync.pass(),
@@ -395,6 +455,7 @@ export function createDomod(o: DomodOptions) {
 
     start(): void {
       host.start();
+      started = true;
       unwatch = host.watch(() => void sync.pass());
       const tick = () => {
         void sync.pass();
@@ -406,7 +467,7 @@ export function createDomod(o: DomodOptions) {
     /** Only a managed restart needs an idle reservation. Explicit shutdown
      * still terminates child processes even if they are busy. */
     prepareRestart(): boolean {
-      if (typing || sync.activity || agents().some(coderBusy)) return false;
+      if ([...canvases.values()].some(c => c.typing || c.activity) || agents().some(coderBusy)) return false;
       if (ledger.list().some(t => t.status !== "in_review") || kv.prefix("close_pending:").length) return false;
       return bash.prepareRestart();
     },
@@ -417,7 +478,8 @@ export function createDomod(o: DomodOptions) {
       sync.stop();
       await ctx.workspaceGc.stop();
       await bash.stop();
-      await host.stop();
+      started = false;
+      await Promise.all(hosts.map(h => h.stop()));
       await Promise.all([pi.stop(), codex.stop()]);
       decisions.stop();
       host.close();

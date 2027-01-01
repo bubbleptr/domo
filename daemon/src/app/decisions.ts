@@ -1,5 +1,5 @@
 import type { Event, RunInput } from "@aoa-dev/sdk";
-import { DOMO_INBOX, errorText, type Ctx } from "./context.ts";
+import { errorText, type Ctx } from "./context.ts";
 import { AlreadyDecided, decisionKey, type DecisionAnswer, type DecisionCard, type DecisionHandler } from "../domain/decision.ts";
 import type { Origin } from "../domain/task.ts";
 import type { FeedItem } from "../protocol.ts";
@@ -29,16 +29,20 @@ export class Decisions {
   private readonly byId = new Map<string, DecisionHandler>();
   private readonly inFlight = new Set<string>();
 
-  private readonly inheritedClaims: Set<string | null>;
-  private live: FrontRun | null = null;
+  private readonly inheritedClaims = new Set<string | null>();
+  private readonly inboxes: string[] = [];
+  private readonly live = new Map<string, FrontRun>();
   private deliveringBubble = false;
   private flushing = false;
   private rescan = false;
   private cancelTimer: (() => void) | null = null;
 
-  constructor(private readonly ctx: Pick<Ctx, "feed" | "router" | "store" | "ledger" | "kv" | "clock" | "log">) {
+  constructor(private readonly ctx: Pick<Ctx, "feed" | "router" | "store" | "ledger" | "kv" | "clock" | "log">) {}
+
+  watchInbox(inbox: string): void {
+    this.inboxes.push(inbox);
     // A claim already on disk when the daemon opens the store belongs to an earlier process.
-    this.inheritedClaims = new Set(ctx.store.tx((t) => t.listEvents(DOMO_INBOX, { status: "in_run" }).map((e) => e.run)));
+    for (const e of this.ctx.store.tx(t => t.listEvents(inbox, { status: "in_run" }))) this.inheritedClaims.add(e.run);
   }
 
   register(kind: string, handler: DecisionHandler): void {
@@ -68,20 +72,20 @@ export class Decisions {
     const delivery = (r: FirstReply): Stage => ({
       phase: "delivery", wait_for: r.messageId, due_at: r.dueAt ?? this.ctx.clock.now() + DELIVERY_WAIT_MS,
     });
-    const live = this.live;
-    if (live && (runId ? live.runId === runId : !card.taskId || live.taskIds.has(card.taskId))) {
+    const live = runId ? this.live.get(runId) : [...this.live.values()].find(r => !card.taskId || r.taskIds.has(card.taskId));
+    if (live) {
       return live.reply ? delivery(live.reply) : { phase: "active", wait_for: live.runId, due_at: null };
     }
     return this.ctx.store.tx((t) => {
       if (!runId) {
         const matches = (e: Event) => !card.taskId || card.taskId === taskOf(e);
         // The SDK can claim the batch before calling the runtime (e.g. while preparing its session).
-        const event = t.listEvents(DOMO_INBOX, { status: "in_run" }).find((e) => e.run !== live?.runId && !this.inheritedClaims.has(e.run) && matches(e))
-          ?? t.listPending(DOMO_INBOX).find((e) => e.attempts === 0 && matches(e));
+        const event = this.inboxes.flatMap(id => t.listEvents(id, { status: "in_run" })).find(e => !this.inheritedClaims.has(e.run) && matches(e))
+          ?? this.inboxes.flatMap(id => t.listPending(id)).find(e => e.attempts === 0 && matches(e));
         if (event) return { phase: "queued", wait_for: event.id, due_at: this.ctx.clock.now() + START_WAIT_MS };
       }
       // Sync may discover a teammate call after another turn has already enqueued its own reply.
-      const undelivered = new Set(t.listUndelivered(DOMO_INBOX).map(({ msg }) => msg.id));
+      const undelivered = new Set(this.inboxes.flatMap(id => t.listUndelivered(id)).map(({ msg }) => msg.id));
       const reply = this.firstReplies().findLast((r) => undelivered.has(r.messageId) &&
         (runId ? r.runId === runId : !card.taskId || r.taskIds.includes(card.taskId)));
       return reply ? delivery(reply) : READY;
@@ -89,7 +93,7 @@ export class Decisions {
   }
 
   runStarted({ runId, events }: Pick<RunInput, "runId" | "events">): void {
-    this.live = { runId, taskIds: new Set(events.map(taskOf).filter((id) => id !== null)), reply: null };
+    this.live.set(runId, { runId, taskIds: new Set(events.map(taskOf).filter((id) => id !== null)), reply: null });
     const bind = this.ctx.store.db.query(`UPDATE domo_pending_decisions SET phase = 'active', wait_for = ?, due_at = NULL
       WHERE phase = 'queued' AND wait_for = ? AND due_at > ?`);
     this.ctx.store.db.transaction(() => {
@@ -100,24 +104,26 @@ export class Decisions {
   }
 
   runEnded(runId: string): void {
-    if (this.live?.runId === runId) this.live = null;
+    this.live.delete(runId);
     this.flush();
   }
 
   /** A front turn can dispatch or resume a task absent from its triggering inbox batch. */
   noteTask(runId: string | undefined, taskId: string): void {
-    if (!this.live || this.live.runId !== runId || this.live.taskIds.has(taskId)) return;
-    this.live.taskIds.add(taskId);
-    const reply = this.live.reply;
+    const live = runId && this.live.get(runId);
+    if (!live || live.taskIds.has(taskId)) return;
+    live.taskIds.add(taskId);
+    const reply = live.reply;
     if (reply) {
-      reply.taskIds = [...this.live.taskIds];
+      reply.taskIds = [...live.taskIds];
       this.ctx.kv.set(FIRST_REPLY, this.firstReplies().map((r) => r.runId === runId ? reply : r));
     }
   }
 
   noteReply(runId: string | undefined, messageId: string): void {
-    if (!this.live || this.live.runId !== runId || this.live.reply) return;
-    const reply = { runId, taskIds: [...this.live.taskIds], messageId, dueAt: this.ctx.clock.now() + DELIVERY_WAIT_MS } satisfies FirstReply;
+    const live = runId && this.live.get(runId);
+    if (!live || live.reply) return;
+    const reply = { runId: live.runId, taskIds: [...live.taskIds], messageId, dueAt: this.ctx.clock.now() + DELIVERY_WAIT_MS } satisfies FirstReply;
     this.ctx.store.db.transaction(() => {
       const outstanding = this.firstReplies().filter((r) =>
         r.dueAt !== undefined && r.dueAt > this.ctx.clock.now() && !this.ctx.feed.byKey(`out:${r.messageId}`));
@@ -125,7 +131,7 @@ export class Decisions {
       this.ctx.store.db.query(`UPDATE domo_pending_decisions SET phase = 'delivery', wait_for = ?, due_at = ?
         WHERE phase = 'active' AND wait_for = ?`).run(messageId, reply.dueAt, runId);
     })();
-    this.live.reply = reply;
+    live.reply = reply;
     this.flush();
   }
 
@@ -194,7 +200,7 @@ export class Decisions {
   private waitUntil(p: Stage): number | null {
     switch (p.phase) {
       case "ready": return null;
-      case "active": return this.live?.runId === p.wait_for ? Infinity : null;
+      case "active": return this.live.has(p.wait_for) ? Infinity : null;
       case "delivery": return this.ctx.feed.byKey(`out:${p.wait_for}`) ? null : p.due_at;
       case "queued": {
         const event = this.ctx.store.tx((t) => t.getEvent(p.wait_for));

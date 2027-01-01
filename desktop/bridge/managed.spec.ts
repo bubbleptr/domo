@@ -47,7 +47,7 @@ const service = `
       }
       if (options.hang) return new Promise(() => {});
       if (options.invalid) return Response.json({});
-      return Response.json({ feed: [], tasks: options.tasks || [], typing: options.typing || "" });
+      return Response.json({ feed: [], tasks: options.tasks || [], typing: options.typing || "", projectStreams: options.projectStreams });
     },
   });
   writeFileSync(pid, process.pid + "\\n");
@@ -118,6 +118,8 @@ test("an active task, draining run, queued turn or front-end stream prevents a r
     await expect(manager.restart()).rejects.toMatchObject({ code: "busy" });
   }
   f.mode({ typing: "working" });
+  await expect(manager.restart()).rejects.toMatchObject({ code: "busy" });
+  f.mode({ projectStreams: { atlas: { typing: "", activity: "working" } } });
   await expect(manager.restart()).rejects.toMatchObject({ code: "busy" });
   // Both cases serve an idle-looking /state. Neither allows a fallback SIGTERM.
   f.mode({ backgroundJob: true });

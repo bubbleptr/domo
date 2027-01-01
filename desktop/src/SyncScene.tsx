@@ -19,16 +19,18 @@ const user = (seq: number, body: string): FeedItem => ({
 const history = host.params.mode === "history";
 const projectMode = typeof host.params.mode === "string" && host.params.mode.startsWith("project");
 const retry = host.params.mode === "project-retry";
-const delivery = host.params.mode === "project-delivery";
+const delivery = host.params.mode === "project-delivery" || host.params.mode === "project-old";
 const task = { id: "task:12345678" as const, title: "Boreal report", projectId: "proj:Boreal", worker: "writer",
   createdAt: 1, updatedAt: 2, summary: "Delivered", artifacts: [{ label: "Report", path: "report.txt" }] };
 const atlas = (seq: number) => ({ ...user(seq, "Atlas " + seq), projectId: "proj:Atlas" });
 let failed = false;
 const projects = ["Atlas", "Boreal"].map(name => ({ id: "proj:" + name, name, status: "active" as const, rev: 1, createdAt: 0, updatedAt: 0 }));
 const feed = history ? Array.from({ length: 200 }, (_, i) => i ? user(i + 2, String(i)) : choice)
+  : host.params.mode === "project-window" ? Array.from({ length: 200 }, (_, i) => atlas(i + 80))
+  : host.params.mode === "project-inbox" ? [{ ...choice, projectId: "proj:Boreal" }]
   : projectMode ? [{ ...choice, seq: 30 }] : [choice];
 const fixture = fixtureTransport({
-  ...(projectMode && { projects, ...(host.params.mode !== "project-old" && { projectChat: true }) }),
+  ...(projectMode && { projects, ...(host.params.mode === "project-old" ? { projectChat: true } : { projectStreams: {} }) }),
   feed: delivery ? [{ ...user(30, "Earlier delivery"), kind: "domo", tasks: [{ id: "task:abcd1234", title: "Older" }] }] : feed,
   typing: "", tasks: delivery ? [{ ...task, status: "in_review" }] : [], schedules: [{
     id: "sched:12345678", title: "Read", prompt: "", kind: "once", nextRunAt: 100, lastFiredAt: null, createdAt: 0,
@@ -48,6 +50,11 @@ const transport: Transport = {
     if (projectMode) {
       subscriptions++;
       receive({ type: "activity", label: "Global command" });
+      if (host.params.mode === "project-reconnect" && subscriptions > 1) {
+        receive({ type: "typing", projectId: "proj:Atlas", delta: "resumed" });
+        receive({ type: "activity", projectId: "proj:Boreal", label: "Checking Boreal" });
+        receive({ type: "typing", projectId: "proj:Atlas", delta: "!" });
+      }
       setTimeout(() => receive({ type: "typing", delta: "Global stream" }), 200);
       if (host.params.mode === "project-reconnect" && subscriptions === 1) setTimeout(() => lost(Error("Offline")), 100);
       if (retry && subscriptions === 1) setTimeout(() => lost(Error("Offline")), 300);
@@ -59,6 +66,11 @@ const transport: Transport = {
     return fixture.subscribe(focused, receive, lost);
   },
   async request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown) {
+    if (host.params.mode === "project-reconnect" && subscriptions > 1 && path === "/state") {
+      return { projects, tasks: [], feed, typing: "", projectStreams: { "proj:Atlas": { typing: "Atlas resumed" } } } as T;
+    }
+    if (path === "/feed?scope=global&before=80&limit=50") return { feed: [user(70, "Global head")], more: true } as T;
+    if (path === "/feed?scope=global&before=70&limit=50") return { feed: [user(1, "Earlier global")], more: false } as T;
     if (delivery && path === "/task-views/task:abcd1234") return { ...task, id: "task:abcd1234", title: "Older", status: "completed" } as T;
     if (delivery && path === "/send") return fixture.request<T>(method, path, body);
     if (retry && path.startsWith("/feed?projectId=proj:Atlas")) {

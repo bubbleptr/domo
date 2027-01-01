@@ -11,8 +11,7 @@ import {
 } from "../domain/schedule.ts";
 import type { Origin } from "../domain/task.ts";
 import type { ScheduleView } from "../protocol.ts";
-import type { Canvas } from "./canvas.ts";
-import type { Ctx } from "./context.ts";
+import { coderBusy, type Ctx } from "./context.ts";
 
 export class ScheduleNotFound extends Error {
   constructor(id: string) {
@@ -186,6 +185,7 @@ export function createSchedule(ctx: Ctx, input: CreateScheduleInput) {
   const origin = resolveOrigin(ctx, input.channel, input.batchOrigin);
   const record = ctx.schedules.insert({
     id: input.id,
+    projectId: ctx.projectId,
     title,
     prompt,
     spec,
@@ -201,20 +201,13 @@ export function createSchedule(ctx: Ctx, input: CreateScheduleInput) {
  * recurring check-ins survive epoch rollovers and never spawn orphan sessions.
  */
 export class ScheduleRunner {
-  constructor(
-    private readonly ctx: Ctx,
-    private readonly canvas: Canvas,
-  ) {}
+  constructor(private readonly ctx: Ctx) {}
 
   pass(): number | null {
     const now = this.ctx.clock.now();
-    const busy =
-      this.ctx.domo.read.events({ status: "pending" }).length > 0 ||
-      this.ctx.domo.read.events({ status: "in_run" }).length > 0;
-    if (!busy) {
-      // Fire at most one due schedule per isolated batch so per-schedule origin routing never mixes across schedules.
-      const s = this.ctx.schedules.due(now)[0];
-      if (s) {
+    for (const s of this.ctx.schedules.due(now)) {
+      const canvas = this.ctx.canvasFor(s.projectId);
+      if (!coderBusy(canvas.ctx.domo)) {
         const due = s.nextRunAt!;
         let nextRunAt: number | null = null;
         if (s.spec.kind === "interval") {
@@ -228,11 +221,12 @@ export class ScheduleRunner {
         const tz = s.spec.kind === "cron" ? s.spec.tz : this.ctx.timeZone;
 
         // Append first, then conditionally advance: crash recovery deduplicates via `dedupeKey`.
-        this.canvas.append({
+        canvas.append({
           source: "timer",
           dedupeKey: `schedule:${s.id}:${due}`,
           payload: {
             type: "schedule",
+            ...(s.projectId ? { projectId: s.projectId } : {}),
             scheduleId: s.id,
             title: s.title,
             prompt: s.prompt,

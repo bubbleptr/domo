@@ -241,7 +241,7 @@ test.skipIf(!nsh)("live Chat sends a message and resolves one of two scripted te
         await app.press("id:project-picker");
         await app.press("text:恢复 Atlas");
         await app.waitFor("id:project-picker >> text:Atlas");
-        await app.waitFor("text:与 Domo Chat 共享上下文");
+        await app.waitFor("id:composer");
         app.onPick(() => [{ name: "binary.dat", data: new Uint8Array(1050000).fill(217) }]);
         await app.press("id:attach");
         await app.waitFor("id:uploaded:1", { timeout: 10000 });
@@ -249,8 +249,6 @@ test.skipIf(!nsh)("live Chat sends a message and resolves one of two scripted te
         await app.waitFor("id:thumbnail:uploaded:2");
         await app.type("id:composer", "clean the build");
         await app.press("id:send");
-        await app.press("id:project-picker");
-        await app.press("text:全部");
         await app.waitFor("text:clean the build");
         await app.waitFor("id:reply-input:call:q1");
         await app.waitFor("id:reply-input:call:q2");
@@ -258,6 +256,11 @@ test.skipIf(!nsh)("live Chat sends a message and resolves one of two scripted te
         await app.press("id:send-reply:call:q1");
         await app.waitFor("id:reply-input:call:q1", { state: "gone" });
         await app.waitFor("text:Finished cleaning the build.");
+        await app.press("id:project-picker");
+        await app.press("text:全部");
+        expect(app.shows("text:clean the build")).toBe(false);
+        expect(app.shows("text:Finished cleaning the build.")).toBe(false);
+        expect(app.shows("id:reply-input:call:q2")).toBe(false);
         await app.press("id:nav:inbox");
         await app.waitFor("id:inbox-decision:call:q2");
         expect(app.shows("id:inbox-decision:call:q1")).toBe(false);
@@ -267,7 +270,6 @@ test.skipIf(!nsh)("live Chat sends a message and resolves one of two scripted te
         await app.waitFor("label:Online");
         await app.press("id:project-picker");
         await app.press("text:Atlas");
-        await app.waitFor("text:与 Domo Chat 共享上下文");
         await app.waitFor("text:clean the build");
         await app.waitFor("text:Finished cleaning the build.");
         expect(app.shows("id:load-earlier")).toBe(false);
@@ -353,7 +355,7 @@ test.skipIf(!nsh)("live preview reads a delivered snapshot and sends row feedbac
       if (url.pathname === "/feed" && url.searchParams.get("projectId") === projectId) return Response.json({ feed, more: false });
       if (url.pathname === "/state") return Response.json({
         projects: [{ id: projectId, name: "Atlas", status: "active", rev: 1, createdAt: 1, updatedAt: 1 }],
-        tasks: [], typing: "", feed, projectChat: true,
+        tasks: [], typing: "", feed, projectStreams: {},
       });
       if (url.pathname === "/send") {
         sent.push(await req.json());
@@ -372,7 +374,7 @@ test.skipIf(!nsh)("live preview reads a delivered snapshot and sends row feedbac
       import { open, test } from "nsh/test";
       test("snapshot", async () => {
         const app = await open("./App.tsx", { platform: "macos", width: 1000, height: 720 });
-        await app.waitFor("id:artifact:1:0");
+        await app.waitFor("label:Online");
         await app.type("id:composer", "Global");
         await app.press("id:send");
         await app.waitFor("text:Thinking");

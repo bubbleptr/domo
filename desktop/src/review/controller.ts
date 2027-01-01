@@ -1,5 +1,5 @@
 import { signal } from "nsh";
-import type { Artifact, SendBody } from "../../../daemon/src/protocol.ts";
+import type { Artifact } from "../../../daemon/src/protocol.ts";
 import type { Transport } from "../transport";
 import { feedback, type Note, type TableData } from "./data";
 
@@ -9,12 +9,13 @@ const empty = (): ReviewDraft => ({ text: "", notes: [], rows: new Set<number>()
 
 export type ReviewSource = { taskId?: string | null; projectId?: string };
 
-export function createReview(transport: Transport, run: Run, scopeMessage: (body: SendBody, source?: ReviewSource) => SendBody) {
+export function createReview(transport: Transport, run: Run, resolveProject: (source?: ReviewSource) => string | undefined) {
   const active = signal<Artifact | null>(null);
   // Unsaved feedback belongs to one immutable snapshot, even across revision switches.
   const drafts = new Map<string, ReviewDraft>();
   const draft = signal(empty());
   let source: ReviewSource | undefined;
+  const projectId = () => resolveProject(source);
   const open = (item: Artifact | null, origin?: ReviewSource) => {
     const previous = active();
     if (origin || !item?.id || item.id !== previous?.id) source = origin;
@@ -41,7 +42,7 @@ export function createReview(transport: Transport, run: Run, scopeMessage: (body
     const item = active();
     const d = draft();
     if (!item || (!d.text.trim() && !d.notes.length)) return;
-    const body = scopeMessage(feedback(item, d.text, d.notes, table, d.rows), source);
+    const body = { ...feedback(item, d.text, d.notes, table, d.rows), projectId: projectId() };
     return run("review:" + item.path, async () => {
       await transport.request("POST", "/send", body);
       if (active()?.path === item.path && draft() === d) draft.set(empty());
@@ -55,5 +56,5 @@ export function createReview(transport: Transport, run: Run, scopeMessage: (body
   const external = transport.openArtifact
     ? (item: Artifact) => run("open:" + item.path, () => transport.openArtifact!(item.path))
     : undefined;
-  return { active, open, incoming, draft, toggle, send, load, external };
+  return { active, open, incoming, draft, toggle, send, load, external, projectId };
 }

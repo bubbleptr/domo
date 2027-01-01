@@ -3,7 +3,7 @@
 - **名字**：**Domo**（取自 *Majordomo*，统管前厅与后厨的首席总管）。守护进程为 `domod`（Bun + TypeScript），桌面原生客户端为 `Domo.app`（NSH 0.12.0 + TSX），数据目录默认 `~/.domo`。
 - **定位**：在独立仓库中构建、作为纯外部消费者依赖 `@aoa-dev/sdk` 与 `@aoa-dev/store-sqlite` 的**本地个人常驻云电脑（Personal Cloud Computer）**与编码、事务参谋应用。
 - **核心主张**：
-  1. **抹掉 Session**：把会话留在内核做物理隔离，用户面对的永远只有一条异步、简短、永不关闭的单聊流。
+  1. **隐藏 Session 边界**：全局和每个项目各有一条持续的对话。内核隔离各自的会话并独立换代，用户无需手动管理 Session。
   2. **每位后厨队友一块持久化工作区，直接交付可用结果**：不再要求按仓库预先登记配置与按任务切分一次性 Git Worktree，也不再通过独立 `verifier` 签发代码合并回执。每位命名 `teammate` 持有跨任务持久化的独立工作区（`<workspacesDir>/agents/<workspace>/`，由服务端生成 `<slug>-<8位hex>`，名字保存后锁定、删除时保留目录），严格限定在各自工作区与临时目录内执行并拥有默认联网能力（零命令审批弹窗），干完一轮活后调用 `submit_for_review` 交付摘要与一等产物（`artifacts`：结果截图、构建输出、报告文件等）进入 `in_review`，由 `domo` 直接在聊天与任务卡/Inbox 中内联呈交，由 `domo` 对照派单目标验收结单（`completed`），需要人判断的才留在 `in_review` 升级给人（[ADR-0002](adr/0002-model-decided-task-completion.md)）。
 - **底座约束**：不改动 `aoa` 规范的五个原语与 C1–C20 不变量，零内部路径依赖，严守包导出边界。
 
@@ -75,7 +75,7 @@ flowchart LR
 ## 3. 状态模型与关键机制
 
 ```spec
--- 1. 无限单流画布的底层分段（Rolling Epoch）
+-- 1. 每个范围内的单流画布独立换代（Rolling Epoch）
 EpochId      ≜ Nat                                  -- 1, 2, 3, ...
 CanvasThread ≜ "canvas:" ⊕ str(EpochId)             -- 当前活跃线程键，如 "canvas:1"
 Origin       ≜ { channel : ChannelId, replyTo : str? }
@@ -102,16 +102,16 @@ TaskRecord ≜ {
 }
 ```
 
-### 3.1 「无限单流画布」与无感换代（Rolling Session）
+### 3.1 全局与项目各自的单流画布和换代（Rolling Session）
 
-客户端只渲染按时间排序的消息流，不暴露任何会话边界；底层为防止单个 `Session` 的 transcript 无限增长拖慢推理并击穿上下文窗口，采用 **Epoch 滚动线程**：
+全局 Domo Chat 和每个 Project 各有一个 SDK inbox。它们使用同一 `domo` 身份和工具权限，共享 `domo_projects`、`domo_work_items`、`domo_tasks` 和 Inbox 决策事实。各范围可并发运行，不跨范围合批或注入近期回复。用户消息按发送时的范围路由，任务报告按任务归属路由，MCP 报告不唤醒前厅。后台命令与日程回到发起范围，归档项目不接受新消息，日程暂停触发。
 
-1. `domod` 在库中维护指针 `current_canvas_thread`（初始为 `"canvas:1"`）。所有用户发给 `domo` 的消息均写入该 `thread`，自然恢复同一个底层 `Session`。（内核 `threads` 表对 `thread_key → session_id` 只增不改，递增 `"canvas:k"` 可在不修改内核的前提下干净切换新 `Session`。）
+1. `domod` 按范围持久化 `current_canvas_thread`（初始为 `"canvas:1"`）、起点、最近活动与交接状态。`(inbox, thread)` 决定恢复哪个 `Session`。纯全局旧库沿用原会话和 `memory/`；含项目消息的旧库保留历史供查阅，隔离旧混合会话，从升级分界点后重新积累记忆。新项目和迁移后的全局记忆分别位于 `chat-memory/<projectId>/` 和 `chat-memory/global/`。
 2. **触发条件**：当当前 `Session` 累计消息数超过阈值 `rollover.maxMessages`（默认 400），或距离上一轮交互静默超过 `rollover.idleMs`（默认 12 小时）且当前线程无在途或排队事件时。
 3. **原子交接顺序（满足 `I-CTX-2` 信息守恒）**：
-   - 在旧 Epoch 收尾时，将本 Epoch 的结论、期间动过的任务（ID、标题、状态、worker 与摘要）和逐条精简的对话写进 `memory/notes/canvas-<k>.md`；`memory/index.md` 索引最近 5 个 Epoch，更早的交接文件沿 `Previous:` 指针保留回查。
+   - 在旧 Epoch 收尾时，将本范围的结论、期间变更的所属任务和逐条精简的对话写进各自记忆目录下的 `notes/canvas-<k>.md`；`index.md` 索引最近 5 个 Epoch，更早的交接文件沿 `Previous:` 指针保留回查。
    - 调用 `domo.closeSession(oldSessionId)`，推进 `current_canvas_thread` 为 `"canvas:(k+1)"`。
-   - 新 Epoch 首次运行携带最近 `rollover.carry` 条（默认 10 条）人机对话原文作为滚动衔接窗口，消除换代瞬间的断片感。
+   - 新 Epoch 首次运行只携带该范围最近 `rollover.carry` 条（默认 10 条）人机对话原文，不跨越旧混合历史分界点。
 
 ### 3.2 持久化工作区与两层安全边界（前厅分类器 + 后厨工作区沙箱）
 
@@ -204,10 +204,10 @@ Domo 采用面向职责的两层安全边界：后厨队友严格限定在各自
 | 端点 | 用途 |
 | :--- | :--- |
 | `GET /state` | 启动首屏拉取：近期 200 条画布消息流、`openDecisions` 未决决策卡、`TaskLedger` 任务列表（含 `summary`、`artifacts` 与 `pulse`）与 `schedules` 活跃日程 |
-| `GET /feed?before=&limit=` | 按页向上拉取更早的历史对话 |
+| `GET /feed?before=&limit=` | 以 `scope=global` 或 `projectId` 分页查询各自历史；省略范围兼容旧版混合时间线 |
 | `GET /events?focused=1` | SSE 实时流：推送新条目、已解决卡片、`typing` 增量、`activity` 状态、`tasks` 与 `schedules` 更新及 `notify` 系统通知 |
 | `POST /uploads` / `GET /uploads/:id` | 上传（最大 20 MB）与获取用户消息附件 |
-| `POST /send` | `{ text, attachments? }`：写入 `domo` 当前 `canvas:k` Inbox |
+| `POST /send` | `{ text, projectId?, attachments? }`：写入指定项目或全局的当前 `canvas:k` |
 | `POST /decisions/:id` | `{ outcome: "approve" \| "deny" \| "reply", text? }`：结算决策卡片（如 `ask_user` 提问） |
 | `POST /tasks/:id/complete` | `{}` 验收 `in_review` 任务为 `completed`（保留会话与工作区）；非 `in_review` 态返回 `409` |
 | `POST /tasks/:id/discard` | 停止并丢弃任一未完成任务（保留持久化工作区） |

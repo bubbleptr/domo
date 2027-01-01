@@ -109,15 +109,16 @@ export function Chat(props: { model: Model }) {
     if (!draft()) expanded.set(false);
     else if (inputHeight() > 36 || draft().includes("\n")) expanded.set(true);
   });
-  const typing = () => scope.id ? "" : model.state().typing;
-  const empty = () => !model.visibleFeed().length && !typing() && !model.outgoing().length && !scope.loading() && scope.failed() === null;
-  const activity = () => scope.id ? "" : model.state().activity || (model.thinking() ? "Thinking" : "");
+  const typing = () => scope.stream()?.typing ?? "";
+  const activity = () => scope.stream()?.activity || (scope.thinking() ? "Thinking" : "");
+  const empty = () => !model.visibleFeed().length && !typing() && !activity() && !model.outgoing().length
+    && !model.showEarlier() && !scope.loading() && scope.failed() === null;
   const status = () => model.demo ? "Demo" : model.online() ? "Online" : model.connection() === "offline" ? "Offline" : "Connecting";
   return (
     <View style={{ flex: 1 }} onFileDragEnter={() => dragging.set(true)} onFileDragLeave={() => dragging.set(false)}
       onFileDrop={event => { dragging.set(false); attachments.drop(event); }}>
       <ChatBackdrop />
-      <View desktop={{ windowDrag: true }} style={{ height: scope.id ? 66 : 48, alignItems: "center", justifyContent: "center" }}>
+      <View desktop={{ windowDrag: true }} style={{ height: 48, alignItems: "center", justifyContent: "center" }}>
         <View testID="connection" accessibilityLabel={status()} style={{ ...row, borderRadius: isDefault() ? metrics().control : 18, paddingVertical: 6,
           maxWidth: "100%", paddingHorizontal: 10, backgroundColor: isDefault() ? undefined : theme().layer01 }}>
           <Icon name="Domo" size={21} color={theme().textBase} />
@@ -125,7 +126,6 @@ export function Chat(props: { model: Model }) {
           <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: tone(model.online() ? "pass" : "attention").fg }} />
           <If when={model.demo || !model.online()}><Text style={{ fontSize: 11, color: theme().textMuted }}>{status()}</Text></If>
         </View>
-        <If when={scope.id}><Text testID="project-context" style={{ fontSize: 12, color: theme().textMuted }}>与 Domo Chat 共享上下文</Text></If>
       </View>
       <Scroll ref={ref => viewport = ref} testID="viewport" style={{ flex: 1, minHeight: 0 }} fadingEdgeLength={{ start: 24 }}
         onScroll={e => {

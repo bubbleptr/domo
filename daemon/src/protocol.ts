@@ -134,6 +134,8 @@ export type StateSnapshot = {
   projects?: ProjectSummary[];
   /** Explicit support for scoped sends and history, independent of project registration. */
   projectChat?: boolean;
+  /** Present only with isolated chats. Top-level typing/activity belong to global Chat. */
+  projectStreams?: Record<string, { typing: string; activity?: string }>;
   typing: string;
   /** What domo is looking at before it answers, while it does. */
   activity?: string;
@@ -147,10 +149,10 @@ export type FeedPage = { feed: FeedItem[]; more: boolean };
 export type ServerEvent =
   | { type: "feed"; item: FeedItem }
   | { type: "resolved"; seq: number }
-  | { type: "typing"; delta: string }
-  | { type: "typing_end" }
+  | { type: "typing"; delta: string; projectId?: string }
+  | { type: "typing_end"; projectId?: string }
   /** domo's step in flight (a file it reads, a task it dispatches); null when it ends or domo starts to answer. */
-  | { type: "activity"; label: string | null }
+  | { type: "activity"; label: string | null; projectId?: string }
   | { type: "tasks"; tasks: TaskView[] }
   | { type: "schedules"; schedules: ScheduleView[] }
   | { type: "projects"; projects: ProjectSummary[] }

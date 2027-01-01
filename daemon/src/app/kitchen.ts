@@ -7,7 +7,6 @@ import { isOpen } from "../domain/task.ts";
 import { collectArtifacts, type ArtifactInput } from "./artifacts.ts";
 import { withAttachments } from "./attachments.ts";
 import { noticeTitle } from "./task-notice.ts";
-import { Canvas } from "./canvas.ts";
 import { closePendingKey, stallKey, taskOfSession, type Ctx } from "./context.ts";
 import { confineWorkspace, protectHome } from "./protect.ts";
 
@@ -83,8 +82,6 @@ function coderSpec(
   description?: string,
   workspace?: string,
 ): AgentSpec {
-  const canvas = new Canvas(ctx);
-
   const submitForReview: ToolDef = {
     name: "submit_for_review",
     description:
@@ -135,7 +132,7 @@ function coderSpec(
         ctx.router.notice(reportKey, "Domo · ready for review", `In review · ${noticeTitle(task.title)} · ${name}`, task.projectId);
         return { status: "in_review", summary, artifacts };
       }
-      canvas.append({
+      ctx.canvasFor(task.projectId).append({
         source: "agent_message",
         dedupeKey: reportKey,
         payload: {

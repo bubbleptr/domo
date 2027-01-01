@@ -232,6 +232,7 @@ test("project history filters before paging beyond the global window and shares 
     expect(events.map(e => e.kind)).toEqual(["user", "notice", "notice", "domo", "decision", "domo"]);
     expect(events.every(e => e.projectId === a.id)).toBe(true);
     expect(state.openDecisions).toEqual([events[4]!]);
+    const global = d.ctx.feed.add("global", "user", "general");
     for (let i = 0; i < 210; i++) d.ctx.feed.add(`other:${i}`, "notice", String(i), { projectId: b.id });
     expect(d.state().feed.every(e => e.projectId === b.id)).toBe(true);
     expect(d.state().openDecisions).toEqual(state.openDecisions!);
@@ -239,6 +240,8 @@ test("project history filters before paging beyond the global window and shares 
     expect(page).toEqual({ feed: events.slice(-2), more: true });
     expect((await s.json("GET", `${path}&before=${page.feed[0]!.seq}&limit=4`)).body).toEqual({ feed: events.slice(0, 4), more: false });
     expect((await s.json("GET", "/feed?limit=1")).body).toEqual({ feed: [d.state().feed.at(-1)!], more: true });
+    expect((await s.json("GET", "/feed?scope=global&limit=1")).body).toEqual({ feed: [global], more: false });
+    expect((await s.json("GET", `${path}&scope=global`)).status).toBe(400);
     expect((await s.json("GET", "/feed?projectId=")).status).toBe(400);
     expect((await s.json("GET", `${path}&projectId=${b.id}`)).status).toBe(400);
     expect((await s.json("GET", "/feed?projectId=missing")).status).toBe(404);

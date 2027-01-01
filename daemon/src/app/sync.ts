@@ -1,12 +1,10 @@
-import type { PendingCall, RunActivity } from "@aoa-dev/sdk";
-import { LAST_ORIGIN } from "../channels/router.ts";
+import type { PendingCall } from "@aoa-dev/sdk";
 import { callDecisionId, type DecisionCard } from "../domain/decision.ts";
-import type { Origin } from "../domain/task.ts";
 import type { ScheduleView } from "../protocol.ts";
 import type { Canvas } from "./canvas.ts";
 import { closePendingKey, errorText, taskOfSession, type Ctx } from "./context.ts";
 import { closeTaskSessions, scheduleQueued } from "./tasks.ts";
-import { Pulse, toolLabel } from "./pulse.ts";
+import { Pulse } from "./pulse.ts";
 import { pauseKey } from "./task-budget.ts";
 import { ScheduleRunner, scheduleView } from "./schedules.ts";
 import { hasDeadEvent, reconcileStalled, unackedDeadEvents } from "./stall.ts";
@@ -36,17 +34,15 @@ export class Sync {
   private readonly scheduleRunner: ScheduleRunner;
   private stallTimer: (() => void) | null = null;
   private scheduleTimer: (() => void) | null = null;
-  /** domo's step in flight, as the status line shows it. */
-  activity: string | null = null;
   /** How many passes have run; a pass that wakes itself would show here. */
   passes = 0;
 
   constructor(
     private readonly ctx: Ctx,
-    private readonly canvas: Canvas,
+    private readonly canvases: Map<string | undefined, Canvas>,
   ) {
     this.pulse = new Pulse(ctx);
-    this.scheduleRunner = new ScheduleRunner(ctx, canvas);
+    this.scheduleRunner = new ScheduleRunner(ctx);
     this.lastSchedules = JSON.stringify(this.schedules());
     for (const agent of this.ctx.coders) {
       agent.activity((a, run) => {
@@ -67,19 +63,6 @@ export class Sync {
     this.stallTimer = null;
     this.scheduleTimer?.();
     this.scheduleTimer = null;
-  }
-
-  /** domo's activity: a tool call names what it does until domo speaks or starts something else. */
-  front(a: RunActivity): void {
-    if (a.kind === "text") this.setActivity(null);
-    else if (a.kind === "tool_start") this.setActivity(toolLabel(a.tool, a.args));
-    else if (a.kind === "reasoning" && this.activity === null) this.setActivity("Thinking");
-  }
-
-  setActivity(label: string | null): void {
-    if (label === this.activity) return;
-    this.activity = label;
-    this.ctx.feed.emit({ type: "activity", label });
   }
 
   /** The task list as clients see it. */
@@ -168,7 +151,7 @@ export class Sync {
                 chatSettles: false,
                 evidence: { kind: "call", callKind: p.kind === "harness" ? "harness" : "approval", tool: p.tool, args: p.args },
               };
-        const origin = task?.origin ?? ctx.kv.get<Origin>(LAST_ORIGIN) ?? { channel: "desktop" };
+        const origin = task?.origin ?? ctx.canvasFor(task?.projectId).lastOrigin ?? { channel: "desktop" };
         ctx.decisions.raise({ card, body: cardBody(p, task?.title ?? null), origin });
         if (task && task.status === "active") ctx.ledger.update(task.id, { status: "awaiting_user" });
       }
@@ -200,10 +183,7 @@ export class Sync {
     ctx.workspaceGc.pass();
     const nextStallDue = reconcileStalled(ctx);
     this.stallTimer = this.armTimer(this.stallTimer, nextStallDue);
-    await this.canvas.maybeRoll();
-
-    // A run that ended without a word, or was stopped mid-call, leaves no step in flight.
-    if (ctx.domo.read.events({ status: "in_run" }).length === 0) this.setActivity(null);
+    for (const canvas of this.canvases.values()) await canvas.maybeRoll();
     this.pulse.prune();
     this.publish();
   }

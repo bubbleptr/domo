@@ -1,6 +1,6 @@
 # Domo 桌面客户端 · NSH + TSX
 
-Domo 的桌面入口使用 NSH 原生组件和 signals。[Rune 版本](../client/) 保留作回退和行为对照。公共数据类型来自 [daemon 协议](../daemon/src/protocol.ts)，[交互测试](App.test.tsx)和 Rune A9 共用 [示例数据](../client/fixtures/)。协议和服务端保持不变。
+Domo 的桌面入口使用 NSH 原生组件和 signals。[Rune 版本](../client/) 保留作回退和行为对照。公共数据类型来自 [daemon 协议](../daemon/src/protocol.ts)，[交互测试](App.test.tsx)和 Rune A9 共用 [示例数据](../client/fixtures/)。
 
 ## 在云端开发
 
@@ -50,6 +50,18 @@ for (const theme of ["pixelGlow", "aqua", "default"]) {
 await app.type("id:composer", "Check the build");
 await app.press("id:send");
 await app.waitFor("id:item:7");
+await app.type("id:composer", "Keep the build cache");
+await app.press("id:project-picker");
+await app.press("text:Domo");
+await app.waitFor("id:item:6");
+await app.type("id:composer", "Add a test for feature.txt");
+await app.press("id:send");
+await app.waitFor("id:item:8");
+await app.screenshot(".nsh/project-chat.png");
+await app.press("id:project-picker");
+await app.press("text:全部");
+await app.waitFor("id:item:7");
+await app.screenshot(".nsh/global-chat.png");
 await app.press("id:nav:tasks");
 await app.waitFor("id:tasks-board");
 await app.screenshot(".nsh/tasks.png");
@@ -82,9 +94,9 @@ DOMO_HOME=/path/to/test-instance bun run desktop:live
 
 | 区域 | 现状 |
 | --- | --- |
-| 侧栏项目选择器 | 默认「全部」。新建只需名称，选中项目后可配置或归档，归档项目可从同一菜单恢复。Chat 和 Tasks 按所选项目筛选，Inbox 始终是同一份全局清单。旧服务未提供项目列表时隐藏相关控件；仅支持项目登记的服务仍可筛选 Tasks，项目聊天提示升级，不会代发到全局。 |
-| 项目对话 | 项目视图与 Domo Chat 共享上下文，不是独立会话。「全部」可回看所有消息；项目只显示明确标记该项目的消息，不显示未标记的流式文字和活动。认领任务不改变旧消息。普通聊天按发送时所在范围携带 `projectId`，「全部」不传。Inbox 和任务卡的产物反馈跟随交付目标，未归属时发往全局，不受侧栏选择影响。 |
-| 历史与草稿 | 支持项目聊天的服务在 `/state` 返回 `projectChat: true`。项目通过 `GET /feed?projectId=…&limit=50` 读取最新一页，向前翻页带 `before`，重连后刷新。各范围分别在窗口内存中保留分页、草稿和附件，发送失败回填原处。切换项目或归档不会将项目草稿带入全局聊天。 |
+| 侧栏项目选择器 | 默认「全部」：Chat 显示全局对话，Tasks 显示所有任务。选中项目后进入独立对话，Tasks 筛选同一份任务清单，Inbox 始终汇总所有项目。新建只需名称，配置、归档和恢复均在同一菜单。旧服务未提供项目列表时隐藏相关控件。 |
+| 项目对话 | `/state` 返回 `projectStreams`（可为空对象）才支持独立项目对话。仅返回 `projectChat: true` 的旧服务仍可筛选任务，但项目聊天和项目产物反馈提示升级，不会代发到全局。项目消息携带 `projectId`，全局聊天只显示未标记的消息。流式文字、活动和等待回复状态按范围独立更新。认领任务不改变旧消息。Inbox 和任务卡的产物反馈跟随交付目标，不受侧栏选择影响。 |
+| 历史与草稿 | `/state.feed` 保留混合的最近 200 条供 Inbox 等使用。全局聊天向前翻页用 `GET /feed?scope=global&before=…&limit=50`，即使首屏全是项目消息也可加载；旧服务回退到混合分页后过滤。项目首次打开及重连时用 `GET /feed?projectId=…&limit=50` 刷新，向前翻页带 `before`。各范围在窗口内存中分别保留分页、草稿和附件，发送失败回填原处。 |
 | 任务归属 | 在「全部」下可切换全部任务与未归属任务。看板和窄窗列表均标明项目；未归属任务可点「认领」选择活动项目（需有工作项 ID），以服务端推送的任务列表为准。 |
 | 历史任务 | 看板保留所有开放单，每个项目和未归属组各显示最近 50 张已结束的单。从交付回复跳转到更早的任务时，客户端按任务 ID 单独读取。 |
 | Chat | Markdown、流式回复、历史分页、提问与审批、任务验收。聊天文本不会自动批准命令。支持通过文件选择器、拖放或粘贴添加附件，单文件上限 20 MiB。可取消上传、重试和预览图片。交付物支持文档、表格与图片预览，按版本保留批注。 |

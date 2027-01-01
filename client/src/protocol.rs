@@ -399,6 +399,12 @@ pub struct ProjectSummary {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ProjectStream {
+    pub typing: String,
+    pub activity: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct StateSnapshot {
     pub feed: Vec<FeedItem>,
     /// Unresolved decisions regardless of feed window age, for the Inbox view.
@@ -413,6 +419,8 @@ pub struct StateSnapshot {
     pub projects: Vec<ProjectSummary>,
     #[serde(default, rename = "projectChat")]
     pub project_chat: bool,
+    #[serde(default, rename = "projectStreams")]
+    pub project_streams: Option<std::collections::HashMap<String, ProjectStream>>,
     #[serde(default)]
     pub typing: String,
     /// What domo is looking at before it answers, while it does.
@@ -459,6 +467,23 @@ pub enum ServerEvent {
     /// An event a newer domod sends that this window doesn't know.
     #[serde(other)]
     Other,
+}
+
+/// Rune has one live reply slot. Never append a project's deltas to it.
+pub fn decode_event(data: &str) -> serde_json::Result<ServerEvent> {
+    #[derive(Deserialize)]
+    struct Wire {
+        #[serde(rename = "projectId")]
+        project_id: Option<String>,
+        #[serde(flatten)]
+        event: ServerEvent,
+    }
+    let wire: Wire = serde_json::from_str(data)?;
+    Ok(match wire.event {
+        ServerEvent::Typing { .. } | ServerEvent::TypingEnd | ServerEvent::Activity { .. }
+            if wire.project_id.is_some() => ServerEvent::Other,
+        event => event,
+    })
 }
 
 /// A POST the window makes. `path` and `body` are what goes on the wire.
@@ -1006,6 +1031,9 @@ mod tests {
         let fixture: StateSnapshot = serde_json::from_value(raw.clone()).unwrap();
         let project = &fixture.projects[0];
         assert!(fixture.project_chat);
+        assert!(fixture.project_streams.unwrap().is_empty());
+        assert_eq!(decode_event(r#"{"type":"typing","projectId":"proj:A","delta":"A"}"#).unwrap(), ServerEvent::Other);
+        assert_eq!(decode_event(r#"{"type":"typing_end"}"#).unwrap(), ServerEvent::TypingEnd);
         assert_eq!(fixture.feed[0].project_id, None);
         assert_eq!(fixture.feed.last().unwrap().project_id.as_ref(), Some(&project.id));
         assert!(fixture.tasks[0].work_item_id.as_deref().unwrap().starts_with("work:"));
@@ -1017,9 +1045,11 @@ mod tests {
         assert_eq!(project.repo.as_deref(), Some("github.com/bubbleptr/domo"));
         let mut projects = raw.as_object_mut().unwrap().remove("projects").unwrap();
         raw.as_object_mut().unwrap().remove("projectChat");
+        raw.as_object_mut().unwrap().remove("projectStreams");
         let legacy = serde_json::from_value::<StateSnapshot>(raw).unwrap();
         assert!(legacy.projects.is_empty());
         assert!(!legacy.project_chat);
+        assert_eq!(legacy.project_streams, None);
         projects[0].as_object_mut().unwrap().remove("repo");
         for (status, expected) in [("archived", ProjectStatus::Archived), ("paused", ProjectStatus::Other)] {
             projects[0]["status"] = serde_json::json!(status);

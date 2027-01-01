@@ -1,7 +1,7 @@
 import type { Event, ToolDef } from "@aoa-dev/sdk";
-import { LAST_ORIGIN, msgArtifactsKey, msgOriginKey, msgProjectKey, msgTasksKey } from "../channels/router.ts";
+import { msgArtifactsKey, msgOriginKey, msgTasksKey } from "../channels/router.ts";
 import type { Artifact, Origin } from "../domain/task.ts";
-import { batchOf, batchTrusted, originOf, projectOf, type Ctx } from "./context.ts";
+import { batchOf, batchTrusted, originOf, type Ctx } from "./context.ts";
 import { createCanvasArtifact } from "./artifacts.ts";
 import { appendTo, completeTask, discardTask, dispatch, dispatchId, inspect } from "./tasks.ts";
 import { externalTools } from "./external.ts";
@@ -27,7 +27,7 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
   const validOrigin = (o: Origin | null | undefined): Origin | null => (o && ctx.router.hasChannel(o.channel) ? o : null);
   const validOrDesktop = (o: Origin | null | undefined): Origin => validOrigin(o) ?? { channel: "desktop" };
   const autoOrigin = (): Origin =>
-    ctx.desktop.hasFocusedClient ? { channel: "desktop" } : validOrigin(ctx.kv.get<Origin>(LAST_ORIGIN)) ?? { channel: "desktop" };
+    ctx.desktop.hasFocusedClient ? { channel: "desktop" } : validOrigin(ctx.canvasFor(ctx.projectId).lastOrigin) ?? { channel: "desktop" };
   const isScheduleTimer = (e: Event) =>
     e.source === "timer" && (e.payload as { type?: unknown } | null)?.type === "schedule";
   const resolveScheduleOrigin = (explicit: Origin | null | undefined): Origin =>
@@ -47,7 +47,7 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
       const match = b.find((e) => isScheduleTimer(e) && (e.payload as { scheduleId?: unknown } | null)?.scheduleId === sid);
       if (match) return [resolveScheduleOrigin((match.payload as { origin?: Origin }).origin)];
       const rec = ctx.schedules.get(sid);
-      if (rec) return [resolveScheduleOrigin(rec.origin)];
+      if (rec && rec.projectId === ctx.projectId) return [resolveScheduleOrigin(rec.origin)];
     }
     const timers = b.filter(isScheduleTimer);
     if (timers.length === 0) {
@@ -87,8 +87,6 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
               // The same key the kernel gives the message, so the router finds these origins and artifacts when it delivers.
               const targets = originsFor(b, scheduleId);
               ctx.kv.set(msgOriginKey(msgKey), targets.length === 1 ? targets[0]! : targets);
-              const projectId = projectOf(ctx, b);
-              if (projectId) ctx.kv.set(msgProjectKey(msgKey), projectId);
               const reportArtifacts = b.flatMap((e) => {
                 const p = e.payload as { type?: unknown; artifacts?: unknown } | null;
                 return p?.type === "task_report" && Array.isArray(p.artifacts) ? (p.artifacts as Artifact[]) : [];
@@ -170,8 +168,7 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
         const { attachments, ...a } = raw as { title: string; instruction: string; worker?: string; attachments?: string[] };
         const b = batch(c.sessionId);
         const files = forwarded(ctx, attachments);
-        const projectId = projectOf(ctx, b);
-        if (projectId === null) throw new Error("Multiple project scopes in this turn. Ask the user to resend the request in one project.");
+        const projectId = ctx.projectId;
         const result = dispatch(ctx, { ...a, id: dispatchId(c.sessionId, c.callId), projectId, attachments: files, origin: originFor(b) });
         ctx.decisions.noteTask(c.runId, result.taskId);
         return result;
@@ -350,7 +347,7 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
       idempotent: true,
       async execute(raw) {
         const { includeInactive } = (raw ?? {}) as { includeInactive?: boolean };
-        return ctx.schedules.list({ ...(includeInactive !== undefined ? { includeInactive } : {}) }).map((s) => scheduleSummary(s, ctx.timeZone));
+        return ctx.schedules.list({ includeInactive }).filter(s => s.projectId === ctx.projectId).map(s => scheduleSummary(s, ctx.timeZone));
       },
     },
     {
@@ -373,7 +370,7 @@ export function domoTools(ctx: Ctx, builtins: ToolDef[], extraTools: ToolDef[] =
   return tools;
 }
 
-export const DOMO_PROMPT = `You are Domo, the user's personal chief of staff running on their computer. You talk with them in one endless, quiet chat and direct named kitchen teammates.
+export const DOMO_PROMPT = `You are Domo, the user's personal chief of staff running on their computer. Global and project chats have separate conversations and memory. Check shared task and decision records for current facts before acting on an earlier report.
 - The user sees only what you send with the notify tool; your plain text never reaches them (unless fallback sends your final text). Answer every message from the user with a clear notify in their language.
 - Keep replies short. Ask in chat until a task is clear, then dispatch_task. Several messages about one thing are one task.
 - For quick local checks, CLI queries (git status, gh, system info), and light scripts on the user's computer, you can run bash directly (defaulting to <workspacesDir>/domo, never touching ~/.domo or .codex-home). Commands exceeding the short wait window automatically continue in background and wake you with a bash_done event (use bash_status or bash_kill to inspect or stop background jobs — never poll in a loop). A safety classifier screens every bash call: clearly safe read-only or workspace-local commands run immediately, while risky or external-write commands return awaiting_approval and show an Approval card without pausing chat — tell the user briefly and never retry until they approve.

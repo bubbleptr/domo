@@ -260,11 +260,13 @@ export async function world(o: {
   });
 
   async function settle(): Promise<void> {
-    const pendingCount = () => [d.domo, ...d.coders].reduce((n, a) => n + a.read.events({ status: "pending" }).length, 0);
+    const fronts = () => [...d.canvases.values()].map(c => c.ctx.domo);
+    const pendingCount = () => [...fronts(), ...d.coders].reduce((n, a) => n + a.read.events({ status: "pending" }).length, 0);
     for (let i = 0; i < 40; i++) {
       let runs = 0;
-      for (const a of [d.domo, ...d.coders]) runs += (await a.step.worker()).runs;
-      const delivered = (await d.domo.step.dispatcher()).delivered;
+      for (const a of [...fronts(), ...d.coders]) runs += (await a.step.worker()).runs;
+      let delivered = 0;
+      for (const a of fronts()) delivered += (await a.step.dispatcher()).delivered;
       const queuedBefore = d.ctx.ledger.list().filter((t) => t.status === "queued").length;
       const pendingBefore = pendingCount();
       await d.sync();

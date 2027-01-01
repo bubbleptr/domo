@@ -98,7 +98,7 @@ function Shell(props: { model: Model }) {
                 <Each of={[model.chat()]} key={scope => scope.id ?? "all"}>{() =>
                   <If when={model.chatSupported()} else={
                     <View testID="project-upgrade" style={{ padding: space.xl, gap: space.md, alignItems: "center" }}>
-                      <Text style={{ color: theme().textBase }}>当前服务不支持项目对话，请升级 domod 或切回「全部」。</Text>
+                      <Text style={{ color: theme().textBase }}>当前服务不支持独立项目对话，请升级 domod 或切回「全部」。</Text>
                       <Button id="global-chat" label="返回全局聊天" onPress={() => model.selectProject("all")} />
                     </View>
                   }><Chat model={model} /></If>

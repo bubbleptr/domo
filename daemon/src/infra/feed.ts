@@ -33,7 +33,7 @@ const toItem = (r: Row): FeedItem => ({
   ...(r.tasks === null ? {} : { tasks: JSON.parse(r.tasks) as ReportedTask[] }),
 });
 
-/** The one stream the user sees (`domo_feed`): their messages, domo's, and the cards. Each item has a unique key. */
+/** One sequence across chats and cards. Conversation reads select one scope before paging. */
 export class Feed {
   private readonly subscribers = new Set<(e: ServerEvent) => void>();
 
@@ -94,10 +94,10 @@ export class Feed {
   }
 
   /** Up to `limit` items before `seq` (the newest without it), oldest first, and whether older ones remain. */
-  page(before: number | null, limit: number, projectId?: string): FeedPage {
-    const scope = projectId === undefined ? "" : "project_id = ? AND ";
+  page(before: number | null, limit: number, projectId?: string | null): FeedPage {
+    const scope = projectId === undefined ? "" : "project_id IS ? AND ";
     const rows = this.db
-      .query<Row, (string | number)[]>(`SELECT * FROM domo_feed WHERE ${scope}seq < ? ORDER BY seq DESC LIMIT ?`)
+      .query<Row, (string | number | null)[]>(`SELECT * FROM domo_feed WHERE ${scope}seq < ? ORDER BY seq DESC LIMIT ?`)
       .all(...(projectId === undefined ? [] : [projectId]), before ?? Number.MAX_SAFE_INTEGER, limit + 1);
     return { feed: rows.slice(0, limit).reverse().map(toItem), more: rows.length > limit };
   }
@@ -111,20 +111,20 @@ export class Feed {
   }
 
   /** User and domo messages since `seq`, oldest first. */
-  conversationSince(seq: number): FeedItem[] {
+  conversationSince(seq: number, projectId?: string): FeedItem[] {
     return this.db
-      .query<Row, [number]>("SELECT * FROM domo_feed WHERE seq > ? AND kind IN ('user', 'domo') ORDER BY seq")
-      .all(seq)
+      .query<Row, [string | null, number]>("SELECT * FROM domo_feed WHERE project_id IS ? AND seq > ? AND kind IN ('user', 'domo') ORDER BY seq")
+      .all(projectId ?? null, seq)
       .map(toItem);
   }
 
   /** The last `limit` user and domo messages before `seq`, oldest first. */
-  conversationBefore(seq: number, limit: number): FeedItem[] {
+  conversationBefore(seq: number, limit: number, projectId?: string): FeedItem[] {
     return this.db
-      .query<Row, [number, number]>(
-        "SELECT * FROM (SELECT * FROM domo_feed WHERE seq < ? AND kind IN ('user', 'domo') ORDER BY seq DESC LIMIT ?) ORDER BY seq",
+      .query<Row, [string | null, number, number]>(
+        "SELECT * FROM (SELECT * FROM domo_feed WHERE project_id IS ? AND seq < ? AND kind IN ('user', 'domo') ORDER BY seq DESC LIMIT ?) ORDER BY seq",
       )
-      .all(seq, limit)
+      .all(projectId ?? null, seq, limit)
       .map(toItem);
   }
 

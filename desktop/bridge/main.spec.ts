@@ -85,9 +85,11 @@ test("project history permits only a UUID and unique positive page parameters", 
     received.push(new URL(req.url).search);
     return Response.json({ feed: [], more: false });
   });
-  const valid = [project + "&limit=50", project.replace(":", "%3A") + "&before=8&limit=50"];
+  const valid = [project + "&limit=50", project.replace(":", "%3A") + "&before=8&limit=50",
+    "scope=global&limit=50", "scope=global&before=8&limit=50"];
   let id = 0;
   for (const query of [...valid, project + "&" + project, project + "&limit=1&limit=2", project + "&before=-2",
+    "scope=project", "scope=global&scope=global", "scope=global&" + project, project + "&scope=global",
     project + "&extra=1", "projectId=proj:bad", project + "%2fmore", project + "#fragment", project + "&before=1=2"]) {
     client.send(++id, { op: "request", method: "GET", path: "/feed?" + query });
     expect((await client.next()).type).toBe(valid.includes(query) ? "response" : "error");
@@ -118,13 +120,18 @@ test("bridge connects before the snapshot, streams split UTF-8 and unsubscribes 
   client.send(2, { op: "request", method: "GET", path: "/state" });
   expect(await client.next()).toEqual({ id: 2, type: "response", value: { feed: [] } });
 
-  const event = { type: "typing", delta: "你好 👋" } as const;
+  const projectId = "proj:12ab3456-0000-4000-a000-0123456789ab";
+  const event = { type: "typing", delta: "你好 👋", projectId } as const;
   const bytes = new TextEncoder().encode(`: keepalive\n\ndata: ${JSON.stringify(event)}\r\n\r\n`);
   const split = bytes.indexOf(0xe4) + 1;
   stream.enqueue(bytes.slice(0, split));
   await Bun.sleep(15);
   stream.enqueue(bytes.slice(split));
   expect(await client.next()).toEqual({ id: 1, type: "event", event });
+  for (const event of [{ type: "activity", label: "Working", projectId }, { type: "typing_end", projectId }] as const) {
+    stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+    expect(await client.next()).toEqual({ id: 1, type: "event", event });
+  }
   client.send(1, { op: "cancel" });
   await closed.promise;
   client.send(3, { op: "subscribe", focused: false });

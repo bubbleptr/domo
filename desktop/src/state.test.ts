@@ -75,6 +75,33 @@ test("typing replay skips complete deltas in the snapshot, retaining later words
   expect(replay(seed, closed).reduce(reduce, snapshot(seed)).typing).toBe("");
 });
 
+test("reconnect deduplicates interleaved streams and final replies only in their own scope", () => {
+  const final = { ...item(4), projectId: "atlas" };
+  const state = snapshot({ ...seed, feed: [...seed.feed, final], typing: "Global",
+    projectStreams: { atlas: { typing: "Next" }, boreal: { typing: "Boreal" } } });
+  const queue: ServerEvent[] = [
+    { type: "typing", projectId: "atlas", delta: "finished" },
+    { type: "typing", projectId: "boreal", delta: "real" },
+    { type: "typing", delta: "bal" },
+    { type: "feed", item: final },
+    { type: "typing", projectId: "atlas", delta: "Next" },
+    { type: "typing", delta: " reply" },
+    { type: "typing", projectId: "boreal", delta: "!" },
+    { type: "typing", projectId: "atlas", delta: " step" },
+  ];
+  const next = replay(state, queue).reduce(reduce, state);
+  expect(next.typing).toBe("Global reply");
+  expect(next.projectStreams?.atlas?.typing).toBe("Next step");
+  expect(next.projectStreams?.boreal?.typing).toBe("Boreal!");
+  const ended = reduce(next, { type: "typing_end", projectId: "atlas" });
+  const busy = reduce(ended, { type: "activity", projectId: "atlas", label: "Reading" });
+  const done = reduce(busy, { type: "feed", item: { ...item(5), projectId: "boreal" } });
+  expect(done.projectStreams?.atlas).toEqual({ typing: "", activity: "Reading" });
+  expect(done.projectStreams?.boreal?.typing).toBe("");
+  expect(done.typing).toBe("Global reply");
+  expect(reduce(snapshot(seed), queue[0]!).projectStreams).toBe(undefined);
+});
+
 test("legacy approvals and task statuses normalize in snapshots, history and live events", () => {
   const legacy = (kind: string) => ({
     ...item(9), kind: "approval", data: { kind, callId: "a1", agent: "coder", tool: "write", args: { path: "log" } },

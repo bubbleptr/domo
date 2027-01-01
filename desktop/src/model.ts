@@ -36,7 +36,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
     if (project) return tasks.filter(t => t.projectId === project.id);
     return projects && unassigned() ? tasks.filter(t => !t.projectId) : tasks;
   });
-  const chatSupported = () => !currentProject() || state().projectChat === true;
+  const chatSupported = () => !currentProject() || !!state().projectStreams;
   const connection = signal<"connecting" | "online" | "offline">("connecting");
   const page = signal<Page>("Chat");
   const settings = signal(false);
@@ -48,7 +48,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
   const tasksView = signal<"board" | "list">("board");
   const revealTask = signal<string | null>(null);
   const targetSeq = signal<number | null>(null);
-  const target = () => state().openDecisions.find(item => item.seq === targetSeq() && (!chat().id || item.projectId === chat().id));
+  const target = () => state().openDecisions.find(item => item.seq === targetSeq() && item.projectId === chat().id);
   const sendKey = signal<"enter" | "commandEnter">("enter");
   // Each scope owns its asynchronous work. A later picker change must not redirect
   // a file picker, a failed send, a preview draft or a delayed history response.
@@ -58,15 +58,16 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
     const message = (body: SendBody): SendBody => id ? { ...body, projectId: id } : body;
     const key = (action: string) => id ? id + "/" + action : action;
     const review = createReview(transport, (action, job) => {
-      if (action.startsWith("review:") && (!chatSupported() || currentProject()?.id !== id)) return Promise.resolve();
+      if (action.startsWith("review:") && (!reviewSupported() || currentProject()?.id !== id)) return Promise.resolve();
       return run(key(action), job, failure);
-    }, (body, source) => {
+    }, source => {
       const task = source?.taskId && (state().tasks.find(t => t.id === source.taskId)
         ?? (historicalTask()?.id === source.taskId ? historicalTask() : null));
-      const projectId = task ? task.projectId : source?.projectId;
-      return projectId ? { ...body, projectId } : body;
+      return task ? task.projectId : source?.projectId;
     });
-    return { id, key, message, failure, review, attachments, draft: signal(""),
+    const stream = () => id ? state().projectStreams?.[id] : state();
+    return { id, key, message, failure, review, attachments, draft: signal(""), stream,
+      thinking: signal(false), waitTimer: undefined as number | undefined, replyVersion: 0,
       floor: signal<number | null>(null), more: signal(false), feed: signal<FeedItem[]>([]),
       loading: signal(false), loaded: 0, contiguous: false, failed: signal<number | null>(null) };
   }
@@ -78,9 +79,12 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
     if (!chats.has(id)) chats.set(id, createChat(id));
     return chats.get(id)!;
   });
+  function reviewSupported(): boolean {
+    return !chat().review.projectId() || !!state().projectStreams;
+  }
   const history = computed(() => {
     const scope = chat();
-    if (!scope.id) return state().feed;
+    if (!scope.id) return state().feed.filter(item => !item.projectId);
     if (!chatSupported()) return [];
     return scope.feed();
   });
@@ -93,9 +97,6 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
   const showEarlier = () => chat().more() || firstVisible() > 0;
   let outgoingId = 0;
   const outgoing = signal<Outgoing[]>([]);
-  const thinking = signal(false);
-  let waitTimer: number | undefined;
-  let replyVersion = 0;
   const busy = (id: string) => pending().has(id);
   const online = () => connection() === "online";
   let focused = true;
@@ -155,10 +156,14 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
     resident.restore(values);
   });
 
-  function stopWaiting() {
-    replyVersion++;
-    clearTimeout(waitTimer);
-    thinking.set(false);
+  function stopWaiting(scope: typeof global) {
+    scope.replyVersion++;
+    clearTimeout(scope.waitTimer);
+    scope.thinking.set(false);
+  }
+  function resetWaiting() {
+    stopWaiting(global);
+    for (const scope of chats.values()) stopWaiting(scope);
   }
   function acknowledge(item: FeedItem) {
     if (item.kind !== "user") return;
@@ -186,7 +191,11 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       if (scope && scope.loaded === generation) scope.feed.update(feed => mergeFeed(feed, [event.item]));
     }
     if (event.type === "typing" || event.type === "typing_end" || (event.type === "activity" && !event.label)
-      || (event.type === "feed" && event.item.kind === "domo")) stopWaiting();
+      || (event.type === "feed" && event.item.kind === "domo")) {
+      const id = event.type === "feed" ? event.item.projectId : event.projectId;
+      const scope = id ? chats.get(id) : global;
+      if (scope) stopWaiting(scope);
+    }
     state.set(next);
     if (event.type === "resolved") {
       for (const scope of chats.values()) scope.feed.update(feed => feed.map(item =>
@@ -210,7 +219,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       stop?.();
       stop = undefined;
       connection.set("offline");
-      stopWaiting();
+      resetWaiting();
       timer = setTimeout(connect, delay);
       delay = Math.min(5000, delay * 2);
     };
@@ -229,7 +238,8 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
         const next = reconcile(state(), data);
         const previous = state().feed.at(-1)?.seq ?? 0;
         for (const item of data.feed) if (item.seq > previous) acknowledge(item);
-        stopWaiting();
+        resetWaiting();
+        global.failed.set(null);
         state.set(next);
         if (next.feed.length === data.feed.length) {
           global.more.set(data.feed.length >= WINDOW_SIZE);
@@ -273,7 +283,8 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
     // Until a head request succeeds, SSE can extend the cache across an unknown gap.
     const contiguous = scope.contiguous;
     if (!before) scope.contiguous = false;
-    const query = (scope.id ? `projectId=${scope.id}&` : "") + (before ? `before=${before}&` : "") + `limit=${PAGE_SIZE}`;
+    const filter = scope.id ? `projectId=${scope.id}&` : state().projectStreams ? "scope=global&" : "";
+    const query = filter + (before ? `before=${before}&` : "") + `limit=${PAGE_SIZE}`;
     scope.loading.set(true);
     scope.failed.set(null);
     try {
@@ -326,7 +337,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
   return {
     serviceBusy, serviceMessage, restart, openLog, openWorkspace,
     configuration, demo, state, connection, online, connect, page, show, settings, error, busy, revealTask,
-    target, visibleFeed, showEarlier, run, tasksView, sendKey, chat, chatSupported, thinking,
+    target, visibleFeed, showEarlier, run, tasksView, sendKey, chat, chatSupported, reviewSupported,
     get review() { return chat().review; },
     get attachments() { return chat().attachments; },
     outgoing: () => outgoing().filter(entry => entry.body.projectId === chat().id),
@@ -342,7 +353,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       disposed = true;
       generation++;
       clearTimeout(timer);
-      stopWaiting();
+      resetWaiting();
       stop?.();
       global.attachments.dispose();
       for (const scope of chats.values()) scope.attachments.dispose();
@@ -377,7 +388,8 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       if (response.cancelled) state.update(current => ({ ...current, schedules: current.schedules.filter(sc => sc.id !== id) }));
     }),
     replyTask(task: TaskView) {
-      if (chat().id && task.projectId !== chat().id) selectProject("all");
+      selectProject(task.projectId ?? "all");
+      if (chat().id !== task.projectId) return;
       show("Chat");
       chat().draft.update(text => task.title + " (" + task.id + ")\n" + text);
     },
@@ -399,7 +411,7 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
     },
     answerInChat(item: FeedItem) {
       batch(() => {
-        if (chat().id && (item.projectId !== chat().id || !chatSupported())) selectProject("all");
+        selectProject(item.projectId ?? "all");
         if (item.seq < (visibleFeed()[0]?.seq ?? 0) && history().some(entry => entry.seq === item.seq)) chat().floor.set(item.seq);
         show("Chat");
         targetSeq.set(item.seq);
@@ -438,16 +450,16 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       return run(scope.key("send"), async () => {
         draft.set("");
         attachments.staged.set([]);
-        const version = replyVersion;
+        const version = scope.replyVersion;
         const entry = { id: ++outgoingId, after: state().feed.at(-1)?.seq ?? 0, body,
           label: text || staged.map(item => item.name).join(", ") };
         outgoing.update(all => [...all, entry]);
         try {
           await transport.request("POST", "/send", body);
-          if (!scope.id && version === replyVersion && !state().typing) {
-            thinking.set(true);
-            clearTimeout(waitTimer);
-            waitTimer = setTimeout(() => thinking.set(false), 60_000);
+          if (version === scope.replyVersion && !scope.stream()?.typing) {
+            scope.thinking.set(true);
+            clearTimeout(scope.waitTimer);
+            scope.waitTimer = setTimeout(() => scope.thinking.set(false), 60_000);
           }
         } catch (e) {
           if (!outgoing().includes(entry)) return; // The server already echoed this message.
@@ -463,7 +475,9 @@ export function createModel(transport: Transport, demo: boolean, services?: Desk
       if (!online() || scope.loading() || !chatSupported()) return;
       if (scope.failed() !== null) return fetchHistory(scope, scope.failed() || undefined);
       if (firstVisible() > 0) return scope.floor.set(history()[Math.max(0, firstVisible() - PAGE_SIZE)]!.seq);
-      const before = history()[0]?.seq;
+      // A full mixed snapshot can contain no global messages. Its oldest row
+      // is still a safe cursor, including for older, mixed-only daemons.
+      const before = scope.id ? history()[0]?.seq : state().feed[0]?.seq;
       if (before && showEarlier()) return fetchHistory(scope, before);
     },
   };

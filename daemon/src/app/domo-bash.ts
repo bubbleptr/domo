@@ -6,8 +6,7 @@ import { frontCompletion, type FrontCompletionConfig } from "../front/index.ts";
 import { codexHomeOf, configKeyNames } from "../config.ts";
 import type { DecisionCard } from "../domain/decision.ts";
 import type { Origin } from "../domain/task.ts";
-import type { Canvas } from "./canvas.ts";
-import { DOMO_INBOX, batchOf, batchTrusted, originOf, projectOf, type Ctx } from "./context.ts";
+import { DOMO_INBOX, batchOf, batchTrusted, originOf, type Ctx } from "./context.ts";
 import { expandUserPath, hasProtectedCommandPath, isProtectedPath, protectedRoots } from "./protect.ts";
 import {
   isProcessGroupAlive,
@@ -180,7 +179,6 @@ export class DomoBashManager {
 
   constructor(
     private readonly ctx: Ctx,
-    private readonly canvas: Canvas,
     opts: DomoBashOptions = {},
   ) {
     this.maxWaitMs = opts.maxWaitMs ?? MAX_WAIT_MS;
@@ -321,7 +319,7 @@ export class DomoBashManager {
 
       if (job.backgrounded && !job.killed && !this.stopped) {
         try {
-          this.canvas.append({
+          this.ctx.canvasFor(job.projectId).append({
             source: "agent_message",
             dedupeKey: `bash_done:${job.jobId}`,
             payload: {
@@ -691,7 +689,7 @@ export function domoBashTools(
 
         const b = batchOf(ctx.domo, c.sessionId);
         const origin = originOf(b) ?? { channel: "desktop" };
-        const projectId = projectOf(ctx, b) ?? undefined;
+        const projectId = ctx.projectId;
         const tainted = !batchTrusted(b) || !b.some((e) => e.source === "user_message" && e.trusted);
 
         const classify = getClassifier();

@@ -18,7 +18,6 @@ export interface Adapter {
 export const LAST_ORIGIN = "last_active_origin";
 const DESKTOP: Origin = { channel: "desktop" };
 export const msgOriginKey = (dedupeKey: string) => `msg_origin:${dedupeKey}`;
-export const msgProjectKey = (dedupeKey: string) => `msg_project:${dedupeKey}`;
 export const msgArtifactsKey = (dedupeKey: string) => `msg_artifacts:${dedupeKey}`;
 export const msgTasksKey = (dedupeKey: string) => `msg_tasks:${dedupeKey}`;
 
@@ -60,19 +59,20 @@ export class RouterChannel implements Channel {
     return this.originsFor(m)[0]!;
   }
 
-  async deliver(m: OutMsg): Promise<void> {
-    // Approval requests of domo's own never happen (its tools are all low risk); anything else is a message.
-    const origins = this.originsFor(m);
-    const primary = origins[0]!;
+  record(m: OutMsg, projectId?: string): FeedItem {
     const artifacts = this.kv.get<Artifact[]>(msgArtifactsKey(m.dedupeKey)) ?? undefined;
     const tasks = this.kv.get<ReportedTask[]>(msgTasksKey(m.dedupeKey)) ?? undefined;
-    const item =
-      this.feed.add(`out:${m.id}`, "domo", m.body, {
-        origin: primary,
-        projectId: this.kv.get<string>(msgProjectKey(m.dedupeKey)) ?? undefined,
-        ...(artifacts?.length ? { artifacts } : {}),
-        ...(tasks?.length ? { tasks } : {}),
-      }) ?? this.feed.byKey(`out:${m.id}`)!;
+    return this.feed.add(`out:${m.id}`, "domo", m.body, {
+      origin: this.originFor(m),
+      projectId,
+      ...(artifacts?.length ? { artifacts } : {}),
+      ...(tasks?.length ? { tasks } : {}),
+    }) ?? this.feed.byKey(`out:${m.id}`)!;
+  }
+
+  async deliver(m: OutMsg, projectId?: string): Promise<void> {
+    const origins = this.originsFor(m);
+    const item = this.record(m, projectId);
     // Delivered again after a failure: deliver external channels before desktop so retries cannot double-notify desktop (I-OUT-2).
     const ordered = [...origins.filter((o) => o.channel !== "desktop"), ...origins.filter((o) => o.channel === "desktop")];
     for (const origin of ordered) {

@@ -35,7 +35,7 @@ Domo 是一个常驻的本地个人云电脑与编码/事务参谋。`daemon/` �
   - 后厨 `pi`（本机 `pi --mode rpc` + 桥接扩展，macOS 经 `sandbox-exec` 在进程层约束，写白名单限定在当前工作区、`.pi-sessions` 与 `tmpdir`，扩展 `tool_call` 拦截工作区外写与读取 `~/.pi/agent/auth.json`）与 `codex` 严格限定在各自持久化工作区 `<workspacesDir>/agents/<workspace>/`（及 `tmpdir`）内读写、执行命令与默认联网（零命令审批弹窗），必须硬性阻断工作区外写及所有对 `~/.domo`（`config.home`）、`<workspacesDir>/domo`、`<workspacesDir>/.codex-home`（及用户 `~/.codex`）的访问，以及产物收集越界读取。
   - 前厅 `domo` 可运行短等待自动转后台 `bash`（`bash` / `bash_status` / `bash_kill`），以非登录 shell `zsh -fc` + macOS `sandbox-exec` 执行层与 `protectBrowseHome` 硬阻断 `~/.domo` 与 `.codex-home`，并由带超时与取消保护的安全分类器（`models.classifier`，默认沿用 `models.domo`）把关；分类器判 `unsure`、超时或异常时只发非阻塞 `domo_bash` `Approval` 卡片（`chatSettles: false`），绝不暂停前厅单流。
 - **前厅单流与非阻塞提问（`I-PRM-2` / A2–A3）**：
-  - 前厅 `domo` 只有一个单流画布，不挂载 `ask_user` / `write` / `edit`，不阻塞等答复，也不直接改业务代码。
+  - 前厅 `domo` 保持同一身份，全局与各项目各用一个单流画布。隔离 Session、SDK 收件箱、模型记忆、流式输出和换代原话，共享任务与决策事实。不挂载 `ask_user` / `write` / `edit`，不阻塞等答复，也不直接改业务代码。
   - 仅后厨 `ask_user` 生成 `Question` 决策卡（`chatSettles: true`）暂停任务等待用户答复；等待期间前厅单流保持畅通。`Question` 卡可由用户本人、前厅 `settle_decision` 或用户驱动的 MCP 客户端（`POST /decisions/:id/answer`）答复。任何 `chatSettles: false` 卡片（含 `domo_bash` `Approval` 卡）绝不可由前厅模型通过 `settle_decision` 或 MCP 客户端代批。
 - **持久化工作区、一等产物与任务生命周期（A6 / A7 / A8）**：
   - 每位 teammate 拥有跨任务持久化工作区 `<workspacesDir>/agents/<workspace>/`（`0700`；新建分配 `<slug>-<8位hex>`，旧配置兼容 `agents/<name>/`，名字保存后锁定），任务结束、失败、丢弃或移除队友时**不得删除**该工作区目录；丢弃时中止在途 run、清理排队事件、标记 `closed` 并关闭关联任务 Session。已结单的链接工作树和 Cargo 调试缓存在队友空闲时按[工作区约定](docs/agents/workspace.md)回收。

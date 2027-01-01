@@ -49,25 +49,35 @@ export function replay(data: StateSnapshot, queue: ServerEvent[]) {
   const latest = data.feed.at(-1)?.seq ?? 0;
   // The reducer ignores duplicate final replies. Discard their already-
   // finished streams too, even if the snapshot no longer has typing text.
-  let boundary = -1;
+  const streams = new Map<string | undefined, number[]>();
   for (const [i, event] of queue.entries()) {
-    if (event.type === "feed" && event.item.kind === "domo" && event.item.seq <= latest) boundary = i;
+    if (event.type !== "typing" && event.type !== "typing_end" && event.type !== "activity"
+      && !(event.type === "feed" && event.item.kind === "domo")) continue;
+    const id = event.type === "feed" ? event.item.projectId : event.projectId;
+    if (!streams.has(id)) streams.set(id, []);
+    streams.get(id)!.push(i);
   }
-  let prefix = "";
-  let through = boundary;
-  for (const [i, event] of queue.entries()) {
-    if (i <= boundary) continue;
-    if (event.type === "typing_end" || (event.type === "feed" && event.item.kind === "domo")) break;
-    if (event.type !== "typing") continue;
-    prefix += event.delta;
-    if (prefix.length > data.typing.length) break;
-    if (data.typing.endsWith(prefix)) through = i;
+  const skip = new Set<number>();
+  for (const [id, indices] of streams) {
+    const typing = id ? data.projectStreams?.[id]?.typing ?? "" : data.typing;
+    let through = -1;
+    for (const i of indices) {
+      const event = queue[i]!;
+      if (event.type === "feed" && event.item.seq <= latest) through = i;
+    }
+    let prefix = "";
+    for (const i of indices) {
+      if (i <= through) continue;
+      const event = queue[i]!;
+      if (event.type === "typing_end" || event.type === "feed") break;
+      if (event.type !== "typing") continue;
+      prefix += event.delta;
+      if (prefix.length > typing.length) break;
+      if (typing.endsWith(prefix)) through = i;
+    }
+    for (const i of indices) if (i <= through) skip.add(i);
   }
-  return queue.filter((event, i) => {
-    if (event.type === "typing") return i > through;
-    if (event.type === "typing_end" || event.type === "activity") return i > boundary;
-    return true;
-  });
+  return queue.filter((_, i) => !skip.has(i));
 }
 
 export function mergeFeed(older: FeedItem[], newer: FeedItem[]) {
@@ -96,6 +106,13 @@ export function reconcile(current: State, data: StateSnapshot): State {
   return earlier.length ? { ...next, feed: [...earlier, ...next.feed] } : next;
 }
 
+function updateStream(state: State, id: string | undefined, patch: Partial<Pick<State, "typing" | "activity">>): State {
+  if (!id) return { ...state, ...patch };
+  if (!state.projectStreams) return state;
+  const stream = state.projectStreams[id] ?? { typing: "" };
+  return { ...state, projectStreams: { ...state.projectStreams, [id]: { ...stream, ...patch } } };
+}
+
 export function reduce(state: State, event: ServerEvent): State {
   switch (event.type) {
     case "feed": {
@@ -104,10 +121,7 @@ export function reduce(state: State, event: ServerEvent): State {
       const feed = item.seq > (state.feed.at(-1)?.seq ?? 0)
         ? [...state.feed, item] : mergeFeed(state.feed, [item]);
       const next = { ...state, feed };
-      if (item.kind === "domo") {
-        next.typing = "";
-        next.activity = undefined;
-      }
+      if (item.kind === "domo") return updateStream(next, item.projectId, { typing: "", activity: undefined });
       if (item.kind === "decision" && item.data?.id && !item.resolved) {
         next.openDecisions = mergeFeed(state.openDecisions, [item]);
       }
@@ -127,9 +141,12 @@ export function reduce(state: State, event: ServerEvent): State {
       return { ...state, projects: event.projects };
     }
     case "schedules": return { ...state, schedules: event.schedules };
-    case "typing": return { ...state, activity: undefined, typing: state.typing + event.delta };
-    case "typing_end": return { ...state, typing: "" };
-    case "activity": return { ...state, activity: event.label ?? undefined };
+    case "typing": {
+      const text = event.projectId ? state.projectStreams?.[event.projectId]?.typing ?? "" : state.typing;
+      return updateStream(state, event.projectId, { activity: undefined, typing: text + event.delta });
+    }
+    case "typing_end": return updateStream(state, event.projectId, { typing: "" });
+    case "activity": return updateStream(state, event.projectId, { activity: event.label ?? undefined });
     default: return state;
   }
 }

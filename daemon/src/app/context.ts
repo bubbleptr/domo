@@ -9,6 +9,7 @@ import type { DesktopAdapter } from "../channels/desktop.ts";
 import type { RouterChannel } from "../channels/router.ts";
 import type { WorkspaceGc } from "./workspace-gc.ts";
 import type { Decisions } from "./decisions.ts";
+import type { Canvas } from "./canvas.ts";
 
 /** What every part of domod shares. Agents are filled in once registered. */
 export type Ctx = {
@@ -31,6 +32,9 @@ export type Ctx = {
   /** How long a silent idle turn waits before receiving one bounded auto-nudge. */
   stallNudgeMs: number;
   domo: Agent;
+  /** Bound by the front inbox, never inferred from the active window or mutable task ownership. */
+  projectId?: string;
+  canvasFor(projectId?: string): Canvas;
   /** Configured kitchen teammates (`config.teammates`). */
   coders: Agent[];
 };
@@ -55,18 +59,6 @@ export function batchOf(agent: Agent, sessionId: string): Event[] {
 
 /** A batch speaks for the user only if every event in it is trusted. */
 export const batchTrusted = (batch: Event[]) => batch.length > 0 && batch.every((e) => e.trusted);
-
-/** Undefined is a global turn. Null marks mixed scopes: only a global reply is safe. */
-export function projectOf(ctx: Ctx, batch: Event[]): string | null | undefined {
-  const scopes = new Set(batch.map(event => {
-    const p = event.payload as { type?: string; taskId?: string; projectId?: string } | null;
-    if (event.source === "user_message") return p?.projectId;
-    if (event.source === "agent_message" && p?.type === "task_report" && p.taskId) return ctx.ledger.get(p.taskId)?.projectId;
-    if (event.source === "agent_message" && p?.type === "bash_done") return p.projectId;
-    return undefined;
-  }));
-  return scopes.size > 1 ? null : scopes.values().next().value;
-}
 
 export function originOf(batch: Event[]): Origin | null {
   for (const e of [...batch].reverse()) {

@@ -69,7 +69,7 @@ test("a project name conflict keeps the draft and leaves global chat intact", as
   await app.press("text:Domo");
   await app.waitFor("id:project-picker >> text:Domo");
   await app.waitFor("id:item:6");
-  expect(app.shows("text:与 Domo Chat 共享上下文")).toBe(true);
+  expect(app.shows("id:project-context")).toBe(false);
   expect(app.shows("id:item:1")).toBe(false);
   expect(app.shows("id:item:4")).toBe(false);
   expect(app.shows(reply)).toBe(false);
@@ -83,7 +83,8 @@ test("a project name conflict keeps the draft and leaves global chat intact", as
   await app.press("id:nav:inbox");
   await app.press("id:inbox-chat:call:q1");
   await app.waitFor("id:project-picker >> text:全部");
-  expect(app.shows("id:item:7")).toBe(true);
+  expect(app.shows("id:item:6")).toBe(false);
+  expect(app.shows("id:item:7")).toBe(false);
   expect(app.value("id:composer")).toBe("Keep this draft");
   expect(app.shows(reply)).toBe(true);
 });
@@ -148,6 +149,9 @@ test("Enter sends one message and chat stays usable alongside an open question",
   await app.submit("id:composer");
   expect(app.shows("id:item:8")).toBe(false);
   expect(app.shows(reply)).toBe(true);
+  await app.press("id:project-picker");
+  await app.press("text:Domo");
+  await app.waitFor("id:chat-complete:task:c57a3762");
   await app.press("id:chat-complete:task:c57a3762");
   await app.press("id:nav:inbox");
   expect(app.shows("id:inbox-review:task:c57a3762")).toBe(false);

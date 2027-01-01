@@ -5,6 +5,24 @@ import { RecordingAdapter, cleanup, world } from "./support.ts";
 
 afterEach(cleanup);
 
+test("a project reminder waits through archive and wakes only its originating chat", async () => {
+  const w = await world({ domo: [
+    { calls: [{ tool: "create_schedule", callId: "r", args: { title: "Check", prompt: "private reminder", inMs: 2000 } }] },
+    { text: "reminder sent" },
+  ] });
+  const { id } = w.d.projects.save(null, { name: "Atlas" });
+  w.d.send("schedule", undefined, true, [], undefined, id);
+  await w.settle();
+  w.d.projects.save(id, { expectedRev: 1, status: "archived" });
+  w.clock.advance(3000);
+  await w.settle();
+  expect(w.runtimes.domo.runs).toHaveLength(1);
+  w.d.projects.save(id, { expectedRev: 2, status: "active" });
+  await w.settle();
+  expect(w.d.domo.read.events()).toEqual([]);
+  expect(w.d.history(null, 1, id).feed[0]!.body).toBe("reminder sent");
+});
+
 test("one-shot reminders accept inMs and local at, fire once via replyFallback, and clear from state", async () => {
   const w = await world({
     timeZone: "Asia/Shanghai",

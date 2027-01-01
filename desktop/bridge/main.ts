@@ -56,7 +56,11 @@ function route(method: string, path: string, body?: unknown): string | null {
       for (const part of path.slice(6).split("&")) {
         const [key, value, extra] = part.split("=");
         if (!key || !value || extra !== undefined || seen.has(key)) return null;
-        if (key === "projectId" ? !projectId.test(value) : !["before", "limit"].includes(key) || !/^[1-9]\d*$/.test(value)) return null;
+        if (key === "scope") {
+          if (value !== "global" || seen.has("projectId")) return null;
+        } else if (key === "projectId") {
+          if (!projectId.test(value) || seen.has("scope")) return null;
+        } else if (!["before", "limit"].includes(key) || !/^[1-9]\d*$/.test(value)) return null;
         seen.add(key);
       }
       return path;

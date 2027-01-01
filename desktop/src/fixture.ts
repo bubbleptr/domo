@@ -64,7 +64,8 @@ export function fixtureTransport(seed: StateSnapshot = initial as StateSnapshot,
         const projectId = query.get("projectId");
         const before = Number(query.get("before")) || Infinity;
         const limit = Number(query.get("limit")) || 50;
-        const feed = state.feed.filter(item => item.seq < before && (!projectId || item.projectId === projectId));
+        const global = query.get("scope") === "global";
+        const feed = state.feed.filter(item => item.seq < before && (global ? !item.projectId : !projectId || item.projectId === projectId));
         return { feed: feed.slice(-limit), more: feed.length > limit };
       }
     }

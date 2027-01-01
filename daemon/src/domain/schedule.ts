@@ -11,6 +11,7 @@ export type ScheduleStatus = "armed" | "done" | "cancelled";
 
 export type ScheduleRecord = {
   id: ScheduleId;
+  projectId?: string;
   title: string;
   prompt: string;
   spec: ScheduleSpec;

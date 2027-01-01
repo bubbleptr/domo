@@ -60,7 +60,7 @@ test("domo bash runs allowed fast commands synchronously without emitting duplic
 test("slow bash auto-backgrounds without blocking chat, survives canvas rollover, and routes bash_done to origin", async () => {
   const slack = new RecordingAdapter("slack");
   const w = await world({
-    config: { rollover: { maxMessages: 3, idleMs: 12 * 3_600_000, carry: 10 } },
+    config: { rollover: { maxMessages: 2, idleMs: 12 * 3_600_000, carry: 10 } },
     adapters: [slack],
     classify: async () => "allow",
     bash: { defaultWaitMs: 60 },
@@ -92,11 +92,12 @@ test("slow bash auto-backgrounds without blocking chat, survives canvas rollover
   expect(w.notified).toEqual(["still chatting cleanly"]);
 
   // Wait for background process to complete and deliver bash_done to canvas:2.
-  await waitUntil(() => w.d.domo.read.events({ status: "pending" }).length > 0);
+  const front = w.d.ctx.canvasFor(project.id).ctx.domo;
+  await waitUntil(() => front.read.events({ status: "pending" }).length > 0);
   await w.settle();
 
   const reportRun = w.runtimes.domo.runs.at(-1)!;
-  expect(reportRun.input.session.id).toBe(w.d.domo.read.sessionFor("canvas:2")!);
+  expect(reportRun.input.session.id).toBe(front.read.sessionFor("canvas:2")!);
   expect(reportRun.input.events[0]!.payload).toMatchObject({
     type: "bash_done",
     jobId,
@@ -134,12 +135,13 @@ test("a managed stop refuses an approved background command even after chat is i
     await w.d.decide(card.data.id, { outcome: "approve" });
     expect(w.d.state()).toMatchObject({ tasks: [], typing: "" });
     expect(w.d.state().activity).toBeUndefined();
-    expect(w.d.domo.read.events({ status: "pending" })).toHaveLength(0);
+    const front = w.d.ctx.canvasFor(project.id).ctx.domo;
+    expect(front.read.events({ status: "pending" })).toHaveLength(0);
     expect((await stop()).status).toBe(409);
     expect(stopping).toBe(false);
 
     writeFileSync(join(w.config.workspacesDir, "domo", "finish"), "");
-    await waitUntil(() => w.d.domo.read.events({ status: "pending" }).length > 0);
+    await waitUntil(() => front.read.events({ status: "pending" }).length > 0);
     await w.settle();
     expect(w.runtimes.domo.runs.at(-1)!.input.events[0]!.payload).toMatchObject({ type: "bash_done", exitCode: 0 });
     expect(w.d.history(null, 10, project.id).feed.at(-1)?.body).toBe("Done");

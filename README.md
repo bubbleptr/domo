@@ -7,7 +7,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-An always-on local personal cloud computer and coding advisor. You talk in a single, never-closing chat thread: `domo` (front-of-house) can run lightweight local `bash` commands gated by a safety classifier, or dispatch longer coding and operational tasks to named kitchen `teammates` running on `pi` or `codex`. Each teammate works inside its own persistent workspace across tasks (with network access enabled by default) and delivers results back via `submit_for_review`—surfacing summaries, screenshots, and output files inline in Chat, Inbox, and Tasks. `domo` checks deliveries against the dispatch goal and marks routine work complete, escalating anything that needs your judgment (`complete_task` / `Complete`).
+An always-on local personal cloud computer and coding advisor. Talk to `domo` in global Chat or a separate conversation for each project. `domo` (front-of-house) can run lightweight local `bash` commands gated by a safety classifier, or dispatch longer coding and operational tasks to named kitchen `teammates` running on `pi` or `codex`. Each teammate works inside its own persistent workspace across tasks (with network access enabled by default) and delivers results back via `submit_for_review`, surfacing summaries, screenshots, and output files inline in Chat, Inbox, and Tasks. `domo` checks deliveries against the dispatch goal and marks routine work complete, escalating anything that needs your judgment (`complete_task` / `Complete`).
 
 <p align="center">
   <img src="docs/screenshots/chat.png" alt="Domo Chat view" width="49%" />
@@ -71,7 +71,7 @@ scripts/launchd.sh status      # Also supports: restart, uninstall, install --dr
 ## Interface
 
 - **Sidebar**: `Chat · Inbox · Tasks · Schedules · Agents`, with `Settings` (`⌘,`) at the bottom.
-- **Project Chat**: Select a project to see its messages and tasks. Messages you send there carry the project tag. Domo Chat still shows everything and shares the same model context. Inbox stays global, and assigning a task leaves earlier messages in place.
+- **Project Chat**: Global Domo Chat and each project keep separate conversations, drafts, live replies and model memory. They share the same Domo, task records and Inbox. Assigning a task leaves earlier messages in place. When upgrading from a mixed conversation, you can still read the old messages, but Domo starts with fresh context.
 - **Chat**: Single continuous timeline (`Enter` sends, `Shift+Enter` inserts a newline; configurable to `⌘↵` in `Settings → General`), paged 50 items at a time. Supports picking, dropping or pasting files (up to 20 MB per file, stored under `~/.domo/uploads/`). Open a delivery in the `domo` message to preview images, documents or tables and send feedback.
 - **Inbox**: Collects pending `Question` decision cards, `in_review` deliveries escalated to you for sign-off, and consecutive-failure alerts. Review cards stay open until handled (`Complete`, `Reply` into Chat with a task reference, or `Show in Tasks`).
 - **Tasks**: 4-column board (`Queued · In progress · In review · Done`) that collapses to a list view on narrow windows. Distinguishes unstarted `Queued` / `Queued for <worker>` from workspace-bound `Waiting for <worker>`, and exposes `Answer in Chat`, `Complete`, `Stop`, `Discard`, `Continue`, and inline artifacts.

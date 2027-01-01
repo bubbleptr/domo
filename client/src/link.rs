@@ -90,7 +90,7 @@ impl Link {
                 return Ok(());
             }
             for data in sse.push(&buf[..n]) {
-                match serde_json::from_str::<ServerEvent>(&data) {
+                match crate::protocol::decode_event(&data) {
                     // AppKit says whether the app is in front only on the main thread.
                     Ok(ServerEvent::Notify { id, title, body }) => handle.update(move |_, _| post(id, &title, &body)),
                     // Server commits land at once; `receive` asks for motion for the few that move the chat.

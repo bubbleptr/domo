@@ -1,4 +1,6 @@
-import type { Memory, NewEvent } from "@aoa-dev/sdk";
+import type { Memory, NewEvent, RunActivity } from "@aoa-dev/sdk";
+import { Kv } from "../infra/tables.ts";
+import { toolLabel } from "./pulse.ts";
 import { formatLocalIso } from "../domain/cron.ts";
 import type { ArtifactRef, Origin, TaskRecord } from "../domain/task.ts";
 import type { Attachment, FeedItem } from "../protocol.ts";
@@ -156,29 +158,48 @@ async function linkBeforePruning(memory: Memory, index: ReturnType<typeof parseE
   return oldest;
 }
 
-/**
- * The endless single stream over rolling sessions: everything for domo goes to `canvas:k`; when an epoch grows
- * too long or goes quiet, its context is written to memory, its session closed, and `canvas:(k+1)` begins with
- * the last few messages carried over.
- */
+/** Thread names are local to an SDK inbox. Only this scope's conversation crosses epochs. */
 export class Canvas {
-  constructor(private readonly ctx: Ctx) {
-    if (ctx.kv.get(CURRENT) === null && ctx.kv.get(EPOCH_START_AT) === null && ctx.feed.lastSeq() === 0) {
-      ctx.kv.set(EPOCH_START_AT, ctx.clock.now());
+  private readonly kv: Kv;
+  typing = "";
+  activity?: string;
+  get projectId() { return this.ctx.projectId; }
+  get lastOrigin() { return this.kv.get<Origin>(LAST_ORIGIN); }
+  constructor(readonly ctx: Ctx, private readonly historyFloor = 0) {
+    const { projectId } = ctx;
+    this.kv = new Kv(ctx.store.db, projectId ? `${projectId}:` : historyFloor ? "global:" : "");
+    if (this.kv.get(CURRENT) === null && this.kv.get(EPOCH_START_AT) === null && (projectId || ctx.feed.lastSeq() === 0)) {
+      this.kv.set(EPOCH_START_AT, ctx.clock.now());
     }
   }
 
+  front(a: RunActivity): void {
+    if (a.kind === "text") {
+      this.setActivity(null);
+      this.typing += a.delta;
+      this.ctx.feed.emit({ type: "typing", delta: a.delta, projectId: this.projectId });
+    } else if (a.kind === "tool_start") this.setActivity(toolLabel(a.tool, a.args));
+    else if (a.kind === "reasoning" && !this.activity) this.setActivity("Thinking");
+  }
+
+  setActivity(label: string | null): void {
+    if (label === (this.activity ?? null)) return;
+    this.activity = label ?? undefined;
+    this.ctx.feed.emit({ type: "activity", label, projectId: this.projectId });
+  }
+
   current(): string {
-    return this.ctx.kv.get<string>(CURRENT) ?? "canvas:1";
+    return this.kv.get<string>(CURRENT) ?? "canvas:1";
   }
 
   /** Appends to domo on the current canvas thread; the first event of a new epoch carries the recent conversation. */
   append(e: Omit<NewEvent, "thread">): void {
-    const { kv, feed, config } = this.ctx;
+    const { feed, config } = this.ctx;
+    const kv = this.kv;
     let payload = e.payload as Record<string, unknown>;
     if (kv.get<boolean>(CARRY)) {
       const start = kv.get<number>(EPOCH_START) ?? 0;
-      const before = feed.conversationBefore(start + 1, config.rollover.carry);
+      const before = feed.conversationBefore(start + 1, config.rollover.carry, this.projectId).filter(i => i.seq > this.historyFloor);
       payload = { ...payload, recent: before.map((i) => ({ from: i.kind, text: i.body, ...filesOf(i) })) };
       kv.delete(CARRY);
     }
@@ -186,19 +207,20 @@ export class Canvas {
   }
 
   /** A message from the user, from wherever they wrote it, with any files or artifact context they attached. */
-  user(text: string, origin: Origin, o: { trusted?: boolean; key?: string; attachments?: Attachment[]; artifactRef?: ArtifactRef; projectId?: string } = {}): void {
-    const { kv, feed, clock, timeZone } = this.ctx;
+  user(text: string, origin: Origin, o: { trusted?: boolean; key?: string; attachments?: Attachment[]; artifactRef?: ArtifactRef } = {}): void {
+    const { feed, clock, timeZone } = this.ctx;
+    const kv = this.kv;
     const now = clock.now();
     const key = o.key ?? crypto.randomUUID();
     const attachments = o.attachments ?? [];
     kv.set(LAST_ORIGIN, origin);
     kv.set(LAST_ACTIVITY, now);
-    feed.add(`in:${key}`, "user", text, { origin, projectId: o.projectId, attachments, ...(o.artifactRef ? { artifactRef: o.artifactRef } : {}) });
+    feed.add(`in:${key}`, "user", text, { origin, projectId: this.projectId, attachments, ...(o.artifactRef ? { artifactRef: o.artifactRef } : {}) });
     const payload = {
       type: "user",
       text,
       origin,
-      ...(o.projectId ? { projectId: o.projectId } : {}),
+      ...(this.projectId ? { projectId: this.projectId } : {}),
       at: formatLocalIso(now, timeZone),
       tz: timeZone,
       ...filesOf({ attachments, artifactRef: o.artifactRef }),
@@ -209,12 +231,13 @@ export class Canvas {
   /** Rolls over if the epoch is due and idle (nothing waiting or running in it). True if it rolled. */
   async maybeRoll(): Promise<boolean> {
     const { ctx } = this;
-    const { kv, feed, clock, config, domo } = ctx;
+    const { feed, clock, config, domo } = ctx;
+    const kv = this.kv;
     const thread = this.current();
     const sessionId = domo.read.sessionFor(thread);
     if (sessionId === null) return false;
-    const start = kv.get<number>(EPOCH_START) ?? 0;
-    const talk = feed.conversationSince(start);
+    const start = kv.get<number>(EPOCH_START) ?? this.historyFloor;
+    const talk = feed.conversationSince(start, this.projectId);
     const timerEvents = domo.read.events({ sessionId, status: "done" }).filter((e) => e.source === "timer");
     const activity = talk.length + timerEvents.length;
     if (activity === 0) return false;
@@ -239,7 +262,8 @@ export class Canvas {
       const startAt = kv.get<number>(EPOCH_START_AT) ?? talk[0]!.at;
       const prevHandoff =
         kv.get<number>(LAST_HANDOFF) ?? (k > 1 && (await ctx.memory.exists(notePath(k - 1))) ? k - 1 : null);
-      await ctx.memory.write(notePath(k), handoffNote(k, talk, ctx.ledger.list({ includeClosed: true }), startAt, now, prevHandoff));
+      const tasks = ctx.ledger.list({ includeClosed: true }).filter(t => t.projectId === this.projectId);
+      await ctx.memory.write(notePath(k), handoffNote(k, talk, tasks, startAt, now, prevHandoff));
       const contents = (await ctx.memory.exists("index.md")) ? await ctx.memory.read("index.md") : "# Memory\n";
       const index = parseEpochIndex(contents, k, new Date(now).toISOString().slice(0, 10));
       const earlier = await linkBeforePruning(ctx.memory, index);
@@ -248,7 +272,7 @@ export class Canvas {
 
     // A message received during the memory writes still belongs to this epoch.
     const end = talk.at(-1)?.seq ?? start;
-    if (feed.conversationSince(end).length > 0) return false;
+    if (feed.conversationSince(end, this.projectId).length > 0 || domo.read.events({ status: "pending" }).length) return false;
     if ((await domo.closeSession(sessionId)) === "busy") return false;
     ctx.store.db.transaction(() => {
       kv.set(CURRENT, `canvas:${k + 1}`);

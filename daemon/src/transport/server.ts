@@ -146,7 +146,9 @@ export function serve(d: Served, o: ServeOptions) {
         const limit = Math.min(count(url.searchParams, "limit") ?? PAGE, MAX_PAGE);
         const ids = url.searchParams.getAll("projectId");
         if (ids.length > 1 || (ids.length && !ids[0]?.trim())) return bad("Invalid projectId");
-        return json(d.history(before, limit, ids[0]));
+        const scopes = url.searchParams.getAll("scope");
+        if (scopes.length && (scopes.length !== 1 || scopes[0] !== "global" || ids.length)) return bad("Invalid scope");
+        return json(d.history(before, limit, scopes.length ? null : ids[0]));
       }
       if (req.method === "GET" && url.pathname === "/events") return events(d, url.searchParams.get("focused") === "1", req.signal);
       if (req.method === "POST" && url.pathname === "/uploads") {

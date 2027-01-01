@@ -200,6 +200,7 @@ export function migrate(db: Database): void {
   if (!feedColumns.includes("tasks")) db.run("ALTER TABLE domo_feed ADD COLUMN tasks TEXT");
   db.run(`CREATE TABLE IF NOT EXISTS domo_schedules (
     id TEXT PRIMARY KEY,
+    project_id TEXT REFERENCES domo_projects(id),
     title TEXT NOT NULL,
     prompt TEXT NOT NULL,
     spec TEXT NOT NULL,
@@ -211,6 +212,9 @@ export function migrate(db: Database): void {
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   )`);
+  if (!db.query("SELECT 1 FROM pragma_table_info('domo_schedules') WHERE name = 'project_id'").get()) {
+    db.run("ALTER TABLE domo_schedules ADD COLUMN project_id TEXT REFERENCES domo_projects(id)");
+  }
   db.run("CREATE INDEX IF NOT EXISTS domo_schedules_due ON domo_schedules (status, next_run_at)");
   migrateLegacyFeedCards(db);
 }
@@ -337,27 +341,28 @@ export class TaskLedger {
 }
 
 export class Kv {
-  constructor(private readonly db: Database) {}
+  constructor(private readonly db: Database, private readonly namespace = "") {}
   get<T>(key: string): T | null {
-    const r = this.db.query<{ value: string }, [string]>("SELECT value FROM domo_kv WHERE key = ?").get(key);
+    const r = this.db.query<{ value: string }, [string]>("SELECT value FROM domo_kv WHERE key = ?").get(this.namespace + key);
     return r ? (JSON.parse(r.value) as T) : null;
   }
   set(key: string, value: unknown): void {
-    this.db.query("INSERT INTO domo_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, JSON.stringify(value));
+    this.db.query("INSERT INTO domo_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(this.namespace + key, JSON.stringify(value));
   }
   delete(key: string): void {
-    this.db.query("DELETE FROM domo_kv WHERE key = ?").run(key);
+    this.db.query("DELETE FROM domo_kv WHERE key = ?").run(this.namespace + key);
   }
   prefix<T>(prefix: string): { key: string; value: T }[] {
     return this.db
       .query<{ key: string; value: string }, [number, string]>("SELECT key, value FROM domo_kv WHERE substr(key, 1, ?) = ? ORDER BY key")
-      .all(prefix.length, prefix)
-      .map((r) => ({ key: r.key, value: JSON.parse(r.value) as T }));
+      .all(this.namespace.length + prefix.length, this.namespace + prefix)
+      .map((r) => ({ key: r.key.slice(this.namespace.length), value: JSON.parse(r.value) as T }));
   }
 }
 
 type ScheduleRow = {
   id: string;
+  project_id: string | null;
   title: string;
   prompt: string;
   spec: string;
@@ -372,6 +377,7 @@ type ScheduleRow = {
 
 const toSchedule = (r: ScheduleRow): ScheduleRecord => ({
   id: r.id as ScheduleId,
+  ...(r.project_id ? { projectId: r.project_id } : {}),
   title: r.title,
   prompt: r.prompt,
   spec: JSON.parse(r.spec) as ScheduleSpec,
@@ -395,11 +401,12 @@ export class ScheduleLedger {
     const at = this.now();
     this.db
       .query(
-        `INSERT OR IGNORE INTO domo_schedules (id, title, prompt, spec, origin, status, next_run_at, last_fired_at, run_count, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)`,
+        `INSERT OR IGNORE INTO domo_schedules (id, project_id, title, prompt, spec, origin, status, next_run_at, last_fired_at, run_count, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)`,
       )
       .run(
         s.id,
+        s.projectId ?? null,
         s.title,
         s.prompt,
         JSON.stringify(s.spec),
@@ -427,7 +434,9 @@ export class ScheduleLedger {
   due(now: number): ScheduleRecord[] {
     return this.db
       .query<ScheduleRow, [number]>(
-        "SELECT * FROM domo_schedules WHERE status = 'armed' AND next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at ASC, created_at ASC, id ASC",
+        `SELECT * FROM domo_schedules WHERE status = 'armed' AND next_run_at <= ?
+         AND (project_id IS NULL OR project_id IN (SELECT id FROM domo_projects WHERE status = 'active'))
+         ORDER BY next_run_at ASC, created_at ASC, id ASC`,
       )
       .all(now)
       .map(toSchedule);
@@ -436,7 +445,8 @@ export class ScheduleLedger {
   nextDue(): number | null {
     const row = this.db
       .query<{ due: number | null }, []>(
-        "SELECT min(next_run_at) AS due FROM domo_schedules WHERE status = 'armed' AND next_run_at IS NOT NULL",
+        `SELECT min(next_run_at) AS due FROM domo_schedules WHERE status = 'armed'
+         AND (project_id IS NULL OR project_id IN (SELECT id FROM domo_projects WHERE status = 'active'))`,
       )
       .get();
     return row?.due ?? null;

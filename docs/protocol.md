@@ -12,7 +12,7 @@
 | `PUT /projects/:id` | `{ expectedRev, name?, description?, repo?, rootPath?, constraintsPath?, status? }` | `200 ProjectSummary` |
 | `POST /projects/:id/assign` | `{ workItemId }` | `200 { workItemId, projectId }`，同项目重试幂等；项目或目标不存在 `404`，已归入其他项目或项目已归档 `409` |
 | `POST /managed/stop-if-idle` | 仅应用托管的 Unix socket，`X-Domo-Managed` 须匹配启动标记，无正文 | `202` 表示已锁定空闲状态并即将退出。后台命令、任务或会话仍在运行或收尾时返回 `409`。未托管或标记不符返回 `404`。助手只在已确认进程归属且收到 `202` 后等待退出和重新启动，拒绝时不会强制终止。 |
-| `GET /feed?projectId=<id>&before=<seq>&limit=<n>` | | `FeedPage`：先按可选项目过滤，再取 `seq < before` 的最近 `limit` 条，旧的在前；不带 `before` 是最新的。`limit` 默认 50，超过 200 按 200；分页参数不是正整数、项目 ID 为空或重复返回 `400`，项目不存在返回 `404` |
+| `GET /feed?before=<seq>&limit=<n>` | | `FeedPage`：可加 `scope=global` 只读全局对话，或 `projectId=<id>` 只读该项目；都不传时兼容旧版混合历史。先过滤再取 `seq < before` 的最近 `limit` 条，旧的在前；不带 `before` 是最新的。`limit` 默认 50，上限 200。范围冲突、重复或无效、分页参数不是正整数返回 `400`，项目不存在返回 `404` |
 | `GET /events?focused=1` | | SSE，每帧 `data: <ServerEvent JSON>`；`: keepalive` 注释帧每 8 秒一次 |
 | `POST /uploads?name=<文件名>` | 文件原始字节 | `201 Attachment`；存进 `~/.domo/uploads/<id>/<name>`，名字只留最后一段、去掉控制字符。超过 20 MB 是 `413`，空文件或没给 `name` 是 `400` |
 | `GET /uploads/:id` | | 文件原始字节，`content-type` 是它的 `mime`，带 `x-content-type-options: nosniff`；不是图片的加 `content-disposition: attachment`。`id` 不是 16 位十六进制或不存在是 `404` |
@@ -49,8 +49,8 @@
 
 ## 项目对话
 
-- Domo Chat 显示完整时间线。项目视图共享同一模型上下文，只展示 `projectId` 相符的条目，不提供上下文隔离。用户消息以发送时的项目为准，后厨决策和报告按执行单查归属，后台命令沿用发起时的项目。混合项目或混合全局与项目的合批回复只进全局。认领不回填历史。
-- `/state` 仍返回全局最新 200 条和全局待答卡。`projectChat: true` 表示支持项目历史；缺少此字段时客户端不能把全局历史当作项目历史。项目首次打开及重连时用 `/feed?projectId=…` 读取，归档项目历史仍可查询。`more` 只计算同项目的更早条目。实时 `feed` 按项目过滤、按全局 `seq` 去重；`resolved` 同步更新同一张卡。未带归属的流式文字和活动只在全局展示。
+- 全局 Domo Chat 只显示无 `projectId` 的条目；每个项目只显示自己的对话。各自独立维护会话、草稿、流式回复和换代记忆，共享项目、工作项、执行单和 Inbox。用户消息以发送时的项目为准，后厨决策和报告按执行单查归属，后台命令和日程沿用发起时的范围。认领不回填历史。MCP 任务报告不唤醒前厅。
+- `/state.feed` 仍是各范围合计最新 200 条，`openDecisions` 覆盖所有范围。`projectChat: true` 只表示支持项目历史；`projectStreams` 存在（含 `{}`）才表示会话隔离。旧服务缺少该字段时，桌面端不发送项目对话。重连时从快照恢复各自的流，项目历史用 `/feed?projectId=…` 补齐；归档项目仍可读。`more` 只计算查询范围内的更早条目。实时 `feed` 按范围过滤、按全局 `seq` 去重；`resolved` 同步更新同一张卡。
 
 ## 设置
 
@@ -139,11 +139,12 @@ type SettingsView = {
 type StateSnapshot = {
   feed: FeedItem[];
   projectChat?: boolean;
+  projectStreams?: Record<string, { typing: string; activity?: string }>; // 仅列出有在途文字或活动的项目
   openDecisions?: FeedItem[]; // 所有尚未处理的决策卡（无论是否落出 feed 最近 200 条窗口），供 Inbox 页直接展示
   tasks: TaskView[];
   projects?: ProjectSummary[]; // 含归档；旧版 domod 或设置模式可省略
   schedules?: ScheduleView[]; // 所有活跃日程（按 nextRunAt 升序）；旧版 domod 或设置模式可省略
-  typing: string;
+  typing: string;             // 顶层 typing 和 activity 仅属全局对话
   activity?: string;          // domo 正在做的一步（同 activity 事件），没有就不出现
   setupRequired?: string;     // 只在设置模式出现
 };
@@ -297,12 +298,12 @@ type FeedPage = { feed: FeedItem[]; more: boolean };   // more：这页之前还
 type ServerEvent =
   | { type: "feed"; item: FeedItem }      // 新条目
   | { type: "resolved"; seq: number }     // 某张卡片已处理
-  | { type: "typing"; delta: string }     // domo 正在写的文字增量
-  | { type: "typing_end" }
+  | { type: "typing"; delta: string; projectId?: string }
+  | { type: "typing_end"; projectId?: string }
   | { type: "tasks"; tasks: TaskView[] }         // 任务列表变了，整份替换
   | { type: "projects"; projects: ProjectSummary[] } // 项目列表变了，整份替换
   | { type: "schedules"; schedules: ScheduleView[] } // 活跃日程变了，整份替换
-  | { type: "activity"; label: string | null } // domo 在途的一步（读哪个文件、派什么任务）；null 是结束了或开始回话了
+  | { type: "activity"; label: string | null; projectId?: string } // null 表示这一步结束
   | { type: "notify"; id: string; title: string; body: string }; // 要弹的系统通知，只在没有聚焦窗口连着时发；id 每条不同、各窗口相同
 ```
 
@@ -320,7 +321,7 @@ type ServerEvent =
 - `FeedItem.artifacts`、`TaskView.artifacts` 与 `DecisionEvidence.artifacts` 中的路径均为 `domod` 所在机器上的快照文件（`~/.domo/artifacts/...`）：图片（png/jpg/gif/webp）在 `domo` 聊天气泡、Tasks 卡片与决策卡片内直接内联显示缩略图并可点击进 Lightbox 或系统程序；`document`（Markdown + 内联 Mermaid）与 `table`（CSV/TSV/JSON）在聊天气泡内显示轻量版本卡并可点开右侧 Stage 检视、切换版本与选中段落/行回传 `artifactRef`；其他文件列出标签并支持点击打开。
 - 窗口聚焦时用 `?focused=1` 连接：此时 `domod` 不发 `notify`。焦点变化时重连。
 - `notify` 由窗口以 `Domo.app` 的身份发成系统通知（macOS 是 UNUserNotificationCenter，第一次会请求权限），通知标识用事件的 `id`，同一个 app 开了几个窗口也只弹一条；点通知把窗口带到前台、切到 Chat。`domod` 自己不弹通知：没有窗口连着时没人收，消息都在 feed 里。会发 `notify` 的有：`domo` 的消息、决策卡片（如 `Question`）、连续失败三次后停下的任务。
-- `typing` 增量在下一条 `kind: "domo"` 的 `feed` 到达时清空；domo 一轮 run 结束（含失败、打断）时若仍有未成气泡的文字，推 `typing_end` 并清空快照里的 `typing`。
+- `typing`、`activity`、`typing_end` 缺少 `projectId` 时只更新全局。`kind: "domo"` 的 `feed` 只清空同范围的流；一轮 run 结束（含失败、打断）时若仍有未成气泡的文字，推同范围 `typing_end` 并清空相应的 `typing`。
 - `activity` 是聊天里 `domo` 回话前的一行临时状态，收到 `label: null` 或 `kind: "domo"` 的 `feed` 时清掉。
 - 不认识的事件类型、字段照常忽略：协议只加不删。
 - `tasks` 只在列表 JSON 变了时发：`pulse` 在工具调用开始、结束和 run 结束时变，不随 token 变。

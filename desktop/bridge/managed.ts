@@ -20,6 +20,7 @@ export class ManagedError extends Error {
 
 function running(state: StateSnapshot) {
   // Even an in-review task can have a worker draining the current run.
+  if (Object.values(state.projectStreams ?? {}).some(stream => stream.activity || stream.typing)) return true;
   return !!state.activity || !!state.typing || state.tasks.some(({ status, pulse }) =>
     !["completed", "closed", "dead", "in_review"].includes(status) ||
     pulse?.runStartedAt != null || pulse?.runningOn != null || pulse?.queuedOn != null || pulse?.retrying);

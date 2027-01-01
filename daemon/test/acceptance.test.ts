@@ -313,9 +313,9 @@ test("dispatch inherits the sending event and a later report follows its own tas
   const a = w.d.projects.save(null, { name: "A" });
   const b = w.d.projects.save(null, { name: "B" });
   w.d.send("first", undefined, true, [], undefined, a.id);
-  await w.d.domo.step.worker();
+  await w.d.ctx.canvasFor(a.id).ctx.domo.step.worker();
   w.d.send("second", undefined, true, [], undefined, b.id);
-  await w.d.domo.step.worker();
+  await w.d.ctx.canvasFor(b.id).ctx.domo.step.worker();
   await w.settle();
   expect(w.runtimes.domo.runs[2]!.input.events[0]!.payload).toMatchObject({ type: "task_report", projectId: a.id });
   const tasks = w.d.state().tasks;
@@ -323,33 +323,33 @@ test("dispatch inherits the sending event and a later report follows its own tas
   expect(new Set(tasks.map(t => t.workItemId)).size).toBe(3);
 });
 
-test("delayed replies follow their sending event; mixed-project summaries remain global", async () => {
-  const w = await world({ domo: [say("one", "reply A"), { text: "reply B" }, say("both", "summary")] });
+test("delayed replies and interleaved sends stay in their own project", async () => {
+  const w = await world({ domo: [say("one", "reply A"), { text: "reply B" }] });
   const a = w.d.projects.save(null, { name: "A" });
   const b = w.d.projects.save(null, { name: "B" });
   const send = (projectId: string, text: string) => w.d.send(text, undefined, true, [], undefined, projectId);
   send(a.id, "same");
-  await w.d.domo.step.worker();
+  await w.d.ctx.canvasFor(a.id).ctx.domo.step.worker();
   send(b.id, "same");
-  await w.d.domo.step.worker();
-  await w.d.domo.step.dispatcher();
+  await w.d.ctx.canvasFor(b.id).ctx.domo.step.worker();
+  await w.d.ctx.canvasFor(a.id).ctx.domo.step.dispatcher();
   send(b.id, "second B");
   send(a.id, "second A");
   await w.settle();
   expect(w.d.history(null, 50, a.id).feed.map(e => e.body)).toEqual(["same", "reply A", "second A"]);
   // The first dispatcher step delivered A only. B's reply arrives after the next user message.
   expect(w.d.history(null, 50, b.id).feed.map(e => e.body)).toEqual(["same", "second B", "reply B"]);
-  expect(w.d.state().feed.filter(e => !e.projectId).map(e => e.body)).toEqual(["summary"]);
+  expect(w.d.state().feed.filter(e => !e.projectId)).toEqual([]);
+  expect(w.runtimes.domo.runs.map(r => texts(r.input))).toEqual([["same"], ["same"], ["second A"], ["second B"]]);
 });
 
-test("mixed user events cannot silently route a dispatch to either project or global scope", async () => {
-  const w = await world({ domo: [dispatch("mixed")] });
+test("simultaneous global and project messages dispatch independently", async () => {
+  const w = await world({ domo: [dispatch("global", "general"), dispatch("project", "scoped")] });
   const a = w.d.projects.save(null, { name: "A" });
   w.d.send("first", undefined, true, [], undefined, a.id);
   w.d.send("global");
   await w.settle();
-  expect(w.runtimes.domo.runs[0]!.results[0]).toMatchObject({ status: "error", error: expect.stringContaining("Multiple project scopes") });
-  expect(w.d.state().tasks).toEqual([]);
+  expect(Object.fromEntries(w.d.state().tasks.map(t => [t.title, t.projectId]))).toEqual({ general: undefined, scoped: a.id });
 });
 
 test("A8: three interrupts in a row stop the run each time, nothing goes dead, and the session carries on", async () => {
