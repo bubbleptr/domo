@@ -4,7 +4,7 @@
 
 ## 应用图标
 
-默认图标用「半圆」轮廓和「青柠」配色。字母 D 中的两处留白沿用聊天头像的双眼，角落的点阵来自思考动效。切换应用内主题不会改变系统图标。
+默认图标用「半圆」轮廓和「青柠」配色。字母 D 中的两处留白沿用聊天头像的双眼。左上和右下的纹理取自思考动效的点阵，在 32 × 32 网格上用 Bayer 有序抖色向中心渐隐。[抖色层](../desktop/src/design/app-icon/Domo.icon/Assets/Dither.svg)单独叠在底色上，系统切到深色时仍可见。切换应用内主题不会改变系统图标。
 
 [桌面清单](../desktop/nsh.json)按平台选择[图标资源](../desktop/src/design/app-icon/)。macOS 打包时由 Xcode 26 或更高版本的 `actool` 编译 `Domo.icon`，生成支持系统外观的资源和旧系统使用的 `.icns`。Linux 使用 `Domo.png`。修改默认图标后，在 Icon Composer 中导出 256 × 256 像素的 macOS 默认外观，同步更新这张 PNG。
 

@@ -39,6 +39,17 @@
       "name": "Surface",
       "layers": [
         {
+          "name": "Dither",
+          "image-name": "Dither.svg",
+          "glass": false,
+          "opacity-specializations": [
+            {
+              "appearance": "dark",
+              "value": 0.54
+            }
+          ]
+        },
+        {
           "name": "Color",
           "image-name": "Base.svg",
           "fill-specializations": [
