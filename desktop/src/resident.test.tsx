@@ -2,6 +2,45 @@ import { expect, open, test } from "nsh/test";
 
 const desktop = { platform: "macos", width: 1060, height: 760, clock: {} } as const;
 
+test("only the current page stays highlighted across navigation, projects and appearances", async () => {
+  const app = await open("../App.tsx", desktop);
+  const pages = ["chat", "inbox", "tasks", "schedules", "agents"];
+  function check(current: string) {
+    for (const page of [...pages, "settings"]) {
+      const id = "id:nav:" + page;
+      expect(app.accessibility(id)?.selected).toBe(page === current);
+      expect(app.viewStyle(id)?.backgroundColor).toBe(undefined);
+      const fill = app.viewStyle(id + " >> id:nav-fill");
+      expect(!!fill?.backgroundColor).toBe(true);
+      expect(fill?.effectiveOpacity).toBe(page === current ? 1 : 0);
+    }
+  }
+  await app.waitFor("id:composer");
+  check("chat");
+  for (const appearance of ["light", "dark", "pixelGlow", "aqua"] as const) {
+    if (appearance === "light" || appearance === "dark") await app.setColorScheme(appearance);
+    else {
+      await app.press("id:nav:settings");
+      await app.press("id:theme:" + appearance);
+      await app.press("id:settings-close");
+    }
+    check("chat");
+    for (const page of [...pages.slice(1), "chat"]) {
+      await app.press("id:nav:" + page);
+      check(page);
+    }
+    await app.hover("id:nav:tasks");
+    const hover = app.viewStyle("id:nav:tasks >> id:nav-fill")!.effectiveOpacity;
+    expect(hover > 0 && hover < 1).toBe(true);
+    await app.hover("id:project-picker");
+    check("chat");
+  }
+  await app.press("id:nav:tasks");
+  await app.press("id:project-picker");
+  await app.press("text:Domo");
+  check("tasks");
+});
+
 test("sidebar keeps the resized width across collapse, compact mode and reopen", async () => {
   const app = await open("../App.tsx", desktop);
   await app.drag("label:Resize sidebar", { x: 60, y: 0 });
@@ -70,6 +109,8 @@ test("close hides, unfocused events notify once and a simulated click restores C
   expect(app.window("main").state()?.visible).toBe(true);
   expect(app.storage().focused).toBe("true");
   expect(app.value("id:composer")).toBe("Draft");
+  expect(app.viewStyle("id:nav:chat >> id:nav-fill")?.effectiveOpacity).toBe(1);
+  expect(app.viewStyle("id:nav:tasks >> id:nav-fill")?.effectiveOpacity).toBe(0);
 });
 
 test("summoning while permission resolves does not display a stale notification", async () => {

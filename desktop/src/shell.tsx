@@ -5,7 +5,7 @@ import { Button } from "./components";
 import { SidebarBackdrop } from "./design/effects";
 import { Icon } from "./design/icons";
 import { focusRing, isDefault, metrics, setPreset, space, theme, tone } from "./design/theme";
-import { alpha, colors, hovered } from "./design/gallery/theme";
+import { alpha, colors } from "./design/gallery/theme";
 import { createModel, type Model, pages } from "./model";
 import { ReviewPane } from "./review/Stage";
 import { Projects } from "./Projects";
@@ -44,12 +44,15 @@ function Sidebar(props: { model: Model }) {
         };
         const color = () => selected() ? theme().textBase : theme().textMuted;
         return (
-          <Press testID={"nav:" + name().toLowerCase()} accessibilityLabel={name()} selected={selected()} onPress={open}
+          <Press class="group" testID={"nav:" + name().toLowerCase()} accessibilityLabel={name()} selected={selected()} onPress={open}
             style={{ flexDirection: "row", height: isDefault() ? 28 : 34, gap: 9, paddingHorizontal: 9, alignItems: "center",
-              marginTop: name() === "Settings" ? "auto" : 0, borderRadius: metrics().nav,
-              backgroundColor: selected() ? (isDefault() ? alpha(colors.text, 0.08) : theme().layer02) : undefined }}
-            hoverStyle={isDefault() ? (selected() ? undefined : hovered()) : { backgroundColor: theme().borderMuted }} activeStyle={{ backgroundColor: theme().borderBase }}
+              marginTop: name() === "Settings" ? "auto" : 0, borderRadius: metrics().nav }}
             focusVisibleStyle={isDefault() ? focusRing() : { outlineColor: theme().borderFocus, outlineWidth: 1 }}>
+            {/* Keep the native fill constant: clearing a rounded button's background can leave its old layer visible on macOS. */}
+            <View testID="nav-fill" accessibilityElementsHidden
+              class={selected() ? "opacity-100" : "opacity-0 group-hover:opacity-40 group-active:opacity-70"}
+              style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: 0, pointerEvents: "none",
+                borderRadius: metrics().nav, backgroundColor: alpha(theme().textBase, theme().dark ? 0.16 : 0.12) }} />
             <Icon name={name()} color={color()} />
             <If when={!compact()}>
               <Text style={{ flex: 1, fontSize: 13, fontWeight: isDefault() ? (selected() ? "500" : "400") : (selected() ? "600" : "500"),
